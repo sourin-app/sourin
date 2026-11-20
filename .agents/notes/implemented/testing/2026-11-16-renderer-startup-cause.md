@@ -856,3 +856,20 @@ in the task probe directory.
 23340原事件用两种保重复次数/原ordinal的算法独立绑定115完整Draw，1840整数对比一致；ready114覆盖，147为唯一采样尾open draw，148–155仅timing，缺口不补。frame2 raster287836中program148806/present115077；frame3 raster316914中program254162/present43550，program内load36179/hit178337；frame45 raster122750中load58336（单load53517）/hit28512。35个真实program/load/hit与35driver accepted呼应，无source miss/link trace；binary命中仍有大包络，不证明ProgramBinary单独耗时、DXGI、GPU或VSync。frame3及14的排队等待分别几乎被前一raster Draw覆盖，不能认作UI独占慢。精确配对/真负控由[帧号归因](2026-11-19-frame-number-trace-attribution.md)持有。
 
 下一输入的私有trace草案只在ReadLive/ABI/Caps/D3D整函数以及实际ProgramBinary/LinkStatus/resource resolution添加scope，保原查询、所有返回与时序调用；移去trace反向字节等于父源，SDK未修改。但该草案未编译/链接/运行、未采用，不能靠源码反向相等授予新DLL或实际子阶段资格；原CRLF锚点错误的未执行前驱保留。先针对该新诊断输入取得更细真实区间，不据大包络缓存driver/caps或删必要调用。第16轮严格预算1/11/25仍red，本次无原20/seek/Release重测或性能通过。
+
+### 第18轮：在实际二进制命中内拆分 API 墙钟
+
+第17轮候选已按两角色实际编译并重链。只在实际的 live-context TU 与 Skia program-builder TU 增加 scope，不删查询、guard 或同步，不改变 Renderer 或缓存决策；逆变换还原相应父源。实际 Ninja 命令、两份编译 include 原件（249/258 个唯一文件）与 3515 个不变的唯一链接对象分别绑定。29 个补充基线只证明重编前当前字节，不补证父轮历史。两编译与链接自然 0、无强制、双钟空 Job 各至少 8 秒；无窗 ABI 检查验证 133 exports/465 imports 不变、必需的 36 个符号可解析及模块卸载，不创建引擎或 D3D 设备。新 DLL 为 7B0E7ADB…DA2FF1，闭包 842E4B35…4B90F，A453D16D…75B80 AOT 未变；该 AOT 属于原冻结 cohort，而非当前树全新构建。
+
+实际各运行一次的新 capture/consumer 使用同 DLL/AOT 和新隔离档，包只差模式 EXE 与消费者新增的 36 个 GLPB 文件。原解码器拒收旧 DLL 身份的 R16 物料。新 capture 的 Finish 持久化 36 descriptors/35 payloads（474308 字节）；原件与包内副本逐件 SHA256 相同。消费者 Quit 原生计数为 35 load/return/matched/binary/accept，0 reject/fallback/reentrant；不是所有 descriptor 均被消费的声明。编译模式配置 ID 与引擎闭包不是同一个量。
+
+在消费 PID 内，独立读取的 early 和 final 各自覆盖冷帧 2、3。下表每个单元都是微秒；包含区间只计算各自并集，不能纵横相加：
+
+| 帧 | build/raster/total | ReadLive / D3D11 / ABI / Caps | shader / hit / ProgramBinary / LinkStatus / resource |
+| --- | --- | --- | --- |
+| 2 | 2 / 235360 / 235403 | 128564 / 93817 / 3040 / 15434 | 162412 / 101547 / 15524 / 11882 / 54 |
+| 3 | 10740 / 228003 / 440544 | 48079 / 33012 / 425 / 12692 | 179812 / 135880 / 17353 / 97819 / 69 |
+
+final 原件中的 ReadD3D11 单次最大 56998 µs（帧 2）；LinkStatus 单次最大 67751 µs（帧 3）。实际 ReadD3D11 包含 EGL 查询、设备移除检查、QI/adapter/desc/driver 查询及字段格式化；当前区间不足以把成本归于某一个查询。实际 Skia 调用 `GL_LINK_STATUS`，ANGLE 可从 resolveLink 进入 MainLinkLoadEvent 等待，binary worker 还执行 D3D shader executable load；DLL 和 Ring 不含对应 worker scope，因而不能得到排队/执行/等待拆分，更不等于 CPU、GPU、DXGI 或调度独占时长。
+
+后继只在拥有输入变化时验证实际 worker 排队和执行、调用者等待及 D3D 查询子段；维持状态与设备健康检查。去掉查询或缓存可变指纹的最强理由是减少命中路径重复调用，但当前还不能把长墙钟排除为等待、失调度或状态变化，且改变校验语义，故未采用。两个首页实际截屏的海报加载程度不同，隔离代理、BelowNormal/0xc000 和 trace 亦限制可比性；不以 187/89 帧数差宣称加速。覆盖和拒绝反例见[帧号归因](2026-11-19-frame-number-trace-attribution.md)。根回执 `sourin-performance-20261120-round18/root/ROOT_ROUND18_FINAL_SCOPE_V1.json`，SHA256 `7BA4FB36F9C470BC9E5AFD3A9264B5EE001D77289E7276A4B594C14227A36004`。

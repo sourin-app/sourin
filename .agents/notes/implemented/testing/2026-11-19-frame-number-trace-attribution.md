@@ -117,3 +117,19 @@ V34/V36/V41 的自然退出和解析通过不代表严格性能通过；原 18+1
 frame3的buildFinish→rasterStart181247微秒，其中181227与前序同raster线程Draw重叠；frame14对应312961/312933。它定位了排队等待，不把totalSpan等同单帧独占计算。cache_hit包含真实ProgramBinary、LinkStatus、observer及后处理，现Ring没有单独ProgramBinary/CheckLinkStatus/DXGI/GPU子段，不能把该包络移作任何一个API独占或VSync根因，更不能把本次同号帧耗时搬给第16轮原20。UI细粒度或特定控件归因仍以实际存在scope为限，不补mock。
 
 根双算法回执 sourin-performance-20261120-round17/root/ROOT_TWO_ALGORITHM_CROSSCHECK_V1.json，SHA256 605EBB138B64F5FC11406243AF726C158F4B2D76D53FF02C568FF8E03A294A0F。同包时序实验只关闭此批Ring的有限归因与覆盖校验；它不是新的原20预算样本、普通未修改启动或像素/性能验收，第16轮1234完整帧及1/11/25超限仍原样保留。
+
+### 第18轮：保留独立 early/final Ring 与真实 Quit 分母
+
+新 DLL 后只执行一对启动专用样本。capture 的默认 Ring 起点已晚于冷帧 2 raster 起点 1015831 µs；不重放 capture。消费者初次启动前只新增一个有界早读：首个 snapshot 至少 3 raw 才读默认 Ring、flags 和前后 VM 时钟；本次触发于 settling-home 的 9 raw，随后另读 final。未调用原 20 的 start、未设置或清空 recorder/streams、未流式采集；不拼两个事件列表、不跨进程接帧号、不补结束事件。额外采样本身可能影响运行。
+
+| 原件 | Ring 事件 | 匹配闭合 Draw / Quit raw | 缺口 |
+| --- | --- | --- | --- |
+| capture final | 32403 | 178 / 187 | 帧 2、3、19、53–58 只有 timing |
+| consume early | 4614 | 9 / 89 | 帧 33 开口；含该帧在内 80 帧无完整 trace |
+| consume final | 12389 | 50 / 89 | 帧 80–118 只有 timing；就绪 43 帧均有闭合 Draw |
+
+两个 raw 序列分别为 ready/pre-Quit/Quit 的 187/187/187 与 43/89/89，FrameTiming 和回调收据逐项前缀相等。原响应的边界是 `after-native-finish-before-quit-timer`，退出阶段 `quit-requested`，动作窗为 0，`complete=false` 且 `measurementCompleteBeforeQuit=false`；不含响应之后析构帧。旧消费阶段报告 V1 用 pre-Quit 作分母，偶然同为 89；原样保留。V2 实际校验两个 Quit 引用的路径和 SHA、native wrapper 中的同一响应、ready→pre-Quit→Quit 的全部前缀，9 个当前原件变体触发指定拒绝。
+
+每个 Ring 各有 5 次真实原件离线变体：错 PID/帧/时钟包络/父序号与时序/删关键 B，均在指定门失败。capture 的 9 次闭合 source miss/link、27 次各 live scope 只代表 Ring 所见。consume early 的 binary 29 闭合；status 28 闭合另 1 开口。final 的 ReadLive 及三个子项各 231 个闭合 B/E 对，binary/status/cache_hit 各 33 对（462/66 是事件个数，不是配对数）。原生 Quit 的 35 次接受独立于 Ring 的 33 对；不可补测不存在的 B/E。两份 consumer Ring 的冷帧 2/3 各自可定位到相同的调用区间，由独立读侧交叉核对，不将不同包的同号帧合并。
+
+根回执 `sourin-performance-20261120-round18/root/ROOT_ROUND18_FINAL_SCOPE_V1.json`，SHA256 `7BA4FB36F9C470BC9E5AFD3A9264B5EE001D77289E7276A4B594C14227A36004`。完整 raw 留到所声明响应边界不代表完整 trace、进程寿命或 60Hz 性能验收。

@@ -1,6 +1,6 @@
 # 当前交付逐项验收 — 2026-11-18
 
-稳定性及最终整包阶段通过。性能场景已经实测执行但未通过严格帧预算：V32 Profile AOT/runtime 完成原始 20 场景并保留 1172 帧，预算超限数为 build/raster/totalSpan **1/7/14**。V30、V31 的失败记录仍保留；完整原目标尚未全部验收。
+历史阶段的稳定性及同包验收通过，完整 18+12 未通过。当前正式原 20 消费者的 1234 帧仍有 build/raster/totalSpan **1/11/25** 超限，见文末两轮续验。V32 阶段性能亦未通过严格帧预算：V32 Profile AOT/runtime 完成原始 20 场景并保留 1172 帧，预算超限数为 build/raster/totalSpan **1/7/14**。V30、V31 的失败记录仍保留；完整原目标尚未全部验收。
 本表保留原 18 项反馈和追加 12 项，不覆盖 `.probe/` 中的封存前驱及失败记录。
 本次并发审计未发现原计划明确指定的可达 UI、三类源播放或指定封面的新增本地产品缺口。后续只读检查发现一个可局部恢复的历史封面候选，详见下方增补；Top 20 中另一个空封面仍未解决。
 
@@ -383,3 +383,11 @@ root亲看Home和Settings两PNG：Home混合已解码图与灰占位，Settings�
 本次frame2 raster287836us，program并集148806/present115077；frame3 raster316914us，program254162（load36179/hit178337）/present43550；frame45 raster122750us，load58336（单load53517）/hit28512。这些嵌套区间不相加。35个program/load/hit与35driver accepted/0fallback/0reject同进程计数相符，无cache_miss或source driver_link_program事件；说明命中仍保留重工作，而非ProgramBinary/DXGI/GPU或VSync独占根因。本次frame3和14长total的大段等待与之前raster Draw重叠，不凭total指责UI。不能把这些新run同号帧搬给第16轮25个原20超限帧。
 
 [精确覆盖与归因](.agents/notes/implemented/testing/2026-11-19-frame-number-trace-attribution.md)持有原件与反例，双算法回执sourin-performance-20261120-round17/root/ROOT_TWO_ALGORITHM_CROSSCHECK_V1.json，SHA256 605EBB138B64F5FC11406243AF726C158F4B2D76D53FF02C568FF8E03A294A0F。下一私有两角色trace输入只细分ReadLive/D3D/ABI/Caps及ProgramBinary/LinkStatus/资源查询；源码逆变换精确还原父源，但未编译/未运行/未采用，新的DLL身份必须重新capture材料，不许重用旧物料。第16轮严格预算1/11/25和全部其它未验收项保持。
+
+## 第18轮：实际两角色 trace 仅完成启动诊断
+
+两处 native scope 实际编译/链接自然 0，新 DLL 7B0E7ADB…DA2FF1、闭包 842E4B35…4B90F；A453D16D…75B80 AOT 仍是 R16 冻结编译 cohort。捕获/消费各实际启动一次，原 Quit 自然 0、无强制、窗口消失、双钟空 Job ≥8 秒。两包 59/95 件、实测加载 18/17 映像及新缓存原件/副本 36 文件逐件对 SHA。新缓存 36 descriptors/35 payloads，实得 35 次驱动接受、0 reject/fallback；不重用旧 DLL 材料。
+
+两臂真实 Quit 为 187/89 raw，0 动作窗，`complete=false` 且 `measurementCompleteBeforeQuit=false`；仅截至 native Finish 后同步 Quit 响应。默认 Ring 分别匹配 capture 178/187、consumer early 9/89、consumer final 50/89 完整 Draw，余帧的 raw 仍保留。消费者冷帧 2 的 ReadD3D11 并集 93817 µs，冷帧 3 的 LinkStatus 并集 97819 µs；它们是带潜在等待/调度开销的调用者墙钟，非独占资源耗时。两张首页图的海报填充程度不同；不是像素或 Top 20 身份通过。隔离 profile/代理、调整优先级和 trace 的运行不是普通未修改启动；没有产品采用或因果加速声明。
+
+R16 消费者正式原 20 的 1234 帧仍为 build/raster/total **1/11/25 超限**。本轮没有重跑原 20、已修复 seek 或已验 Release。A8 真实外链、A11 普通启动、Top 20 身份、旧最小化发起者与最终同产品包仍缺证，18+12 不改为通过。见[原生归因](.agents/notes/implemented/testing/2026-11-16-renderer-startup-cause.md)与[采样边界](.agents/notes/implemented/testing/2026-11-19-frame-number-trace-attribution.md)。本地根回执 `sourin-performance-20261120-round18/root/ROOT_ROUND18_FINAL_SCOPE_V1.json`，SHA256 `7BA4FB36F9C470BC9E5AFD3A9264B5EE001D77289E7276A4B594C14227A36004`。

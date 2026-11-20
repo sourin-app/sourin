@@ -391,3 +391,12 @@ root亲看Home和Settings两PNG：Home混合已解码图与灰占位，Settings�
 两臂真实 Quit 为 187/89 raw，0 动作窗，`complete=false` 且 `measurementCompleteBeforeQuit=false`；仅截至 native Finish 后同步 Quit 响应。默认 Ring 分别匹配 capture 178/187、consumer early 9/89、consumer final 50/89 完整 Draw，余帧的 raw 仍保留。消费者冷帧 2 的 ReadD3D11 并集 93817 µs，冷帧 3 的 LinkStatus 并集 97819 µs；它们是带潜在等待/调度开销的调用者墙钟，非独占资源耗时。两张首页图的海报填充程度不同；不是像素或 Top 20 身份通过。隔离 profile/代理、调整优先级和 trace 的运行不是普通未修改启动；没有产品采用或因果加速声明。
 
 R16 消费者正式原 20 的 1234 帧仍为 build/raster/total **1/11/25 超限**。本轮没有重跑原 20、已修复 seek 或已验 Release。A8 真实外链、A11 普通启动、Top 20 身份、旧最小化发起者与最终同产品包仍缺证，18+12 不改为通过。见[原生归因](.agents/notes/implemented/testing/2026-11-16-renderer-startup-cause.md)与[采样边界](.agents/notes/implemented/testing/2026-11-19-frame-number-trace-attribution.md)。本地根回执 `sourin-performance-20261120-round18/root/ROOT_ROUND18_FINAL_SCOPE_V1.json`，SHA256 `7BA4FB36F9C470BC9E5AFD3A9264B5EE001D77289E7276A4B594C14227A36004`。
+
+## 2026-11-21 R19 实际 worker 与 D3D11 启动诊断
+
+- 新诊断 DLL 使用独立闭包 `72CBCA39010F7BFFA8DBB105727616370773142516CB6C4E05A1906478CD5CA6` 构建；context、ANGLE Program、ProgramD3D 三个 direct object 实编，其余3514个 direct object 保留，原 Skia builder 对象 SHA256 单独固定。四个 build stage 自然 exit 0、无强制清理、Job 双时钟空≥8秒。实际 showIncludes 分别249/265/269个唯一头文件，全部通过冻结SHA绑定；共享engine OUT元数据前后相同。DLL SHA256 `E39CCB3038DBC01B251284B844E663C4FDBFFB68FF4A5CA4987DD59288CD7B2B`；AOT SHA256仍为A453D16D…75B80。首轮相对clang argv0的spawn失败原件另存，未混入成功build stages。
+- 仅进行一份capture与一份consume的启动诊断包；实际加载DLL/AOT/closure均与新的package manifest、CAPTURE_INPUTS和运行结果互相绑定。Capture包59文件，消费包94文件；新capture解码出35个material descriptor、34个唯一payload、460892 bytes，逐件hash对到消费包，旧材料复用为false。两次运行natural exit 0、无强制清理、Owned Job双时钟自然空≥8秒；原始Quit前缀等长（capture 84、consume 97），但actions=0且complete/measurementCompleteBeforeQuit=false。两张实际1592×904 Home截图由root查看；未发送系统输入、不抢焦点。
+- Capture early与ready Ring各自保留D3D11四子段scope（96/105个闭合对），worker gate均保留 `WORKER_LABELS_ABSENT` exit17。消费early/ready的ANGLE Dispatch/Post/WorkerRun/D3DLoad/Wait各分别有33/35个完整配对；33个早期load_id是同PID Ring后段的字节一致子集，ready另含两个，不按两个独立运行比较。每次Dispatch匹配唯一同PID/TID的glpb caller，D3DLoad嵌套同load_id WorkerRun，未见partial/right-censored ID。消费端D3D11四子段分别231/245闭合对。墙钟区间不相加；不由worker wall time、driver accepted数或scope counts声称独占CPU/GPU、因果提速或产品性能通过。
+- 诊断目的仅为分开实际ProgramBinary worker路径与D3D11查询组。仍未运行原20性能场景；R16正式1234帧的build/raster/total超限1/11/25继续为红。新capture/consumer不是普通未修改启动验收，trace coverage亦不完整。A11普通启动、Top20标准响应至图片身份、A8账户/代理/FIFO外部链路、历史最小化事件发起者和全局最终产品接受仍保持未完成；18+12目标继续active。
+
+根整合回执：[R19 trace evidence](../daidai_scripts/sourin-performance-20261120-round19/root/ROOT_ROUND19_FINAL_TRACE_RECEIPT_V1.json).

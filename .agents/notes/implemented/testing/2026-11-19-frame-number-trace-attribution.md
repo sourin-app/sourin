@@ -133,3 +133,15 @@ frame3的buildFinish→rasterStart181247微秒，其中181227与前序同raster�
 每个 Ring 各有 5 次真实原件离线变体：错 PID/帧/时钟包络/父序号与时序/删关键 B，均在指定门失败。capture 的 9 次闭合 source miss/link、27 次各 live scope 只代表 Ring 所见。consume early 的 binary 29 闭合；status 28 闭合另 1 开口。final 的 ReadLive 及三个子项各 231 个闭合 B/E 对，binary/status/cache_hit 各 33 对（462/66 是事件个数，不是配对数）。原生 Quit 的 35 次接受独立于 Ring 的 33 对；不可补测不存在的 B/E。两份 consumer Ring 的冷帧 2/3 各自可定位到相同的调用区间，由独立读侧交叉核对，不将不同包的同号帧合并。
 
 根回执 `sourin-performance-20261120-round18/root/ROOT_ROUND18_FINAL_SCOPE_V1.json`，SHA256 `7BA4FB36F9C470BC9E5AFD3A9264B5EE001D77289E7276A4B594C14227A36004`。完整 raw 留到所声明响应边界不代表完整 trace、进程寿命或 60Hz 性能验收。
+
+### 第19轮：实际 binary-worker 与 ReadD3D11 细分边界
+
+后继诊断 DLL 在同一引擎映像中加入 ProgramBinary loadBinary 调用 scope、同步 post、MainLinkLoadTask worker、内层 D3D shader load 与 status wait scope；D3D11 context 的 handle 查询、health、adapter/driver、格式写出也各自观测。实际构建只重编 context、ANGLE Program 与 ProgramD3D 三对象，直接保留原 builder 对象；新闭包 72CBCA39010F7BFFA8DBB105727616370773142516CB6C4E05A1906478CD5CA6。所有四阶段自然退出 0、无强制清理、Job 两时钟分别空 ≥8 秒；实际 showIncludes 的三编译项均与冻结 SHA 对上。私有 trace bridge 用现有 FML TraceEvent 将十进制 load_id 复制成值，不引入 public ABI。
+
+同一新 DLL、同一未变 AOT 与新包各启动一次，不调用原20动作。Capture material 为35个 descriptor、34个唯一 payload、460892 bytes，解码与消费包逐件相等。Capture 的 early/ready Ring 中均未出现 ANGLE worker 标签；专门 worker gate 保留 WORKER_LABELS_ABSENT 的 exit 17，而同包的四个 D3D11 子段可分别配成96/105个闭合 scope。消费 Ring 的早/ready 是 PID 93152 的先后只读 snapshot，并非独立运行：早段 33 个 load ID 均在 ready 原件中同值保留，ready 另有2个；根对两包独立读取后确认共享 ID 的配对时长与 ordinals 逐项相同。
+
+消费早段/ready 中，ANGLE Dispatch/Post/WorkerRun/D3DLoad/Wait 各有33/35个闭合配对；每个 dispatch 恰有一个同 PID/TID glpb_driver_program_binary 父 scope，D3DLoad 位于同 load_id 的 WorkerRun 之内，未见 partial/right-censored ID。四个 GLPBLive 子段分别有231/245闭合对。消费 ready 包的 WorkerRun wall scope median/p90 为181/646 µs、D3DLoad 174/641 µs、Wait 1905/12668 µs；这些只是各自不同边界的 Ring 墙钟，不能相加为 CPU/GPU 专属时间或推导加速。Capture 的 worker 缺席是实际结果，不由 D3D context scope替代。
+
+替代方案是只保留一个 ReadD3D11 总包络：可减少事件数，但不能分开已运行的查询组。采用四段子 scope 后仍保留原外层包络、每个 health/adapter 查询、短路顺序与 COM 所有权；没有缓存设备指纹或取消 GL_LINK_STATUS 检查。另一个可能方案是做 asynchronous trace/队列时序估算，但它会引入生产者/消费者完成顺序假设，因此这里仍使用真实 B/E scope 和 (pid, load_id)，不推断 Post/Worker 的先后因果。消费 ready 的原始截图由根实际查看；这些 startup-only 结果没有 ordinary startup、全进程 trace coverage 或严格帧预算验收资格。
+
+[根整合回执](../../../../../daidai_scripts/sourin-performance-20261120-round19/root/ROOT_ROUND19_FINAL_TRACE_RECEIPT_V1.json)。R16 严格 1234 帧 build/raster/total 超限 1/11/25 保持未通过；本次未复跑 seek、原20场景或已验 Release。

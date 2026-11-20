@@ -873,3 +873,15 @@ in the task probe directory.
 final 原件中的 ReadD3D11 单次最大 56998 µs（帧 2）；LinkStatus 单次最大 67751 µs（帧 3）。实际 ReadD3D11 包含 EGL 查询、设备移除检查、QI/adapter/desc/driver 查询及字段格式化；当前区间不足以把成本归于某一个查询。实际 Skia 调用 `GL_LINK_STATUS`，ANGLE 可从 resolveLink 进入 MainLinkLoadEvent 等待，binary worker 还执行 D3D shader executable load；DLL 和 Ring 不含对应 worker scope，因而不能得到排队/执行/等待拆分，更不等于 CPU、GPU、DXGI 或调度独占时长。
 
 后继只在拥有输入变化时验证实际 worker 排队和执行、调用者等待及 D3D 查询子段；维持状态与设备健康检查。去掉查询或缓存可变指纹的最强理由是减少命中路径重复调用，但当前还不能把长墙钟排除为等待、失调度或状态变化，且改变校验语义，故未采用。两个首页实际截屏的海报加载程度不同，隔离代理、BelowNormal/0xc000 和 trace 亦限制可比性；不以 187/89 帧数差宣称加速。覆盖和拒绝反例见[帧号归因](2026-11-19-frame-number-trace-attribution.md)。根回执 `sourin-performance-20261120-round18/root/ROOT_ROUND18_FINAL_SCOPE_V1.json`，SHA256 `7BA4FB36F9C470BC9E5AFD3A9264B5EE001D77289E7276A4B594C14227A36004`。
+
+### 第19轮：worker生命周期与D3D11子查询的实际Ring读回
+
+新child DLL由实际四阶段构建产生：context、ANGLE Program、ANGLE ProgramD3D重编；已有Skia builder对象精确保留。DLL SHA256 E39CCB3038DBC01B251284B844E663C4FDBFFB68FF4A5CA4987DD59288CD7B2B，identity closure 72CBCA39010F7BFFA8DBB105727616370773142516CB6C4E05A1906478CD5CA6；四stage自然exit0、dual-clock empty≥8s、shared OUT元数据逐项未变化。R16的A453D16D…75B80 AOT保持不变。
+
+一次capture与一次consume都加载同一新DLL及其对应package副本。Capture为59文件，fresh material 35 descriptor/34唯一payload/460892 bytes；consume包94文件，material对照逐件相同。两次startup均noActivate、未发系统输入、自然quit exit0与Job drain合格；ready截图已由根实看。两臂Quit响应均complete=false、measurementCompleteBeforeQuit=false、0个窗口：capture 84 raw，consume 97 raw。不是原20或普通未修改启动。
+
+Producer标签实际分两类：capture early/ready Ring没有任何ANGLE worker标签，worker gate据实exit17 WORKER_LABELS_ABSENT，但GLPBLive ReadD3D11四个子段分别闭合96/105对。Consume early Ring以每个ANGLE标签各66事件配33对，ready各70事件配35对；每个Dispatch在同一个Ring中对应唯一同PID/TID GLPB caller，D3DLoad位于同load_id、同TID WorkerRun内，无partial或right-censored ID。两个snapshot来自同一PID，早33个ID及其phase/ordinal在ready中不变，ready再增加两个ID，因此不是独立性能样本。
+
+Consume ready 单 scope的Wall range/p50/p90：WorkerRun 15–2093/181/646 μs，D3DLoad 12–2084/174/641 μs，Wait 4–54638/1905/12668 μs；D3D11四段分界为 handle lookup、GetDeviceRemovedReason、adapter/driver queries、format/write。Scope可能嵌套、覆盖范围不同，所有值只代表Timeline墙钟；不加总、不作为CPU/GPU独占时间、不从33→35或35次driver-accepted推断因果加速。Capture absence严格保留。
+
+回执 `sourin-performance-20261120-round19/root/ROOT_ROUND19_FINAL_TRACE_RECEIPT_V1.json`；独立重读/失败注入记录 `sourin-performance-20261120-round19/root/runtime-audit/result.json` SHA256 64C56831D7AA3991E9D03817A81AD588024D3D6F32974500ED97842BB523F03A。严格R16全20帧budget 1/11/25仍未通过；不重跑seek、原20、Release或R19两arm。

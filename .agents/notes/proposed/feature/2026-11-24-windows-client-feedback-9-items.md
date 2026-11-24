@@ -215,6 +215,8 @@ Status: proposed
 
 ### 2026-11-24 实施进度
 
+- 06 新增[离页结果归属修复](../../implemented/bug-fix/2026-11-24-webdav-route-exit-result.md)：真实 Navigator 退场动画期间旧页仍 mounted，成功与失败 Toast 都能串到返回页，两个原失败已保留。结果现在同时检查原路由仍是当前页面；两项新回归和三项相邻 WebDAV 回归通过。该 Dart 改动需要后继匹配 AOT，实际 Windows 离页、主题与去重矩阵仍待完成。
+
 - Windows v7 核心与 AOT 重新构建成功，835 个产品/补丁源文件、59 个包文件及 9 个资源完成来源核对。实际八秒超时与正常重试 Toast 已取得，但外层桌面守卫失败后 driver 仍继续，整轮保持失败，不能宣称 06 完成。后继[隔离桌面停止联动](../../implemented/testing/2026-11-24-private-desktop-stop-linkage.md)的 18 个工具控制通过，完整 GUI 联动与其余验收待继续；当前检测宿主会话锁定，解锁前不启动页面验证。已有 JS 主链通过保留，不重复验证。
 
 - Windows v6 的 59 个包文件与 9 个资源通过来源核对，含新的默认关闭的[隔离页面截图通路](../../implemented/testing/2026-11-24-isolated-windows-ui-capture.md)。独立 desktop 已取得实际备份页 PNG：未选文件时没有原 null 错误。WebDAV 使用本机假服务、独立假凭据和关闭的自动同步，从真实测试按钮看到正常、401 和 404 的 Toast；面板上部 600 行像素保持不变。实际超时显示原始“命令 test_sync 超时（120 秒）”，原失败保留，新增[连接检查独立时限](../../implemented/bug-fix/2026-11-24-webdav-connectivity-deadline.md)修复；后继包超时、深色主题及备份选择/预览/合并仍待验证。完整 Toast 运行经过原 Ask/Quit 自然退出、Job 排空，无强制清理；先前传错滚动资格参数导致中止的记录单独保留，不计整轮通过。

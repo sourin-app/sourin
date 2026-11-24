@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/ffi.dart';
-import 'package:sourin_spike/core/models.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/ui/widgets/app_toast.dart';
 import 'package:sourin_spike/ui/widgets/backup_panel.dart';
@@ -192,4 +191,62 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final succeeds in [false, true]) {
+    testWidgets(
+      'WebDAV late completion during route exit ${succeeds ? 'success' : 'failure'} stays silent',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 1100);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        SourinApi.installSyncDebugFetchers(
+          status: () async => const SyncStatus(connected: true, backend: 'WebDAV'),
+          settings: () async => const SyncSettings(connected: true),
+          backups: () async => [],
+        );
+        final result = Completer<String>();
+        SourinCore.debugCallAsyncTransport = (cmd, args) async {
+          if (cmd == 'credentials_status') return {'enabled': false};
+          if (cmd == 'test_sync') return result.future;
+          throw StateError('Unexpected command: $cmd');
+        };
+        final navigator = GlobalKey<NavigatorState>();
+        await tester.pumpWidget(
+          MaterialApp(
+            navigatorKey: navigator,
+            builder: (_, child) => AppToaster(child: child!),
+            home: const Scaffold(body: Text('new-page')),
+          ),
+        );
+        navigator.currentState!.push<void>(
+          PageRouteBuilder<void>(
+            transitionDuration: const Duration(seconds: 1),
+            reverseTransitionDuration: const Duration(seconds: 1),
+            pageBuilder: (_, __, ___) => const Scaffold(
+              body: SingleChildScrollView(child: SyncPanel()),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await tester.tap(find.text('测试连接'));
+        await tester.pump();
+        navigator.currentState!.pop();
+        await tester.pump(const Duration(milliseconds: 20));
+        // Real Navigator retains the outgoing panel until reverse animation ends.
+        expect(find.byType(SyncPanel, skipOffstage: false), findsOneWidget);
+        if (succeeds) {
+          result.complete('late-route-result');
+        } else {
+          result.completeError(SourinCoreException('late-route-result', 'timeout'));
+        }
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.textContaining('late-route-result'), findsNothing);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
 }

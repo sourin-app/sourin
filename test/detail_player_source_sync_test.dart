@@ -273,6 +273,68 @@ void main() {
     },
   );
 
+  testWidgets('Windows: a new session on the same episode restores its source after a missing line', (tester) async {
+    _numberedEpisodes = true;
+    final progress = ValueNotifier<MediaPlaybackProgress?>(
+      const MediaPlaybackProgress(provider: _provider, id: 'work', generation: 1,
+        episodeId: 'work:line-b:2', episodeTitle: '第02集',
+        position: Duration(seconds: 91), duration: Duration(minutes: 30)),
+    );
+    try {
+      await mount(tester, 'work:line-b:2', progress: progress);
+      final option = find.descendant(of: find.byType(DetailSourcePicker), matching: find.text('line-c'));
+      await tester.ensureVisible(option);
+      await tester.tap(option);
+      await _advance(tester);
+      expect(tester.widget<DetailSourcePicker>(find.byType(DetailSourcePicker)).active, 'line-c');
+      progress.value = const MediaPlaybackProgress(provider: _provider, id: 'work', generation: 2,
+        episodeId: 'work:line-b:2', episodeTitle: '第02集',
+        position: Duration(seconds: 93), duration: Duration(minutes: 30));
+      await _advance(tester);
+      expect(tester.widget<DetailSourcePicker>(find.byType(DetailSourcePicker)).active, 'line-b');
+      expect(find.text('第02集').hitTestable(), findsWidgets);
+      expect(episodeActive(tester, '第02集'), isTrue);
+      expect(played, isEmpty);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await finish(tester);
+      progress.dispose();
+    }
+  });
+
+  testWidgets('Windows: requested source observations preserve missing selection and reject stale progress', (tester) async {
+    _numberedEpisodes = true;
+    MediaPlaybackProgress observe(int generation, String source, int position) =>
+      MediaPlaybackProgress(provider: _provider, id: 'work', generation: generation,
+        sourceCode: source, episodeId: 'work:line-b:2', episodeTitle: '第02集',
+        position: Duration(seconds: position), duration: const Duration(minutes: 30));
+    final progress = ValueNotifier<MediaPlaybackProgress?>(observe(1, 'line-b', 91));
+    String? source(WidgetTester tester) => tester.widget<DetailSourcePicker>(find.byType(DetailSourcePicker)).active;
+    try {
+      await mount(tester, 'work:line-b:2', progress: progress);
+      progress.value = observe(2, 'line-c', 92);
+      await _advance(tester);
+      expect(source(tester), 'line-c');
+      expect(find.text('第01集').hitTestable(), findsWidgets);
+      progress.value = observe(1, 'line-b', 94);
+      await _advance(tester);
+      expect(source(tester), 'line-c');
+      progress.value = observe(3, 'line-b', 95);
+      await _advance(tester);
+      expect(source(tester), 'line-b');
+      expect(episodeActive(tester, '第02集'), isTrue);
+      final requests = calls.length;
+      progress.value = observe(3, 'line-b', 96);
+      await _advance(tester);
+      expect(calls, hasLength(requests), reason: 'Position updates must not reload the catalogue.');
+      expectSilent();
+      expect(tester.takeException(), isNull);
+    } finally {
+      await finish(tester);
+      progress.dispose();
+    }
+  });
+
   testWidgets('line-a to line-b to line-c follows source and current episode without restarting play', (tester) async {
     try {
       await mount(tester, 'work:line-a:1');

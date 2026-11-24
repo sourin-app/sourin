@@ -32,6 +32,7 @@ class MediaPlaybackProgress {
     required this.episodeTitle,
     required this.position,
     required this.duration,
+    this.sourceCode,
   });
 
   final String provider;
@@ -41,6 +42,9 @@ class MediaPlaybackProgress {
   final String? episodeTitle;
   final Duration position;
   final Duration duration;
+  /// The selected request line, including a missing-episode selection. The
+  /// episode id alone can still identify the previous line in that state.
+  final String? sourceCode;
 }
 
 /// Optional capability so legacy session implementations remain compatible.

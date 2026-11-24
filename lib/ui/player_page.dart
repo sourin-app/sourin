@@ -13280,6 +13280,7 @@ class _PlayerPageState extends State<PlayerPage>
         previous.generation == _playSessionGen &&
         previous.episodeId == (episode?.id ?? _unlistedEpisodeId) &&
         previous.episodeTitle == (episode?.title ?? _unlistedEpisodeTitle) &&
+        previous.sourceCode == (_selectedFlag ?? _sourceCode) &&
         previous.position.inSeconds == _position.inSeconds &&
         previous.duration.inSeconds == duration.inSeconds) {
       return;
@@ -13290,6 +13291,7 @@ class _PlayerPageState extends State<PlayerPage>
       generation: _playSessionGen,
       episodeId: episode?.id ?? _unlistedEpisodeId,
       episodeTitle: episode?.title ?? _unlistedEpisodeTitle,
+      sourceCode: _selectedFlag ?? _sourceCode,
       position: _position,
       duration: duration,
     );

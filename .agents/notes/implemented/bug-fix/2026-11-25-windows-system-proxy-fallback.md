@@ -39,4 +39,10 @@ Windows 手动代理无需另行导出环境变量。只有 PAC 或自动发现�
 - `system-baseline-covers-v9.log`：首次基线脚本参数生成错误，没有执行预期对照。修正后 `failed-cover-system-baseline-v9-r2/result.json` 取得原系统模式空 hint 与八次 502，四个同图代理请求成功，原失败记录保留。
 - `poster-dns-comparison-v9/result.json`：系统地址与一次加密 DNS 返回不同，另外两服务失败；未取得可信地址真值，不据此把图片域名判定为永久失效或做 IP 固定。
 
-`windows-system-proxy-parser-v1` 的两项 Windows 端点/协议回归通过；`windows-system-proxy-adjacent-v1` 的十七项原有全局代理、封面策略和 HLS 请求回归通过，均无 ignored。测试编译仍报告既有警告，不称为零警告。核心构建、后继包及实际卡片显示验证继续进行；这些网络对照本身不代表整个 01 已关闭。
+`windows-system-proxy-parser-v1` 的两项 Windows 端点/协议回归通过；`windows-system-proxy-adjacent-v1` 的十七项原有全局代理、封面策略和 HLS 请求回归通过，均无 ignored。测试编译仍报告既有警告，不称为零警告。设置面板定向分析无问题，笔记门禁通过。
+
+`system-hint-pre-app-v10/result.json`：新 Release 核心在没有代理环境变量时，通过实际 FFI 读取到当前 Windows 手动代理。v10 核心和应用均完成新构建，836 个源文件、59 个包文件、9 个资源及匹配引擎/AOT 已核对，旧 v9 包保存到独立核对过的 ZIP。`windows-cover-system-runtime-v10.json` 固定源码提交 84d8aaf 和当前完整包 manifest；当前系统模式核心八次原图请求均 HTTP 200、完整解码，图片哈希与之前成功对照相同。同期独立 urllib 四个请求失败，原件保留，不能把新一轮十二次都称为成功。
+
+首轮系统模式资料准备中的 AppGet initV119 请求失败，没有成功回执。后继隔离资料显式把当前 API 主机加入全局 bypass，图片仍走系统代理，真实首页请求成功；这是本轮隔离配置选择，没有把具体域名写进产品。两轮 Windows driver/wrapper 完整通过：原缺图四作品均实际查看到封面，分类页滚动后看到《神探默多克第二十季》，返回首页和原刷新按钮正常工作，新进程重开仍显示恢复的图片。两轮原 Ask/Quit 自然退出 0、双时钟 Job 排空超过八秒，无强制清理、宿主输入、桌面切换或解锁。六张对应真实 Flutter PNG 已查看。
+
+分类页仍实际看到《谎言沉影》等其他图片失败，完整 01 继续开放；源切换回访、其他失败图片和完整展示矩阵尚未关闭。当前包可以验证此次系统代理修复，不代表十八项或普通窗口/任务栏验收全部完成。

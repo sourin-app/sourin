@@ -1781,3 +1781,69 @@ fn feedback_cache_store_same_digest_rejects_old_epoch_without_touching_valid_byt
     assert!(cache.read_block(&fresh, 0).unwrap().unwrap().bytes.as_ref() == original.as_slice());
 }
 
+#[test]
+fn feedback_cache_corrupt_release_waits_for_last_reader_and_keeps_valid_neighbors() {
+    let root = Sandbox::new();
+    let cache = DiskCache::open(&root.0).unwrap();
+    let content = cache.register_content(&identity(), "Deferred corrupt block", "1").unwrap();
+    let media = resource(&cache, &content, "https://media.invalid/deferred", "\"v1\"", 8);
+    assert!(cache.store_block(&media, 0, b"good").unwrap());
+    assert!(cache.store_block(&media, 4, b"keep").unwrap());
+    cache.finish_resource(&media).unwrap();
+    let first = cache.read_block(&media, 0).unwrap().unwrap();
+    let second = cache.read_block(&media, 0).unwrap().unwrap();
+    let target = committed_blob_matching_bytes(&root, b"good");
+    let neighbor = committed_blob_matching_bytes(&root, b"keep");
+    std::fs::write(&target, b"evil").unwrap();
+    assert!(cache.read_block(&media, 0).unwrap().is_none());
+    assert_eq!(first.bytes.as_ref(), b"good");
+    drop(first);
+    assert!(target.exists(), "another original reader still owns the block");
+    assert_eq!(second.bytes.as_ref(), b"good");
+    drop(second);
+    assert!(!target.exists(), "last reader release must remove the rejected disk block");
+    assert_eq!(cache.snapshot().unwrap()["used_bytes"], 4);
+    assert_eq!(std::fs::read(neighbor).unwrap(), b"keep");
+    assert!(cache.store_block(&media, 0, b"good").unwrap());
+    cache.finish_resource(&media).unwrap();
+    assert!(cache.lookup(&content, "https://media.invalid/deferred", &[]).unwrap().unwrap().complete);
+}
+
+#[tokio::test]
+async fn feedback_cache_corrupt_release_range_retry_fetches_network_after_body_failure() {
+    let root = Sandbox::new();
+    let (base, seen, origin_task) = origin().await;
+    let client = http();
+    let proxy = production_proxy();
+    let local = cached(&proxy, &root, &format!("{base}/movie.mp4?sig=corrupt-release"), "range_file").await;
+    let expected = vec![b'a'; BLOCK_BYTES * 2];
+    let filled = client.get(&local).header(header::RANGE, "bytes=0-2097151").send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(filled.as_ref(), expected.as_slice());
+    let mut files: Vec<_> = std::fs::read_dir(root.0.join("playback-cache-v1/blocks")).unwrap()
+        .map(|p| p.unwrap().path()).filter(|p| p.extension().is_some_and(|s| s == "blob")).collect();
+    files.sort();
+    assert_eq!(files.len(), 2);
+    let mut corrupt = std::fs::read(&files[0]).unwrap();
+    corrupt[4096] ^= 1;
+    std::fs::write(&files[0], corrupt).unwrap();
+    let rejected = client.get(&local).header(header::RANGE, "bytes=0-2097151").send().await.unwrap().bytes().await;
+    assert!(rejected.as_ref().map_or(true, |b| b.len() < expected.len()), "corrupt body cannot succeed");
+    let cache = proxy.playback_cache.lock().unwrap().as_ref().unwrap().1.clone();
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while cache.snapshot().unwrap()["pinned_blocks"] != 0 {
+        assert!(tokio::time::Instant::now() < end);
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(cache.snapshot().unwrap()["used_bytes"], BLOCK_BYTES as u64,
+        "failed RangeLease must stop returning the same corrupt block on every retry");
+    let requests_before = seen.hits.lock().unwrap().len();
+    let repaired = client.get(&local).header(header::RANGE, "bytes=0-2097151").send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(repaired.as_ref(), expected.as_slice());
+    assert!(seen.hits.lock().unwrap().len() > requests_before);
+    assert_eq!(std::fs::read(&files[0]).unwrap(), vec![b'a'; BLOCK_BYTES]);
+    drop(cache);
+    stop(proxy).await;
+    origin_task.abort();
+    let _ = origin_task.await;
+}
+

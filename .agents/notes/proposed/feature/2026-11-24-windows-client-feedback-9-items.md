@@ -215,6 +215,8 @@ Status: proposed
 
 ### 2026-11-24 实施进度
 
+- Windows v6 的 59 个包文件与 9 个资源通过来源核对，含新的默认关闭的[隔离页面截图通路](../../implemented/testing/2026-11-24-isolated-windows-ui-capture.md)。独立 desktop 已取得实际备份页 PNG：未选文件时没有原 null 错误。WebDAV 使用本机假服务、独立假凭据和关闭的自动同步，从真实测试按钮看到正常、401 和 404 的 Toast；面板上部 600 行像素保持不变。实际超时显示原始“命令 test_sync 超时（120 秒）”，原失败保留，新增[连接检查独立时限](../../implemented/bug-fix/2026-11-24-webdav-connectivity-deadline.md)修复；后继包超时、深色主题及备份选择/预览/合并仍待验证。完整 Toast 运行经过原 Ask/Quit 自然退出、Job 排空，无强制清理；先前传错滚动资格参数导致中止的记录单独保留，不计整轮通过。
+
 - Windows v5 已重新构建匹配 AOT，59 个包文件与 9 个资源通过来源核对，包含原生 UIA 启动模式及滚动转发。独立 Windows 桌面内，真实 ScrollPattern 操作使“备份与恢复”入口完整进入客户区，并从原入口打开备份页；初始态读到插件预览、“导出”“选择文件”，没有发现原 null 解析错误。两个进程自然退出、Job 排空，无强制清理，宿主桌面未切换。非输入桌面的系统截图为空白，视觉验收未通过；05 的取消选择、ZIP 预览/合并及 06 WebDAV Toast 仍待完成，整份 18 项计划继续实施。详细失败与部分通过记录见 [Windows 无障碍滚动转发](../../implemented/bug-fix/2026-11-24-windows-accessibility-scroll-offset.md)。
 
 - 最新 Windows v3 已重新构建核心与应用 AOT并暂存，实际 GUI 完成 JS 8580 字节完整保存、正常退出、新 PID 重开读回和取消不写；首尾空白、中文和 emoji 均逐字节一致，源卡片保持首位。两个进程均经原 Ask/Quit 自然退出 0，没有强制清理。10 的这条主要链路通过，最新包全部模式切换矩阵仍待补齐。包和结果索引在外置 `CURRENT_STATE.json`。

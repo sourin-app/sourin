@@ -310,6 +310,9 @@ class _SyncPanelState extends State<SyncPanel> {
 
   Future<void> _testSync() async {
     if (_syncBusy || !mounted) return;
+    // A popped route stays mounted during its reverse transition. Bind the
+    // result to the route that started the test, rather than just its State.
+    final originRoute = ModalRoute.of(context);
     setState(() {
       _ok = '';
       _err = '';
@@ -317,10 +320,10 @@ class _SyncPanelState extends State<SyncPanel> {
     await _busy('正在测试连接…', () async {
       try {
         final msg = await SourinApi.testSync();
-        if (!mounted) return;
+        if (!mounted || originRoute?.isCurrent == false) return;
         showAppToast(context, msg);
       } catch (e) {
-        if (!mounted) return;
+        if (!mounted || originRoute?.isCurrent == false) return;
         showAppToast(
           context,
           '测试失败：${userErrorText(e, fallback: '连接没有完成，请检查地址和网络后重试')}',

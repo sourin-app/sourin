@@ -2589,6 +2589,9 @@ class _PlayerPageState extends State<PlayerPage>
       if (target != null) {
         _epIndex = _episodes.indexOf(target);
       } else {
+        // No media attempt begins here. Replace the retired attempt's context
+        // so the error identifies the requested line rather than the old open.
+        _attempt.contextLabel = _attemptContext;
         _error = '这条线路没有当前集，请选择其他集';
         _errorKind = null;
         _errorLoginKind = null;

@@ -654,15 +654,25 @@ class IconButton extends StatelessWidget {
     if (constraints != null) {
       body = ConstrainedBox(constraints: constraints!, child: body);
     }
-    body = MergeSemantics(
-      child: _ControlFocus(
-        onActivate: onPressed,
-        focusNode: focusNode,
-        autofocus: autofocus,
+    body = _ControlFocus(
+      onActivate: onPressed,
+      focusNode: focusNode,
+      autofocus: autofocus,
+      child: body,
+    );
+    if (tooltip != null) body = Tooltip(message: tooltip!, child: body);
+    // Keep the name, tooltip and activation on one accessible button. A
+    // separate tooltip node otherwise exposes only its long-press action.
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        enabled: onPressed != null,
+        selected: isSelected,
+        label: tooltip,
+        onTap: onPressed,
         child: body,
       ),
     );
-    return tooltip == null ? body : Tooltip(message: tooltip!, child: body);
   }
 }
 

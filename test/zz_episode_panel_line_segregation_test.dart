@@ -67,11 +67,11 @@ void main() {
       await t.pump();
 
       // ★ 铁律 149：先证明"第一条线路真的画出来了"
-      //   面板格子里的标签是**序号**（`'${i+1}'`），不是剧集标题 —— 断言按序号来
+      // 面板显示源提供的剧集标题，不能把标题换成数组序号。
       expect(find.text('共 27 集'), findsOneWidget,
           reason: '★★ 标题计数必须是"本线路 27 集"，不是 459');
-      expect(find.text('1'), findsOneWidget, reason: '第一格要画出来');
-      expect(find.text('28'), findsNothing,
+      expect(find.text('第01集'), findsOneWidget, reason: '第一格要画出来');
+      expect(find.text('第28集'), findsNothing,
           reason: '★★ 第 28 格属于别的东西 ⇒ 越界就说明线路没隔离');
       // 线路条：17 个 chip（每个线路名一处）
       for (final line in ['BD', 'BF', 'YZ']) {

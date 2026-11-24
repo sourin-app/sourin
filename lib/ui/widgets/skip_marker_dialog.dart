@@ -3773,13 +3773,24 @@ class _EdgeRow extends StatelessWidget {
         /// 除**三个文字列**外必须占掉的宽（按钮类，宽度是钉死的）
         ///
         /// ⚠️ 提示的宽**不在这里** —— 它是可让位的，见下面的分配。
+        final previewWidth = compact
+            ? stepSize
+            : math.max(
+                68.0,
+                18 + Sp.x2 + Sp.x1 * 2 + 2 +
+                    _textWidthOf(
+                      context,
+                      '预览',
+                      const TextStyle(fontSize: FontSizes.sm),
+                    ),
+              );
         final fixedCore =
             (onEdit != null ? stepSize : 0.0) +
             stepSize * 2 // − / +
             +
             Sp.x2 // 与预览之间的间距
             +
-            (compact ? stepSize : 68.0) // 预览（紧凑时只留图标）
+            previewWidth // 与实际按钮和缩放后的文字使用同一宽度
             +
             (v != null ? stepSize : 0.0); // 清除按钮（只有设过值才有）
 
@@ -4080,13 +4091,19 @@ class _EdgeRow extends StatelessWidget {
                *    这里显式钉死，让预算与实际一致。
                */
               SizedBox(
-                width: 68,
+                width: previewWidth,
                 height: stepSize,
                 child: ui.TextButton.icon(
                   // ★ task-13 ⑥：同紧凑形态 —— 未设置时改走 onTapValue
                   onPressed: v == null ? onTapValue : () => onPreview(v),
                   icon: const Icon(AppIcons.play_arrow, size: 18),
-                  label: const Text('预览'),
+                  label: Text(
+                    '预览',
+                    maxLines: 1,
+                    softWrap: false,
+                    style: const TextStyle(fontSize: FontSizes.sm),
+                    semanticsLabel: previewTip ?? '预览这一点',
+                  ),
                   style: ui.TextButton.styleFrom(
                     // 同样收紧 —— 默认 48 高会撑起整行
                     minimumSize: Size(0, stepSize),
@@ -4298,6 +4315,7 @@ class _SkipTimeInputDialogState extends State<SkipTimeInputDialog> {
     ),
     child: ui.TextField(
       key: const ValueKey('skip-time-input'),
+      semanticLabel: '时间',
       controller: _text,
       autofocus: true,
       textInputAction: TextInputAction.done,

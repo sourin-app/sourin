@@ -102,6 +102,51 @@ Future<void> home(
 
 void main() {
   testWidgets(
+    'a successful empty provider group shows the source empty explanation',
+    (tester) async {
+      await home(tester, () async => [
+        const ProviderGroup(
+          provider: 'fixture',
+          providerName: '测试源',
+          sections: [],
+        ),
+      ]);
+      expect(find.text('「测试源」暂时没有内容'), findsOneWidget);
+      expect(find.textContaining('点击刷新重试'), findsOneWidget);
+      expect(find.text('当前源请求未完成'), findsNothing);
+      expect(find.byType(PosterCard), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'refresh failure after a successful empty group does not claim cached content',
+    (tester) async {
+      var calls = 0;
+      await home(tester, () async {
+        if (++calls > 1) {
+          throw SourinCoreException('分类列表格式错误', 'parse');
+        }
+        return [
+          const ProviderGroup(
+            provider: 'fixture',
+            providerName: '测试源',
+            sections: [],
+          ),
+        ];
+      });
+      await tester.tap(find.byKey(const ValueKey('home-refresh-current-source')));
+      await frames(tester);
+      expect(find.text('当前源请求未完成'), findsOneWidget);
+      expect(find.text('源返回的数据格式无法解析，可重试或更新源配置'), findsOneWidget);
+      expect(find.text('正在显示上次缓存，本次刷新失败'), findsNothing);
+      expect(find.textContaining('暂时没有内容'), findsNothing);
+      expect(find.text('重试').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'cold content shows one central loading indicator and keeps refresh visible',
     (tester) async {
       final pending = Completer<List<ProviderGroup>>();

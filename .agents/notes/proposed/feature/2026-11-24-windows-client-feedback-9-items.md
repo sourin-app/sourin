@@ -6,7 +6,7 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
-14/17后继：[Windows播放画面的原操作入口](../../implemented/bug-fix/2026-11-25-windows-video-accessible-action.md)。v20实际播放后控制条隐藏，无可命名播放动作，5步业务false原件保留并正常退出；现给原视频tap补齐Windows按钮语义，真实PlayerPage RED后1项回归与5项相邻回归通过，新AOT及片头片尾实际原入口后继待验。完整14/17/18保持开放。
+14/17后继：[Windows播放画面的原操作入口](../../implemented/bug-fix/2026-11-25-windows-video-accessible-action.md)。v20实际播放后控制条隐藏，无可命名播放动作，5步业务false原件保留并正常退出；现给原视频tap补齐Windows按钮语义，真实PlayerPage RED后1项回归与5项相邻回归通过。v21实际原画面动作、暂停、原更多→片头片尾与独立预览首帧通过；时间框无名、预览标签竖排的原13步false保留并正常退出，后继[时间与预览标签修复](../../implemented/bug-fix/2026-11-25-windows-skip-input-and-preview-label.md)2项RED后2项回归及2项相邻回归通过，新AOT与保存/取消/重开待验。完整14/17/18保持开放。
 
 08/13继续后继：[分类错误类型穿过核心接口](../../implemented/bug-fix/2026-11-25-windows-catalogue-error-kind-ffi.md)。v19实际空态、失败标题、切源503不串旧内容、原重试与返回归属通过，解析原因仍泛化，整体false保留。真实核心HTTP/接口RED后已修复类型丢失，1项完整接口后继及28+4项相邻回归通过；v20新核心实际解析提示后继通过，9业务步、4张实际截图、原重试空态清理和恢复、正常退出/Job排空通过，父配置请求0次。完整08/13及18项继续推进。
 

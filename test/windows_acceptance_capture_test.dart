@@ -62,6 +62,9 @@ void main() {
   testWidgets('an empty request captures the currently painted UI as PNG', (
     tester,
   ) async {
+    final semantics = tester.ensureSemantics();
+    final controller = TextEditingController(text: 'private-editor-content');
+    final focus = FocusNode();
     late WindowsAcceptanceCapture capture;
     await tester.runAsync(() async {
       capture = (await WindowsAcceptanceCapture.open(
@@ -73,20 +76,31 @@ void main() {
     await tester.pumpWidget(
       RepaintBoundary(
         key: key,
-        child: const Directionality(
+        child: Directionality(
           textDirection: TextDirection.ltr,
           child: ColoredBox(
             color: Color(0xff172133),
-            child: Center(
-              child: Text(
-                'Windows 当前页面',
-                style: TextStyle(color: Color(0xffffffff)),
-              ),
+            child: Column(
+              children: [
+                const Text(
+                  'Windows 当前页面',
+                  style: TextStyle(color: Color(0xffffffff)),
+                ),
+                EditableText(
+                  controller: controller,
+                  focusNode: focus,
+                  style: const TextStyle(color: Color(0xffffffff)),
+                  cursorColor: const Color(0xffffffff),
+                  backgroundCursorColor: const Color(0xff000000),
+                ),
+              ],
             ),
           ),
         ),
       ),
     );
+    await tester.showKeyboard(find.byType(EditableText));
+    await tester.pump();
     late Future<void> pending;
     await tester.runAsync(() async {
       await File('${directory.path}/page.request').writeAsBytes([]);
@@ -103,6 +117,21 @@ void main() {
       expect(receipt['passed'], isTrue);
       expect(receipt['pid'], pid);
       expect(receipt['origin'], 'Flutter-root-RepaintBoundary');
+      expect(receipt['editableSemantics']['available'], isTrue);
+      expect(receipt['editableSemantics']['truncated'], isFalse);
+      final editors = receipt['editableSemantics']['editors'] as List;
+      expect(editors, hasLength(1));
+      expect(editors.single['focused'], isTrue);
+      expect(editors.single['readOnly'], isFalse);
+      expect(editors.single['setText'], isTrue);
+      expect(
+        receipt['editableSemantics'].toString(),
+        isNot(contains('private-editor-content')),
+      );
+      expect(
+        receipt['editableSemantics'].toString(),
+        isNot(contains('Windows 当前页面')),
+      );
       final bytes = await File('${directory.path}/page.png').readAsBytes();
       expect(receipt['bytes'], bytes.length);
       final codec = await ui.instantiateImageCodec(bytes);
@@ -130,6 +159,10 @@ void main() {
       );
     });
     capture.stop();
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+    focus.dispose();
+    semantics.dispose();
   });
 
   test(

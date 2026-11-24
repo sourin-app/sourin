@@ -4272,6 +4272,7 @@ class SkipTimeInputDialog extends StatefulWidget {
 }
 
 class _SkipTimeInputDialogState extends State<SkipTimeInputDialog> {
+  final _inputFocus = FocusNode();
   late final _text = TextEditingController(
     text: widget.initialValue == null ? '' : _fmtSeconds(widget.initialValue!),
   );
@@ -4279,6 +4280,7 @@ class _SkipTimeInputDialogState extends State<SkipTimeInputDialog> {
   @override
   void dispose() {
     _text.dispose();
+    _inputFocus.dispose();
     super.dispose();
   }
 
@@ -4290,6 +4292,9 @@ class _SkipTimeInputDialogState extends State<SkipTimeInputDialog> {
     );
     if (parsed.error != null) {
       setState(() => _error = parsed.error);
+      // Desktop Apply can move focus to the button. Return it to the invalid
+      // field so correction and its focused-only native edit action remain usable.
+      _inputFocus.requestFocus();
       return;
     }
     Navigator.of(context).pop<(int?,)>((parsed.seconds,));
@@ -4317,6 +4322,7 @@ class _SkipTimeInputDialogState extends State<SkipTimeInputDialog> {
       key: const ValueKey('skip-time-input'),
       semanticLabel: '时间',
       controller: _text,
+      focusNode: _inputFocus,
       autofocus: true,
       textInputAction: TextInputAction.done,
       decoration: InputDecoration(

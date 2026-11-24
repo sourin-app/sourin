@@ -2,6 +2,8 @@ import 'dart:ui' as ui;
 import 'dart:async';
 
 import 'package:flutter/rendering.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -21,6 +23,57 @@ Widget _host(Widget child) {
 }
 
 void main() {
+  testWidgets('Windows: invalid Apply returns focus to the time editor', (
+    t,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final semantics = t.ensureSemantics();
+    final nav = GlobalKey<NavigatorState>();
+    final theme = AppTheme.themeFor(Brightness.light);
+    (int?,)? selected = (999,);
+    try {
+      await t.pumpWidget(
+        MaterialApp(
+          navigatorKey: nav,
+          theme: theme,
+          builder: (_, body) => AppThemeHost(data: theme, child: body!),
+          home: const Scaffold(body: SizedBox.shrink()),
+        ),
+      );
+      unawaited(
+        showAppDialog<(int?,)>(
+          context: nav.currentContext!,
+          builder: (_) => const SkipTimeInputDialog(
+            title: '片头开始',
+            minSeconds: 0,
+            maxSeconds: 600,
+          ),
+        ).then((value) => selected = value),
+      );
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(EditableText), '1:60');
+      // Desktop pointer activation takes focus away before running Apply.
+      await t.tap(find.text('应用'), kind: PointerDeviceKind.mouse);
+      await t.pumpAndSettle();
+      expect(find.text('分、秒应介于 00 到 59'), findsOneWidget);
+      expect(selected, (999,));
+      final editable = t.widget<EditableText>(find.byType(EditableText));
+      expect(
+        editable.focusNode.hasFocus,
+        isTrue,
+        reason: 'An invalid Apply must return focus so the user can correct the field.',
+      );
+      await t.enterText(find.byType(EditableText), '00:10');
+      await t.tap(find.text('应用'), kind: PointerDeviceKind.mouse);
+      await t.pumpAndSettle();
+      expect(selected, (10,));
+    } finally {
+      await t.pumpWidget(const SizedBox.shrink());
+      semantics.dispose();
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   testWidgets('Windows: invalid time can be corrected after original Apply', (
     t,
   ) async {

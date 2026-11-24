@@ -28,6 +28,7 @@
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
+
 import '../widgets/miuix_controls.dart' as ui;
 
 import '../../core/models.dart';
@@ -129,7 +130,8 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
   /// · 没传 / 指向旧源的已消失线路 ⇒ 兜底第一条线路；
   /// · 单线路源（全无 flag）⇒ 原样返回，一集不丢。
   /// ```
-  List<Episode> get _eps => episodesForLine(widget.episodes, widget.selectedFlag);
+  List<Episode> get _eps =>
+      episodesForLine(widget.episodes, widget.selectedFlag);
 
   /// 全部线路名（上游给了就用上游的；没给就从 episodes 推，去重保序）
   List<String> get _flags {
@@ -369,9 +371,7 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
           showCheckmark: false,
           backgroundColor: const Color(0x1FFFFFFF),
           side: BorderSide.none,
-          shape: const RoundedRectangleBorder(
-            borderRadius: Radii.rFull,
-          ),
+          shape: const RoundedRectangleBorder(borderRadius: Radii.rFull),
           padding: const EdgeInsets.symmetric(horizontal: Sp.x3, vertical: 5),
           labelPadding: EdgeInsets.zero,
           visualDensity: VisualDensity.compact,
@@ -410,10 +410,13 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
     final cur = _curInLine; // ★ 高亮位置也按线路内索引比
     final active = i == cur;
     final watched = cur > 0 && i < cur;
+    final title = ep.title.trim().isEmpty ? '第 ${i + 1} 集' : ep.title;
     return Semantics(
       button: true,
       selected: active,
-      label: '第 ${i + 1} 集',
+      label: title,
+      excludeSemantics: true,
+      onTap: () => widget.onPick(ep),
       child: miuix.MiuixPressable(
         onPressed: () => widget.onPick(ep),
         borderRadius: BorderRadius.circular(Radii.xs),
@@ -428,7 +431,10 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
             children: [
               Center(
                 child: Text(
-                  '${i + 1}',
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
                   style: TextStyle(
                     color: active
                         ? const Color(0xFF07212B)

@@ -1268,7 +1268,6 @@ pub struct TvboxAppleCmsProvider {
     manifest: ProviderManifest,
     /// 已归一化的接口地址
     api: String,
-    classes: Vec<TvboxCategoryEntry>,
     client: reqwest::Client,
     proxy: Option<Arc<crate::proxy::ProxyStore>>,
     /// 配置里声明的解析服务前缀（TVBox 的 `parses[]` 中 `type: 0` 那些）
@@ -1287,7 +1286,7 @@ impl TvboxAppleCmsProvider {
         id: impl Into<String>,
         name: impl Into<String>,
         api: &str,
-        classes: Vec<TvboxCategoryEntry>,
+        _imported_classes: Vec<TvboxCategoryEntry>,
     ) -> std::result::Result<Self, String> {
         let id = id.into();
         let name = name.into();
@@ -1335,7 +1334,6 @@ impl TvboxAppleCmsProvider {
         Ok(Self {
             manifest,
             api,
-            classes,
             client,
             proxy: None,
             parsers: Vec::new(),
@@ -1389,6 +1387,22 @@ impl TvboxAppleCmsProvider {
         let text = self.get_text(url).await?;
         parse_loose_json(&text)
             .map_err(|e| ProviderError::parse(format!("接口返回的不是 JSON —— {e}")))
+    }
+
+    async fn current_classes(&self) -> Result<Vec<TvboxCategoryEntry>> {
+        let json = self.get_json(&format!("{}?ac=list", self.api)).await?;
+        let entries = json.get("class").and_then(|v| v.as_array())
+            .ok_or_else(|| ProviderError::parse("分类响应缺少有效的 class 列表"))?;
+        // An explicit empty array is a successful current directory. Missing or
+        // malformed data is an error, so the UI can label its last good cache.
+        entries.iter().map(|entry| {
+            let id = jstr(entry, "type_id");
+            let name = jstr(entry, "type_name");
+            if id.trim().is_empty() || name.trim().is_empty() {
+                return Err(ProviderError::parse("分类条目缺少有效的 ID 或名称"));
+            }
+            Ok(TvboxCategoryEntry { id, name, pid: pid_of(entry) })
+        }).collect()
     }
 
     fn to_item(&self, x: &serde_json::Value) -> MediaItem {
@@ -1574,8 +1588,8 @@ impl MediaProvider for TvboxAppleCmsProvider {
     }
 
     async fn home(&self) -> Result<Vec<Section>> {
-        Ok(self
-            .classes
+        let classes = self.current_classes().await?;
+        Ok(classes
             .iter()
             .take(HOME_SECTIONS)
             .map(|c| Section {
@@ -1590,8 +1604,8 @@ impl MediaProvider for TvboxAppleCmsProvider {
     }
 
     async fn categories(&self) -> Result<Vec<Category>> {
-        Ok(self
-            .classes
+        let classes = self.current_classes().await?;
+        Ok(classes
             .iter()
             .map(|c| Category {
                 id: c.id.clone(),
@@ -5013,19 +5027,93 @@ mod tests {
         assert!(TvboxAppleCmsProvider::new("x", "x", "not-a-url", vec![]).is_err());
     }
 
+    #[derive(Clone)]
+    struct CategoryFixture {
+        response: std::sync::Arc<std::sync::Mutex<(axum::http::StatusCode, serde_json::Value)>>,
+        requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    async fn category_fixture(
+        value: serde_json::Value,
+    ) -> (String, CategoryFixture, tokio::task::JoinHandle<()>) {
+        use axum::{extract::{RawQuery, State}, Json, Router};
+        async fn handler(
+            State(state): State<CategoryFixture>, RawQuery(query): RawQuery,
+        ) -> (axum::http::StatusCode, Json<serde_json::Value>) {
+            state.requests.lock().unwrap().push(query.unwrap_or_default());
+            let (status, body) = state.response.lock().unwrap().clone();
+            (status, Json(body))
+        }
+        let state = CategoryFixture {
+            response: std::sync::Arc::new(std::sync::Mutex::new((axum::http::StatusCode::OK, value))),
+            requests: Default::default(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}/api", listener.local_addr().unwrap());
+        let app = Router::new().fallback(handler).with_state(state.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (address, state, server)
+    }
+
+    fn imported_categories() -> Vec<TvboxCategoryEntry> {
+        vec![TvboxCategoryEntry { id: "old".into(), name: "导入旧分类".into(), pid: None }]
+    }
+
+    #[tokio::test]
+    async fn windows_current_categories_replace_imported_order_ids_and_accept_empty() {
+        let (url, state, server) = category_fixture(serde_json::json!({"class":[
+            {"type_id":"30","type_name":"第三类"},
+            {"type_id":"10","type_name":"改名第一类"}
+        ]})).await;
+        let p = TvboxAppleCmsProvider::new("live", "动态", &url, imported_categories()).unwrap();
+        let sections = MediaProvider::home(&p).await.unwrap();
+        assert_eq!(sections.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["第三类", "改名第一类"]);
+        assert_eq!(sections[0].id, "live-30");
+        *state.response.lock().unwrap() = (axum::http::StatusCode::OK, serde_json::json!({"class":[{"type_id":"21","type_name":"新分类"}]}));
+        let cats = MediaProvider::categories(&p).await.unwrap();
+        assert_eq!(cats.len(), 1);
+        assert_eq!((&*cats[0].id, &*cats[0].name), ("21", "新分类"));
+        *state.response.lock().unwrap() = (axum::http::StatusCode::OK, serde_json::json!({"class":[]}));
+        assert!(MediaProvider::home(&p).await.unwrap().is_empty());
+        assert!(MediaProvider::categories(&p).await.unwrap().is_empty());
+        assert_eq!(*state.requests.lock().unwrap(), vec!["ac=list"; 4]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn windows_current_categories_missing_or_invalid_class_is_parse_failure() {
+        let (url, state, server) = category_fixture(serde_json::json!({"list":[]})).await;
+        let p = TvboxAppleCmsProvider::new("live", "动态", &url, imported_categories()).unwrap();
+        for body in [serde_json::json!({"list":[]}), serde_json::json!({"class":null}),
+            serde_json::json!({"class":[{"type_id":"","type_name":"没有ID"}]}),
+            serde_json::json!({"class":[{"type_id":"10","type_name":""}]})] {
+            *state.response.lock().unwrap() = (axum::http::StatusCode::OK, body);
+            assert!(MediaProvider::categories(&p).await.is_err(), "malformed catalogue must not become empty or imported data");
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn windows_current_categories_http_failure_does_not_return_imported_success() {
+        let (url, state, server) = category_fixture(serde_json::json!({"class":[]})).await;
+        *state.response.lock().unwrap() = (axum::http::StatusCode::SERVICE_UNAVAILABLE, serde_json::json!({"error":"temporary"}));
+        let p = TvboxAppleCmsProvider::new("live", "动态", &url, imported_categories()).unwrap();
+        let error = MediaProvider::home(&p).await.expect_err("HTTP failure must reach the existing cache/error UI");
+        assert!(error.message.contains("503"));
+        server.abort();
+    }
+
     #[tokio::test]
     async fn provider_home_matches_classes() {
+        let remote = (0..10).map(|i| serde_json::json!({
+            "type_id":format!("{i}"), "type_name":format!("分类{i}")
+        })).collect::<Vec<_>>();
+        let (url, state, server) = category_fixture(serde_json::json!({"class":remote})).await;
         let p = TvboxAppleCmsProvider::new(
             "demo",
             "示例",
-            "https://a.com/api.php/provide/vod",
-            (0..10)
-                .map(|i| TvboxCategoryEntry {
-                    id: format!("{i}"),
-                    name: format!("分类{i}"),
-                    pid: None,
-                })
-                .collect(),
+            &url,
+            imported_categories(),
         )
         .unwrap();
         let secs = MediaProvider::home(&p).await.unwrap();
@@ -5038,6 +5126,8 @@ mod tests {
         let cats = MediaProvider::categories(&p).await.unwrap();
         assert_eq!(cats.len(), 10);
         assert_eq!(cats[3].name, "分类3");
+        assert_eq!(*state.requests.lock().unwrap(), ["ac=list", "ac=list"]);
+        server.abort();
     }
 
     #[test]

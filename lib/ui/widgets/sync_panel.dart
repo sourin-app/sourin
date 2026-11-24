@@ -56,6 +56,7 @@
 // 现成范式：**面板内联一行** `_msg(text, color)`。
 // 好处是同步结果（「同步完成：收藏(12) / 进度(3)」）会**留在页面上**，
 // 不会 3 秒后自己消失。
+// 2026-11-24：测试连接的成功/失败改走全局 AppToaster；其他操作仍保留摘要。
 //
 // ═══════════════════════════════════════════════════════════════════════
 //  ★ 2026-09-29 第二批：WebDAV 预设 + 保留份数 + 自动 / 手动整体备份
@@ -124,11 +125,13 @@ import 'miuix_controls.dart' as ui;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/sourin_api.dart';
+import '../../core/ffi.dart' show userErrorText;
 import '../tokens.dart';
 import 'overlay_motion.dart';
 import '../../design/widgets/app_glass_dialog.dart';
 import '../../design/widgets/app_text_button.dart';
 import 'settings_kit.dart';
+import 'app_toast.dart';
 import '../../design/icons/app_icons.dart';
 
 /// 云盘同步面板（WebDAV）
@@ -306,12 +309,22 @@ class _SyncPanelState extends State<SyncPanel> {
   }
 
   Future<void> _testSync() async {
+    if (_syncBusy || !mounted) return;
+    setState(() {
+      _ok = '';
+      _err = '';
+    });
     await _busy('正在测试连接…', () async {
       try {
         final msg = await SourinApi.testSync();
-        _sayOk(msg);
+        if (!mounted) return;
+        showAppToast(context, msg);
       } catch (e) {
-        _sayErr('测试失败：$e');
+        if (!mounted) return;
+        showAppToast(
+          context,
+          '测试失败：${userErrorText(e, fallback: '连接没有完成，请检查地址和网络后重试')}',
+        );
       }
     });
   }

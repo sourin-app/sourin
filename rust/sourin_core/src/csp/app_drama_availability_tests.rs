@@ -174,8 +174,8 @@ async fn appdrama_restart_preserves_saved_configuration_and_both_enabled_choices
         assert_eq!(sections[0].title, "Synthetic category");
         assert_eq!(
             fixture.proxy.hits.lock().unwrap().len(),
-            before,
-            "the exact saved categories remain usable without a startup/network refresh"
+            before + 3,
+            "an explicit home refresh reads dispatch, zone and the current category response"
         );
         let page = enabled
             .list(crate::provider::ListRequest {
@@ -188,8 +188,8 @@ async fn appdrama_restart_preserves_saved_configuration_and_both_enabled_choices
         assert_eq!(page.items[0].id.native, "1001");
         let result = enabled.search("synthetic-query", 1).await.unwrap();
         assert_eq!(result.items[0].id.native, "1001");
-        assert_eq!(fixture.proxy.hits.lock().unwrap().len(), before + 4,
-            "explicit restored list/search use default dispatch, zone and content, never a fake engine");
+        assert_eq!(fixture.proxy.hits.lock().unwrap().len(), before + 5,
+            "home bootstraps the actual directory; list/search reuse that bootstrap and each request content");
         assert_eq!(*state.third_party.read().unwrap(), rows);
         assert_eq!(
             std::fs::read(dir.join("third-party-providers.json")).unwrap(),

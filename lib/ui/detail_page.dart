@@ -83,6 +83,7 @@ import 'widgets/detail_raw_meta.dart';
 // ★★★ 2026-10-30（现场反馈批次 1.1/1.2）：多线路选集的**公共判据**
 //   （与 `lib/ui/player/episode_panel.dart` 同一份 —— 两条渲染路径不许各写一份）。
 import 'widgets/episode_filter.dart';
+import 'player/episode_line_selection.dart';
 import 'widgets/provider_name.dart';
 import 'widgets/source_switch_dialog.dart';
 import '../design/icons/app_icons.dart';
@@ -2254,7 +2255,7 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  Future<void> _loadEpisodes(String code) async {
+  Future<bool> _loadEpisodes(String code) async {
     final generation = ++_episodeLoadGeneration;
     final provider = widget.provider;
     final id = widget.id;
@@ -2280,6 +2281,7 @@ class _DetailPageState extends State<DetailPage> {
         });
         // ★ 触发路径 ①：剧集加载完 ⇒ 滚到当前集
         _scheduleEpisodeScroll();
+        return true;
       }
     } catch (e) {
       if (isCurrent()) {
@@ -2288,14 +2290,48 @@ class _DetailPageState extends State<DetailPage> {
     } finally {
       if (isCurrent()) setState(() => _epsLoading = false);
     }
+    return false;
   }
 
   Future<void> _pickSource(PlaySource s) async {
     if (_activeSource == s.code) return;
-    setState(() => _activeSource = s.code);
+    final currentId = widget.currentEpisodeId ?? _resume?.episodeId ?? _activeEpisodeId;
+    final catalogueMatches = _detail?.episodes.where((e) => e.id == currentId).toList() ?? const <Episode>[];
+    final current = _episodeById(currentId) ??
+        (catalogueMatches.length == 1 ? catalogueMatches.single : null);
+    final playerEpisode = widget.currentEpisodeId;
+    final resumePosition = _resume?.position ?? 0;
+    setState(() {
+      _activeSource = s.code;
+      _browsedLineFlag = s.code;
+      _episodes = _detail?.episodes.where((e) => e.flag == s.code).toList() ?? [];
+      _pruneEpisodeKeys();
+    });
     // 记住偏好，下次进这个作品自动选中
     UiPrefs.setSourcePref(widget.provider, widget.id, s.code);
-    await _loadEpisodes(s.code);
+    final generation = _episodeLoadGeneration + 1;
+    final loaded = await _loadEpisodes(s.code);
+    if (!mounted ||
+        generation != _episodeLoadGeneration ||
+        _activeSource != s.code ||
+        widget.currentEpisodeId != playerEpisode) return;
+    if (!loaded) {
+      _flash('这条线路的剧集加载失败，请重试或换线');
+      return;
+    }
+    if (widget.embedded && widget.onPlay != null) {
+      final target = current == null && currentId != null
+          ? null
+          : matchingEpisodeOnLine(current, _lineEpisodes);
+      if (target == null) {
+        _flash('这条线路没有当前集，请选择其他集');
+        return;
+      }
+      final seconds = _resume?.episodeId == current?.id
+          ? _resume?.position ?? resumePosition
+          : resumePosition;
+      _requestPlay(target, resumeFrom: Duration(seconds: seconds));
+    }
     /*
      * ★ toast 文案用 `label`（= `title || code`）
      *
@@ -2558,7 +2594,9 @@ class _DetailPageState extends State<DetailPage> {
   ///
   /// ⇒ 修法：`ep` 为 null 时回退到 [_activeEpisodeId] 反查出的 Episode
   ///   （优先级：播放器真在播的 → 用户刚点的 → 上次观看记录 → 第一集）。
-  void _play([Episode? ep]) {
+  void _play([Episode? ep]) => _requestPlay(ep);
+
+  void _requestPlay(Episode? ep, {Duration? resumeFrom}) {
     final d = _detail;
     if (d == null) return;
 
@@ -2595,6 +2633,7 @@ class _DetailPageState extends State<DetailPage> {
         sourceCode: _activeSource.isEmpty ? null : _activeSource,
         episodes: _episodes,
         episodeIndex: idx >= 0 ? idx : null,
+        resumeFrom: resumeFrom,
       ),
     );
   }

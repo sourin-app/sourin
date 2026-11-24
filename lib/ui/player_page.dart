@@ -115,6 +115,7 @@ import '../core/danmaku_binding_controls.dart';
 import '../core/device.dart';
 import '../core/native_media_transport.dart';
 import '../core/playback_disk_cache.dart';
+import 'player/episode_line_selection.dart';
 import '../core/playback_resume.dart' show CachedPlaybackIdentity;
 import '../core/native_screenshot.dart';
 // ★ task-38：为了 `SourinCoreException.kind`（结构化错误类别）
@@ -2560,57 +2561,14 @@ class _PlayerPageState extends State<PlayerPage>
     );
   }
 
-  static (int?, int)? _lineEpisodeNumber(String? title) {
-    final text = title?.trim() ?? '';
-    final season = RegExp(
-      r'^S(\d{1,2})[\s._-]*E(\d{1,3})(?:$|\b)',
-      caseSensitive: false,
-    ).firstMatch(text);
-    if (season != null) {
-      return (int.parse(season.group(1)!), int.parse(season.group(2)!));
-    }
-    final explicit = RegExp(r'第\s*(\d+)\s*[集话回]').allMatches(text).toList();
-    if (explicit.length > 1) return null;
-    if (explicit.length == 1) {
-      return (null, int.parse(explicit.single.group(1)!));
-    }
-    final ep = RegExp(
-      r'^(?:EP|E)\s*(\d{1,3})(?:$|\b)',
-      caseSensitive: false,
-    ).firstMatch(text);
-    if (ep != null) return (null, int.parse(ep.group(1)!));
-    if (RegExp(r'^\d{1,3}$').hasMatch(text)) {
-      return (null, int.parse(text));
-    }
-    return null;
-  }
-
   /// Resolve the same episode on another line and reuse the existing resume path.
   void _pickEpisodeFlag(String flag) {
     if (flag == _selectedFlag || !_flagsOf(_episodes).contains(flag)) return;
     final cur = _epIndex >= 0 && _epIndex < _episodes.length
         ? _episodes[_epIndex]
         : null;
-    final order = _lineEpisodeNumber(cur?.title);
     final line = _episodes.where((e) => e.flag == flag).toList();
-    final exact = line.where((e) => e.title == cur?.title).toList();
-    final numbered = order == null
-        ? const <Episode>[]
-        : line.where((e) {
-            final targetOrder = _lineEpisodeNumber(e.title);
-            return targetOrder != null &&
-                targetOrder.$2 == order.$2 &&
-                (targetOrder.$1 == null ||
-                    order.$1 == null ||
-                    targetOrder.$1 == order.$1);
-          }).toList();
-    final target = exact.length == 1
-        ? exact.single
-        : numbered.length == 1
-        ? numbered.single
-        : cur == null && line.length == 1
-        ? line.single
-        : null;
+    final target = matchingEpisodeOnLine(cur, line);
     final position = _pendingSeek ?? _position;
     _rewatchToken++;
     _seekToken++;
@@ -2618,6 +2576,7 @@ class _PlayerPageState extends State<PlayerPage>
     _cancelRewatchPrompt();
     setState(() {
       _selectedFlag = flag;
+      _sourceCode = flag;
       _playSessionGen++;
       _cancelAttempt();
       _skipMarker = null;

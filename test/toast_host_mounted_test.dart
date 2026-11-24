@@ -81,9 +81,9 @@ void main() {
       final src = File('lib/shell.dart').readAsStringSync();
       final i = src.indexOf('ToastHost(');
       expect(i, greaterThan(0));
-      // 取 ToastHost 之后的一小段，确认它把 `child` 往里传了
+      // 允许格式化器在构造参数间换行，仍检查原 Navigator child 的传递。
       final seg = src.substring(i, (i + 400).clamp(0, src.length));
-      expect(seg.contains('_TitleBarHost(child: child'),
+      expect(RegExp(r'_TitleBarHost\(\s*child:\s*child\b').hasMatch(seg),
           isTrue,
           reason: 'ToastHost 里面必须原样传递 builder 的 child —— '
               '否则整个应用的内容都不会被渲染（比"toast 不弹"严重得多）');

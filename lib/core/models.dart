@@ -2717,7 +2717,9 @@ class BackupPreview {
       exportedAt: (j['exportedAt'] as num?)?.toInt(),
       counts: c,
       plugins: p,
-      credentials: BackupCredentialsInfo.fromJson(jmap(j['credentials'])),
+      credentials: BackupCredentialsInfo.fromJson(
+        jmapOrNull(j['credentials']) ?? const {},
+      ),
     );
   }
 }

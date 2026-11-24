@@ -270,11 +270,14 @@ async fn bili_theme_ext_control_empty_ext_keeps_numeric_region_recipe() {
 }
 
 #[tokio::test]
-async fn bili_theme_ext_control_empty_ext_restores_persisted_classes_without_network() {
+async fn bili_theme_ext_control_empty_ext_uses_current_site_home_instead_of_saved_classes() {
     let fixture = ThemeFixture::new(DirectoryResponse::Valid).await;
     let provider = fixture.restored_provider("");
     let categories = provider.categories().await.unwrap();
     assert_eq!(categories.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), LEGACY_IDS);
-    assert!(fixture.proxy.hits.lock().unwrap().is_empty(), "ordinary persisted classes still avoid a source read");
+    let hits = fixture.proxy.hits.lock().unwrap();
+    assert_eq!(hits.len(), 1, "an explicit refresh reaches the site's normal home request");
+    assert_eq!(hits[0].uri.path(), "/x/web-interface/ranking/v2");
+    drop(hits);
     fixture.assert_public_proxy_only();
 }

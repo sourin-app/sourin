@@ -42,6 +42,10 @@ const HOME_SECTIONS: usize = 8;
 #[path = "provider_lines_tests.rs"]
 mod lines_tests;
 
+#[cfg(test)]
+#[path = "provider_categories_tests.rs"]
+mod categories_tests;
+
 fn line_code(flag: &str) -> &str {
     if flag.is_empty() { "default" } else { flag }
 }
@@ -55,7 +59,7 @@ pub struct CspProvider {
     ext: String,
     site: Arc<dyn CspSite>,
     pan_routing: Option<super::pan_episode_select::PanRouting>,
-    /// 导入时探测到的分类（可为空 ⇒ 运行期再问 home()）
+    /// 导入时的分类快照，仅保留来源信息，不替代当前源的 home() 响应。
     classes: Vec<TvboxCategoryEntry>,
 }
 
@@ -238,19 +242,16 @@ impl CspProvider {
         &self.api
     }
 
-    /// Persisted general classes cannot override an explicit directory recipe.
-    /// Other restored classes retain the existing no-network behavior.
+    /// Every refresh uses the current source directory, including an empty result.
+    /// A request error remains an error; persisted classes cannot mask it as success.
     async fn categories_or_probe(&self) -> Result<Vec<TvboxCategoryEntry>> {
-        let declared_directory = self.site.class() == super::bili::Bili::CLASS
-            && super::bili::Bili::has_directory_ext(&self.ext);
-        if !self.classes.is_empty() && !declared_directory {
-            return Ok(self.classes.clone());
-        }
         let home = self
             .site
             .home(&self.ext)
             .await
             .map_err(|e| classify_err(self.site.class(), e))?;
+        log::debug!("CSP {} current categories: {}, imported snapshot: {}",
+            self.manifest.id, home.categories.len(), self.classes.len());
         Ok(home
             .categories
             .into_iter()

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +8,7 @@ import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/detail_page.dart';
+import 'package:sourin_spike/ui/media_session.dart';
 import 'package:sourin_spike/ui/widgets/detail_raw_meta.dart';
 
 // Real DetailPage parent updates and original source/episode transport. There
@@ -18,12 +20,14 @@ const _sources = <Map<String, dynamic>>[
   {'code': 'line-c', 'title': 'line-c', 'count': 1},
 ];
 
+bool _numberedEpisodes = false;
+
 List<Map<String, dynamic>> _episodes(String work) => [
-  {'id': '$work:line-a:1', 'title': '$work line-a 正片', 'flag': 'line-a'},
-  {'id': '$work:line-a:2', 'title': '$work line-a 国语', 'flag': 'line-a'},
-  {'id': '$work:line-b:1', 'title': '$work line-b 英语', 'flag': 'line-b'},
-  {'id': '$work:line-b:2', 'title': '$work line-b 中字', 'flag': 'line-b'},
-  {'id': '$work:line-c:1', 'title': '$work line-c 1080P', 'flag': 'line-c'},
+  {'id': '$work:line-a:1', 'title': _numberedEpisodes ? '第1集' : '$work line-a 正片', 'flag': 'line-a'},
+  {'id': '$work:line-a:2', 'title': _numberedEpisodes ? '第2集' : '$work line-a 国语', 'flag': 'line-a'},
+  {'id': '$work:line-b:1', 'title': _numberedEpisodes ? '第01集' : '$work line-b 英语', 'flag': 'line-b'},
+  {'id': '$work:line-b:2', 'title': _numberedEpisodes ? '第02集' : '$work line-b 中字', 'flag': 'line-b'},
+  {'id': '$work:line-c:1', 'title': _numberedEpisodes ? '第01集' : '$work line-c 1080P', 'flag': 'line-c'},
 ];
 
 Future<void> _advance(WidgetTester tester) async {
@@ -44,6 +48,7 @@ void main() {
   var expectedPreference = '';
 
   setUp(() {
+    _numberedEpisodes = false;
     calls.clear();
     played.clear();
     pickedLines.clear();
@@ -112,6 +117,7 @@ void main() {
     WidgetTester tester,
     String? episode, {
     String work = 'work',
+    ValueListenable<MediaPlaybackProgress?>? progress,
   }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(860, 904);
@@ -129,6 +135,7 @@ void main() {
             embedded: true,
             compactHeader: true,
             currentEpisodeId: episode,
+            playbackProgress: progress,
             onPlay: played.add,
             onPickLine: pickedLines.add,
           ),
@@ -180,6 +187,91 @@ void main() {
       await finish(tester);
     }
   });
+
+  testWidgets(
+    'Windows: clicking a source refreshes episodes and resumes the same episode',
+    (tester) async {
+      _numberedEpisodes = true;
+      final progress = ValueNotifier<MediaPlaybackProgress?>(
+        const MediaPlaybackProgress(
+          provider: _provider,
+          id: 'work',
+          generation: 1,
+          episodeId: 'work:line-a:2',
+          episodeTitle: '第2集',
+          position: Duration(seconds: 91),
+          duration: Duration(minutes: 30),
+        ),
+      );
+      try {
+        await mount(tester, 'work:line-a:2', progress: progress);
+        final option = find.descendant(
+          of: find.byType(DetailSourcePicker),
+          matching: find.text('line-b'),
+        );
+        await tester.ensureVisible(option);
+        await tester.tap(option);
+        await _advance(tester);
+        expect(calls, contains('work:line-b'));
+        expect(find.text('第02集').hitTestable(), findsOneWidget);
+        expect(
+          played,
+          hasLength(1),
+          reason: 'The original source control must send the refreshed episode to the player.',
+        );
+        final request = played.single as PlayRequestData;
+        expect(request.sourceCode, 'line-b');
+        expect(request.episodeId, 'work:line-b:2');
+        expect(request.resumeFrom, const Duration(seconds: 91));
+        expect(request.episodes.map((e) => e.flag).toSet(), {'line-b'});
+        expect(tester.takeException(), isNull);
+      } finally {
+        await finish(tester);
+        progress.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'Windows: a late source response cannot play over a newer source missing the episode',
+    (tester) async {
+      _numberedEpisodes = true;
+      final delayed = Completer<Object?>();
+      try {
+        await mount(tester, 'work:line-a:2');
+        held['work:line-b'] = delayed;
+        for (final code in ['line-b', 'line-c']) {
+          final option = find.descendant(
+            of: find.byType(DetailSourcePicker),
+            matching: find.text(code),
+          );
+          await tester.ensureVisible(option);
+          await tester.tap(option);
+          await _advance(tester);
+        }
+        delayed.complete(
+          _episodes('work').where((e) => e['flag'] == 'line-b').toList(),
+        );
+        await _advance(tester);
+        expect(
+          tester
+              .widget<DetailSourcePicker>(find.byType(DetailSourcePicker))
+              .active,
+          'line-c',
+        );
+        expect(find.text('第01集').hitTestable(), findsOneWidget);
+        expect(
+          played,
+          isEmpty,
+          reason: 'Missing episode 2 must not play episode 1, or accept the old B response.',
+        );
+        expect(tester.takeException(), isNull);
+      } finally {
+        if (!delayed.isCompleted) delayed.complete(<Object>[]);
+        await finish(tester);
+      }
+    },
+  );
 
   testWidgets('line-a to line-b to line-c follows source and current episode without restarting play', (tester) async {
     try {

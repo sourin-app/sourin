@@ -2851,21 +2851,43 @@ fn ensure_health_lease_envelope(reply: String) -> String {
     reply
 }
 
-// Legacy replies retain with_state_async's exact typed serializer and errors.
-async fn with_state_health_async<T, F, Fut>(with_health: bool, f: F) -> String
+// Keep structured provider facts through the final wire envelope. Legacy String
+// errors retain their existing classifier and serializer.
+trait FfiRequestError {
+    fn into_ffi_json(self) -> String;
+}
+
+impl FfiRequestError for String {
+    fn into_ffi_json(self) -> String {
+        err_json(&self, classify_error(&self))
+    }
+}
+
+impl FfiRequestError for crate::model::ProviderError {
+    fn into_ffi_json(self) -> String {
+        let mut value = serde_json::json!({"error":self.message,"kind":self.kind});
+        if let Some(kind) = self.login_kind.filter(|kind| !kind.trim().is_empty()) {
+            value["login_kind"] = serde_json::json!(kind.trim());
+        }
+        value.to_string()
+    }
+}
+
+async fn with_state_health_async<T, E, F, Fut>(with_health: bool, f: F) -> String
 where
     T: serde::Serialize + Send + 'static,
+    E: FfiRequestError + Send + 'static,
     F: FnOnce(&'static crate::state::AppState) -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = crate::health_config::HealthOutcome<T>> + Send + 'static,
+    Fut: std::future::Future<Output = crate::health_config::HealthOutcome<T, E>> + Send + 'static,
 {
     if !with_health {
-        return with_state_async(move |state| async move { f(state).await.result }).await;
+        return with_state_async_error(move |state| async move { f(state).await.result }).await;
     }
     with_state_async(move |state| async move {
         let outcome = f(state).await;
         let mut value = match outcome.result {
             Ok(value) => serde_json::json!({ "data": value }),
-            Err(error) => serde_json::from_str(&err_json(&error, classify_error(&error)))
+            Err(error) => serde_json::from_str(&error.into_ffi_json())
                 .map_err(|e| e.to_string())?,
         };
         value["_sourin_health"] = serde_json::json!(1);
@@ -2901,6 +2923,16 @@ where
     T: serde::Serialize + Send + 'static,
     F: FnOnce(&'static crate::state::AppState) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<T, String>> + Send + 'static,
+{
+    with_state_async_error(f).await
+}
+
+async fn with_state_async_error<T, E, F, Fut>(f: F) -> String
+where
+    T: serde::Serialize + Send + 'static,
+    E: FfiRequestError + Send + 'static,
+    F: FnOnce(&'static crate::state::AppState) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
 {
     let Some(st) = state() else {
         return err_json(
@@ -2978,7 +3010,7 @@ where
     match handle.await {
         Ok(Ok(v)) => serde_json::to_string(&v)
             .unwrap_or_else(|e| err_json(&format!("序列化返回值失败? {e}"), "other")),
-        Ok(Err(e)) => err_json(&e, classify_error(&e)),
+        Ok(Err(e)) => e.into_ffi_json(),
         // JoinError：任务 panic 或被取消。
         Err(e) => err_json(
             &format!("鍛戒护鎵ц浠诲姟澶辫触锛堝凡鎹曡幏锛屾湭宕╂簝锛? {e}"),
@@ -3155,6 +3187,94 @@ fn split_login_kind_marker(msg: &str) -> (&str, Option<&str>) {
 // ═══════════════════════════════════════════════════════════════════════
 //  测试
 // ═══════════════════════════════════════════════════════════════════════
+
+#[cfg(test)]
+mod windows_catalogue_error_boundary_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex, RwLock, atomic::{AtomicBool, AtomicI64, AtomicU64}};
+    use axum::{Json, Router, http::StatusCode};
+    use serde_json::json;
+
+    #[test]
+    fn windows_catalogue_error_kind_survives_actual_ffi_dispatch() {
+        const CHILD: &str = "SOURIN_WINDOWS_CATALOGUE_ERROR_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", "ffi::windows_catalogue_error_boundary_tests::windows_catalogue_error_kind_survives_actual_ffi_dispatch", "--nocapture"])
+                .env(CHILD, "1");
+            #[cfg(windows)] {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x08000000);
+            }
+            let output = command.output().unwrap();
+            assert!(output.status.success(), "isolated FFI child failed:\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            println!("{}", String::from_utf8_lossy(&output.stdout));
+            return;
+        }
+        assert!(STATE.get().is_none());
+        assert!(std::env::var("SOURIN_KEYRING_SERVICE").unwrap().starts_with("sourin-w24-core-test-"));
+        runtime().block_on(async {
+            let response = Arc::new(Mutex::new((StatusCode::OK, json!({"class":null}))));
+            let shared = response.clone();
+            let hits = Arc::new(Mutex::new(Vec::new()));
+            let observed = hits.clone();
+            let router = Router::new().fallback(move |uri: axum::http::Uri| {
+                let shared = shared.clone(); let observed = observed.clone();
+                async move {
+                    observed.lock().unwrap().push(uri.to_string());
+                    let (status, body) = shared.lock().unwrap().clone();
+                    (status, Json(body))
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let api = format!("http://{}/api", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap(); });
+            let proxy = Arc::new(crate::proxy::ProxyStore::new());
+            let state = Arc::new(crate::state::AppState {
+                registry: Arc::new(crate::registry::Registry::new()),
+                db: Arc::new(crate::store::Db::in_memory().unwrap()),
+                proxy: proxy.clone(), sync: tokio::sync::RwLock::new(None),
+                device_id: "windows-catalogue-error-fixture".into(),
+                data_dir: std::path::PathBuf::from("unused-windows-catalogue-error-fixture"),
+                third_party: RwLock::new(Vec::new()),
+                remote: Arc::new(crate::remote::RemoteHub::new()),
+                stream_proxy: Arc::new(crate::streamproxy::StreamProxy::with_proxy_store(proxy)),
+                cover_repair: tokio::sync::Mutex::new(Default::default()),
+                providers_updated_at: AtomicI64::new(0), auto_loop_started: AtomicBool::new(false),
+                js_mutation_epoch: AtomicU64::new(0), js_reload_sequence: AtomicU64::new(0),
+            });
+            state.registry.register(Arc::new(crate::tvbox::TvboxAppleCmsProvider::new("boundary", "边界测试", &api, vec![]).unwrap()));
+            assert!(STATE.set(state).is_ok());
+            for (status, body, expected_kind) in [
+                (StatusCode::OK, json!({"class":null}), Some("parse")),
+                (StatusCode::SERVICE_UNAVAILABLE, json!({"error":"temporary"}), Some("network")),
+                (StatusCode::OK, json!({"class":[]}), None),
+            ] {
+                *response.lock().unwrap() = (status, body);
+                for cmd in ["get_provider_home", "get_categories"] {
+                    for with_health in [false, true] {
+                        let request = json!({"cmd":cmd,"args":{"provider":"boundary","with_health_lease":with_health}});
+                        let raw = dispatch_inner(&request.to_string()).await;
+                        let result: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                        if let Some(kind) = expected_kind {
+                            assert_eq!(result["kind"], kind, "typed ProviderError must survive {cmd}, health={with_health}: {result}");
+                            assert!(result["error"].as_str().unwrap().starts_with(if kind=="parse" {"分类响应"} else {"HTTP"}), "no synthetic type prefix in user message: {result}");
+                            assert!(result.get("data").is_none());
+                        } else {
+                            let data = if with_health { &result["data"] } else { &result };
+                            let expected = if cmd=="get_categories" {json!([])} else {json!([{"provider":"boundary","providerName":"边界测试","sections":[]}])};
+                            assert_eq!(data, &expected);
+                            if !with_health { assert_eq!(raw, serde_json::to_string(&expected).unwrap(), "keep exact legacy success bytes"); }
+                        }
+                        if with_health {assert_eq!(result["_sourin_health"],1); assert!(result.get("health_lease").is_some());}
+                    }
+                }
+            }
+            assert_eq!(*hits.lock().unwrap(), vec!["/api?ac=list";12]);
+            server.abort();
+        });
+    }
+}
 
 #[cfg(test)]
 mod progress_metadata_boundary_tests {

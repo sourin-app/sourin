@@ -54,17 +54,17 @@ pub async fn get_home(state: &AppState) -> Result<Vec<serde_json::Value>, String
 /// Selected-source homepage. The aggregate command remains available to callers
 /// that explicitly need every provider.
 pub async fn get_provider_home(state: &AppState, provider: &str) -> Result<Vec<serde_json::Value>, String> {
-    get_provider_home_with_health(state, provider).await.result
+    get_provider_home_with_health(state, provider).await.result.map_err(|e| e.message)
 }
 
 pub async fn get_provider_home_with_health(
     state: &AppState, provider: &str,
-) -> crate::health_config::HealthOutcome<Vec<serde_json::Value>> {
+) -> crate::health_config::HealthOutcome<Vec<serde_json::Value>, crate::model::ProviderError> {
     let outcome = state.registry.home_for_provider_with_health(provider).await;
     crate::health_config::HealthOutcome {
         result: outcome.result.map(|(id, name, sections)| {
             vec![serde_json::json!({ "provider": id, "providerName": name, "sections": sections })]
-        }).map_err(|e| e.message),
+        }),
         health: outcome.health,
     }
 }
@@ -76,18 +76,20 @@ pub async fn get_categories(
     state: &AppState,
     provider: &str,
 ) -> Result<Vec<crate::model::Category>, String> {
-    get_categories_with_health(state, provider).await.result
+    get_categories_with_health(state, provider).await.result.map_err(|e| e.message)
 }
 
 pub async fn get_categories_with_health(
     state: &AppState,
     provider: &str,
-) -> crate::health_config::HealthOutcome<Vec<crate::model::Category>> {
+) -> crate::health_config::HealthOutcome<Vec<crate::model::Category>, crate::model::ProviderError> {
     let lease = state.registry.get_lease(provider);
     let health = lease.as_ref().and_then(|lease| lease.health.clone());
     let result = async {
-        let p = lease.ok_or_else(|| format!("找不到 Provider: {provider}"))?.provider;
-        p.categories().await.map_err(|e| e.message)
+        let p = lease.ok_or_else(|| crate::model::ProviderError::new(
+            crate::model::ErrorKind::NotFound, format!("找不到 Provider: {provider}"),
+        ))?.provider;
+        p.categories().await
 
     }.await;
     crate::health_config::HealthOutcome { result, health }

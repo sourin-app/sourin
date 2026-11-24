@@ -102,19 +102,34 @@ pub fn save_order(dir: &std::path::Path, list: &[String]) -> Result<(), String> 
 /// 选 (a)：它同时覆盖「刚改还没落盘」与「重启后恢复」两种情况，
 /// 且不会因为某个源没注册上而漏掉。
 pub fn list_providers(state: &AppState) -> Result<Vec<crate::model::ProviderManifest>, String> {
+    Ok(listed_provider_manifests(state).into_iter().map(|(manifest, _)| manifest).collect())
+}
+
+pub fn list_providers_with_health(state: &AppState) -> Result<Vec<serde_json::Value>, String> {
+    listed_provider_manifests(state).into_iter().map(|(manifest, health)| {
+        let mut value = serde_json::to_value(manifest).map_err(|e| e.to_string())?;
+        value["health_config_managed"] = serde_json::json!(health.is_some());
+        if let Some(health) = health {
+            value["health_config_tag"] = serde_json::json!(health.config_tag);
+        }
+        Ok(value)
+    }).collect()
+}
+
+fn listed_provider_manifests(state: &AppState) -> Vec<(crate::model::ProviderManifest, Option<crate::health_config::HealthLease>)> {
     let disabled = load_disabled(&state.data_dir);
-    let mut list = state.registry.manifests();
+    let mut list = state.registry.manifests_with_health();
     // Startup converts legacy solo scope to saved switches. Display and fanout
     // use the same selection, while settings can still enable any other source.
     let agg = crate::tvbox_aggregate::load(&state.data_dir);
-    list.retain(|m| m.id != crate::tvbox_aggregate::AGGREGATE_ID && m.kind != "declarative");
-    for m in &mut list {
+    list.retain(|(m, _)| m.id != crate::tvbox_aggregate::AGGREGATE_ID && m.kind != "declarative");
+    for (m, _) in &mut list {
         m.enabled = Some(crate::source_catalog::provider_enabled(m, &disabled, &agg));
         if m.kind == "tvbox" {
             m.hidden = false;
         }
     }
-    Ok(list)
+    list
 }
 
 /// 读取某个源是否启用
@@ -549,13 +564,17 @@ pub enum SearchStreamEvent {
 ///    而这里的 `tx` 是被闭包捕获的，生命周期就绑在 future 上。
 ///    这是「结构相同但语义不同」的典型陷阱。
 pub async fn search_all_stream<F>(
-    state: &AppState,
-    keyword: &str,
-    page: u32,
-    mut on_event: F,
+    state: &AppState, keyword: &str, page: u32, mut on_event: F,
 ) -> Result<(), String>
-where
-    F: FnMut(SearchStreamEvent) -> bool,
+where F: FnMut(SearchStreamEvent) -> bool,
+{
+    search_all_stream_with_health(state, keyword, page, |event, _| on_event(event)).await
+}
+
+pub async fn search_all_stream_with_health<F>(
+    state: &AppState, keyword: &str, page: u32, mut on_event: F,
+) -> Result<(), String>
+where F: FnMut(SearchStreamEvent, Option<crate::health_config::HealthLease>) -> bool,
 {
     /*
      * channel 里传「整个 Page」而不是拆开的字段 ——
@@ -566,6 +585,7 @@ where
         String,
         String,
         Option<crate::model::Page<crate::model::MediaItem>>,
+        Option<crate::health_config::HealthLease>,
     )>();
 
     /*
@@ -578,10 +598,10 @@ where
     let keyword_owned = keyword.to_string();
     let producer = tokio::spawn(async move {
         registry
-            .search_all_stream(&keyword_owned, page, |outcome| {
+            .search_all_stream_with_health(&keyword_owned, page, |outcome, health| {
                 let msg = match outcome {
-                    Ok((pid, pname, pg)) => (pid, pname, Some(pg)),
-                    Err((pid, reason)) => (pid, reason, None),
+                    Ok((pid, pname, pg)) => (pid, pname, Some(pg), health),
+                    Err((pid, reason)) => (pid, reason, None, health),
                 };
                 // send 失败 = 消费者不听了（已 break）→ 提前停止
                 tx.send(msg).is_ok()
@@ -599,7 +619,7 @@ where
      * ```
      */
     let mut cancelled = false;
-    while let Some((pid, pname, pg)) = rx.recv().await {
+    while let Some((pid, pname, pg, health)) = rx.recv().await {
         let ev = match pg {
             Some(pg) => {
                 let mut items = pg.items;
@@ -626,7 +646,7 @@ where
             },
         };
 
-        if !on_event(ev) {
+        if !on_event(ev, health) {
             cancelled = true;
             break;
         }

@@ -34,9 +34,11 @@ import 'dart:async';
 // ⚠️ 仓库铁律：lib/ 下**禁止** `package:flutter/material.dart`（test/theme_regression_test.dart
 //   全文本扫描）；`package:flutter/widgets.dart` / `rendering.dart` 是允许的
 //   （material_ui 只 re-export 了 widgets.dart，没有 rendering.dart ⇒ 这里必须显式引）。
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show KeyEvent, KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 
@@ -87,6 +89,8 @@ class PopoverController extends ChangeNotifier {
   Timer? _closeTimer;
   Object? _closeTimerOwner;
   final Map<Object, String> _focusHolds = <Object, String>{};
+  final Map<Object, String> _hoverHolds = <Object, String>{};
+  final Map<Object, String> _pointerHolds = <Object, String>{};
 
   /// 每个 popover 入口的**屏幕矩形**（id → 那枚按钮当前占据的 Rect）
   ///
@@ -274,6 +278,32 @@ class PopoverController extends ChangeNotifier {
     _closeTimerOwner = null;
   }
 
+  /// All pointer regions share the same lifetime; a late anchor exit must not
+  /// close the panel after the pointer has already entered its surface.
+  void setHoverWithin(Object owner, {required bool hovering, String? id}) {
+    if (hovering && (id ?? _openId) != null) {
+      _hoverHolds[owner] = (id ?? _openId)!;
+      holdOpen();
+    } else {
+      _hoverHolds.remove(owner);
+    }
+  }
+
+  /// Pointer capture retains a drag even when it leaves the surface.
+  void setPointerPressed(Object owner, {required bool pressed}) {
+    if (pressed && _openId != null) {
+      _pointerHolds[owner] = _openId!;
+      holdOpen();
+    } else {
+      _pointerHolds.remove(owner);
+    }
+  }
+
+  bool get _heldOpen =>
+      _focusHolds.containsValue(_openId) ||
+      _hoverHolds.containsValue(_openId) ||
+      _pointerHolds.containsValue(_openId);
+
   /// Editing or keyboard navigation keeps this panel open even when the mouse
   /// leaves its anchor. Explicit close/toggle still takes effect immediately.
   void setFocusWithin(Object owner, {required bool focused}) {
@@ -289,6 +319,8 @@ class PopoverController extends ChangeNotifier {
   /// Cancel only that panel's delayed close, not a newer anchor's request.
   void releaseFocusOwner(Object owner) {
     _focusHolds.remove(owner);
+    _hoverHolds.remove(owner);
+    _pointerHolds.remove(owner);
     if (identical(_closeTimerOwner, owner)) {
       _closeTimer?.cancel();
       _closeTimerOwner = null;
@@ -297,10 +329,12 @@ class PopoverController extends ChangeNotifier {
 
   /// 指针**离开了面板** —— 重新武装收起计时
   void armClose({Object? owner}) {
-    if (_openId == null || _focusHolds.containsValue(_openId)) return;
+    if (_openId == null || _heldOpen) return;
     _closeTimer?.cancel();
     _closeTimerOwner = owner;
-    _closeTimer = Timer(closeDelay, close);
+    _closeTimer = Timer(closeDelay, () {
+      if (!_heldOpen) close();
+    });
   }
 
   /*
@@ -342,6 +376,8 @@ class PopoverController extends ChangeNotifier {
     _disposed = true;
     _closeTimer?.cancel();
     _focusHolds.clear();
+    _hoverHolds.clear();
+    _pointerHolds.clear();
     super.dispose();
   }
 }
@@ -560,11 +596,64 @@ class PopoverKeepAlive extends StatefulWidget {
 class _PopoverKeepAliveState extends State<PopoverKeepAlive> {
   bool _pointerInside = false;
   bool _focused = false;
+  bool _keyboardIntent = false;
+  final Map<int, PointerDeviceKind> _pressedPointers =
+      <int, PointerDeviceKind>{};
+  final FocusNode _focusNode = FocusNode(
+    canRequestFocus: false,
+    skipTraversal: true,
+    debugLabel: 'Player popover contents',
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addEarlyKeyEventHandler(_observeKeyboardIntent);
+  }
+
+  // Child controls may consume keys before Focus.onKeyEvent bubbles. Observe
+  // the event before traversal moves focus into this panel, then keep the hold
+  // scoped to this node when its focus-change callback runs.
+  KeyEventResult _observeKeyboardIntent(KeyEvent event) {
+    if (widget.controller.openId != null &&
+        (event is KeyDownEvent || event is KeyRepeatEvent)) {
+      _keyboardIntent = true;
+      _syncFocusHold();
+    }
+    return KeyEventResult.ignored;
+  }
+
+  bool get _editingFocus {
+    final context = FocusManager.instance.primaryFocus?.context;
+    return context?.widget is EditableText ||
+        context?.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  void _syncFocusHold() {
+    widget.controller.setFocusWithin(
+      this,
+      focused: _focused && (_keyboardIntent || _editingFocus),
+    );
+  }
 
   void _onFocusChange(bool focused) {
     _focused = focused;
-    widget.controller.setFocusWithin(this, focused: focused);
+    if (!focused) _keyboardIntent = false;
+    _syncFocusHold();
     if (!focused && !_pointerInside) widget.controller.armClose(owner: this);
+  }
+
+  void _endPointer(int pointer) {
+    final kind = _pressedPointers.remove(pointer);
+    widget.controller.setPointerPressed(
+      this,
+      pressed: _pressedPointers.isNotEmpty,
+    );
+    _syncFocusHold();
+    // Touch, stylus and remote interactions have no hover exit to dismiss on.
+    if (kind == PointerDeviceKind.mouse && !_pointerInside) {
+      widget.controller.armClose(owner: this);
+    }
   }
 
   @override
@@ -572,13 +661,20 @@ class _PopoverKeepAliveState extends State<PopoverKeepAlive> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.releaseFocusOwner(this);
-      widget.controller.setFocusWithin(this, focused: _focused);
+      _syncFocusHold();
+      widget.controller.setHoverWithin(this, hovering: _pointerInside);
+      widget.controller.setPointerPressed(
+        this,
+        pressed: _pressedPointers.isNotEmpty,
+      );
     }
   }
 
   @override
   void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_observeKeyboardIntent);
     widget.controller.releaseFocusOwner(this);
+    _focusNode.dispose();
     super.dispose();
   }
 
@@ -601,6 +697,7 @@ class _PopoverKeepAliveState extends State<PopoverKeepAlive> {
   ///   （见那里的推导）—— 它只改"给多少时间"，不动任何几何。
   @override
   Widget build(BuildContext context) => Focus(
+    focusNode: _focusNode,
     canRequestFocus: false,
     skipTraversal: true,
     onFocusChange: _onFocusChange,
@@ -616,13 +713,24 @@ class _PopoverKeepAliveState extends State<PopoverKeepAlive> {
     child: MouseRegion(
       onEnter: (_) {
         _pointerInside = true;
-        widget.controller.holdOpen();
+        widget.controller.setHoverWithin(this, hovering: true);
       },
       onExit: (_) {
         _pointerInside = false;
+        widget.controller.setHoverWithin(this, hovering: false);
         widget.controller.armClose(owner: this);
       },
-      child: widget.child,
+      child: Listener(
+        onPointerDown: (event) {
+          _keyboardIntent = false;
+          _pressedPointers[event.pointer] = event.kind;
+          widget.controller.setPointerPressed(this, pressed: true);
+          _syncFocusHold();
+        },
+        onPointerUp: (event) => _endPointer(event.pointer),
+        onPointerCancel: (event) => _endPointer(event.pointer),
+        child: widget.child,
+      ),
     ),
   );
 }
@@ -823,6 +931,7 @@ class PopoverAnchorButtonState extends State<PopoverAnchorButton> {
   void dispose() {
     _openTimer?.cancel();
     _closeTimer?.cancel();
+    widget.controller.releaseFocusOwner(this);
     super.dispose();
   }
 
@@ -850,8 +959,14 @@ class PopoverAnchorButtonState extends State<PopoverAnchorButton> {
   @override
   Widget build(BuildContext context) {
     return MouseRegion(
-      onEnter: (_) => _armOpen(),
-      onExit: (_) => _armClose(),
+      onEnter: (_) {
+        widget.controller.setHoverWithin(this, hovering: true, id: widget.id);
+        _armOpen();
+      },
+      onExit: (_) {
+        widget.controller.setHoverWithin(this, hovering: false);
+        _armClose();
+      },
       // ★ 探针包在**最外层**：上报的矩形 = 按钮本体（含 Tooltip / 内边距），
       //   面板右缘对齐的就是它。零尺寸，不影响任何布局。
       child: _PopoverAnchorProbe(

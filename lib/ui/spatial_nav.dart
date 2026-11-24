@@ -429,7 +429,6 @@ const bool _navTrace = bool.fromEnvironment('TV_NAV_TRACE');
 /// ⚠️ 编译期常量，不传就是 false —— 生产包不受影响。
 const bool _navDryRun = bool.fromEnvironment('TV_NAV_DRYRUN');
 
-
 /// 结构层噪音 —— 这些类型每个控件都有，打印出来只会挤掉有信息量的
 ///
 /// ⚠️ 我第一版只过滤了 `_Inherited*` 系列，结果真机日志长这样：
@@ -455,7 +454,12 @@ const Set<String> _focusNoise = {
   // 主题/环境注入
   'MediaQuery', 'Directionality', 'DefaultTextStyle', 'IconTheme',
   'AnimatedDefaultTextStyle', 'AnimatedTheme', 'Theme', '_InheritedTheme',
-  'AppThemeHost', 'ToastHost', 'Tooltip', 'Localizations', 'Shortcuts', 'DefaultSelectionStyle',
+  'AppThemeHost',
+  'ToastHost',
+  'Tooltip',
+  'Localizations',
+  'Shortcuts',
+  'DefaultSelectionStyle',
 };
 
 /// 焦点节点的**结构身份** —— 真机验证"焦点到了哪个控件"的唯一可靠手段
@@ -528,11 +532,13 @@ void _traceNav(String tag) {
   final focus = FocusManager.instance.primaryFocus;
   final r = _currentRect();
   // ignore: avoid_print
-  print('[NAV] $tag | ${spatialNavLog.join(" | ")} '
-      '| 焦点=${_describeFocus(focus)}'
-      // 矩形也带上 —— 控件身份说明"是谁"，矩形说明"在哪"，
-      // 两者合起来才能判断"这一步走得对不对"
-      '| 矩形=${r == null ? "<null>" : _fmtRect(r)}');
+  print(
+    '[NAV] $tag | ${spatialNavLog.join(" | ")} '
+    '| 焦点=${_describeFocus(focus)}'
+    // 矩形也带上 —— 控件身份说明"是谁"，矩形说明"在哪"，
+    // 两者合起来才能判断"这一步走得对不对"
+    '| 矩形=${r == null ? "<null>" : _fmtRect(r)}',
+  );
 }
 
 /// 找几何邻居（原版 `findNeighbor`）
@@ -631,8 +637,9 @@ _Candidate? _findNeighbor({
       }
     }
 
-    final crossLimit =
-        isHorizontal ? math.max(from.height, 1) * 1.4 : _verticalCrossLimit;
+    final crossLimit = isHorizontal
+        ? math.max(from.height, 1) * 1.4
+        : _verticalCrossLimit;
     if (cross > crossLimit) {
       rejectedCross++;
       continue;
@@ -643,10 +650,13 @@ _Candidate? _findNeighbor({
      * `main` 可能是负数（部分重叠时）—— 必须夹到 0 以上，
      * 否则"重叠越多、成本越低"，会优先跳到几乎重合的元素上。
      */
-    final crossWeight =
-        isHorizontal ? _crossWeightHorizontal : _crossWeightVertical;
-    final sameGroup = curGroup != null && c.group != null && curGroup == c.group;
-    final cost = math.max(main, 0) +
+    final crossWeight = isHorizontal
+        ? _crossWeightHorizontal
+        : _crossWeightVertical;
+    final sameGroup =
+        curGroup != null && c.group != null && curGroup == c.group;
+    final cost =
+        math.max(main, 0) +
         cross * crossWeight -
         (sameGroup ? _sameGroupBonus : 0);
 
@@ -656,8 +666,10 @@ _Candidate? _findNeighbor({
     }
   }
 
-  spatialNavLog.add('  方向=$dir 不符=$rejectedDir 交叉超限=$rejectedCross '
-      '越界=$offscreen 比较=$considered');
+  spatialNavLog.add(
+    '  方向=$dir 不符=$rejectedDir 交叉超限=$rejectedCross '
+    '越界=$offscreen 比较=$considered',
+  );
   return best;
 }
 
@@ -786,7 +798,9 @@ bool moveFocus(NavDir dir) {
    *    只在"起点不可用"时发生，正常导航一次都不会走这里）。
    */
   if (cur0 != null && !_isLeafFocusTarget(cur0)) {
-    spatialNavLog.add('起点是容器(${cur0.debugLabel ?? cur0.runtimeType}) -> 先 prime');
+    spatialNavLog.add(
+      '起点是容器(${cur0.debugLabel ?? cur0.runtimeType}) -> 先 prime',
+    );
 
     final primed = _primeTarget();
     if (primed != null) {
@@ -1024,7 +1038,8 @@ bool moveFocus(NavDir dir) {
   final vp = _viewportRect();
   final selInside = _rectFullyInside(best.rect, vp);
   spatialNavLog.add(
-      '选中=${_fmtRect(best.rect)}（${selInside ? "在视口内" : "越界 -> 同帧滚入"}）');
+    '选中=${_fmtRect(best.rect)}（${selInside ? "在视口内" : "越界 -> 同帧滚入"}）',
+  );
 
   /*
    * ⚠️ 顺序：**先移焦点，再滚动**
@@ -1100,10 +1115,12 @@ bool moveFocus(NavDir dir) {
        */
       final rc = _currentRect();
       // ignore: avoid_print
-      print('[NAV] 帧后确认: 期望=$targetDesc '
-          '实际=${_describeFocus(now)} '
-          '实际矩形=${rc == null ? "<null>" : _fmtRect(rc)} '
-          '一致=${identical(now, best!.node)}');
+      print(
+        '[NAV] 帧后确认: 期望=$targetDesc '
+        '实际=${_describeFocus(now)} '
+        '实际矩形=${rc == null ? "<null>" : _fmtRect(rc)} '
+        '一致=${identical(now, best!.node)}',
+      );
     });
   }
 
@@ -1465,9 +1482,7 @@ bool primeFocus() {
 ///              跳去左上角会很突兀）
 /// ```
 /// 所以选择策略由 [selector] 外置，而不是硬编码一种。
-_Candidate? _primeTarget({
-  int Function(_Candidate a, _Candidate b)? selector,
-}) {
+_Candidate? _primeTarget({int Function(_Candidate a, _Candidate b)? selector}) {
   final candidates = _collect();
   if (candidates.isEmpty) return null;
 
@@ -1479,18 +1494,19 @@ _Candidate? _primeTarget({
    * `ListView` 懒加载 + `IndexedStack` 保活的组合），
    * 所以显式按几何排序更可靠 —— 结果与原版一致（左上角第一个）。
    */
-  candidates.sort(selector ??
-      (a, b) {
-        final dy = a.rect.top.compareTo(b.rect.top);
-        if (dy != 0) return dy;
-        return a.rect.left.compareTo(b.rect.left);
-      });
+  candidates.sort(
+    selector ??
+        (a, b) {
+          final dy = a.rect.top.compareTo(b.rect.top);
+          if (dy != 0) return dy;
+          return a.rect.left.compareTo(b.rect.left);
+        },
+  );
 
   final chosen = candidates.first;
   chosen.node.requestFocus();
   return chosen;
 }
-
 
 /// 开机 / 进新路由时**主动**种一次焦点
 ///
@@ -1559,6 +1575,10 @@ _Candidate? _primeTarget({
 bool primeFocusSoon() {
   var primed = false;
   WidgetsBinding.instance.addPostFrameCallback((_) {
+    // WidgetsApp and Navigator enqueue independent autofocus requests during
+    // build. Resolve those first, then keep a real user target or seed one;
+    // otherwise the queued Navigator request can overwrite this frame's seed.
+    FocusManager.instance.applyFocusChangesIfNeeded();
     primed = primeFocus();
   });
   return primed;

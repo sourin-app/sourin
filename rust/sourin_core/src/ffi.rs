@@ -434,7 +434,7 @@ pub unsafe extern "C" fn sourin_call_stream(
      * 其它命令名一律回一个 error 事件，不做静默忽略
      *（静默忽略会让 Dart 侧一直等 "done"，表现为搜索结果永远不结束）。
      */
-    let parsed: Option<(String, u32)> = (|| {
+    let parsed: Option<(String, u32, bool)> = (|| {
         let v: serde_json::Value = serde_json::from_str(&req).ok()?;
         let cmd = v.get("cmd")?.as_str()?;
         if cmd != "search_all_stream" {
@@ -443,7 +443,7 @@ pub unsafe extern "C" fn sourin_call_stream(
         let a = crate::args::Args::new(&v, "search_all_stream");
         let kw = a.str("keyword").ok()?.to_string();
         let page = a.u32_or("page", 1);
-        Some((kw, page))
+        Some((kw, page, a.bool_or("with_health_lease", false)))
     })();
 
     let cb: Option<extern "C" fn(*mut c_char, usize)> = if callback_addr != 0 {
@@ -453,7 +453,7 @@ pub unsafe extern "C" fn sourin_call_stream(
         None
     };
 
-    let Some((keyword, page)) = parsed else {
+    let Some((keyword, page, with_health)) = parsed else {
         if let Some(cb) = cb {
             let msg = r#"{"kind":"error","error":"sourin_call_stream 只支□search_all_stream"}"#;
             crate::ffi_callback_gate::gate().invoke(callback_addr, || {
@@ -485,7 +485,7 @@ pub unsafe extern "C" fn sourin_call_stream(
      * 而 panic 跨 FFI 是 UB —— 会直接穿掉 Flutter。
      */
     std::thread::spawn(move || {
-        let fut = crate::commands::search_all_stream(st, &keyword, page, |ev| {
+        let fut = crate::commands::search_all_stream_with_health(st, &keyword, page, |ev, health| {
             /*
              * ★ 每次发事件前查一次取消标志
              *
@@ -500,8 +500,15 @@ pub unsafe extern "C" fn sourin_call_stream(
                 // 没有回调 → 继续跑完（调用方不要结果，但命令仍需执行）
                 return true;
             };
-            let json = serde_json::to_string(&ev)
-                .unwrap_or_else(|e| format!(r#"{{"kind":"error","error":"序列化失败? {e}"}}"#));
+            let json = if with_health {
+                serde_json::to_value(&ev).map(|mut value| {
+                    value["_sourin_health"] = serde_json::json!(1);
+                    value["health_lease"] = serde_json::json!(health);
+                    value
+                }).and_then(|value| serde_json::to_string(&value))
+            } else {
+                serde_json::to_string(&ev)
+            }.unwrap_or_else(|e| format!(r#"{{"kind":"error","error":"序列化失败? {e}"}}"#));
             crate::ffi_callback_gate::gate().invoke(callback_addr, || {
                 cb(into_c(json), token);
             })
@@ -793,14 +800,27 @@ async fn dispatch_inner(req: &str) -> String {
      */
     let a = crate::args::Args::new(&v, cmd);
 
-    match cmd {
+    let health_lease_command = matches!(cmd, "get_provider_home" | "get_categories" | "get_rank" | "get_list" | "get_detail" | "get_sources" | "get_episodes" | "resolve_stream");
+    let with_health_lease = health_lease_command && a.bool_or("with_health_lease", false);
+    let health_parameter_error = |error: &str| {
+        let reply = err_json(error, "other");
+        if with_health_lease { ensure_health_lease_envelope(reply) } else { reply }
+    };
+    let result = match cmd {
         // ── 探针（不需要状态）──
         "ping" => r#"{"ok":true,"pong":true}"#.to_string(),
         "core_version" => r#"{"version":"sourin-core 0.1.0"}"#.to_string(),
         "core_is_started" => format!(r#"{{"started":{}}}"#, crate::commands::is_started()),
 
         // ── Provider 管理 ──
-        "list_providers" => with_state(|st| crate::commands::list_providers(st)),
+        "list_providers" => {
+            if a.bool_or("with_health_config", false) {
+                with_state(|st| crate::commands::list_providers_with_health(st))
+            } else {
+                with_state(|st| crate::commands::list_providers(st))
+            }
+        }
+
         "source_catalog_get" => with_state(crate::source_catalog::command_get),
         "source_catalog_set_origin" => {
             let args = v.get("args").cloned().unwrap_or(serde_json::Value::Null);
@@ -1016,33 +1036,36 @@ async fn dispatch_inner(req: &str) -> String {
         "get_provider_home" => {
             let provider = match a.str("provider") {
                 Ok(s) => s.to_string(),
-                Err(e) => return err_json(&e, "other"),
+                Err(e) => return health_parameter_error(&e),
             };
-            with_state_async(move |st| async move {
-                crate::home::get_provider_home(st, &provider).await
+            let with_health = a.bool_or("with_health_lease", false);
+            with_state_health_async(with_health, move |st| async move {
+                crate::home::get_provider_home_with_health(st, &provider).await
             }).await
         }
         "get_categories" => {
             let provider = match a.str("provider") {
                 Ok(s) => s.to_string(),
-                Err(e) => return err_json(&e, "other"),
+                Err(e) => return health_parameter_error(&e),
             };
-            with_state_async(move |st| async move {
-                crate::home::get_categories(st, &provider).await
+            let with_health = a.bool_or("with_health_lease", false);
+            with_state_health_async(with_health, move |st| async move {
+                crate::home::get_categories_with_health(st, &provider).await
             }).await
         }
         "get_rank" => {
             let provider = match a.str("provider") {
                 Ok(s) => s.to_string(),
-                Err(e) => return err_json(&e, "other"),
+                Err(e) => return health_parameter_error(&e),
             };
             let rank_id = match a.str("rank_id") {
                 Ok(s) => s.to_string(),
-                Err(e) => return err_json(&e, "other"),
+                Err(e) => return health_parameter_error(&e),
             };
             let page = a.u32_or("page", 1);
-            with_state_async(move |st| async move {
-                crate::home::get_rank(st, &provider, &rank_id, page).await
+            let with_health = a.bool_or("with_health_lease", false);
+            with_state_health_async(with_health, move |st| async move {
+                crate::home::get_rank_with_health(st, &provider, &rank_id, page).await
             }).await
         }
 
@@ -1056,15 +1079,16 @@ async fn dispatch_inner(req: &str) -> String {
         "get_list" => {
             let provider = match a.str("provider") {
                 Ok(s) => s.to_string(),
-                Err(e) => return err_json(&e, "other"),
+                Err(e) => return health_parameter_error(&e),
             };
             let category_id = match a.str("category_id") {
                 Ok(s) => s.to_string(),
-                Err(e) => return err_json(&e, "other"),
+                Err(e) => return health_parameter_error(&e),
             };
             let page = a.u32_or("page", 1);
-            with_state_async(move |st| async move {
-                crate::home::get_list(st, &provider, &category_id, page).await
+            let with_health = a.bool_or("with_health_lease", false);
+            with_state_health_async(with_health, move |st| async move {
+                crate::home::get_list_with_health(st, &provider, &category_id, page).await
             }).await
         }
 
@@ -1072,45 +1096,48 @@ async fn dispatch_inner(req: &str) -> String {
         "get_detail" => {
             let provider = match a.str("provider") {
                 Ok(s) => s.to_string(),
-                Err(e) => return err_json(&e, "other"),
+                Err(e) => return health_parameter_error(&e),
             };
             let id = match a.str("id") {
                 Ok(s) => s.to_string(),
-                Err(e) => return err_json(&e, "other"),
+                Err(e) => return health_parameter_error(&e),
             };
-            with_state_async(move |st| async move {
-                crate::playback::get_detail(st, &provider, &id).await
+            let with_health = a.bool_or("with_health_lease", false);
+            with_state_health_async(with_health, move |st| async move {
+                crate::playback::get_detail_with_health(st, &provider, &id).await
             }).await
         }
         "get_sources" => {
             let provider = match a.str("provider") {
                 Ok(s) => s.to_string(),
-                Err(e) => return err_json(&e, "other"),
+                Err(e) => return health_parameter_error(&e),
             };
             let id = match a.str("id") {
                 Ok(s) => s.to_string(),
-                Err(e) => return err_json(&e, "other"),
+                Err(e) => return health_parameter_error(&e),
             };
-            with_state_async(move |st| async move {
-                crate::playback::get_sources(st, &provider, &id).await
+            let with_health = a.bool_or("with_health_lease", false);
+            with_state_health_async(with_health, move |st| async move {
+                crate::playback::get_sources_with_health(st, &provider, &id).await
             }).await
         }
         "get_episodes" => {
             let provider = match a.str("provider") {
                 Ok(s) => s.to_string(),
-                Err(e) => return err_json(&e, "other"),
+                Err(e) => return health_parameter_error(&e),
             };
             let id = match a.str("id") {
                 Ok(s) => s.to_string(),
-                Err(e) => return err_json(&e, "other"),
+                Err(e) => return health_parameter_error(&e),
             };
             // 原版前端传 `sourceCode`（camelCase）。
             let source_code = match a.str("source_code") {
                 Ok(s) => s.to_string(),
-                Err(e) => return err_json(&e, "other"),
+                Err(e) => return health_parameter_error(&e),
             };
-            with_state_async(move |st| async move {
-                crate::playback::get_episodes(st, &provider, &id, &source_code).await
+            let with_health = a.bool_or("with_health_lease", false);
+            with_state_health_async(with_health, move |st| async move {
+                crate::playback::get_episodes_with_health(st, &provider, &id, &source_code).await
             }).await
         }
 
@@ -1131,20 +1158,21 @@ async fn dispatch_inner(req: &str) -> String {
         "resolve_stream" => {
             let provider = match a.str("provider") {
                 Ok(s) => s.to_string(),
-                Err(e) => return err_json(&e, "other"),
+                Err(e) => return health_parameter_error(&e),
             };
             let id = match a.str("id") {
                 Ok(s) => s.to_string(),
-                Err(e) => return err_json(&e, "other"),
+                Err(e) => return health_parameter_error(&e),
             };
             // req 是可选的：原版 `invoke("resolve_stream", { provider, id })`
             // 不带 req 也合法（用 PlayRequest::default()）。
             let req = match parse_optional_play_request(&v) {
                 Ok(req) => req,
-                Err(e) => return err_json(e, "other"),
+                Err(e) => return health_parameter_error(e),
             };
-            with_state_async(move |st| async move {
-                crate::playback::resolve_stream(st, &provider, &id, req).await
+            let with_health = a.bool_or("with_health_lease", false);
+            with_state_health_async(with_health, move |st| async move {
+                crate::playback::resolve_stream_with_health(st, &provider, &id, req).await
             }).await
         }
 
@@ -2350,6 +2378,14 @@ async fn dispatch_inner(req: &str) -> String {
                 .await
             }).await
         }
+        "playback_cache_configure" | "playback_cache_stats"
+        | "playback_cache_clear" | "playback_cache_register" | "playback_cache_reopen" => {
+            let action = cmd.trim_start_matches("playback_cache_").to_owned();
+            let args = v.get("args").cloned().unwrap_or_else(|| serde_json::json!({}));
+            with_state_async(move |st| async move {
+                st.stream_proxy.playback_cache_command(&st.data_dir, &action, args).await
+            }).await
+        }
         "install_plugin" => {
             let url = match a.str("url") {
                 Ok(s) => s.to_string(),
@@ -2360,9 +2396,25 @@ async fn dispatch_inner(req: &str) -> String {
                 Some(value) => match serde_json::from_value(value.clone()) { Ok(v) => v, Err(_) => return err_json("备用地址格式错误", "other") },
                 None => Vec::new(),
             };
+            let backups_provided = args.get("backupUrls").is_some();
             let name = args.get("name").and_then(|v| v.as_str()).map(str::to_owned);
+            let expected_id = match args.get("expectedId") {
+                Some(value) => match value.as_str() {
+                    Some(id) if !id.trim().is_empty() => Some(id.to_owned()),
+                    _ => return err_json("正在编辑的源标识格式错误", "other"),
+                },
+                None => None,
+            };
+            let expected_file = match args.get("expectedFile") {
+                Some(value) => match value.as_str() {
+                    Some(file) if expected_id.is_some() && !file.is_empty() => Some(file.to_owned()),
+                    _ => return err_json("正在编辑的插件文件格式错误", "other"),
+                },
+                None => None,
+            };
             with_state_async(move |st| async move {
-                let result = crate::commands_remote::install_plugin_with_backups(st, &url, &backups).await?;
+                let pool = if backups_provided { Some(backups.as_slice()) } else { None };
+                let result = crate::commands_remote::install_plugin_with_optional_backups(st, &url, pool, expected_id.as_deref(), expected_file.as_deref()).await?;
                 if let (Some(name), Some(id)) = (name, result.get("id").and_then(|v| v.as_str())) {
                     if let Some(origin) = crate::source_catalog::catalog(st)?.origins.iter().find(|o| o.kind == "js" && o.provider_ids.iter().any(|p| p == id)) {
                         crate::source_catalog::command_set_origin(st, &serde_json::json!({"id": origin.id, "name": name}))?;
@@ -2781,7 +2833,45 @@ async fn dispatch_inner(req: &str) -> String {
             ),
             "unsupported",
         ),
+    };
+    if with_health_lease {
+        ensure_health_lease_envelope(result)
+    } else {
+        result
     }
+}
+
+fn ensure_health_lease_envelope(reply: String) -> String {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&reply) else { return reply; };
+    if value.is_object() && value.get("_sourin_health").is_none() {
+        value["_sourin_health"] = serde_json::json!(1);
+        value["health_lease"] = serde_json::Value::Null;
+        return serde_json::to_string(&value).unwrap_or(reply);
+    }
+    reply
+}
+
+// Legacy replies retain with_state_async's exact typed serializer and errors.
+async fn with_state_health_async<T, F, Fut>(with_health: bool, f: F) -> String
+where
+    T: serde::Serialize + Send + 'static,
+    F: FnOnce(&'static crate::state::AppState) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = crate::health_config::HealthOutcome<T>> + Send + 'static,
+{
+    if !with_health {
+        return with_state_async(move |state| async move { f(state).await.result }).await;
+    }
+    with_state_async(move |state| async move {
+        let outcome = f(state).await;
+        let mut value = match outcome.result {
+            Ok(value) => serde_json::json!({ "data": value }),
+            Err(error) => serde_json::from_str(&err_json(&error, classify_error(&error)))
+                .map_err(|e| e.to_string())?,
+        };
+        value["_sourin_health"] = serde_json::json!(1);
+        value["health_lease"] = serde_json::json!(outcome.health);
+        Ok(value)
+    }).await
 }
 
 /// 取全局状态并**异步**执行。
@@ -3357,6 +3447,10 @@ mod pan_cleanup_envelope_tests {
         assert!(replay.take().is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "feedback_source_health_lease_tests.rs"]
+mod feedback_source_health_lease_tests;
 
 #[cfg(test)]
 mod tests {

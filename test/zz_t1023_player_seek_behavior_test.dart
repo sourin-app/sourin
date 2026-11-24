@@ -5,6 +5,8 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/models.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/ui/media_session.dart';
@@ -13,6 +15,24 @@ import 'package:sourin_spike/ui/player/player_bottom_bar.dart';
 import 'package:sourin_spike/ui/remote_bridge.dart';
 import 't102_playback_failure_banner_test.dart' as fixture;
 
+Future<void> _mountPlayer(WidgetTester tester) async {
+  // Keep the existing page/episodes and every behavior assertion. Isolate the
+  // core transport and dispose the actual page before draining native timers.
+  addTearDown(() async {
+    debugPlayerSetResumeSeekForProbe(null);
+    debugPlayerSetUserSeekForProbe(null);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await fixture.drain(tester);
+  });
+  await fixture.mountPlayer(tester);
+}
+
+Future<void> _finishPlayer(WidgetTester tester) async {
+  RemoteBridge.instance.stop();
+  await tester.pumpWidget(const SizedBox.shrink());
+  await fixture.drain(tester);
+}
+
 void main() {
   setUpAll(() {
     final dll = File('build/windows/x64/libmpv/libmpv-2.dll');
@@ -20,22 +40,40 @@ void main() {
       MediaKit.ensureInitialized(libmpv: dll.absolute.path);
     }
   });
-  setUp(() => RemoteBridge.instance.stop());
-  tearDown(() => RemoteBridge.instance.stop());
+  setUp(() {
+    RemoteBridge.instance.stop();
+    debugPlayerSkipOpenForProbe = true;
+    SourinApi.debugResolveStreamFetcher = (_, __, {PlayRequest? req}) async => [];
+    SourinApi.debugSkipMarkerFetcher = (_, __) async => null;
+    SourinCore.debugCallAsyncTransport = (command, arguments) async {
+      if (command == 'get_progress') return null;
+      if (command == 'pan_cleanup_temp' || command == 'end_yield_for_seek') {
+        return <String, dynamic>{};
+      }
+      throw SourinCoreException('Unarmed seek fixture has no data', 'other');
+    };
+  });
+  tearDown(() {
+    RemoteBridge.instance.stop();
+    debugPlayerSkipOpenForProbe = false;
+    SourinApi.debugResolveStreamFetcher = null;
+    SourinApi.debugSkipMarkerFetcher = null;
+    SourinCore.debugCallAsyncTransport = null;
+  });
 
   testWidgets('automatic startup still seeks to intro end', (t) async {
-    await fixture.mountPlayer(t);
+    await _mountPlayer(t);
     expect(debugPlayerSetAutoSkipForProbe(true), isTrue);
     expect(debugPlayerSetSkipMarkerForProbe(introStart: 0, introEnd: 69), isTrue);
     debugPlayerResetSkipProbe();
     expect(debugPlayerMaybeSkipForProbe(Duration.zero), isTrue);
     expect(debugPlayerSkipSeekCalls(), 1);
     expect(debugPlayerLastSkipSeek(), const Duration(seconds: 69));
-    await fixture.drain(t);
+    await _finishPlayer(t);
   });
 
   testWidgets('real bottom bar manual seek to zero suppresses automatic intro', (t) async {
-    await fixture.mountPlayer(t);
+    await _mountPlayer(t);
     expect(debugPlayerClearErrorForProbe(), isTrue);
     expect(debugPlayerMarkFirstFrameForProbe(), isTrue);
     debugPlayerHoverControlsForProbe();
@@ -48,12 +86,12 @@ void main() {
     expect(debugPlayerMaybeSkipForProbe(Duration.zero), isTrue);
     expect(debugPlayerSkipSeekCalls(), 0);
     expect(debugPlayerLastSkipSeek(), isNull);
-    await fixture.drain(t);
+    await _finishPlayer(t);
   });
 
   for (final command in ['seek_to', 'skip_preview']) {
     testWidgets('remote $command to zero suppresses automatic intro', (t) async {
-      await fixture.mountPlayer(t);
+      await _mountPlayer(t);
       RemoteBridge.instance.setGlobals(GlobalBridge(
         search: (_) async {},
         loadHome: () async {},
@@ -73,13 +111,13 @@ void main() {
       expect(debugPlayerSkipSeekCalls(), 0,
           reason: 'Remote user intent must suppress automatic intro seek.');
       expect(debugPlayerLastSkipSeek(), isNull);
-      await fixture.drain(t);
+      await _finishPlayer(t);
     });
   }
 
   for (final command in ['seek_to', 'skip_preview']) {
     testWidgets('remote $command waits for seek completion', (t) async {
-      await fixture.mountPlayer(t);
+      await _mountPlayer(t);
       RemoteBridge.instance.setGlobals(GlobalBridge(
         search: (_) async {},
         loadHome: () async {},
@@ -103,11 +141,11 @@ void main() {
       expect(completedBeforeSeek, isFalse,
           reason: 'Remote command must await the native seek Future.');
       expect(completed, isTrue);
-      await fixture.drain(t);
+      await _finishPlayer(t);
     });
 
     testWidgets('remote $command propagates seek failure', (t) async {
-      await fixture.mountPlayer(t);
+      await _mountPlayer(t);
       RemoteBridge.instance.setGlobals(GlobalBridge(
         search: (_) async {},
         loadHome: () async {},
@@ -130,7 +168,7 @@ void main() {
       await t.pump();
       expect(received, same(failure),
           reason: 'Remote command must preserve seek error propagation.');
-      await fixture.drain(t);
+      await _finishPlayer(t);
     });
   }
 
@@ -144,7 +182,7 @@ void main() {
       });
       // Control only core transport; keep production session and resume logic.
       SourinApi.debugSkipMarkerFetcher = (_, __) async => null;
-      await fixture.mountPlayer(t);
+      await _mountPlayer(t);
       final seeks = <Duration>[];
       expect(debugPlayerSetResumeSeekForProbe((target) async {
         seeks.add(target);
@@ -172,7 +210,7 @@ void main() {
             reason: 'Session B must not carry a resume request.');
       }
 
-      expect(debugPlayerSetDurationForProbe(const Duration(minutes: 10)), isTrue);
+      debugPlayerPushDurationForProbe(const Duration(minutes: 10));
       await t.pump(const Duration(milliseconds: 250));
       expect(await waiter, isTrue);
       final observedSeeks = List<Duration>.of(seeks);
@@ -181,7 +219,7 @@ void main() {
         await t.pump();
         expect(await switching!, isTrue);
       }
-      await fixture.drain(t);
+      await _finishPlayer(t);
       expect(observedSeeks, switchSession ? isEmpty : equals([target]),
           reason: switchSession
               ? 'A resume task from session A must never seek session B.'
@@ -198,7 +236,7 @@ void main() {
         SourinApi.debugSkipMarkerFetcher = previousMarker;
       });
       SourinApi.debugSkipMarkerFetcher = (_, __) async => null;
-      await fixture.mountPlayer(t);
+      await _mountPlayer(t);
       RemoteBridge.instance.setGlobals(GlobalBridge(
         search: (_) async {}, loadHome: () async {},
       ));
@@ -247,14 +285,14 @@ void main() {
         expect(debugPlayerPendingSeekForProbe(), isNull,
             reason: 'The new playback request has no resume position.');
       }
-      expect(debugPlayerSetDurationForProbe(const Duration(minutes: 10)), isTrue);
+      debugPlayerPushDurationForProbe(const Duration(minutes: 10));
       await t.pump(const Duration(milliseconds: 250));
       expect(await waiter, isTrue);
       final observed = List<Duration>.of(seeks);
       resolution.complete(<StreamCandidate>[]);
       await t.pump();
       if (switching != null) await switching;
-      await fixture.drain(t);
+      await _finishPlayer(t);
       expect(observed, control ? equals([target]) : isEmpty,
           reason: control
               ? 'An unchanged session must retain its pending resume seek.'
@@ -263,7 +301,7 @@ void main() {
   }
 
   testWidgets('recoverable failure unmounts bottom bar instead of covering retry', (t) async {
-    await fixture.mountPlayer(t);
+    await _mountPlayer(t);
     expect(debugPlayerClearErrorForProbe(), isTrue);
     expect(debugPlayerMarkFirstFrameForProbe(), isTrue);
     debugPlayerHoverControlsForProbe();
@@ -273,6 +311,6 @@ void main() {
     await t.pump();
     expect(find.text('播放中断了（画面还在，可以重试）'), findsOneWidget);
     expect(find.byType(PlayerBottomBar), findsNothing);
-    await fixture.drain(t);
+    await _finishPlayer(t);
   });
 }

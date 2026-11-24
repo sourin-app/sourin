@@ -55,6 +55,7 @@ pub struct Candidate {
     pub api: String,
     pub key: String,
     pub kind: Option<i64>,
+    pub searchable: Option<i64>,
     pub status: String,
     pub message: String,
     pub checked_at: i64,
@@ -242,17 +243,6 @@ async fn text(client: &reqwest::Client, raw: &str) -> Result<String, String> {
         bytes.extend_from_slice(&chunk);
     }
     String::from_utf8(bytes).map_err(|_| "响应编码不支持".into())
-}
-fn native_job(c: &Candidate) -> tvbox::SiteJob {
-    tvbox::SiteJob {
-        index: 0,
-        key: c.key.clone(),
-        name: c.name.clone(),
-        api: c.api.clone(),
-        kind: c.kind,
-        csp: None,
-        ext: String::new(),
-    }
 }
 async fn validate(client: &reqwest::Client, c: &Candidate) -> Result<tvbox::ProbeOk, String> {
     if !matches!(c.kind, Some(0 | 1)) {
@@ -466,6 +456,7 @@ fn config_candidates(config: &Value, repository: &str, url: &str) -> Vec<Candida
                 api,
                 key: key.into(),
                 kind,
+                searchable: tvbox::site_searchable(site),
                 name: site
                     .get("name")
                     .and_then(Value::as_str)
@@ -776,6 +767,7 @@ async fn scan_at(state: &AppState, api: &str, raw: &str) -> Result<Value, String
                             c.key = old.key.clone();
                             c.name = old.name.clone();
                             c.api = old.api.clone();
+                            c.searchable = old.searchable;
                         }
                         *old = c;
                     } else {
@@ -820,22 +812,17 @@ pub async fn enable(state: &AppState, id: &str) -> Result<Value, String> {
     let client = strict_global_client(state)?;
     let checked = validate(&client, candidate).await?;
     let provider_id = format!("github-{}", candidate.id);
-    // Explicit enable revalidates, then uses the existing provider builder and persistence.
-    let provider = tvbox::build_site_provider(
-        &provider_id,
-        &native_job(candidate),
-        &checked,
-        Some(state.proxy.clone()),
-        Vec::new(),
-    )?;
+    // Explicit enable and restart construct the same persisted request policy.
     let persisted = PersistedProvider::Tvbox {
         id: provider_id.clone(),
         name: candidate.name.clone(),
         api: tvbox::normalize_api_url(&candidate.api),
         categories: checked.classes,
+        searchable: candidate.searchable,
         parsers: Vec::new(),
         ext: None,
     };
+    let (provider, tag) = tvbox::build_persisted_site_provider(&persisted, state.proxy.clone())?;
     // Repeat calls must not overwrite a source the user already installed or edited.
     let already_registered = state.registry.get(&provider_id).is_some();
     if already_registered && !candidate.install_pending {
@@ -889,7 +876,7 @@ pub async fn enable(state: &AppState, id: &str) -> Result<Value, String> {
     disabled.retain(|id| id != &provider_id);
     crate::commands::save_disabled(&state.data_dir, &disabled)?;
     if !already_registered {
-        state.registry.register(provider);
+        state.registry.register_with_default_enabled_and_health(provider, true, Some(tag));
     }
     state.registry.set_enabled(&provider_id, true);
     crate::commands_provider::touch_providers(state);
@@ -953,6 +940,20 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn feedback_search_policy_discovery_collection_preserves_remote_field() {
+        let rows = config_candidates(&json!({"sites":[
+            {"key":"off","name":"off","type":1,"api":"https://off.invalid/api","searchable":0},
+            {"key":"two","name":"two","type":1,"api":"https://two.invalid/api","searchable":2},
+            {"key":"legacy","name":"legacy","type":1,"api":"https://legacy.invalid/api"}
+        ]}), "fixture/repository", "https://config.invalid/subscription.json");
+        let saved = serde_json::to_value(&rows).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(saved[0]["searchable"], 0, "SEARCH_POLICY_DISCOVERY_COLLECTION_REQUIRED");
+        assert_eq!(saved[1]["searchable"], 2);
+        assert_eq!(saved[2]["searchable"], Value::Null);
+    }
 
     async fn fixture() -> Arc<AppState> {
         let dir = std::env::temp_dir().join(format!(

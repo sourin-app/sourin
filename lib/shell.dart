@@ -48,6 +48,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter/services.dart';
+import 'package:flutter/gestures.dart'
+    show GestureBinding, PointerDownEvent, PointerEvent, PointerHoverEvent;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, FrameTiming;
 // ★ 自拍用（SOURIN_SHOT=1）：RenderRepaintBoundary + toImage
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
@@ -77,11 +79,14 @@ import 'ui/widgets/app_logo.dart';
 import 'ui/app_update_bootstrap.dart';
 import 'core/device.dart';
 import 'core/disk_cache.dart';
+import 'core/playback_disk_cache.dart';
+import 'core/playback_resume.dart' show CachedPlaybackIdentity;
 import 'core/ffi.dart';
 import 'core/ui_prefs.dart';
 import 'core/window_bounds.dart';
 import 'delivery_test.dart';
 import 'core/sourin_api.dart' show SectionSource, SourinApi;
+import 'core/home_failure_retry.dart';
 /*
  * ⚠️ 只 `show Episode`（集成任务 M2）
  *
@@ -929,9 +934,9 @@ Future<void> main() async {
 /// 用户装了但窗口没出现 = 完全无法使用，而且**没有任何界面能提示他**。
 /// 所以这里把异常吞掉并打印：宁可窗口停在默认几何，也不能不出现。
 ///
-/// ⚠️ `focus()` 不吞异常 —— 它只做 `SetForegroundWindow`（不抢鼠标、
-///    不改几何），失败只说明当前会话不允许抢焦点，与能否使用无关，
-///    但真出错时留下日志比静默更有用。
+/// Windows 的首次显示走 runner 的非激活通道，不主动 focus，也不恢复
+/// 用户已最小化的窗口；托盘与已有实例的用户恢复仍走其原有入口。
+/// 其它桌面平台保留 show + focus，focus 的通道异常仍按原契约上抛。
 Future<void> _showDesktopWindow() async {
   /*
    * ★★★ 2026-10-04 实测回归：**Android 上必须先判平台**
@@ -972,17 +977,29 @@ Future<void> _showDesktopWindow() async {
    * ⇒ 非桌面**直接返回**，通道一次都不碰。
    * ```
    *
-   * ⚠️ 保留 `focus()` **不吞异常**的原设计（见上面 :710-712）：桌面真出错时
-   *    留下日志比静默更有用。这里加的只是平台闸门，不是 try/catch。
+   * 非 Windows 桌面保留 `focus()` 不吞异常的原契约；Windows 首次显示
+   * 单独走非激活通道，不把首显变成一次用户主动恢复。
    */
   if (!kIsDesktop) return;
   try {
-    await windowManager.show();
+    if (Platform.isWindows) {
+      // window_manager 0.5.2 ignores show(inactive:) on Windows and also
+      // restores an iconic window. The runner owns this startup-only path.
+      await const MethodChannel('sourin/window_startup')
+          .invokeMethod<void>('showInactive');
+    } else {
+      await windowManager.show();
+    }
   } catch (e) {
     debugPrint('[SHELL] ★ 显示窗口失败（窗口可能不可见）: $e');
   }
-  await windowManager.focus();
+  if (!Platform.isWindows) await windowManager.focus();
 }
+
+// Exercise the real startup branch with mocked channels, without main(), FFI,
+// a window or user data. Production calls the private helper after bounds restore.
+@visibleForTesting
+Future<void> showDesktopWindowForTest() => _showDesktopWindow();
 
 /// ★ 「本来打算用哪个数据目录」—— 解析**失败时**也要能报出来
 ///
@@ -1784,6 +1801,14 @@ class _SourinAppState extends State<SourinApp> with WidgetsBindingObserver {
         pageRouteBuilder: <T>(RouteSettings settings, WidgetBuilder builder) {
           return PageRouteBuilder<T>(
             settings: settings,
+            // The desktop caption is outside Navigator. Its existing startup
+            // seed owns initial focus; the root route must not request its
+            // empty scope again from Route.didAdd's deferred callback.
+            // Subsequent routes and non-desktop startup keep framework policy.
+            requestFocus:
+                kIsDesktop && settings.name == Navigator.defaultRouteName
+                ? false
+                : null,
             pageBuilder: (context, animation, secondaryAnimation) =>
                 builder(context),
             transitionDuration: Duration.zero,
@@ -5121,6 +5146,7 @@ class _ShellPageState extends State<ShellPage>
           key: _homeKey,
           isTv: Device.isTv,
           onOpenDetail: _openDetail,
+          onOpenProgressDetail: _openProgressDetail,
           onOpenLive: _openLiveChannel,
           onBrowse: _openBrowse,
           /*
@@ -5334,6 +5360,7 @@ class _ShellPageState extends State<ShellPage>
             );
           },
           onOpenDetail: _openDetail,
+          onOpenProgressDetail: _openProgressDetail,
         );
       case AppTab.search:
         return SearchPage(
@@ -5368,6 +5395,9 @@ class _ShellPageState extends State<ShellPage>
         return SettingsPage(
           key: _settingsKey,
           isTv: Device.isTv,
+          onRetryHomeFailures: (provider) async =>
+              await _homeKey.currentState?.retryFailedSectionsFromSourceCard(provider) ??
+              const HomeFailureRetryResult(HomeFailureRetryStatus.unavailable),
           onProvidersChanged: () {
             _searchKey.currentState?.providersChanged();
             // ★ `reason: 'providers-changed'` —— 第三条 `force=true` 来源
@@ -5528,6 +5558,11 @@ class _ShellPageState extends State<ShellPage>
   /// 测试门禁：当前正在解析的条目数（断言被挡下的第二次没有进入解析）
   int get debugResumeResolveInFlightCount => _resumeResolveInFlight.length;
 
+  void _openProgressDetail(String provider, String id, String episodeId) {
+    unawaited(_openDetailResolvingResume(provider, id,
+        selectedEpisodeId: episodeId));
+  }
+
   void _openDetail(String provider, String id) {
     debugPrint('[NAV] 打开合并页: $provider:$id');
     /*
@@ -5578,9 +5613,11 @@ class _ShellPageState extends State<ShellPage>
   ///   只给 episodeIndex 而列表为空 ⇒ _prevEpisode（_episodes[_epIndex-1]）
   ///   在空列表上越界 ⇒ 实测踩到 RangeError（player_page.dart:8595）。
   /// · 没有按集进度的条目（搜索/浏览里第一次点开的）走**原路径，零额外开销**。
-  /// · 失败一律回退原路径（宁可慢一点/退回旧行为，也不能打不开）。
+  /// · 作品级入口失败保留原路径；历史卡显式选集未确认时提示错误并停止自动播放。
   /// ```
-  Future<void> _openDetailResolvingResume(String provider, String id) async {
+  Future<void> _openDetailResolvingResume(String provider, String id, {
+    String? selectedEpisodeId,
+  }) async {
     /*
      * ★ ⓪ 本地条目**先短路** —— 别白等那次注定失败的请求（CodeRabbit PR#30）。
      *
@@ -5610,7 +5647,17 @@ class _ShellPageState extends State<ShellPage>
     if (!debugResumeDedupeOff) _resumeResolveInFlight.add(inFlightKey);
 
     var pushed = false;
+    void stopSelected(String message) {
+      if (pushed || !mounted) return;
+      pushed = true;
+      showAppToast(context, message);
+    }
+
     void pushDefault() {
+      if (selectedEpisodeId != null) {
+        stopSelected('暂时无法确认这条观看记录对应的剧集，请稍后重试。');
+        return;
+      }
       if (pushed || !mounted) return;
       pushed = true;
       Navigator.of(context).push(_mediaRoute(provider, id));
@@ -5636,8 +5683,33 @@ class _ShellPageState extends State<ShellPage>
                 (p.episodeId?.isNotEmpty ?? false),
           )
           .toList();
-      if (mine.isEmpty) {
+      if (mine.isEmpty && selectedEpisodeId == null) {
         pushDefault();
+        return;
+      }
+
+      // Descriptor lookup is local and advisory; native reopen still verifies bytes.
+      final cachedIdentity = await PlaybackDiskCache.lookupResumeIdentity(
+        sourceId: provider, contentId: id, progress: mine,
+        selectedEpisodeId: selectedEpisodeId,
+      );
+      if (pushed || !mounted) return;
+      if (cachedIdentity != null &&
+          cachedIdentity.isCurrent &&
+          cachedIdentity.matches(sourceId: provider, contentId: id) &&
+          mine.any((p) => p.episodeId == cachedIdentity.episodeId)) {
+        final matchedProgress = mine
+            .where((p) => p.episodeId == cachedIdentity.episodeId)
+            .firstOrNull;
+        pushed = true;
+        Navigator.of(context).push(_mediaRoute(
+          provider, id,
+          title: cachedIdentity.title,
+          cover: matchedProgress?.cover,
+          episodeId: cachedIdentity.episodeId,
+          episodeTitle: cachedIdentity.episodeTitle,
+          initialCachedIdentity: cachedIdentity,
+        ));
         return;
       }
 
@@ -5650,14 +5722,29 @@ class _ShellPageState extends State<ShellPage>
         }
       }
 
-      // 集序最靠后的那条进度行 = 该续播的集
+      // A history card is an explicit episode selection. Work-only entries
+      // retain the established furthest-episode policy.
       var best = -1;
-      for (final p in mine) {
-        final i = eps.indexWhere((e) => e.id == p.episodeId);
-        if (i > best) best = i;
+      if (selectedEpisodeId != null) {
+        final selected = <int>[
+          for (var i = 0; i < eps.length; i++)
+            if (eps[i].id == selectedEpisodeId) i,
+        ];
+        if (selected.length != 1) {
+          stopSelected(selected.isEmpty
+              ? '这条观看记录对应的剧集已不存在，请从作品卡片重新选择。'
+              : '这条观看记录对应多条线路，请从作品卡片重新选择。');
+          return;
+        }
+        best = selected.single;
+      } else {
+        for (final p in mine) {
+          final i = eps.indexWhere((e) => e.id == p.episodeId);
+          if (i > best) best = i;
+        }
       }
 
-      if (best <= 0 || best >= eps.length) {
+      if (best < 0 || best >= eps.length) {
         debugPrint('[NAV] 无可续播集（best=$best）⇒ 按原路径打开');
         pushDefault();
         return;
@@ -5680,7 +5767,8 @@ class _ShellPageState extends State<ShellPage>
         ),
       );
     } catch (e) {
-      debugPrint('[NAV] 续播定位失败（$e）⇒ 按原路径打开');
+      debugPrint('[NAV] 续播定位失败（$e）⇒ '
+          '${selectedEpisodeId == null ? "按原路径打开" : "停止未确认的历史选集"}');
       pushDefault();
     } finally {
       /*
@@ -5721,18 +5809,23 @@ class _ShellPageState extends State<ShellPage>
   MaterialPageRoute<void> _mediaRoute(
     String provider,
     String id, {
+    String title = '',
+    String? cover,
     String? episodeId,
     String? episodeTitle,
     int? episodeIndex,
+    CachedPlaybackIdentity? initialCachedIdentity,
     List<Episode> episodes = const <Episode>[],
   }) {
     return MaterialPageRoute<void>(
       builder: (ctx) => MediaPage(
         provider: provider,
         id: id,
-        // ⚠️ 标题此刻还不知道（要详情才有）——
-        //    合并页会在详情加载完后用 `updateDisplayTitle` 补上。
-        title: '',
+        // Unknown titles retain the original empty fallback; local progress may
+        // supply display information without pretending that details loaded.
+        title: title,
+        cover: cover,
+        initialCachedIdentity: initialCachedIdentity,
         // ★ T9：把"从哪一集开始"透传给播放器（三者同传，理由见上）。
         episodeId: episodeId,
         episodeTitle: episodeTitle,
@@ -6350,6 +6443,11 @@ class _CustomTitleBar extends StatelessWidget implements PreferredSizeWidget {
           key: const ValueKey('shell-window-minimize'),
           icon: AppIcons.remove_rounded,
           onTap: onMinimize,
+          // Navigator's own autofocus is independent of Route.requestFocus.
+          // The first real caption target participates in the same scope so
+          // it wins the idle startup autofocus race; desktop pointer intent
+          // still suppresses the visual ring until keyboard navigation.
+          autofocus: true,
           // 深色态 hover 用白色微亮，浅色态用主题 secondary
           hoverColor: dark ? Colors.white24 : fg.withValues(alpha: 0.12),
           iconColor: fg,
@@ -6387,13 +6485,14 @@ class _WinButton extends StatefulWidget {
     this.hoverIcon,
     this.small = false,
     this.iconColor,
+    this.autofocus = false,
   });
 
   final IconData icon;
   final VoidCallback onTap;
   final Color hoverColor;
   final Color? hoverIcon;
-  final bool small;
+  final bool small, autofocus;
   final Color? iconColor;
 
   @override
@@ -6402,6 +6501,45 @@ class _WinButton extends StatefulWidget {
 
 class _WinButtonState extends State<_WinButton> {
   bool _hovered = false;
+  bool _showFocusHighlight = false;
+  bool _keyboardIntent = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _keyboardIntent = Device.isTv;
+    HardwareKeyboard.instance.addHandler(_onKeyboardInput);
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_onPointerInput);
+  }
+
+  // Startup priming must still seed a real focus target for TV/keyboard input.
+  // Desktop's traditional highlight mode also includes a mouse, so it alone
+  // cannot distinguish that seed from a deliberate Tab/directional selection.
+  bool _onKeyboardInput(KeyEvent event) {
+    if (event is KeyDownEvent || event is KeyRepeatEvent) {
+      _setKeyboardIntent(true);
+    }
+    return false; // Observe only: preserve the original traversal/shortcuts.
+  }
+
+  void _onPointerInput(PointerEvent event) {
+    if (event is PointerDownEvent || event is PointerHoverEvent) {
+      _setKeyboardIntent(false);
+    }
+  }
+
+  void _setKeyboardIntent(bool value) {
+    if (mounted && _keyboardIntent != value) {
+      setState(() => _keyboardIntent = value);
+    }
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onKeyboardInput);
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_onPointerInput);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -6414,17 +6552,57 @@ class _WinButtonState extends State<_WinButton> {
       child: SizedBox(
         width: Sp.x12,
         height: Sp.x10,
-        child: controls.IconButton(
-          onPressed: widget.onTap,
-          icon: Icon(
-            widget.icon,
-            size: widget.small ? FontSizes.cap : FontSizes.base,
-            color: iconColor,
-          ),
-          style: controls.IconButton.styleFrom(
-            backgroundColor: _hovered ? widget.hoverColor : Colors.transparent,
-            foregroundColor: iconColor,
-            shape: const RoundedRectangleBorder(),
+        child: MergeSemantics(
+          child: FocusableActionDetector(
+            autofocus: widget.autofocus,
+            onShowFocusHighlight: (value) {
+              if (_showFocusHighlight != value) {
+                setState(() => _showFocusHighlight = value);
+              }
+            },
+            shortcuts: const {
+              SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+              SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+              SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+            },
+            actions: {
+              ActivateIntent: CallbackAction<ActivateIntent>(
+                onInvoke: (_) {
+                  widget.onTap();
+                  return null;
+                },
+              ),
+            },
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: Radii.rMd,
+                border: _keyboardIntent && _showFocusHighlight
+                    ? Border.all(
+                        color: miuix.MiuixTheme.of(context).colors.primary,
+                        width: Sp.x1 / 2,
+                      )
+                    : null,
+              ),
+              // Keep one focus/shortcut owner; the actual Miuix control keeps
+              // its existing pointer, hover, press feedback and semantics.
+              child: ExcludeFocus(
+                child: controls.IconButton(
+                  onPressed: widget.onTap,
+                  icon: Icon(
+                    widget.icon,
+                    size: widget.small ? FontSizes.cap : FontSizes.base,
+                    color: iconColor,
+                  ),
+                  style: controls.IconButton.styleFrom(
+                    backgroundColor: _hovered
+                        ? widget.hoverColor
+                        : Colors.transparent,
+                    foregroundColor: iconColor,
+                    shape: const RoundedRectangleBorder(),
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
       ),

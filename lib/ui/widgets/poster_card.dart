@@ -194,8 +194,11 @@ class _PosterCardState extends State<PosterCard> {
 
   void _imageLoaded(String? cover, int revision) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || revision != _coverRevision || cover != widget.cover ||
-          _loaded || _failed) {
+      if (!mounted ||
+          revision != _coverRevision ||
+          cover != widget.cover ||
+          _loaded ||
+          _failed) {
         return;
       }
       setState(() => _loaded = true);
@@ -209,7 +212,11 @@ class _PosterCardState extends State<PosterCard> {
 
   void _imageFailed(String? cover, int revision) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || revision != _coverRevision || cover != widget.cover || _failed) return;
+      if (!mounted ||
+          revision != _coverRevision ||
+          cover != widget.cover ||
+          _failed)
+        return;
       setState(() => _failed = true);
       if (_retryCount >= 2) return;
       _retryCount++;
@@ -437,7 +444,9 @@ class _PosterCardState extends State<PosterCard> {
           onFocusChange: (f) {
             if (f != _focused) setState(() => _focused = f);
           },
-          borderRadius: Radii.rMd,
+          // The press surface contains text as well as the rounded poster.
+          // Clipping the whole column rounds away the first/last title glyphs.
+          borderRadius: BorderRadius.zero,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,

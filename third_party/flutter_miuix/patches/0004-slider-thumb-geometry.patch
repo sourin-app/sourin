@@ -1,0 +1,621 @@
+--- a/lib/src/theme/miuix/components/miuix_slider.dart
++++ b/lib/src/theme/miuix/components/miuix_slider.dart
+@@ -25,8 +25,11 @@
+     SpringDescription.withDampingRatio(mass: 1, stiffness: 322, ratio: 0.96);
+ 
+ /// thumb 缩放弹簧。对应 Kotlin `ThumbScaleAnimationSpec = spring(dampingRatio = 0.6f, stiffness = 987f)`。
+-final SpringDescription _thumbScaleSpring =
+-    SpringDescription.withDampingRatio(mass: 1, stiffness: 987, ratio: 0.6);
++final SpringDescription _thumbScaleSpring = SpringDescription.withDampingRatio(
++  mass: 1,
++  stiffness: 987,
++  ratio: 0.6,
++);
+ 
+ /// Slider 颜色配置。对应 Kotlin `SliderColors`。
+ @immutable
+@@ -125,13 +128,18 @@
+     this.onValueChangeFinished,
+     this.reverseDirection = false,
+     this.height = MiuixSliderDefaults.minHeight,
++    this.thumbRadius,
+     this.colors,
+     this.hapticEffect = MiuixSliderDefaults.defaultHapticEffect,
+     this.showKeyPoints = false,
+     this.keyPoints,
+     this.magnetThreshold = 0.02,
+-  })  : assert(steps >= 0, 'steps should be >= 0'),
+-        assert(min < max, 'min should be less than max');
++  }) : assert(steps >= 0, 'steps should be >= 0'),
++       assert(min < max, 'min should be less than max'),
++       assert(
++         thumbRadius == null ||
++             (thumbRadius > 0 && thumbRadius < double.infinity),
++       );
+ 
+   final double value;
+   final ValueChanged<double>? onValueChanged;
+@@ -142,6 +150,10 @@
+   final VoidCallback? onValueChangeFinished;
+   final bool reverseDirection;
+   final double height;
++
++  /// Optional visual thumb radius; null preserves the track-relative default.
++  /// It does not change the value axis inset or gesture mapping.
++  final double? thumbRadius;
+   final MiuixSliderColors? colors;
+   final MiuixSliderHapticEffect hapticEffect;
+   final bool showKeyPoints;
+@@ -224,31 +236,26 @@
+     final active = _isPressed || _isDragging || _isHoveringThumb;
+     final target = active ? MiuixSliderDefaults.thumbScaleActive : 1.0;
+     _thumbScale.animateWith(
+-      SpringSimulation(
+-        _thumbScaleSpring,
+-        _thumbScale.value,
+-        target,
+-        0,
+-      ),
++      SpringSimulation(_thumbScaleSpring, _thumbScale.value, target, 0),
+     );
+   }
+ 
+   List<double> get _stepFractions => _stepsToTickFractions(widget.steps);
+ 
+   List<double> get _keyPointFractions => _computeKeyPointFractions(
+-        widget.keyPoints,
+-        _stepFractions,
+-        widget.min,
+-        widget.max,
+-        widget.showKeyPoints,
+-      );
++    widget.keyPoints,
++    _stepFractions,
++    widget.min,
++    widget.max,
++    widget.showKeyPoints,
++  );
+ 
+   List<double> get _allKeyPointFractions => _computeAllKeyPointFractions(
+-        widget.keyPoints,
+-        _stepFractions,
+-        widget.min,
+-        widget.max,
+-      );
++    widget.keyPoints,
++    _stepFractions,
++    widget.min,
++    widget.max,
++  );
+ 
+   double _fractionToValue(double fraction) {
+     return _resolveValueFromFraction(
+@@ -263,8 +270,10 @@
+ 
+   double _horizontalVisualFraction(double offsetX) {
+     final thumbRadius = _layoutHeight / 2;
+-    final availableWidth =
+-        (_layoutWidth - 2 * thumbRadius).clamp(0.0, double.infinity);
++    final availableWidth = (_layoutWidth - 2 * thumbRadius).clamp(
++      0.0,
++      double.infinity,
++    );
+     if (availableWidth == 0) return 0;
+     return ((offsetX - thumbRadius) / availableWidth).clamp(0.0, 1.0);
+   }
+@@ -284,8 +293,9 @@
+     _updateThumbScale();
+ 
+     final visualFraction = _horizontalVisualFraction(localX);
+-    final fractionForValue =
+-        _effectiveReverse ? 1 - visualFraction : visualFraction;
++    final fractionForValue = _effectiveReverse
++        ? 1 - visualFraction
++        : visualFraction;
+     final newValue = _fractionToValue(fractionForValue);
+     _hapticState.reset(newValue, widget.min, widget.max, _coercedValue);
+     _setValueDuringDrag(newValue);
+@@ -296,8 +306,9 @@
+   void _onDragUpdate(double localX) {
+     if (!_effectiveEnabled) return;
+     final visualFraction = _horizontalVisualFraction(localX);
+-    final fractionForValue =
+-        _effectiveReverse ? 1 - visualFraction : visualFraction;
++    final fractionForValue = _effectiveReverse
++        ? 1 - visualFraction
++        : visualFraction;
+     final newValue = _fractionToValue(fractionForValue);
+     _hapticState.handleHapticFeedback(
+       newValue,
+@@ -328,15 +339,18 @@
+   void _onHover(double localX) {
+     if (!_effectiveEnabled || _layoutWidth == 0) return;
+     final thumbRadius = _layoutHeight / 2;
+-    final availableWidth =
+-        (_layoutWidth - 2 * thumbRadius).clamp(0.0, double.infinity);
+-    final knobRadius = thumbRadius * MiuixSliderDefaults.thumbRadiusRatio;
++    final availableWidth = (_layoutWidth - 2 * thumbRadius).clamp(
++      0.0,
++      double.infinity,
++    );
++    final knobRadius =
++        widget.thumbRadius ??
++        thumbRadius * MiuixSliderDefaults.thumbRadiusRatio;
+     final hitRadius = knobRadius + thumbRadius * 0.5;
+ 
+     final fraction =
+         (_animatedValue.value - widget.min) / (widget.max - widget.min);
+-    final effectiveFraction =
+-        _effectiveReverse ? 1 - fraction : fraction;
++    final effectiveFraction = _effectiveReverse ? 1 - fraction : fraction;
+     final thumbX = thumbRadius + effectiveFraction * availableWidth;
+     final isOver = (localX - thumbX).abs() <= hitRadius;
+     if (_isHoveringThumb != isOver) {
+@@ -410,6 +424,7 @@
+                     showKeyPoints: widget.showKeyPoints,
+                     stepFractions: _keyPointFractions,
+                     thumbScale: _thumbScale.value,
++                    thumbRadiusOverride: widget.thumbRadius,
+                     reverseDirection: _effectiveReverse,
+                     dragOverlayAlpha: _dragOverlay.value,
+                   ),
+@@ -426,8 +441,9 @@
+   void _jumpTo(double localX) {
+     if (!_effectiveEnabled) return;
+     final visualFraction = _horizontalVisualFraction(localX);
+-    final fractionForValue =
+-        _effectiveReverse ? 1 - visualFraction : visualFraction;
++    final fractionForValue = _effectiveReverse
++        ? 1 - visualFraction
++        : visualFraction;
+     final newValue = _fractionToValue(fractionForValue);
+     widget.onValueChanged?.call(newValue);
+     _animateValueTo(newValue);
+@@ -457,8 +473,8 @@
+     this.showKeyPoints = false,
+     this.keyPoints,
+     this.magnetThreshold = 0.02,
+-  })  : assert(steps >= 0, 'steps should be >= 0'),
+-        assert(min < max, 'min should be less than max');
++  }) : assert(steps >= 0, 'steps should be >= 0'),
++       assert(min < max, 'min should be less than max');
+ 
+   final double value;
+   final ValueChanged<double>? onValueChanged;
+@@ -556,31 +572,26 @@
+     final active = _isPressed || _isDragging || _isHoveringThumb;
+     final target = active ? MiuixSliderDefaults.thumbScaleActive : 1.0;
+     _thumbScale.animateWith(
+-      SpringSimulation(
+-        _thumbScaleSpring,
+-        _thumbScale.value,
+-        target,
+-        0,
+-      ),
++      SpringSimulation(_thumbScaleSpring, _thumbScale.value, target, 0),
+     );
+   }
+ 
+   List<double> get _stepFractions => _stepsToTickFractions(widget.steps);
+ 
+   List<double> get _keyPointFractions => _computeKeyPointFractions(
+-        widget.keyPoints,
+-        _stepFractions,
+-        widget.min,
+-        widget.max,
+-        widget.showKeyPoints,
+-      );
++    widget.keyPoints,
++    _stepFractions,
++    widget.min,
++    widget.max,
++    widget.showKeyPoints,
++  );
+ 
+   List<double> get _allKeyPointFractions => _computeAllKeyPointFractions(
+-        widget.keyPoints,
+-        _stepFractions,
+-        widget.min,
+-        widget.max,
+-      );
++    widget.keyPoints,
++    _stepFractions,
++    widget.min,
++    widget.max,
++  );
+ 
+   double _fractionToValue(double fraction) {
+     return _resolveValueFromFraction(
+@@ -595,8 +606,10 @@
+ 
+   double _verticalVisualFraction(double offsetY) {
+     final thumbRadius = _layoutWidth / 2;
+-    final availableHeight =
+-        (_layoutHeight - 2 * thumbRadius).clamp(0.0, double.infinity);
++    final availableHeight = (_layoutHeight - 2 * thumbRadius).clamp(
++      0.0,
++      double.infinity,
++    );
+     if (availableHeight == 0) return 0;
+     return ((offsetY - thumbRadius) / availableHeight).clamp(0.0, 1.0);
+   }
+@@ -613,8 +626,9 @@
+   void _applyValueAt(double localY) {
+     final visualFraction = _verticalVisualFraction(localY);
+     // 垂直方向默认从下到上递增，因此取 1 - visualFraction
+-    final fractionForValue =
+-        widget.reverseDirection ? visualFraction : 1 - visualFraction;
++    final fractionForValue = widget.reverseDirection
++        ? visualFraction
++        : 1 - visualFraction;
+     final newValue = _fractionToValue(fractionForValue);
+     _hapticState.handleHapticFeedback(
+       newValue,
+@@ -646,15 +660,16 @@
+   void _onHover(double localY) {
+     if (!_effectiveEnabled || _layoutHeight == 0) return;
+     final thumbRadius = _layoutWidth / 2;
+-    final availableHeight =
+-        (_layoutHeight - 2 * thumbRadius).clamp(0.0, double.infinity);
++    final availableHeight = (_layoutHeight - 2 * thumbRadius).clamp(
++      0.0,
++      double.infinity,
++    );
+     final knobRadius = thumbRadius * MiuixSliderDefaults.thumbRadiusRatio;
+     final hitRadius = knobRadius + thumbRadius * 0.5;
+ 
+     final fraction =
+         (_animatedValue.value - widget.min) / (widget.max - widget.min);
+-    final effectiveFraction =
+-        widget.reverseDirection ? fraction : 1 - fraction;
++    final effectiveFraction = widget.reverseDirection ? fraction : 1 - fraction;
+     final thumbY = thumbRadius + effectiveFraction * availableHeight;
+     final isOver = (localY - thumbY).abs() <= hitRadius;
+     if (_isHoveringThumb != isOver) {
+@@ -695,8 +710,9 @@
+                     _isPressed = false;
+                     _updateThumbScale();
+                     // 单击直接跳转
+-                    final visualFraction =
+-                        _verticalVisualFraction(d.localPosition.dy);
++                    final visualFraction = _verticalVisualFraction(
++                      d.localPosition.dy,
++                    );
+                     final fractionForValue = widget.reverseDirection
+                         ? visualFraction
+                         : 1 - visualFraction;
+@@ -771,8 +787,8 @@
+     this.showKeyPoints = false,
+     this.keyPoints,
+     this.magnetThreshold = 0.02,
+-  })  : assert(steps >= 0, 'steps should be >= 0'),
+-        assert(min < max, 'min should be less than max');
++  }) : assert(steps >= 0, 'steps should be >= 0'),
++       assert(min < max, 'min should be less than max');
+ 
+   final double startValue;
+   final double endValue;
+@@ -821,10 +837,14 @@
+     super.initState();
+     _currentStart = _coercedStart;
+     _currentEnd = _coercedEnd;
+-    _animatedStart =
+-        AnimationController.unbounded(vsync: this, value: _currentStart);
+-    _animatedEnd =
+-        AnimationController.unbounded(vsync: this, value: _currentEnd);
++    _animatedStart = AnimationController.unbounded(
++      vsync: this,
++      value: _currentStart,
++    );
++    _animatedEnd = AnimationController.unbounded(
++      vsync: this,
++      value: _currentEnd,
++    );
+     _startThumbScale = AnimationController.unbounded(vsync: this, value: 1.0);
+     _endThumbScale = AnimationController.unbounded(vsync: this, value: 1.0);
+     _dragOverlay = AnimationController(
+@@ -918,19 +938,19 @@
+   List<double> get _stepFractions => _stepsToTickFractions(widget.steps);
+ 
+   List<double> get _keyPointFractions => _computeKeyPointFractions(
+-        widget.keyPoints,
+-        _stepFractions,
+-        widget.min,
+-        widget.max,
+-        widget.showKeyPoints,
+-      );
++    widget.keyPoints,
++    _stepFractions,
++    widget.min,
++    widget.max,
++    widget.showKeyPoints,
++  );
+ 
+   List<double> get _allKeyPointFractions => _computeAllKeyPointFractions(
+-        widget.keyPoints,
+-        _stepFractions,
+-        widget.min,
+-        widget.max,
+-      );
++    widget.keyPoints,
++    _stepFractions,
++    widget.min,
++    widget.max,
++  );
+ 
+   double _fractionToValue(double fraction) {
+     return _resolveValueFromFraction(
+@@ -945,8 +965,10 @@
+ 
+   double _horizontalVisualFraction(double offsetX) {
+     final thumbRadius = _layoutHeight / 2;
+-    final availableWidth =
+-        (_layoutWidth - 2 * thumbRadius).clamp(0.0, double.infinity);
++    final availableWidth = (_layoutWidth - 2 * thumbRadius).clamp(
++      0.0,
++      double.infinity,
++    );
+     if (availableWidth == 0) return 0;
+     return ((offsetX - thumbRadius) / availableWidth).clamp(0.0, 1.0);
+   }
+@@ -954,15 +976,16 @@
+   void _onDragStart(double localX) {
+     if (!_effectiveEnabled || _layoutWidth == 0) return;
+     final thumbRadius = _layoutHeight / 2;
+-    final availableWidth =
+-        (_layoutWidth - 2 * thumbRadius).clamp(0.0, double.infinity);
++    final availableWidth = (_layoutWidth - 2 * thumbRadius).clamp(
++      0.0,
++      double.infinity,
++    );
+     final knobRadius = thumbRadius * MiuixSliderDefaults.thumbRadiusRatio;
+     final hitRadius = knobRadius + thumbRadius * 0.5;
+ 
+     final startFraction =
+         (_currentStart - widget.min) / (widget.max - widget.min);
+-    final endFraction =
+-        (_currentEnd - widget.min) / (widget.max - widget.min);
++    final endFraction = (_currentEnd - widget.min) / (widget.max - widget.min);
+     final startPos = thumbRadius + startFraction * availableWidth;
+     final endPos = thumbRadius + endFraction * availableWidth;
+ 
+@@ -1005,8 +1028,9 @@
+   void _applyDragAt(double localX) {
+     final visualFraction = _horizontalVisualFraction(localX);
+     if (_isDraggingStart) {
+-      final newStart =
+-          _fractionToValue(visualFraction).clamp(widget.min, _currentEnd);
++      final newStart = _fractionToValue(
++        visualFraction,
++      ).clamp(widget.min, _currentEnd);
+       _currentStart = newStart;
+       _lastDraggedIsStart = true;
+       _hapticState.handleStartHapticFeedback(
+@@ -1021,8 +1045,9 @@
+       _animatedStart.value = newStart;
+       widget.onValueChanged?.call((newStart, _currentEnd));
+     } else if (_isDraggingEnd) {
+-      final newEnd =
+-          _fractionToValue(visualFraction).clamp(_currentStart, widget.max);
++      final newEnd = _fractionToValue(
++        visualFraction,
++      ).clamp(_currentStart, widget.max);
+       _currentEnd = newEnd;
+       _lastDraggedIsStart = false;
+       _hapticState.handleEndHapticFeedback(
+@@ -1121,6 +1146,7 @@
+     required this.thumbScale,
+     required this.reverseDirection,
+     required this.dragOverlayAlpha,
++    this.thumbRadiusOverride,
+   });
+ 
+   final Color backgroundColor;
+@@ -1137,6 +1163,7 @@
+   final double thumbScale;
+   final bool reverseDirection;
+   final double dragOverlayAlpha;
++  final double? thumbRadiusOverride;
+ 
+   @override
+   void paint(Canvas canvas, Size size) {
+@@ -1151,6 +1178,7 @@
+     // 对应 Kotlin `Canvas(modifier.clip(CircleShape))`：把绘制裁进胶囊轨道内。
+     // 前景线用 StrokeCap.round，在 0%/100% 端点（水平非反向 startX=0、反向
+     // startX=width，垂直 bottom）圆头半径为 height/2，不裁剪会溢出轨道左/右/下边界。
++    canvas.save();
+     canvas.clipRRect(bgRect);
+     canvas.drawRRect(bgRect, bgPaint);
+ 
+@@ -1164,8 +1192,10 @@
+ 
+     if (isVertical) {
+       final thumbRadius = size.width / 2;
+-      final availableHeight =
+-          (size.height - 2 * thumbRadius).clamp(0.0, double.infinity);
++      final availableHeight = (size.height - 2 * thumbRadius).clamp(
++        0.0,
++        double.infinity,
++      );
+       final effectiveFraction = reverseDirection ? fraction : 1 - fraction;
+       final centerY = thumbRadius + effectiveFraction * availableHeight;
+       final centerX = size.width / 2;
+@@ -1185,8 +1215,9 @@
+       if (showKeyPoints && stepFractions.isNotEmpty) {
+         final kpRadius = size.width / 7.5;
+         for (final stepFraction in stepFractions) {
+-          final effectiveStep =
+-              reverseDirection ? stepFraction : 1 - stepFraction;
++          final effectiveStep = reverseDirection
++              ? stepFraction
++              : 1 - stepFraction;
+           final y = thumbRadius + effectiveStep * availableHeight;
+           final kpColor = y >= centerY
+               ? keyPointForegroundColor
+@@ -1207,8 +1238,10 @@
+       );
+     } else {
+       final thumbRadius = size.height / 2;
+-      final availableWidth =
+-          (size.width - 2 * thumbRadius).clamp(0.0, double.infinity);
++      final availableWidth = (size.width - 2 * thumbRadius).clamp(
++        0.0,
++        double.infinity,
++      );
+       final effectiveFraction = reverseDirection ? 1 - fraction : fraction;
+       final centerX = thumbRadius + effectiveFraction * availableWidth;
+       final centerY = size.height / 2;
+@@ -1229,8 +1262,9 @@
+       if (showKeyPoints && stepFractions.isNotEmpty) {
+         final kpRadius = size.height / 7.5;
+         for (final stepFraction in stepFractions) {
+-          final effectiveStep =
+-              reverseDirection ? 1 - stepFraction : stepFraction;
++          final effectiveStep = reverseDirection
++              ? 1 - stepFraction
++              : stepFraction;
+           final x = thumbRadius + effectiveStep * availableWidth;
+           final isSelected = reverseDirection ? x >= centerX : x <= centerX;
+           final kpColor = isSelected ? keyPointForegroundColor : keyPointColor;
+@@ -1242,13 +1276,18 @@
+         }
+       }
+ 
+-      // Thumb
++      // A larger horizontal thumb is painted outside the clipped thin track.
++      // The value center remains track-relative, preserving seek coordinates.
++      if (thumbRadiusOverride != null) canvas.restore();
+       canvas.drawCircle(
+         Offset(centerX, centerY),
+-        thumbRadius * MiuixSliderDefaults.thumbRadiusRatio * thumbScale,
++        (thumbRadiusOverride ??
++                thumbRadius * MiuixSliderDefaults.thumbRadiusRatio) *
++            thumbScale,
+         Paint()..color = thumbColor,
+       );
+     }
++    if (isVertical || thumbRadiusOverride == null) canvas.restore();
+   }
+ 
+   @override
+@@ -1263,6 +1302,7 @@
+       max != oldDelegate.max ||
+       showKeyPoints != oldDelegate.showKeyPoints ||
+       thumbScale != oldDelegate.thumbScale ||
++      thumbRadiusOverride != oldDelegate.thumbRadiusOverride ||
+       reverseDirection != oldDelegate.reverseDirection ||
+       dragOverlayAlpha != oldDelegate.dragOverlayAlpha ||
+       !identical(stepFractions, oldDelegate.stepFractions);
+@@ -1321,8 +1361,10 @@
+     }
+ 
+     final thumbRadius = size.height / 2;
+-    final availableWidth =
+-        (size.width - 2 * thumbRadius).clamp(0.0, double.infinity);
++    final availableWidth = (size.width - 2 * thumbRadius).clamp(
++      0.0,
++      double.infinity,
++    );
+     final startFraction = (valueStart - min) / (max - min);
+     final endFraction = (valueEnd - min) / (max - min);
+     final startX = thumbRadius + startFraction * availableWidth;
+@@ -1334,11 +1376,7 @@
+       ..color = foregroundColor
+       ..strokeWidth = size.height
+       ..strokeCap = StrokeCap.round;
+-    canvas.drawLine(
+-      Offset(startX, centerY),
+-      Offset(endX, centerY),
+-      fgPaint,
+-    );
++    canvas.drawLine(Offset(startX, centerY), Offset(endX, centerY), fgPaint);
+ 
+     // 关键点
+     if (showKeyPoints && stepFractions.isNotEmpty) {
+@@ -1417,8 +1455,13 @@
+     _handleEdgeHaptic(currentValue, min, max);
+ 
+     if (hapticEffect == MiuixSliderHapticEffect.step) {
+-      _handleStepHaptic(currentValue, min, max, keyPointFractions,
+-          hasCustomKeyPoints);
++      _handleStepHaptic(
++        currentValue,
++        min,
++        max,
++        keyPointFractions,
++        hasCustomKeyPoints,
++      );
+     }
+   }
+ 
+@@ -1443,7 +1486,12 @@
+ 
+     if (hasCustomKeyPoints && keyPointFractions.isNotEmpty) {
+       _handleKeyPointHaptic(
+-          currentValue, min, max, keyPointFractions, isNotAtEdge);
++        currentValue,
++        min,
++        max,
++        keyPointFractions,
++        isNotAtEdge,
++      );
+     } else if (!isNotAtEdge) {
+       _lastStep = currentValue;
+     } else if (currentValue != _lastStep && isNotAtEdge) {
+@@ -1507,8 +1555,15 @@
+     if (hapticEffect == MiuixSliderHapticEffect.none) return;
+     _handleEdge(currentValue, min, isStart: true);
+     if (hapticEffect == MiuixSliderHapticEffect.step) {
+-      _handleStep(currentValue, min, max, keyPointFractions,
+-          hasCustomKeyPoints, isStart: true, edgeValue: min);
++      _handleStep(
++        currentValue,
++        min,
++        max,
++        keyPointFractions,
++        hasCustomKeyPoints,
++        isStart: true,
++        edgeValue: min,
++      );
+     }
+   }
+ 
+@@ -1523,13 +1578,23 @@
+     if (hapticEffect == MiuixSliderHapticEffect.none) return;
+     _handleEdge(currentValue, max, isStart: false);
+     if (hapticEffect == MiuixSliderHapticEffect.step) {
+-      _handleStep(currentValue, min, max, keyPointFractions,
+-          hasCustomKeyPoints, isStart: false, edgeValue: max);
++      _handleStep(
++        currentValue,
++        min,
++        max,
++        keyPointFractions,
++        hasCustomKeyPoints,
++        isStart: false,
++        edgeValue: max,
++      );
+     }
+   }
+ 
+-  void _handleEdge(double currentValue, double edgeValue,
+-      {required bool isStart}) {
++  void _handleEdge(
++    double currentValue,
++    double edgeValue, {
++    required bool isStart,
++  }) {
+     final isAtEdge = currentValue == edgeValue;
+     if (isStart) {
+       if (isAtEdge && !_startEdgeTriggered) {
+@@ -1611,9 +1676,7 @@
+ 
+ /// 将点值转换为归一化分数。对应 Kotlin `pointsToFractions`。
+ List<double> _pointsToFractions(List<double> points, double min, double max) {
+-  return points
+-      .map((p) => ((p - min) / (max - min)).clamp(0.0, 1.0))
+-      .toList();
++  return points.map((p) => ((p - min) / (max - min)).clamp(0.0, 1.0)).toList();
+ }
+ 
+ /// 计算用于显示的关键点分数。对应 Kotlin `computeKeyPointFractions`。

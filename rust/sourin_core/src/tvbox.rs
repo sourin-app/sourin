@@ -52,6 +52,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(test)]
+#[path = "feedback_search_policy_tests.rs"]
+mod feedback_search_policy_tests;
+
 /// 与 TVBox / tvbox-convert.mjs 保持一致的 UA
 pub const TVBOX_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
@@ -759,6 +763,8 @@ pub struct SiteJob {
     pub api: String,
     /// 原始 type（仅用于报告）
     pub kind: Option<i64>,
+    /// Subscription search policy, independent of the user's enabled choice.
+    pub searchable: Option<i64>,
     /// `type: 3` + `api: csp_Xxx` 且 **Xxx 有 Rust 实现**时的类名（`"Bili"`）
     ///
     /// ```text
@@ -780,6 +786,18 @@ fn site_type(v: &serde_json::Value) -> Option<i64> {
         Some(serde_json::Value::String(s)) => s.trim().parse::<i64>().ok(),
         _ => None,
     }
+}
+
+pub(crate) fn site_searchable(v: &serde_json::Value) -> Option<i64> {
+    match v.get("searchable") {
+        Some(serde_json::Value::Number(n)) => n.as_i64(),
+        Some(serde_json::Value::String(s)) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn search_allowed(searchable: Option<i64>) -> bool {
+    searchable.unwrap_or(1) == 1
 }
 
 /// 不支持的类型说明（对应 TYPE_DESC）
@@ -912,6 +930,7 @@ pub fn collect_sites(
                 name: raw_name,
                 api,
                 kind,
+                searchable: site_searchable(s),
                 csp: None,
                 ext: resolve_ext_resource(&crate::csp::ext_text(s.get("ext")), base_url),
             });
@@ -939,6 +958,7 @@ pub fn collect_sites(
                     // 归一化（剥查询串/尾斜杠）保留 `csp_Bili` 原样
                     api: normalize_api_url(&raw_api),
                     kind,
+                    searchable: site_searchable(s),
                     csp: crate::csp::class_of(&raw_api).map(|c| c.to_string()),
                     ext: resolve_ext_resource(&crate::csp::ext_text(s.get("ext")), base_url),
                 });
@@ -1159,7 +1179,7 @@ pub fn build_site_provider(
                 true,
                 // hidden：导入的子站一律藏（经聚合二级页使用）
                 true,
-            )?;
+            )?.with_searchable(job.searchable);
             let p = match proxy {
                 Some(proxy) => p.with_proxy(proxy),
                 None => p,
@@ -1168,13 +1188,53 @@ pub fn build_site_provider(
         }
         None => {
             let p = TvboxAppleCmsProvider::new(id, job.name.clone(), &job.api, ok.classes.clone())?
-                .with_parsers(parsers);
+                .with_parsers(parsers).with_searchable(job.searchable);
             let p = match proxy {
                 Some(pr) => p.with_proxy(pr),
                 None => p,
             };
             Ok(Arc::new(p) as Arc<dyn MediaProvider>)
         }
+    }
+}
+
+/// Rebuild and stamp the exact same durable configuration on every publish path.
+pub(crate) fn build_persisted_site_provider(
+    config: &crate::model::PersistedProvider,
+    proxy: Arc<crate::proxy::ProxyStore>,
+) -> std::result::Result<(Arc<dyn MediaProvider>, String), String> {
+    let crate::model::PersistedProvider::Tvbox { id, name, api, categories, parsers, ext, searchable } = config else {
+        return Err("需要持久化 TVBox 点播源配置".into());
+    };
+    let api = normalize_api_url(api);
+    let (provider, tag): (Arc<dyn MediaProvider>, _) = if crate::csp::is_csp(&api) {
+        let ext = ext.as_deref().unwrap_or_default();
+        let provider = crate::csp::provider::CspProvider::new(
+            id.clone(), name.clone(), &api, ext, categories.clone(), true, true,
+        )?.with_proxy(proxy).with_searchable(*searchable);
+        let tag = crate::health_config::tvbox_vod_tag(id, &api, categories, Some(ext), &[], search_allowed(*searchable))?;
+        (Arc::new(provider), tag)
+    } else {
+        let provider = TvboxAppleCmsProvider::new(id.clone(), name.clone(), &api, categories.clone())?
+            .with_proxy(proxy).with_parsers(parsers.clone()).with_searchable(*searchable);
+        let tag = crate::health_config::tvbox_vod_tag(id, &api, categories, None, parsers, search_allowed(*searchable))?;
+        (Arc::new(provider), tag)
+    };
+    Ok((provider, tag))
+}
+
+fn persisted_site_config(
+    id: &str, job: &SiteJob, ok: &ProbeOk, parsers: Vec<String>,
+) -> crate::model::PersistedProvider {
+    let ext = job.ext.trim();
+    crate::model::PersistedProvider::Tvbox {
+        id: id.to_owned(),
+        name: job.name.clone(),
+        api: normalize_api_url(&job.api),
+        categories: ok.classes.clone(),
+        searchable: job.searchable,
+        parsers,
+        ext: (!ext.is_empty()).then(|| ext.to_owned()),
     }
 }
 
@@ -1285,6 +1345,11 @@ impl TvboxAppleCmsProvider {
     /// ★ 固有方法（**不是** trait 方法）—— 照抄 HttpProvider 的写法
     pub fn with_proxy(mut self, proxy: Arc<crate::proxy::ProxyStore>) -> Self {
         self.proxy = Some(proxy);
+        self
+    }
+
+    pub fn with_searchable(mut self, searchable: Option<i64>) -> Self {
+        self.manifest.capabilities.search = search_allowed(searchable);
         self
     }
 
@@ -1629,6 +1694,9 @@ impl MediaProvider for TvboxAppleCmsProvider {
     }
 
     async fn search(&self, keyword: &str, page: u32) -> Result<Page<MediaItem>> {
+        if !self.manifest.capabilities.search {
+            return Err(ProviderError::unsupported("订阅配置不允许此源参与搜索"));
+        }
         let page = if page == 0 { 1 } else { page };
         let url = format!(
             "{}?ac=videolist&wd={}&pg={}",
@@ -2229,46 +2297,12 @@ pub async fn import_tvbox_config_with_options(
         let id = if let Some(existing) = existing { existing } else {
             unique_id(&id_base_for(job), &mut used)
         };
-        // ★ 按站点类型建 Provider：csp_Bili 走 Rust 重写实现，其余走苹果CMS
-        let provider = build_site_provider(
-            &id,
-            job,
-            &ok,
-            Some(state.proxy.clone()),
-            collect_parsers(&cfg),
-        )
-        .map_err(|e| format!("生成源「{}」失败：{e}", job.name))?;
+        let config = persisted_site_config(&id, job, &ok, collect_parsers(&cfg));
+        let (provider, tag) = build_persisted_site_provider(&config, state.proxy.clone())
+            .map_err(|e| format!("生成源「{}」失败：{e}", job.name))?;
         let manifest = provider.manifest().clone();
-        state.registry.register(provider);
-        /*
-         * ── 落盘：csp 源与苹果CMS 源**一样写**（第19项收口，2026-10-25）────
-         *
-         * # 为什么现在能写了
-         * 之前不写，是因为重启重建只认苹果CMS：
-         * ```text
-         * PersistedProvider::Tvbox { .. } => TvboxAppleCmsProvider::new(api)
-         * api = "csp_Bili" 不是 http 地址 ⇒ 必然失败 ⇒ 写进去也是"重启即失效"
-         * ```
-         * 现在两件配套都到位了：
-         * ```text
-         * ① model.rs：Tvbox 增加 ext（csp 的行为参数，旧清单缺省 None 仍可读）
-         * ② state.rs：api 形如 csp_X 时走 csp::provider::CspProvider::new
-         * ```
-         * ⇒ 写它就是**真的持久**，不再是"骗用户重启后还在"。
-         */
-        to_persist.push(crate::model::PersistedProvider::Tvbox {
-            id: id.clone(),
-            name: manifest.name.clone(),
-            api: normalize_api_url(&job.api),
-            categories: ok.classes.clone(),
-            parsers: collect_parsers(&cfg),
-            // ★ ext 原样保存：csp 源的行为参数（站点列表/口令/分类名覆盖）。
-            //   空串 ⇒ None（"配置没写"与"写了空"要能区分）
-            ext: {
-                let e = job.ext.trim();
-                if e.is_empty() { None } else { Some(e.to_string()) }
-            },
-        });
+        state.registry.register_with_default_enabled_and_health(provider, true, Some(tag));
+        to_persist.push(config);
         imported.push(serde_json::json!({
             "id": id,
             "name": manifest.name,
@@ -2732,14 +2766,14 @@ pub fn tvbox_update_due(last_update_at: i64, interval_secs: i64, now: i64, enabl
 /// 这是旧 sidecar 的兼容选择器：每条链接只挑第一个到点的源。
 /// URL-backed 父订阅由 collect_due_refresh_targets 按精确身份另外枚举。
 pub fn collect_due_links(
-    sources: &[(String, String, String, Option<String>)],
+    sources: &[(String, String, String, Option<String>, Option<i64>)],
     metas: &std::collections::HashMap<String, TvboxSourceMeta>,
     enabled: bool,
     interval_secs: i64,
     now: i64,
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    for (id, _name, _api, _ext) in sources.iter() {
+    for (id, _name, _api, _ext, _searchable) in sources.iter() {
         let Some(m) = metas.get(id) else { continue };
         // ★ P3-2：与 stamp / in_link 同一把尺子（三处只能有一个判据）
         let Some(url) = norm_source_url(m.source_url.as_deref()) else {
@@ -2790,7 +2824,7 @@ fn collect_due_refresh_targets(
     // Owned VOD cannot independently make an already-current parent due.
     let legacy: Vec<_> = sources
         .into_iter()
-        .filter(|(id, _, _, _)| !covered.contains(id))
+        .filter(|(id, _, _, _, _)| !covered.contains(id))
         .collect();
     for (_, id) in collect_due_links(
         &legacy,
@@ -2893,6 +2927,7 @@ pub struct RemoteSite {
     pub key: String,
     pub name: String,
     pub api: String,
+    pub searchable: Option<i64>,
     /// 配置里的 `sites[].ext` 归一文本（没有 ⇒ None）
     ///
     /// ★ 参与 diff：csp 源的行为参数（站点列表/口令/分类名覆盖）全在 ext 里。
@@ -2908,6 +2943,7 @@ pub struct LocalSite {
     pub key: String,
     pub name: String,
     pub api: String,
+    pub searchable: Option<i64>,
     /// 已落盘记录里的 ext（`PersistedProvider::Tvbox.ext`）
     pub ext: Option<String>,
     /// 这个源是不是**当前这份订阅**导入的
@@ -2939,6 +2975,8 @@ pub struct SiteChange {
     pub new_name: String,
     pub old_api: String,
     pub new_api: String,
+    pub old_searchable: i64,
+    pub new_searchable: i64,
 }
 
 /// 远端 vs 本地的差异
@@ -3009,6 +3047,7 @@ pub fn diff_sites(local: &[LocalSite], remote: &[RemoteSite]) -> SiteDiff {
             if normalize_api_url(&r.api) != normalize_api_url(&l.api)
                 || r.name != l.name
                 || ext_of(&r.ext) != ext_of(&l.ext)
+                || r.searchable.unwrap_or(1) != l.searchable.unwrap_or(1)
             {
                 diff.changed.push(SiteChange {
                     id: l.id.clone(),
@@ -3017,6 +3056,8 @@ pub fn diff_sites(local: &[LocalSite], remote: &[RemoteSite]) -> SiteDiff {
                     new_name: r.name.clone(),
                     old_api: l.api.clone(),
                     new_api: r.api.clone(),
+                    old_searchable: l.searchable.unwrap_or(1),
+                    new_searchable: r.searchable.unwrap_or(1),
                 });
                 diff.changed_idx.push(ri);
             } else {
@@ -3041,8 +3082,17 @@ pub fn diff_sites(local: &[LocalSite], remote: &[RemoteSite]) -> SiteDiff {
             }
             used_local[li] = true;
             used_remote[ri] = true;
-            // 命中即算没变化（别的订阅的站同样不动）
-            if l.in_link {
+            // Keyless legacy rows still receive subscription search restrictions.
+            if l.in_link && r.searchable.unwrap_or(1) != l.searchable.unwrap_or(1) {
+                diff.changed.push(SiteChange {
+                    id: l.id.clone(), key: l.key.clone(),
+                    old_name: l.name.clone(), new_name: r.name.clone(),
+                    old_api: l.api.clone(), new_api: r.api.clone(),
+                    old_searchable: l.searchable.unwrap_or(1),
+                    new_searchable: r.searchable.unwrap_or(1),
+                });
+                diff.changed_idx.push(ri);
+            } else if l.in_link {
                 diff.unchanged += 1;
             } else {
                 diff.unchanged_foreign += 1;
@@ -3164,7 +3214,7 @@ pub fn tvbox_aggregate_last_update(
 /// 从本地已注册的源里挑出 TVBox 源（id / name / api）
 fn local_tvbox_sources(
     state: &crate::state::AppState,
-) -> std::result::Result<Vec<(String, String, String, Option<String>)>, String> {
+) -> std::result::Result<Vec<(String, String, String, Option<String>, Option<i64>)>, String> {
     let list = state
         .third_party
         .read()
@@ -3174,10 +3224,10 @@ fn local_tvbox_sources(
     for p in list.iter() {
         // ★ 带上 ext：diff 要用它判断"远端改了 ext"（否则会答"无需更新"）
         if let crate::model::PersistedProvider::Tvbox {
-            id, name, api, ext, ..
+            id, name, api, ext, searchable, ..
         } = p
         {
-            out.push((id.clone(), name.clone(), api.clone(), ext.clone()));
+            out.push((id.clone(), name.clone(), api.clone(), ext.clone(), *searchable));
         }
     }
     Ok(out)
@@ -3207,13 +3257,13 @@ pub fn list_tvbox_sources(
      */
     let child_ids: Vec<String> = sources
         .iter()
-        .map(|(id, _, _, _)| id.clone())
+        .map(|(id, _, _, _, _)| id.clone())
         .filter(|id| metas.contains_key(id))
         .collect();
     let agg = tvbox_aggregate_last_update(&metas, &child_ids);
     let mut out = Vec::new();
     let mut with_source = 0usize;
-    for (id, name, api, _ext) in sources.iter() {
+    for (id, name, api, _ext, searchable) in sources.iter() {
         let meta = metas.get(id);
         // ★ P3-2：对外也只有一种形态（写入侧已归一，这里是双保险 + 空串当没有）
         let url = norm_source_url(meta.and_then(|m| m.source_url.as_deref()));
@@ -3224,6 +3274,7 @@ pub fn list_tvbox_sources(
             "id": id,
             "name": name,
             "api": api,
+            "searchable": searchable.unwrap_or(1),
             "sourceUrl": url,
             "needsSource": url.is_none(),
             "siteKey": meta.map(|m| m.site_key.clone()).unwrap_or_default(),
@@ -3282,7 +3333,7 @@ pub fn set_tvbox_source(
     let sources = local_tvbox_sources(state)?;
     let found = sources
         .iter()
-        .find(|(sid, _, _, _)| sid == id)
+        .find(|(sid, _, _, _, _)| sid == id)
         .ok_or_else(|| format!("没有找到 TVBox 源 {id}"))?;
     let url = url.trim();
 
@@ -3366,10 +3417,10 @@ pub async fn adopt_tvbox_orphans(
     let metas = load_tvbox_metas(&state.data_dir);
     let orphan_ids: Vec<String> = sources
         .iter()
-        .filter(|(sid, _, _, _)| {
+        .filter(|(sid, _, _, _, _)| {
             norm_source_url(metas.get(sid).and_then(|m| m.source_url.as_deref())).is_none()
         })
-        .map(|(sid, _, _, _)| sid.clone())
+        .map(|(sid, _, _, _, _)| sid.clone())
         .collect();
 
     let mut used_remote = vec![false; remote_jobs.len()];
@@ -3522,11 +3573,11 @@ impl TvboxRefreshTarget {
 fn resolve_tvbox_refresh_target(
     state: &crate::state::AppState,
     id: &str,
-    sources: &[(String, String, String, Option<String>)],
+    sources: &[(String, String, String, Option<String>, Option<i64>)],
     metas: &std::collections::HashMap<String, TvboxSourceMeta>,
 ) -> std::result::Result<TvboxRefreshTarget, String> {
     let catalog = crate::source_catalog::catalog(state)?;
-    let provider = sources.iter().any(|(sid, _, _, _)| sid == id);
+    let provider = sources.iter().any(|(sid, _, _, _, _)| sid == id);
     let exact = catalog.origins.iter().find(|origin| origin.id == id);
     let owners: Vec<_> = catalog
         .origins
@@ -3552,8 +3603,8 @@ fn resolve_tvbox_refresh_target(
         crate::source_catalog::validated_urls(&origin.primary_url, &origin.backup_urls)?;
         let ids = sources
             .iter()
-            .filter(|(sid, _, _, _)| origin.provider_ids.contains(sid))
-            .map(|(sid, _, _, _)| sid.clone())
+            .filter(|(sid, _, _, _, _)| origin.provider_ids.contains(sid))
+            .map(|(sid, _, _, _, _)| sid.clone())
             .collect();
         return Ok(TvboxRefreshTarget {
             origin: Some(origin.clone()),
@@ -3569,7 +3620,7 @@ fn resolve_tvbox_refresh_target(
     // Explicit compatibility path for source rows with no URL-backed owner.
     let ids = sources
         .iter()
-        .filter(|(sid, _, _, _)| {
+        .filter(|(sid, _, _, _, _)| {
             !catalog
                 .origins
                 .iter()
@@ -3582,7 +3633,7 @@ fn resolve_tvbox_refresh_target(
                     .as_deref()
                     == Some(url.as_str())
         })
-        .map(|(sid, _, _, _)| sid.clone())
+        .map(|(sid, _, _, _, _)| sid.clone())
         .collect();
     Ok(TvboxRefreshTarget {
         origin: None,
@@ -3647,7 +3698,7 @@ pub async fn check_tvbox_updates(
                 state, &origin.id, &sources, &metas,
             )?);
         }
-        for (id, _, _, _) in &sources {
+        for (id, _, _, _, _) in &sources {
             if targets.iter().any(|target| target.ids.contains(id)) {
                 continue;
             }
@@ -3688,8 +3739,8 @@ pub async fn check_tvbox_updates(
         }
         let locals: Vec<LocalSite> = sources
             .iter()
-            .filter(|(sid, _, _, _)| ids.contains(sid))
-            .map(|(sid, name, api, ext)| LocalSite {
+            .filter(|(sid, _, _, _, _)| ids.contains(sid))
+            .map(|(sid, name, api, ext, searchable)| LocalSite {
                 id: sid.clone(),
                 key: metas
                     .get(sid)
@@ -3698,6 +3749,7 @@ pub async fn check_tvbox_updates(
                 name: name.clone(),
                 api: api.clone(),
                 ext: ext.clone(),
+                searchable: *searchable,
                 in_link: true,
             })
             .collect();
@@ -3710,6 +3762,7 @@ pub async fn check_tvbox_updates(
                 key: job.key.clone(),
                 name: job.name.clone(),
                 api: normalize_api_url(&job.api),
+                searchable: job.searchable,
                 ext: if job.ext.trim().is_empty() {
                     None
                 } else {
@@ -3980,7 +4033,7 @@ async fn update_tvbox_source_inner(
     let in_link = |sid: &str| target.ids.iter().any(|id| id == sid);
     let locals: Vec<LocalSite> = sources
         .iter()
-        .map(|(sid, name, api, ext)| LocalSite {
+        .map(|(sid, name, api, ext, searchable)| LocalSite {
             id: sid.clone(),
             key: metas
                 .get(sid)
@@ -3989,6 +4042,7 @@ async fn update_tvbox_source_inner(
             name: name.clone(),
             api: api.clone(),
             ext: ext.clone(),
+            searchable: *searchable,
             in_link: in_link(sid),
         })
         .filter(|site| site.in_link)
@@ -4003,6 +4057,7 @@ async fn update_tvbox_source_inner(
             key: j.key.clone(),
             name: j.name.clone(),
             api: normalize_api_url(&j.api),
+            searchable: j.searchable,
             ext: {
                 let e = j.ext.trim();
                 if e.is_empty() {
@@ -4059,11 +4114,37 @@ async fn update_tvbox_source_inner(
         todos.push((diff.changed_idx[i], Some(c.id.clone())));
     }
 
+    // A pure search-policy update consumes the existing durable request config.
+    // It must not wait for the independent category endpoint to become healthy.
+    // Keep this separate from ProbeOk: no content probe happened on this path.
+    let requested_parsers = collect_parsers(&cfg);
+    let persisted = state.third_party.read()
+        .map_err(|_| "第三方源列表被污染（锁中毒）".to_string())?.clone();
+    let mut policy_updates = vec![None; todos.len()];
+    for (idx, (remote_idx, local_id)) in todos.iter().enumerate() {
+        let Some(local_id) = local_id.as_deref() else { continue };
+        let Some(job) = jobs.get(*remote_idx) else { continue };
+        let Some(saved) = persisted.iter().find(|row| row.id() == local_id) else { continue };
+        let crate::model::PersistedProvider::Tvbox { name, api, ext, parsers, searchable, .. } = saved else { continue };
+        if name != &job.name || normalize_api_url(api) != normalize_api_url(&job.api)
+            || ext.as_deref().unwrap_or_default().trim() != job.ext.trim()
+            || parsers != &requested_parsers
+            || searchable.unwrap_or(1) == job.searchable.unwrap_or(1) {
+            continue;
+        }
+        let mut updated = saved.clone();
+        if let crate::model::PersistedProvider::Tvbox { searchable, .. } = &mut updated {
+            *searchable = job.searchable;
+        }
+        policy_updates[idx] = Some(updated);
+    }
+
     let sem = Arc::new(tokio::sync::Semaphore::new(MAX_PROBE_CONCURRENCY));
     let mut results: Vec<Option<std::result::Result<ProbeOk, String>>> =
         (0..todos.len()).map(|_| None).collect();
     let mut set = tokio::task::JoinSet::new();
     for (idx, (remote_idx, _)) in todos.iter().enumerate() {
+        if policy_updates[idx].is_some() { continue; }
         let client = client.clone();
         let proxy = state.proxy.clone();
         let sem = sem.clone();
@@ -4114,7 +4195,7 @@ async fn update_tvbox_source_inner(
              * —— 那正是本卡要修的那条丢失路径的副本。
              */
             let mut probe_failed: Option<String> = None;
-            let ok = match results.get_mut(idx).and_then(|x| x.take()) {
+            let ok = if policy_updates[idx].is_some() { None } else { Some(match results.get_mut(idx).and_then(|x| x.take()) {
                 Some(Ok(ok)) => ok,
                 Some(Err(reason)) => {
                     if !keep_ext_on_probe_failure(job) {
@@ -4140,7 +4221,7 @@ async fn update_tvbox_source_inner(
                     }));
                     continue;
                 }
-            };
+            }) };
 
             let (sid, is_new) = match local_id.clone() {
                 Some(existing) => (existing, false),
@@ -4157,40 +4238,21 @@ async fn update_tvbox_source_inner(
                 }
             };
 
-            let provider = build_site_provider(
-                &sid,
-                job,
-                &ok,
-                Some(state.proxy.clone()),
-                collect_parsers(&cfg),
-            )
-            .map_err(|e| format!("生成源「{}」失败：{e}", job.name))?;
-            let manifest = provider.manifest().clone();
-            state.registry.register(provider);
-
             let api_norm = normalize_api_url(&job.api);
-            /*
-             * ★ 与首次导入同一条规矩：csp 源**也要落盘**（含 ext）。
-             *
-             * 只改导入不改更新，会出现「更新一次，源就再也回不来了」——
-             * 比不更新更糟。两条路径必须写同一份结构（特别是 `ext`：
-             * 更新时配置里的 ext 可能与上次不同，用户改过就该被新值覆盖）。
-             */
-            to_persist.push(crate::model::PersistedProvider::Tvbox {
-                id: sid.clone(),
-                name: manifest.name.clone(),
-                api: api_norm.clone(),
-                categories: ok.classes.clone(),
-                parsers: collect_parsers(&cfg),
-                ext: {
-                    let e = job.ext.trim();
-                    if e.is_empty() {
-                        None
-                    } else {
-                        Some(e.to_string())
-                    }
-                },
-            });
+            let config = match (&policy_updates[idx], &ok) {
+                (Some(saved), _) => saved.clone(),
+                (_, Some(probed)) => persisted_site_config(&sid, job, probed, requested_parsers.clone()),
+                _ => unreachable!("source update needs a durable policy update or a probe result"),
+            };
+            let category_count = match &config {
+                crate::model::PersistedProvider::Tvbox { categories, .. } => categories.len(),
+                _ => unreachable!("source update constructs a TVBox provider"),
+            };
+            let (provider, tag) = build_persisted_site_provider(&config, state.proxy.clone())
+                .map_err(|e| format!("生成源「{}」失败：{e}", job.name))?;
+            let manifest = provider.manifest().clone();
+            state.registry.register_with_default_enabled_and_health(provider, true, Some(tag));
+            to_persist.push(config);
             meta_writes.push((
                 sid.clone(),
                 TvboxSourceMeta {
@@ -4210,13 +4272,14 @@ async fn update_tvbox_source_inner(
                 "id": sid,
                 "name": manifest.name,
                 "api": api_norm,
-                "categories": ok.classes.len(),
-                "total": ok.total,
+                "categories": category_count,
+                "total": ok.as_ref().map(|probe| probe.total),
                 // csp 源现在也落盘 ⇒ 一律 true
                 "persisted": true,
                 // ★ 没探通但配置在：如实标（与首次导入同名字段）
                 "extLen": job.ext.trim().len(),
                 "probeFailed": probe_failed,
+                "probeSkipped": policy_updates[idx].as_ref().map(|_| "searchPolicyOnly"),
             });
             if is_new {
                 added_out.push(row);
@@ -4508,6 +4571,7 @@ pub async fn restore_tvbox_js(
 
     // ⑤ 真探测上游（失败即 Err，不删不建）
     let job = SiteJob {
+        searchable: None,
         index: 0,
         key: String::new(),
         name: meta.name.clone(),
@@ -4529,25 +4593,15 @@ pub async fn restore_tvbox_js(
         .map(|m| m.id.clone())
         .collect();
     let id = unique_id(&to_id(&meta.name, &upstream, 0), &mut used);
-    let provider = build_site_provider(&id, &job, &ok, Some(state.proxy.clone()), Vec::new())
+    let config = persisted_site_config(&id, &job, &ok, Vec::new());
+    let (provider, tag) = build_persisted_site_provider(&config, state.proxy.clone())
         .map_err(|e| format!("生成直连源失败：{e}"))?;
     let manifest = provider.manifest().clone();
-    state.registry.register(provider);
+    state.registry.register_with_default_enabled_and_health(provider, true, Some(tag));
     {
-        let mut list = state
-            .third_party
-            .write()
-            .map_err(|_| "第三方源列表被污染".to_string())?;
-        let pid = id.clone();
-        list.retain(|x| x.id() != pid);
-        list.push(crate::model::PersistedProvider::Tvbox {
-            id: id.clone(),
-            name: manifest.name.clone(),
-            api: upstream.clone(),
-            categories: ok.classes.clone(),
-            parsers: Vec::new(),
-            ext: None,
-        });
+        let mut list = state.third_party.write().map_err(|_| "第三方源列表被污染".to_string())?;
+        list.retain(|x| x.id() != id);
+        list.push(config);
     }
     crate::commands_provider::persist_from_registry(state)?;
     crate::commands_provider::touch_providers(state);
@@ -5873,6 +5927,7 @@ mod task12_subscription {
     /// 带 ext 的远端站（task-42：diff 要比 ext）
     fn remote_ext(key: &str, name: &str, api: &str, ext: Option<&str>) -> RemoteSite {
         RemoteSite {
+            searchable: None,
             key: key.to_string(),
             name: name.to_string(),
             api: api.to_string(),
@@ -5887,6 +5942,7 @@ mod task12_subscription {
     /// 带 ext 的本地站
     fn local_ext(id: &str, key: &str, name: &str, api: &str, ext: Option<&str>) -> LocalSite {
         LocalSite {
+            searchable: None,
             id: id.to_string(),
             key: key.to_string(),
             name: name.to_string(),
@@ -6427,10 +6483,10 @@ mod task12_subscription {
     #[test]
     fn t5_collect_due_links_dedupes_by_link() {
         let sources = vec![
-            ("a".to_string(), "甲".to_string(), "http://x/api".to_string(), None),
-            ("b".to_string(), "乙".to_string(), "http://x/api".to_string(), None),
-            ("c".to_string(), "丙".to_string(), "http://y/api".to_string(), None),
-            ("d".to_string(), "丁".to_string(), "http://z/api".to_string(), None),
+            ("a".to_string(), "甲".to_string(), "http://x/api".to_string(), None, None),
+            ("b".to_string(), "乙".to_string(), "http://x/api".to_string(), None, None),
+            ("c".to_string(), "丙".to_string(), "http://y/api".to_string(), None, None),
+            ("d".to_string(), "丁".to_string(), "http://z/api".to_string(), None, None),
         ];
         let mut metas = std::collections::HashMap::new();
         // a、b 同一条链接 L1：a 超期、b 新鲜 ⇒ 只该出一条，代表是 a
@@ -6860,6 +6916,7 @@ mod task12_subscription {
             let mut list = st.third_party.write().expect("锁中毒");
             for (i, id) in ids.iter().enumerate() {
                 list.push(crate::model::PersistedProvider::Tvbox {
+                    searchable: None,
                     id: id.clone(),
                     name: format!("站{i}"),
                     api: "csp_Fixture".to_string(),
@@ -6944,6 +7001,7 @@ mod task12_subscription {
             let mut list = st.third_party.write().expect("锁中毒");
             for (i, id) in ids.iter().enumerate() {
                 list.push(crate::model::PersistedProvider::Tvbox {
+                    searchable: None,
                     id: id.clone(),
                     name: format!("站{i}"),
                     api: api.clone(),
@@ -7031,6 +7089,7 @@ mod task12_subscription {
         {
             let mut list = st.third_party.write().expect("锁中毒");
             list.push(crate::model::PersistedProvider::Tvbox {
+                searchable: None,
                 id: id.clone(),
                 name: "空白站".to_string(),
                 api: api.clone(),
@@ -7412,6 +7471,7 @@ mod real_sites {
         {
             let mut list = st.third_party.write().expect("锁中毒");
             list.push(crate::model::PersistedProvider::Tvbox {
+                searchable: None,
                 id: "ffzy".to_string(),
                 name: "非凡┃影视".to_string(),
                 api: "http://cj.ffzyapi.com/api.php/provide/vod".to_string(),
@@ -7668,6 +7728,7 @@ fn tmp(tag: &str) -> std::path::PathBuf {
 /// 一条**像导入产出的** csp 源清单记录
 fn csp_row(ext: Option<&str>) -> crate::model::PersistedProvider {
     crate::model::PersistedProvider::Tvbox {
+        searchable: None,
         id: "tvbox1".to_string(),
         name: "哔哩｜资源合集".to_string(),
         api: "csp_Bili".to_string(),
@@ -7773,6 +7834,7 @@ async fn unimplemented_csp_is_skipped_on_restore_without_breaking_others() {
     let unimplemented = crate::csp::unimplemented_sample();
     let rows = vec![
         crate::model::PersistedProvider::Tvbox {
+            searchable: None,
             id: "bad-csp".to_string(),
             name: "木偶".to_string(),
             api: unimplemented.to_string(),
@@ -7905,6 +7967,7 @@ async fn update_path_persists_ext_for_new_csp_source() {
     save_persisted(
         &dir,
         &[crate::model::PersistedProvider::Tvbox {
+            searchable: None,
             id: "tvbox0".to_string(),
             name: "老源".to_string(),
             api: "http://cj.example.com/api.php/provide/vod".to_string(),
@@ -8018,6 +8081,7 @@ mod t1042_contract_fixes {
     /// 本模块自带的站点构造器（task12 那两份是私有 helper，跨模块拿不到）
     fn local_ext(id: &str, key: &str, name: &str, api: &str, ext: Option<&str>) -> LocalSite {
         LocalSite {
+            searchable: None,
             id: id.to_string(),
             key: key.to_string(),
             name: name.to_string(),
@@ -8029,6 +8093,7 @@ mod t1042_contract_fixes {
 
     fn remote_ext(key: &str, name: &str, api: &str, ext: Option<&str>) -> RemoteSite {
         RemoteSite {
+            searchable: None,
             key: key.to_string(),
             name: name.to_string(),
             api: api.to_string(),
@@ -8090,6 +8155,7 @@ mod t1042_contract_fixes {
         );
         // 顺序无关：文件名/序号不进 id —— 用两个不同 index 的 SiteJob 验证
         let mk = |i: usize| SiteJob {
+            searchable: None,
             index: i,
             key: "k".to_string(),
             name: "哔哩｜资源合集".to_string(),
@@ -8394,6 +8460,7 @@ mod t1042_contract_fixes {
             save_persisted(
                 &dir,
                 &[crate::model::PersistedProvider::Tvbox {
+                    searchable: None,
                     id: "tvbox0".to_string(),
                     name: "老源".to_string(),
                     api: "http://127.0.0.1:1/api.php/provide/vod".to_string(),
@@ -8589,6 +8656,7 @@ mod t1042_contract_fixes {
             save_persisted(
                 &dir,
                 &[crate::model::PersistedProvider::Tvbox {
+                    searchable: None,
                     id: "linked1".to_string(),
                     name: "已是直连".to_string(),
                     api: api.to_string(),
@@ -8918,6 +8986,7 @@ mod t_ext_import {
         crate::persist::save_persisted(
             &dir,
             &[crate::model::PersistedProvider::Tvbox {
+                searchable: None,
                 id: "tvbox0".to_string(),
                 name: "老源".to_string(),
                 api: "http://127.0.0.1:1/api.php/provide/vod".to_string(),
@@ -9108,6 +9177,7 @@ mod t_ext_import {
                 let mut list = st.third_party.write().expect("锁中毒");
                 for (id, name, api) in rows.iter() {
                     list.push(crate::model::PersistedProvider::Tvbox {
+                        searchable: None,
                         id: id.clone(),
                         name: name.clone(),
                         api: api.clone(),
@@ -9221,6 +9291,7 @@ mod t_ext_import {
             {
                 let mut list = st.third_party.write().expect("锁中毒");
                 list.push(crate::model::PersistedProvider::Tvbox {
+                    searchable: None,
                     id: "csp-fixture-kz".to_string(),
                     name: "对不上".to_string(),
                     api: "csp_Nobody".to_string(),

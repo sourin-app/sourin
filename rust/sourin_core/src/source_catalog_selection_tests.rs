@@ -102,6 +102,7 @@ globalThis.plugin = {
     let rows: Vec<_> = ["picked", "manually-disabled", "unselected"].into_iter().map(|id| {
         imported_meta(&dir, id);
         PersistedProvider::Tvbox {
+            searchable: None,
             id: id.into(), name: id.into(), api: "https://example.invalid/vod".into(),
             categories: vec![], parsers: vec![], ext: None,
         }

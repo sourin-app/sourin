@@ -5,7 +5,9 @@ import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ffi.dart' show SourinCoreException, userErrorText;
+import '../../core/home_failure_retry.dart';
 import '../../core/source_discovery.dart';
+import '../../core/source_health.dart';
 import '../../core/sourin_api.dart';
 import '../tokens.dart';
 import '../widgets/app_dialog_shell.dart';
@@ -15,6 +17,7 @@ import '../widgets/overlay_motion.dart';
 import '../widgets/plugin_speedtest.dart';
 import '../widgets/settings_dropdown.dart';
 import '../widgets/settings_sub_page.dart';
+import '../widgets/reorderable_card_grid.dart' show ReorderableCardGrid;
 import '../widgets/source_bar.dart' show sourceDisplayLabel;
 import '../widgets/source_address_fields.dart';
 import '../widgets/tvbox_source_panel.dart';
@@ -135,9 +138,7 @@ String? _sourceOriginLastUpdateText(SourceOrigin? origin) {
 String _sourceOriginFailureText(SourceOrigin origin) {
   // 原始原因只用于判断有没有原因；不进入异常、日志、Tooltip 或可见文案。
   final hasReason = (origin.lastUpdateError ?? '').trim().isNotEmpty;
-  final safeReason = hasReason
-      ? '订阅更新失败，请重试或检查订阅地址'
-      : '后端没有给出原因';
+  final safeReason = hasReason ? '订阅更新失败，请重试或检查订阅地址' : '后端没有给出原因';
   return userErrorText(
     SourinCoreException(safeReason, 'other'),
     fallback: '订阅更新失败，请稍后重试',
@@ -154,6 +155,7 @@ class SourceManagerPage extends StatefulWidget {
     required this.onConfigureProvider,
     required this.onRemoveProvider,
     this.onHealthCheck,
+    this.onRetryHomeFailures,
     this.onReload,
     this.onSortBySpeed,
     this.onPanShare,
@@ -173,6 +175,7 @@ class SourceManagerPage extends StatefulWidget {
   final Future<void> Function(ProviderManifest) onConfigureProvider;
   final Future<void> Function(ProviderManifest) onRemoveProvider;
   final Future<void> Function()? onHealthCheck;
+  final HomeFailureRetry? onRetryHomeFailures;
   final Future<void> Function()? onReload;
   final Future<void> Function()? onSortBySpeed;
   final Future<void> Function()? onPanShare;
@@ -198,12 +201,54 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
   bool _busy = false;
   String? _error;
   int _loadEpoch = 0;
+  String? _retryingHomeSource;
+  final Map<String, HomeFailureRetryResult> _homeRetryResults = {};
+  final Map<String, SourceConfigurationToken?> _homeRetryConfigurations = {};
+
+  Future<void> _retryHomeFailures(ProviderManifest provider) async {
+    final action = widget.onRetryHomeFailures;
+    if (action == null || _busy || _retryingHomeSource != null) return;
+    final epoch = _loadEpoch;
+    final health = SourceHealthStore.instance;
+    final configuration = health.captureConfiguration(provider.id);
+    setState(() {
+      _retryingHomeSource = provider.id;
+      _homeRetryResults.remove(provider.id);
+      _homeRetryConfigurations.remove(provider.id);
+    });
+    var result = const HomeFailureRetryResult(HomeFailureRetryStatus.failed);
+    try {
+      result = await action(provider.id);
+    } catch (_) {
+      // Never expose raw source URLs, credentials or transport errors here.
+    } finally {
+      if (mounted) {
+        setState(() {
+          _retryingHomeSource = null;
+          if (epoch == _loadEpoch) {
+            _homeRetryConfigurations[provider.id] =
+                health.captureConfiguration(provider.id);
+            _homeRetryResults[provider.id] =
+                result.status == HomeFailureRetryStatus.completed &&
+                    (configuration == null ||
+                        !health.isConfigurationCurrent(configuration))
+                ? HomeFailureRetryResult(HomeFailureRetryStatus.stale,
+                    attempted: result.attempted,
+                    succeeded: result.succeeded,
+                    failed: result.failed)
+                : result;
+          }
+        });
+      }
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _type = widget.initialType;
     unawaited(_load());
+    unawaited(SourceHealthStore.instance.load());
     // Read persisted provenance; opening source management must not start a scan.
     unawaited(
       SourceDiscoveryService.refresh().then<void>(
@@ -598,6 +643,81 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     ],
   );
 
+  Future<void> _showRequestDetails(
+    ProviderManifest provider,
+  ) => showAppDialog<void>(
+    context: context,
+    builder: (dialogContext) => AppDialogShell(
+      title: '${provider.name} · 请求记录',
+      subtitle: '按操作显示最近结果，不代表整个源不可用',
+      fill: false,
+      onClose: () => Navigator.of(dialogContext).pop(),
+      child: ListenableBuilder(
+        listenable: SourceHealthStore.instance,
+        builder: (context, _) {
+          final records = SourceHealthStore.instance
+              .snapshot(provider.id)
+              .requests;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final record in records)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: Sp.x3),
+                  child: Text(
+                    '${record.operation.label} · ${tvboxShortTime(record.checkedAt.millisecondsSinceEpoch ~/ 1000)}\n${record.failure?.safeSummary ?? '请求已完成'}',
+                    style: TextStyle(
+                      color: record.succeeded
+                          ? null
+                          : Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+
+  Widget _sourceHealth(ProviderManifest provider) => ListenableBuilder(
+    listenable: SourceHealthStore.instance,
+    builder: (context, _) {
+      final snapshot = SourceHealthStore.instance.snapshot(provider.id);
+      final failure = snapshot.latestFailure;
+      final checked = snapshot.lastCheckedAt;
+      final color = failure == null
+          ? Theme.of(context).colorScheme.onSurfaceVariant
+          : Theme.of(context).colorScheme.error;
+      final text = failure != null
+          ? '${failure.operation.label} · ${tvboxShortTime(failure.checkedAt.millisecondsSinceEpoch ~/ 1000)}\n${failure.failure?.safeSummary ?? '本次请求未完成'}'
+          : checked == null
+          ? SourceHealthStore.instance.projectionStale(provider.id)
+              ? '配置已变更，等待列表刷新'
+              : '暂无请求记录'
+          : '最近请求已完成 · ${tvboxShortTime(checked.millisecondsSinceEpoch ~/ 1000)}';
+      return Padding(
+        key: ValueKey('source-last-request-${provider.id}'),
+        padding: const EdgeInsets.only(top: Sp.x2),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              text,
+              style: TextStyle(fontSize: FontSizes.cap, color: color),
+            ),
+            if (checked != null)
+              ui.TextButton(
+                onPressed: () => _showRequestDetails(provider),
+                child: const Text('请求详情'),
+              ),
+          ],
+        ),
+      );
+    },
+  );
+
   Widget _sourceRow(ProviderManifest provider) {
     final origin = _originOf(provider.id);
     final group = _groupOf(provider.id);
@@ -607,123 +727,161 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
       child: miuix.MiuixCard(
         key: ValueKey('managed-source-${provider.id}'),
         child: Padding(
-          padding: const EdgeInsets.all(Sp.x4),
-          child: Row(
+          padding: const EdgeInsets.all(Sp.x3),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      sourceDisplayLabel(provider.name),
-                      style: const TextStyle(
-                        fontSize: FontSizes.base,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: Sp.x1),
-                    Text(
-                      '${sourceOriginDescription(origin, provider, origins: _catalog?.origins ?? const [])}${provider.capabilities.live && provider.kind != 'm3u_live' ? ' · 直播' : ''}',
-                      style: TextStyle(
-                        fontSize: FontSizes.sm,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    ValueListenableBuilder<DiscoverySnapshot?>(
-                      valueListenable: SourceDiscoveryService.current,
-                      builder: (context, snapshot, _) {
-                        final discovered = snapshot?.candidates
-                            .where(
-                              (candidate) =>
-                                  candidate.installed &&
-                                  candidate.providerId == provider.id,
-                            )
-                            .firstOrNull;
-                        if (discovered == null) return const SizedBox.shrink();
-                        final repository = discovered.repository.trim();
-                        return Text(
-                          repository.isEmpty
-                              ? '来自 GitHub'
-                              : '来自 GitHub · $repository',
-                          key: ValueKey('source-github-origin-${provider.id}'),
-                          style: TextStyle(
-                            fontSize: FontSizes.cap,
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
-                        );
-                      },
-                    ),
-                    if (!provider.working && provider.brokenReason != null)
-                      Text(
-                        provider.brokenReason!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: ui.Tooltip(
+                      message: sourceDisplayLabel(provider.name),
+                      child: Text(
+                        sourceDisplayLabel(provider.name),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: FontSizes.base,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                    Wrap(
-                      spacing: Sp.x2,
-                      runSpacing: Sp.x1,
-                      children: [
-                        if (origin != null)
-                          ui.TextButton(
-                            onPressed: _busy ? null : () => _editOrigin(origin),
-                            child: Text(
-                              origin.backupUrls.isEmpty
-                                  ? '主地址与备用地址'
-                                  : '地址 · ${origin.backupUrls.length} 个备用',
-                            ),
-                          ),
-                        if (group != null)
-                          ui.TextButton(
-                            onPressed: _busy
-                                ? null
-                                : () => _selectProviders(group),
-                            child: Text(
-                              '提供方 ${group.selectedProviderIds.length}/${group.providerIds.length}',
-                            ),
-                          ),
-                        if (provider.kind == 'js')
-                          ui.TextButton(
-                            onPressed: _busy
-                                ? null
-                                : () => _run(
-                                    () => widget.onEditProvider(provider),
-                                  ),
-                            child: const Text('编辑 JS'),
-                          ),
-                        ui.TextButton(
-                          onPressed: _busy
-                              ? null
-                              : () async {
-                                  await widget.onConfigureProvider(provider);
-                                  if (mounted) await _load();
-                                },
-                          child: const Text('源设置'),
-                        ),
-                      ],
                     ),
-                  ],
+                  ),
+                  const SizedBox(width: Sp.x2),
+                  ui.Switch(
+                    key: ValueKey('source-enabled-${provider.id}'),
+                    value: provider.enabled,
+                    onChanged: _busy
+                        ? null
+                        : (value) => _change(() async {
+                            final saved = await SourinApi.setProviderEnabled(
+                              provider.id,
+                              value,
+                            );
+                            if (!saved) throw StateError('源已不存在，请重新加载列表');
+                          }),
+                  ),
+                  AppMenuButton<String>(
+                    tooltip: '源操作',
+                    items: const [AppMenuItem(value: 'remove', label: '移除源')],
+                    onSelected: (_) => unawaited(
+                      _run(() => widget.onRemoveProvider(provider)),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: Sp.x1),
+              Text(
+                '${sourceOriginDescription(origin, provider, origins: _catalog?.origins ?? const [])} · ${provider.enabled ? '已启用' : '已停用'}${provider.capabilities.live && provider.kind != 'm3u_live' ? ' · 直播' : ''}',
+                style: TextStyle(
+                  fontSize: FontSizes.sm,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(width: Sp.x3),
-              ui.Switch(
-                key: ValueKey('source-enabled-${provider.id}'),
-                value: provider.enabled,
-                onChanged: _busy
-                    ? null
-                    : (value) => _change(() async {
-                        final saved = await SourinApi.setProviderEnabled(
-                          provider.id,
-                          value,
-                        );
-                        if (!saved) throw StateError('源已不存在，请重新加载列表');
-                      }),
+              ValueListenableBuilder<DiscoverySnapshot?>(
+                valueListenable: SourceDiscoveryService.current,
+                builder: (context, snapshot, _) {
+                  final discovered = snapshot?.candidates
+                      .where(
+                        (candidate) =>
+                            candidate.installed &&
+                            candidate.providerId == provider.id,
+                      )
+                      .firstOrNull;
+                  if (discovered == null) return const SizedBox.shrink();
+                  final repository = discovered.repository.trim();
+                  return Text(
+                    repository.isEmpty
+                        ? '来自 GitHub'
+                        : '来自 GitHub · $repository',
+                    key: ValueKey('source-github-origin-${provider.id}'),
+                    style: TextStyle(
+                      fontSize: FontSizes.cap,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                  );
+                },
               ),
-              AppMenuButton<String>(
-                tooltip: '源操作',
-                items: const [AppMenuItem(value: 'remove', label: '移除源')],
-                onSelected: (_) =>
-                    unawaited(_run(() => widget.onRemoveProvider(provider))),
+              if (!provider.working && provider.brokenReason != null)
+                Text(
+                  provider.brokenReason!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              if (origin != null) _originUpdateStatus(origin),
+              _sourceHealth(provider),
+              ListenableBuilder(
+                listenable: SourceHealthStore.instance,
+                builder: (context, _) {
+                  final result = _homeRetryResults[provider.id];
+                  final token = _homeRetryConfigurations[provider.id];
+                  if (result == null ||
+                      (token != null &&
+                        !SourceHealthStore.instance.isConfigurationCurrent(token))) {
+                    return const SizedBox.shrink();
+                  }
+                  return Padding(
+                    key: ValueKey('source-home-retry-result-${provider.id}'),
+                    padding: const EdgeInsets.only(top: Sp.x2),
+                    child: Text(result.message,
+                      style: const TextStyle(fontSize: FontSizes.cap)),
+                  );
+                },
+              ),
+              Wrap(
+                spacing: Sp.x2,
+                runSpacing: Sp.x1,
+                children: [
+                  ui.OutlinedButton(
+                    key: ValueKey('source-configure-${provider.id}'),
+                    onPressed: _busy
+                        ? null
+                        : () async {
+                            await widget.onConfigureProvider(provider);
+                            if (mounted) await _load();
+                          },
+                    child: const Text('配置'),
+                  ),
+                  if (widget.onRetryHomeFailures != null && provider.capabilities.vod)
+                    ui.TextButton(
+                      key: ValueKey('source-retry-home-${provider.id}'),
+                      onPressed: _busy || _retryingHomeSource != null
+                          ? null
+                          : () => _retryHomeFailures(provider),
+                      child: Text(_retryingHomeSource == provider.id
+                          ? '正在重试首页失败项…'
+                          : '重试首页失败项'),
+                    ),
+                  if (origin != null && isTvboxSubscriptionOrigin(origin))
+                    ui.TextButton(
+                      onPressed: _busy ? null : () => _updateOrigin(origin),
+                      child: const Text('更新订阅'),
+                    ),
+                  if (origin != null)
+                    ui.TextButton(
+                      onPressed: _busy ? null : () => _editOrigin(origin),
+                      child: Text(
+                        origin.backupUrls.isEmpty
+                            ? '主地址与备用地址'
+                            : '地址 · ${origin.backupUrls.length} 个备用',
+                      ),
+                    ),
+                  if (group != null)
+                    ui.TextButton(
+                      onPressed: _busy ? null : () => _selectProviders(group),
+                      child: Text(
+                        '提供方 ${group.selectedProviderIds.length}/${group.providerIds.length}',
+                      ),
+                    ),
+                  if (provider.kind == 'js' || provider.kind == 'http')
+                    ui.TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () => _run(() => widget.onEditProvider(provider)),
+                      child: Text(provider.kind == 'js' ? '编辑 JS' : '编辑 HTTP'),
+                    ),
+                ],
               ),
             ],
           ),
@@ -746,70 +904,94 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     // with results, so a soft keyboard cannot consume the whole list viewport.
     final scrollFilters = Layout.isNarrow(MediaQuery.sizeOf(context).width);
     final rowStart = scrollFilters ? 2 : 1;
-    final rowIndices = <Key, int>{
-      for (final (index, provider) in visible.indexed)
-        ValueKey('managed-source-row-${provider.id}'): index + rowStart,
-    };
     return SettingsSubPage(
       title: '源',
       subtitle: '启用、来源与地址 · 调整后立即应用到首页和搜索',
       pinnedHeader: scrollFilters ? null : _filters(),
-      scrollBody: ListView.builder(
-        key: const PageStorageKey('source-manager-list'),
-        padding: EdgeInsets.only(bottom: Sp.bottomBarInset),
-        itemCount: visible.length + rowStart,
-        findChildIndexCallback: (key) =>
-            scrollFilters && key == const ValueKey('source-manager-filters')
-            ? 0
-            : key == const ValueKey('source-manager-status')
-            ? rowStart - 1
-            : rowIndices[key],
-        itemBuilder: (context, index) {
-          if (scrollFilters && index == 0) {
-            return KeyedSubtree(
-              key: const ValueKey('source-manager-filters'),
-              child: _filters(),
-            );
-          }
-          if (index >= rowStart) return _sourceRow(visible[index - rowStart]);
-          return Column(
-            key: const ValueKey('source-manager-status'),
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (_loading || _busy)
-                TickerMode(
-                  // Import/edit dialogs own their progress while covering this page.
-                  enabled: ModalRoute.isCurrentOf(context) ?? true,
-                  child: const miuix.MiuixLinearProgressIndicator(),
-                ),
-              if (widget.activity != null) widget.activity!,
-              if (_error != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: Sp.x3),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _error!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                      ),
-                      const SizedBox(height: Sp.x2),
-                      ui.TextButton(
-                        key: const ValueKey('source-manager-retry'),
-                        onPressed: _loading || _busy ? null : _retryLoad,
-                        child: const Text('重试'),
+      scrollBody: LayoutBuilder(
+        builder: (context, constraints) {
+          final columns = ReorderableCardGrid.columnsFor(constraints.maxWidth);
+          final rows = (visible.length + columns - 1) ~/ columns;
+          final rowIndices = <Key, int>{
+            for (var index = 0; index < visible.length; index += columns)
+              ValueKey('managed-source-row-${visible[index].id}'):
+                  index ~/ columns + rowStart,
+          };
+          return ListView.builder(
+            key: const PageStorageKey('source-manager-list'),
+            padding: EdgeInsets.only(bottom: Sp.bottomBarInset),
+            itemCount: rows + rowStart,
+            findChildIndexCallback: (key) =>
+                scrollFilters && key == const ValueKey('source-manager-filters')
+                ? 0
+                : key == const ValueKey('source-manager-status')
+                ? rowStart - 1
+                : rowIndices[key],
+            itemBuilder: (context, index) {
+              if (scrollFilters && index == 0) {
+                return KeyedSubtree(
+                  key: const ValueKey('source-manager-filters'),
+                  child: _filters(),
+                );
+              }
+              if (index >= rowStart) {
+                final first = (index - rowStart) * columns;
+                if (columns == 1) return _sourceRow(visible[first]);
+                return Row(
+                  key: ValueKey('managed-source-row-${visible[first].id}'),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (var column = 0; column < columns; column++) ...[
+                      if (column > 0) const SizedBox(width: Sp.x3),
+                      Expanded(
+                        child: first + column < visible.length
+                            ? _sourceRow(visible[first + column])
+                            : const SizedBox.shrink(),
                       ),
                     ],
-                  ),
-                ),
-              if (!_loading && _error == null && visible.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.all(Sp.x6),
-                  child: Text('没有匹配的源'),
-                ),
-            ],
+                  ],
+                );
+              }
+              return Column(
+                key: const ValueKey('source-manager-status'),
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_loading || _busy)
+                    TickerMode(
+                      // Import/edit dialogs own their progress while covering this page.
+                      enabled: ModalRoute.isCurrentOf(context) ?? true,
+                      child: const miuix.MiuixLinearProgressIndicator(),
+                    ),
+                  if (widget.activity != null) widget.activity!,
+                  if (_error != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: Sp.x3),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _error!,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          ),
+                          const SizedBox(height: Sp.x2),
+                          ui.TextButton(
+                            key: const ValueKey('source-manager-retry'),
+                            onPressed: _loading || _busy ? null : _retryLoad,
+                            child: const Text('重试'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (!_loading && _error == null && visible.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.all(Sp.x6),
+                      child: Text('没有匹配的源'),
+                    ),
+                ],
+              );
+            },
           );
         },
       ),
@@ -1065,6 +1247,20 @@ class _SourceAddressDialogState extends State<SourceAddressDialog> {
     super.dispose();
   }
 
+  bool get _dirty =>
+      _name.text != widget.origin.name ||
+      _primary.text != widget.origin.primaryUrl ||
+      _backups.text != widget.origin.backupUrls.join('\n');
+  bool _confirmingClose = false;
+
+  Future<void> _requestClose() async {
+    if (_saving || _confirmingClose) return;
+    _confirmingClose = true;
+    final discard = !_dirty || await confirmSourceDraftDiscard(context);
+    _confirmingClose = false;
+    if (discard && mounted) Navigator.of(context).pop();
+  }
+
   Future<void> _save() async {
     if (_saving) return;
     final backups = sourceBackupUrls(_backups.text);
@@ -1098,34 +1294,52 @@ class _SourceAddressDialogState extends State<SourceAddressDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AppDialogShell(
-    title: widget.title,
-    subtitle: '主地址不可用时，按顺序尝试备用地址',
-    onClose: () => Navigator.of(context).pop(),
-    closeEnabled: !_saving,
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SourceAddressFields(
-          name: _name,
-          primary: _primary,
-          backups: _backups,
-          enabled: !_saving,
-        ),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.only(top: Sp.x3),
-            child: Text(
-              _error!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
+  Widget build(BuildContext context) => PopScope<bool>(
+    canPop: !_saving && !_dirty,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _requestClose();
+    },
+    child: AppDialogShell(
+      title: widget.title,
+      subtitle: '主地址不可用时，按顺序尝试备用地址',
+      fill: false,
+      onClose: _requestClose,
+      closeEnabled: !_saving,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SourceAddressFields(
+            name: _name,
+            primary: _primary,
+            backups: _backups,
+            enabled: !_saving,
+            onChanged: () => setState(() {}),
           ),
-      ],
-    ),
-    actions: ui.FilledButton(
-      onPressed: _saving ? null : _save,
-      child: Text(_saving ? '正在保存…' : '保存'),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: Sp.x3),
+              child: Text(
+                _error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+        ],
+      ),
+      actions: Wrap(
+        spacing: Sp.x2,
+        runSpacing: Sp.x2,
+        children: [
+          ui.TextButton(
+            onPressed: _saving ? null : _requestClose,
+            child: const Text('取消'),
+          ),
+          ui.FilledButton(
+            onPressed: _saving ? null : _save,
+            child: Text(_saving ? '正在保存…' : '保存'),
+          ),
+        ],
+      ),
     ),
   );
 }
@@ -1157,10 +1371,12 @@ class _SourceProvidersDialogState extends State<SourceProvidersDialog> {
   }
 
   Widget _providerChoice(String id) {
-    final title = widget.origins
-        .where((origin) => origin.providerIds.contains(id))
-        .firstOrNull
-        ?.name ?? id;
+    final title =
+        widget.origins
+            .where((origin) => origin.providerIds.contains(id))
+            .firstOrNull
+            ?.name ??
+        id;
     final summary = widget.providers
         .where((provider) => provider.id == id)
         .firstOrNull
@@ -1235,8 +1451,7 @@ class _SourceProvidersDialogState extends State<SourceProvidersDialog> {
               ),
             ],
           ),
-          for (final id in widget.group.providerIds)
-            _providerChoice(id),
+          for (final id in widget.group.providerIds) _providerChoice(id),
           if (_error != null)
             Padding(
               padding: const EdgeInsets.only(top: Sp.x3),

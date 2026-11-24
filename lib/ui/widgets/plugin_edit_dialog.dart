@@ -76,9 +76,11 @@ import 'miuix_controls.dart' as ui;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/sourin_api.dart';
+import '../../core/ffi.dart' show userErrorText;
 import '../tokens.dart';
 import 'app_dialog_shell.dart';
 import 'overlay_motion.dart';
+import 'source_address_fields.dart';
 import '../../design/icons/app_icons.dart';
 
 /// 表单的两种安装方式
@@ -133,7 +135,7 @@ PluginInputKind classifyPluginInput(String raw) {
 /// 打开「添加 / 编辑插件」表单。
 ///
 /// - [existing] == null ⇒ **添加**（新建）
-/// - [existing] != null ⇒ **编辑**（预填并锁定类型）
+/// - [existing] != null ⇒ **编辑**（源码与安装链接分别回填，草稿互不覆盖）
 ///
 /// 返回 null = 用户取消。
 ///
@@ -168,7 +170,7 @@ Future<PluginEditResult?> showPluginEditDialog({
 ///
 /// # 判据
 /// ```text
-/// sourceUrl 非空 ⇒ 链接型（预填它，类型锁死）
+/// sourceUrl 非空 ⇒ 初始选链接型（源码草稿仍保留）
 /// sourceUrl 为空 ⇒ 源码型（读源码预填）
 /// ```
 /// `sourceUrl` 必须来自**真实的安装来源**（`plugins/.meta/<id>.json` 的
@@ -200,8 +202,27 @@ class PluginEditDialogBody extends StatefulWidget {
 }
 
 class _PluginEditDialogState extends State<PluginEditDialogBody> {
-  late final TextEditingController _ctl;
-  late PluginInputKind _kind;
+  final _sourceController = TextEditingController();
+  final _linkController = TextEditingController();
+  PluginInputKind _kind = PluginInputKind.source;
+  String _initialSource = '';
+  String _initialLink = '';
+  bool _confirmingClose = false;
+
+  TextEditingController get _ctl =>
+      _kind == PluginInputKind.link ? _linkController : _sourceController;
+
+  bool get _dirty =>
+      _sourceController.text != _initialSource ||
+      _linkController.text != _initialLink;
+
+  Future<void> _requestClose() async {
+    if (_confirmingClose) return;
+    _confirmingClose = true;
+    final discard = !_dirty || await confirmSourceDraftDiscard(context);
+    _confirmingClose = false;
+    if (discard && mounted) Navigator.of(context).pop();
+  }
 
   /// 用户有没有**手动**改过类型。
   ///
@@ -215,40 +236,7 @@ class _PluginEditDialogState extends State<PluginEditDialogBody> {
   void initState() {
     super.initState();
     final e = widget.existing;
-    if (e == null) {
-      _ctl = TextEditingController();
-      _kind = PluginInputKind.source;
-    } else {
-      /*
-       * ★★★ 编辑已有插件：按**真实的安装来源**判类型（2026-10-09 修掉的 bug）
-       *
-       * # 改前错在哪
-       * ```text
-       * 用 `PluginEntry.upstream` 判：非空就当"按链接装的"。
-       * 但 `upstream` 的语义是**上游接口地址**（task-5 为 TVBox 转换插件加的显示字段），
-       * 而且它当时还会去正文扫 `const API` ⇒ 手写插件的接口地址被当成安装来源：
-       *   srcv.js → upstream = "https://api.bilibili.com"
-       *   ⇒ 判成链接型 ⇒ 预填接口地址 + 类型锁死
-       *   ⇒ 点保存走 install_plugin(接口地址) ⇒ **本地插件被覆盖坏**
-       * ```
-       *
-       * # 现在按什么判
-       * ```text
-       * `SourinApi.listPluginSources()` ⇒ { id: sourceUrl }，
-       * 读的是 `plugins/.meta/<id>.json` 的 `source_url` ——
-       * 那个文件**只有**「按链接安装」才会写（install_plugin / set_plugin_source）。
-       * 手动放入 / 自己写的插件没有它 ⇒ 如实判成源码型。
-       * ```
-       *
-       * ⚠️ 这是**异步**的（要读 sidecar），所以先按源码型占位 + 置只读，
-       *    等来源查回来再定类型 —— 否则用户可能在空框里打字被打断。
-       *    `upstream` 仍然拿来**显示**（卡片上那个可复制的"上游接口"），
-       *    但**不再参与类型判定**。
-       */
-      _ctl = TextEditingController();
-      _kind = PluginInputKind.source;
-      _loadSourceAndSource(e.file, e.id);
-    }
+    if (e != null) _loadSourceAndSource(e.file, e.id);
   }
 
   bool _loadingSource = false;
@@ -274,7 +262,7 @@ class _PluginEditDialogState extends State<PluginEditDialogBody> {
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _loadError = '$err';
+        _loadError = userErrorText(err);
         _loadingSource = false;
       });
       return;
@@ -292,29 +280,35 @@ class _PluginEditDialogState extends State<PluginEditDialogBody> {
         ? srcUrl.trim()
         : '';
     setState(() {
-      if (kindForExisting(sourceUrl: realSource) == PluginInputKind.link) {
-        // ★ 真·按链接安装的：预填那个链接，类型锁死
-        _ctl.text = realSource;
-        _kind = PluginInputKind.link;
-      } else {
-        _ctl.text = src;
-        _kind = PluginInputKind.source;
-      }
+      _sourceController.text = src;
+      _linkController.text = realSource;
+      _initialSource = src;
+      _initialLink = realSource;
+      _kind = kindForExisting(sourceUrl: realSource);
       _loadingSource = false;
     });
   }
 
   @override
   void dispose() {
-    _ctl.dispose();
+    _sourceController.dispose();
+    _linkController.dispose();
     super.dispose();
   }
 
-  void _onChanged(String v) {
-    if (_userPicked) return;
-    final k = classifyPluginInput(v);
-    if (k != _kind) setState(() => _kind = k);
-    setState(() {});
+  void _onChanged(String value) {
+    setState(() {
+      if (!_userPicked && !_isEdit) {
+        final detected = classifyPluginInput(value);
+        if (detected != _kind) {
+          _kind = detected;
+          _ctl.value = TextEditingValue(
+            text: value,
+            selection: TextSelection.collapsed(offset: value.length),
+          );
+        }
+      }
+    });
   }
 
   void _pick(PluginInputKind k) {
@@ -328,14 +322,6 @@ class _PluginEditDialogState extends State<PluginEditDialogBody> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final isLink = _kind == PluginInputKind.link;
-    /*
-     * ★ 编辑一个**链接型**插件时，类型**锁死**成链接。
-     *
-     * 为什么：编辑的意义是「改那个链接」。允许在这里切成源码会走
-     * `save_plugin_source`（覆盖 sidecar 文件），把上游链接丢掉 ——
-     * 用户下次就再也检测不了更新了。要换类型请删掉重装。
-     */
-    final typeLocked = _isEdit && _kind == PluginInputKind.link;
 
     /*
      * ★★★ 2026-10-09 修复（第二个缺陷）：**对话框不能撑满视口**
@@ -382,19 +368,24 @@ class _PluginEditDialogState extends State<PluginEditDialogBody> {
      * ⚠️ 滚动区**交给外壳**（`scrollable` 默认 true）：`SettingsDialog` 那层
      *    内容滚动已随它一起删掉，这里再套一层就是「滚动里再滚动」。
      */
-    return AppDialogShell(
-      title: _isEdit ? '编辑「${widget.existing!.name}」' : '添加插件',
-      // ★ 2026-10-10：一句话说清这个对话框在干嘛（原来只有标题）
-      subtitle: isLink
-          ? '填一个插件链接，或直接粘贴 JS 源码 —— 会自动识别'
-          : '粘贴 JS 源码（文件开头要有 @id 注释）',
-      /*
+    return PopScope<PluginEditResult>(
+      canPop: !_dirty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _requestClose();
+      },
+      child: AppDialogShell(
+        title: _isEdit ? '编辑「${widget.existing!.name}」' : '添加插件',
+        // ★ 2026-10-10：一句话说清这个对话框在干嘛（原来只有标题）
+        subtitle: isLink
+            ? '链接和 JS 源码分别保留，保存时只提交当前模式'
+            : '粘贴 JS 源码（文件开头要有 @id 注释）',
+        /*
        * ★ 右上角关闭 = 取消（与底部那枚「取消」按钮**同一个出口**）：
        *   两条路都是 `Navigator.pop()` 且不带结果 ⇒ 调用方拿到 null（= 用户取消）。
        *   ⚠️ 外壳的 `_Header` 只在 `onClose` 非空时才渲染关闭钮 —— 必须传。
        */
-      onClose: () => Navigator.of(context).pop(),
-      /*
+        onClose: _requestClose,
+        /*
        * ★★★ `fill: false` —— **本文件没有 `fill` 字段**，所以这里不是「透传」，
        *    而是**必须显式写死 false**。
        *
@@ -424,8 +415,8 @@ class _PluginEditDialogState extends State<PluginEditDialogBody> {
        * ⚠️ 实测：`fill: true` 时卡片会被 `Stack(fit: expand)` 拉满视口
        *    （探针读数 1444 x 845），肉眼即「整屏一块板」；false 时 560 居中。
        */
-      fill: false,
-      /*
+        fill: false,
+        /*
        * ★★ 2026-10-09：这里**不需要** `constraints` / `insetPadding`（我撤掉了）。
        *
        * 我当时凭「卡片撑满视口」的直觉加过 `constraints: BoxConstraints(maxWidth: 600)`
@@ -441,27 +432,24 @@ class _PluginEditDialogState extends State<PluginEditDialogBody> {
        *   我据此判「卡片撑满」⇒ 假红。真正该测的是**内容区**（见探针里的注释）。
        * ⇒ 教训：判据测错节点时，会同时产生**假红**和**假绿**两种误判。
        */
-      actions: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ui.TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('取消'),
-          ),
-          ui.FilledButton(
-            onPressed: _loadingSource
-                ? null
-                : () {
-                    final t = _ctl.text.trim();
-                    if (t.isEmpty) return;
-                    Navigator.of(context)
-                        .pop(PluginEditResult(kind: _kind, text: t));
-                  },
-            child: Text(_isEdit ? '保存' : '安装'),
-          ),
-        ],
-      ),
-      /*
+        actions: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ui.TextButton(onPressed: _requestClose, child: const Text('取消')),
+            ui.FilledButton(
+              onPressed: _loadingSource || _ctl.text.trim().isEmpty
+                  ? null
+                  : () {
+                      final t = _ctl.text.trim();
+                      if (t.isEmpty) return;
+                      Navigator.of(context)
+                          .pop(PluginEditResult(kind: _kind, text: t));
+                    },
+              child: Text(_isEdit ? '保存' : '安装'),
+            ),
+          ],
+        ),
+        /*
        * ★ 外壳的 `actions` 是**单个 Widget**（它自己套
        *   `Row(mainAxisAlignment: end)` + 分隔线），不是列表 ——
        *   所以这里用一枚 `Row` 装原来的两颗按钮。
@@ -470,96 +458,84 @@ class _PluginEditDialogState extends State<PluginEditDialogBody> {
        *    整宽，按钮就会靠左而不是靠右（外壳的对齐失效）。
        * ⚠️ 按钮的顺序、文案、onPressed、禁用条件**一字未改**。
        */
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // ── 识别结果回显（Owner 说的「然后自动识别」）
-          Row(
-            children: [
-              Icon(
-                isLink ? AppIcons.link : AppIcons.code,
-                size: FontSizes.base,
-                color: colors.primary,
-              ),
-              const SizedBox(width: Sp.x2),
-              Text(
-                _loadingSource ? '正在读取源码…' : (isLink ? '将按：链接安装' : '将按：源码安装'),
-                key: const ValueKey('plugin_edit_kind_label'),
-                style: TextStyle(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // ── 识别结果回显（Owner 说的「然后自动识别」）
+            Row(
+              children: [
+                Icon(
+                  isLink ? AppIcons.link : AppIcons.code,
+                  size: FontSizes.base,
                   color: colors.primary,
-                  fontWeight: FontWeights.semibold,
                 ),
-              ),
-              if (typeLocked) ...[
                 const SizedBox(width: Sp.x2),
-                /*
-                 * ★ 颜色改取主题角色（原先写死 `Colors.grey`）——
-                 *   本 app 支持明暗双主题，写死的灰在亮色主题下对比度不足。
-                 *   `onSurfaceVariant` 就是外壳副标题用的同一个角色（视觉层级一致）。
-                 */
                 Text(
-                  '（编辑链接型插件时类型不可改）',
+                  _loadingSource ? '正在读取源码…' : (isLink ? '将按：链接安装' : '将按：源码安装'),
+                  key: const ValueKey('plugin_edit_kind_label'),
+                  style: TextStyle(
+                    color: colors.primary,
+                    fontWeight: FontWeights.semibold,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: Sp.x3),
+            // ── 唯一的输入框
+            ui.TextField(
+              key: ValueKey('plugin-edit-${_kind.name}'),
+              controller: _ctl,
+              semanticLabel: isLink ? '插件链接' : '插件 JS 源码',
+              onChanged: _onChanged,
+              enabled: !_loadingSource,
+              maxLines: isLink ? 1 : 14,
+              minLines: isLink ? 1 : 8,
+              autofocus: true,
+              style: const TextStyle(
+                fontFamily: 'monospace',
+                fontSize: FontSizes.cap,
+              ),
+              decoration: InputDecoration(
+                border: const OutlineInputBorder(),
+                labelText: isLink ? '插件链接' : '插件 JS 源码',
+                hintText: isLink
+                    ? 'https://…（粘贴插件安装链接）'
+                    : '粘贴插件的 JS 源码（需含 @id 头部注释）',
+                errorText: _loadError,
+              ),
+            ),
+            const SizedBox(height: Sp.x3),
+            // ── 手动切换（自动识别兜底；用户明确说「选择链接 或者 源码」）
+            Row(
+              children: [
+                Text(
+                  '类型：',
                   style: TextStyle(
                     fontSize: FontSizes.cap,
                     color: colors.onSurfaceVariant,
                   ),
                 ),
-              ],
-            ],
-          ),
-          const SizedBox(height: Sp.x3),
-          // ── 唯一的输入框
-          ui.TextField(
-            controller: _ctl,
-            onChanged: _onChanged,
-            enabled: !_loadingSource,
-            maxLines: isLink ? 1 : 14,
-            minLines: isLink ? 1 : 8,
-            autofocus: true,
-            style: const TextStyle(
-              fontFamily: 'monospace',
-              fontSize: FontSizes.cap,
-            ),
-            decoration: InputDecoration(
-              border: const OutlineInputBorder(),
-              labelText: isLink ? '插件链接' : '插件 JS 源码',
-              hintText: isLink
-                  ? 'https://…（粘贴插件安装链接）'
-                  : '粘贴插件的 JS 源码（需含 @id 头部注释）',
-              errorText: _loadError,
-            ),
-          ),
-          const SizedBox(height: Sp.x3),
-          // ── 手动切换（自动识别兜底；用户明确说「选择链接 或者 源码」）
-          Row(
-            children: [
-              Text(
-                '类型：',
-                style: TextStyle(
-                  fontSize: FontSizes.cap,
-                  color: colors.onSurfaceVariant,
+                const SizedBox(width: Sp.x1),
+                ui.ChoiceChip(
+                  label: const Text('链接'),
+                  selected: isLink,
+                  onSelected: _loadingSource
+                      ? null
+                      : (_) => _pick(PluginInputKind.link),
                 ),
-              ),
-              const SizedBox(width: Sp.x1),
-              ui.ChoiceChip(
-                label: const Text('链接'),
-                selected: isLink,
-                onSelected: typeLocked
-                    ? null
-                    : (_) => _pick(PluginInputKind.link),
-              ),
-              const SizedBox(width: Sp.x2),
-              ui.ChoiceChip(
-                label: const Text('源码'),
-                selected: !isLink,
-                onSelected: typeLocked
-                    ? null
-                    : (_) => _pick(PluginInputKind.source),
-              ),
-            ],
-          ),
-        ],
+                const SizedBox(width: Sp.x2),
+                ui.ChoiceChip(
+                  label: const Text('源码'),
+                  selected: !isLink,
+                  onSelected: _loadingSource
+                      ? null
+                      : (_) => _pick(PluginInputKind.source),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

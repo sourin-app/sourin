@@ -672,6 +672,7 @@ class TextField extends StatelessWidget {
     this.controller,
     this.focusNode,
     this.decoration = const InputDecoration(),
+    this.semanticLabel,
     this.style,
     this.autofocus = false,
     this.maxLines = 1,
@@ -690,6 +691,7 @@ class TextField extends StatelessWidget {
   final TextEditingController? controller;
   final FocusNode? focusNode;
   final InputDecoration? decoration;
+  final String? semanticLabel;
   final TextStyle? style;
   final bool autofocus, obscureText, readOnly;
   final bool? enabled;
@@ -711,6 +713,7 @@ class TextField extends StatelessWidget {
       focusNode: focusNode,
       autofocus: autofocus,
       label: separateLabel ? d!.hintText! : d?.labelText ?? d?.hintText ?? '',
+      semanticLabel: semanticLabel,
       useLabelAsPlaceholder: separateLabel || d?.labelText == null,
       enabled: enabled ?? true,
       readOnly: readOnly,
@@ -913,9 +916,11 @@ class Slider extends StatefulWidget {
     this.semanticFormatterCallback,
     this.height = 28,
     this.trackHeight,
+    this.thumbRadius,
   });
   final double value, min, max, height;
   final double? trackHeight;
+  final double? thumbRadius;
   final int? divisions;
   final String? label;
   final ValueChanged<double>? onChanged, onChangeStart, onChangeEnd;
@@ -1052,6 +1057,7 @@ class _SliderState extends State<Slider> {
               onValueChangeFinished: finish,
               steps: math.max(0, (widget.divisions ?? 1) - 1),
               height: widget.trackHeight ?? widget.height,
+              thumbRadius: widget.thumbRadius,
               colors: miuix.MiuixSliderColors(
                 foregroundColor: widget.activeColor ?? defaults.foregroundColor,
                 disabledForegroundColor: defaults.disabledForegroundColor,

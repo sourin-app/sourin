@@ -31,6 +31,24 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+
+  // window_manager 0.5.2 ignores its Dart show(inactive:) argument on Windows.
+  // Keep initial presentation in the runner; normal user restore/focus remains
+  // with the existing tray and single-instance paths.
+  flutter::MethodChannel<flutter::EncodableValue> startup_channel(
+      flutter_controller_->engine()->messenger(), "sourin/window_startup",
+      &flutter::StandardMethodCodec::GetInstance());
+  startup_channel.SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+        if (call.method_name() == "showInactive") {
+          Show(); // ShowWindow returns prior visibility; false is not failure.
+          result->Success();
+        } else {
+          result->NotImplemented();
+        }
+      });
+
   InitializePanWebLoginComposer(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
@@ -104,6 +122,12 @@ bool FlutterWindow::OnCreate() {
 void FlutterWindow::OnDestroy() {
   DisposePanWebLoginComposer();
   if (flutter_controller_) {
+    if (flutter_controller_->engine()) {
+      flutter::MethodChannel<flutter::EncodableValue> startup_channel(
+          flutter_controller_->engine()->messenger(), "sourin/window_startup",
+          &flutter::StandardMethodCodec::GetInstance());
+      startup_channel.SetMethodCallHandler(nullptr);
+    }
     flutter_controller_ = nullptr;
   }
 

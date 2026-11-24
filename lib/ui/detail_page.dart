@@ -49,6 +49,7 @@ import '../core/app_log.dart';
 import '../core/download_dir.dart';
 import '../core/download_queue.dart';
 import '../core/sourin_api.dart';
+import '../core/source_health.dart';
 import '../core/ui_prefs.dart';
 import 'app_scaffold.dart';
 import 'widgets/overlay_motion.dart';
@@ -505,16 +506,69 @@ String _descriptionPlainText(String raw) {
     return _decodeHtmlEntities(raw);
   }
   const lineTags = {
-    'br', 'hr', 'p', 'div', 'section', 'article', 'header', 'footer',
-    'blockquote', 'pre', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'table', 'tr',
-    'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'br',
+    'hr',
+    'p',
+    'div',
+    'section',
+    'article',
+    'header',
+    'footer',
+    'blockquote',
+    'pre',
+    'ul',
+    'ol',
+    'li',
+    'dl',
+    'dt',
+    'dd',
+    'table',
+    'tr',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
   };
   const markupTags = {
     ...lineTags,
-    'a', 'abbr', 'b', 'bdi', 'bdo', 'caption', 'cite', 'code', 'col',
-    'colgroup', 'del', 'em', 'i', 'img', 'ins', 'kbd', 'mark', 'q', 's',
-    'samp', 'small', 'span', 'strong', 'sub', 'sup', 'tbody', 'td', 'tfoot',
-    'th', 'thead', 'time', 'u', 'var', 'wbr', 'script', 'style',
+    'a',
+    'abbr',
+    'b',
+    'bdi',
+    'bdo',
+    'caption',
+    'cite',
+    'code',
+    'col',
+    'colgroup',
+    'del',
+    'em',
+    'i',
+    'img',
+    'ins',
+    'kbd',
+    'mark',
+    'q',
+    's',
+    'samp',
+    'small',
+    'span',
+    'strong',
+    'sub',
+    'sup',
+    'tbody',
+    'td',
+    'tfoot',
+    'th',
+    'thead',
+    'time',
+    'u',
+    'var',
+    'wbr',
+    'script',
+    'style',
   };
   final tagStart = RegExp(r'<(/?)([A-Za-z][A-Za-z0-9:-]*)');
   final tagBoundary = RegExp(r'[\s/>]');
@@ -539,11 +593,7 @@ String _descriptionPlainText(String raw) {
       } else if (char == '"' || char == "'") {
         quote = char;
       } else if (char == '>') {
-        return (
-          name: name,
-          end: i + 1,
-          closing: match.group(1) == '/',
-        );
+        return (name: name, end: i + 1, closing: match.group(1) == '/');
       } else if (char == '<') {
         return null;
       }
@@ -989,6 +1039,7 @@ class _DetailPageState extends State<DetailPage> {
   MediaDetail? _detail;
   bool _loading = true;
   String? _error;
+  bool _detailLoadInFlight = false;
 
   /// ★★★ task-64：测试口子 —— 直接注入详情与剧集，**跳过 FFI**
   ///
@@ -2075,6 +2126,12 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Future<void> _init() async {
+    if (!mounted || _detailLoadInFlight) return;
+    _detailLoadInFlight = true;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       /*
        * ★ T9-P3（2026-10-31，lead 批复）：进度读取与详情/剧集**零依赖**，
@@ -2132,8 +2189,9 @@ class _DetailPageState extends State<DetailPage> {
        */
       PlaySource? preferred;
       for (final s in srcs) {
-        final hit =
-            s.flattened.where((x) => x.code == requestedSource).firstOrNull;
+        final hit = s.flattened
+            .where((x) => x.code == requestedSource)
+            .firstOrNull;
         if (hit != null) {
           preferred = hit;
           break;
@@ -2187,8 +2245,11 @@ class _DetailPageState extends State<DetailPage> {
         setState(() => _resume = r);
       }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) {
+        setState(() => _error = SourceFailure.fromError(e).safeSummary);
+      }
     } finally {
+      _detailLoadInFlight = false;
       if (mounted) setState(() => _loading = false);
     }
   }
@@ -2837,6 +2898,7 @@ class _DetailPageState extends State<DetailPage> {
         else if (_error != null)
           _ErrorView(
             message: _error!,
+            onRetry: () => unawaited(_init()),
             /*
              * ★ 独立页面的错误视图有"返回"；合并页里那个返回**语义不同**
              *   （合并页的返回要回首页，且顶部已有返回）⇒ 嵌
@@ -4340,6 +4402,38 @@ enum _InfoPart {
   rest,
 }
 
+/// Pure UI seam: exercises the actual detail header without starting detail IO.
+/// Production builds the same [_Info] from its existing request/session state.
+@visibleForTesting
+Widget debugBuildDetailControlsForTest({
+  required MediaDetail detail,
+  int episodeCount = 1,
+  int sourceCount = 2,
+  String? providerName,
+  bool isFav = false,
+  bool following = false,
+  required VoidCallback onToggleFav,
+  required VoidCallback onToggleFollow,
+  required VoidCallback onSwitchSource,
+  required VoidCallback onDownloadCurrent,
+  VoidCallback? onDownloadAll,
+}) => _Info(
+  detail: detail,
+  episodeCount: episodeCount,
+  sourceCount: sourceCount,
+  providerName: providerName,
+  isFav: isFav,
+  following: following,
+  resume: null,
+  resumeTitle: '',
+  resumeRemaining: '',
+  onToggleFav: onToggleFav,
+  onToggleFollow: onToggleFollow,
+  onSwitchSource: onSwitchSource,
+  onDownloadCurrent: onDownloadCurrent,
+  onDownloadAll: onDownloadAll,
+);
+
 class _Info extends StatelessWidget {
   const _Info({
     this.part = _InfoPart.full,
@@ -4586,14 +4680,21 @@ class _Info extends StatelessWidget {
             sourceCount > 1 ||
             providerName != null)
           Wrap(
-            spacing: 6,
-            runSpacing: 6,
+            spacing: Sp.x2,
+            runSpacing: Sp.x2,
             children: [
               for (final b in badges) _Chip(text: b, brand: true),
               if (episodeCount > 0)
-                _Chip(text: episodeBadge ?? '$episodeCount 集'),
+                _Chip(
+                  key: const ValueKey('detail-info-episodes'),
+                  text: episodeBadge ?? '$episodeCount 集',
+                ),
               if (localCount > 0) _Chip(text: '已下载 $localCount 集', brand: true),
-              if (sourceCount > 1) _Chip(text: '$sourceCount 个播放源'),
+              if (sourceCount > 1)
+                _Chip(
+                  key: const ValueKey('detail-info-sources'),
+                  text: '$sourceCount 个播放源',
+                ),
               /*
                * ★★ 当前站点名（task-32，用户要求）
                *
@@ -4615,7 +4716,12 @@ class _Info extends StatelessWidget {
                * 不发明新控件。brand 高亮是因为"你在哪个站"比
                * "共几集"更该被一眼看到。
                */
-              if (providerName != null) _Chip(text: providerName!, brand: true),
+              if (providerName != null)
+                _Chip(
+                  key: const ValueKey('detail-info-provider'),
+                  text: providerName!,
+                  brand: true,
+                ),
             ],
           ),
       ],
@@ -4966,33 +5072,51 @@ class _Info extends StatelessWidget {
 }
 
 class _Chip extends StatelessWidget {
-  const _Chip({required this.text, this.brand = false});
+  const _Chip({super.key, required this.text, this.brand = false});
 
   final String text;
   final bool brand;
 
   @override
-  Widget build(BuildContext context) {
-    final colors = miuix.MiuixTheme.of(context).colors;
-    return miuix.MiuixBadge(
-      containerColor: brand
-          ? colors.primary.withValues(alpha: 0.14)
-          : colors.secondaryVariant,
-      contentColor: brand ? colors.primary : colors.onSurfaceVariantSummary,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: Sp.x1, vertical: Sp.x1),
-        child: Text(
-          text,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: FontSizes.cap,
-            color: brand ? colors.primary : colors.onSurfaceVariantSummary,
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final colors = miuix.MiuixTheme.of(context).colors;
+      // MiuixBadge intentionally sizes itself unconstrained. Bound its content
+      // inside that component so long source names still fit a narrow sidebar.
+      final contentWidth = constraints.hasBoundedWidth
+          ? (constraints.maxWidth - Sp.x4)
+                .clamp(0.0, double.infinity)
+                .toDouble()
+          : double.infinity;
+      final foreground = brand
+          ? colors.primary
+          : colors.onSurfaceVariantSummary;
+      return Semantics(
+        container: true,
+        label: text,
+        button: false,
+        excludeSemantics: true,
+        child: miuix.MiuixBadge(
+          containerColor: brand
+              ? colors.primary.withValues(alpha: 0.14)
+              : colors.secondaryVariant,
+          contentColor: foreground,
+          child: Padding(
+            padding: const EdgeInsets.all(Sp.x1),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: contentWidth),
+              child: Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: FontSizes.cap, color: foreground),
+              ),
+            ),
           ),
         ),
-      ),
-    );
-  }
+      );
+    },
+  );
 }
 
 // ═════════════════════════════════════════════════════════════════════
@@ -5066,15 +5190,18 @@ class _ToggleButton extends StatelessWidget {
      * （实测两平台逐值相同：windows 72×32 / android 72×48）。
      * 颜色仍由本文件的 `_pillForeground` / `_pillBorderStyle` 提供 ⇒ 同源。
      */
-    return AppOutlinedButton.icon(
-      onPressed: onTap,
-      // ★ T27-03：icon 色与文字色取同一个构造 —— 主题的 iconColor 链走
-      //   foreground 派生色，与 foregroundColor 不同源，必须显式。
-      icon: Icon(icon, size: 16, color: _pillForeground(colors, on: on)),
-      label: Text(label),
-      foregroundColor: _pillForeground(colors, on: on),
-      backgroundColor: on ? colors.primary.withValues(alpha: 0.16) : null,
-      borderColor: _pillBorderStyle(colors, on: on).color,
+    return Semantics(
+      toggled: on,
+      child: AppOutlinedButton.icon(
+        onPressed: onTap,
+        // ★ T27-03：icon 色与文字色取同一个构造 —— 主题的 iconColor 链走
+        //   foreground 派生色，与 foregroundColor 不同源，必须显式。
+        icon: Icon(icon, size: 16, color: _pillForeground(colors, on: on)),
+        label: Text(label),
+        foregroundColor: _pillForeground(colors, on: on),
+        backgroundColor: on ? colors.primary.withValues(alpha: 0.16) : null,
+        borderColor: _pillBorderStyle(colors, on: on).color,
+      ),
     );
   }
 }
@@ -5624,9 +5751,14 @@ class _EpsSkeleton extends StatelessWidget {
 //   轨道处理（见本轮交付说明）。
 
 class _ErrorView extends StatelessWidget {
-  const _ErrorView({required this.message, required this.onBack});
+  const _ErrorView({
+    required this.message,
+    required this.onBack,
+    required this.onRetry,
+  });
 
   final String message;
+  final VoidCallback onRetry;
 
   /// ★ task-58：`null` = **不画返回按钮**
   ///
@@ -5710,11 +5842,16 @@ class _ErrorView extends StatelessWidget {
               ),
             ),
             const SizedBox(height: Sp.x6),
-            // ★ task-58：`onBack == null`（合并页）⇒ 不画（返回由 MediaPage 负责）
-            if (onBack != null)
-              // ★ 轨道 E M2 第 3 步：OutlinedButton → AppOutlinedButton
-              //   （这一枚**不在**操作行四枚里，是错误页的独立按钮）
-              AppOutlinedButton(onPressed: onBack, child: const Text('返回')),
+            Wrap(
+              spacing: Sp.x3,
+              runSpacing: Sp.x2,
+              alignment: WrapAlignment.center,
+              children: [
+                AppOutlinedButton(onPressed: onRetry, child: const Text('重试')),
+                if (onBack != null)
+                  AppOutlinedButton(onPressed: onBack, child: const Text('返回')),
+              ],
+            ),
           ],
         ),
       ),

@@ -32,8 +32,6 @@ import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 
-import 'support/miuix_finders.dart';
-
 import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 import 'package:material_ui/material_ui.dart' as mui;
@@ -48,6 +46,7 @@ import 'package:sourin_spike/ui/tokens.dart';
 class _Spy {
   int advanced = 0;
   int searchOpened = 0;
+  bool? quickWasOpenWhenSearchOpened;
   final searches = <String>[];
   final List<double> fontScale = <double>[];
   final List<double> opacity = <double>[];
@@ -105,7 +104,10 @@ PlayerBottomBar _bar(_Spy spy, PopoverController controller) => PlayerBottomBar(
     onSetShowBottom: (_) => spy.showBottom++,
     onSetColorOnly: (_) => spy.colorOnly++,
     onOpenAdvanced: () => spy.advanced++,
-    onOpenSearch: () => spy.searchOpened++,
+    onOpenSearch: () {
+      spy.searchOpened++;
+      spy.quickWasOpenWhenSearchOpened = controller.openId != null;
+    },
     onSearch: spy.searches.add,
     searchKeyword: '当前作品',
   ),
@@ -184,6 +186,20 @@ Future<void> _openPanel(
   );
 }
 
+FocusNode _quickSliderFocus(WidgetTester t) {
+  final controls = find.descendant(
+    of: find.byKey(PlayerBottomBar.danmakuQuickFontScaleKey),
+    matching: find.byType(Focus),
+  );
+  expect(controls, findsOneWidget);
+  final element = t.element(controls);
+  final nodes = FocusManager.instance.rootScope.descendants
+      .where((node) => identical(node.context, element))
+      .toList();
+  expect(nodes, hasLength(1), reason: 'Use the actual Focus widget node');
+  return nodes.single;
+}
+
 void main() {
   testWidgets('底栏与一级弹幕面板挂载实际 Miuix 控件', (t) async {
     final spy = _Spy();
@@ -195,11 +211,11 @@ void main() {
     final panel = find.byKey(PlayerBottomBar.danmakuQuickPanelKey);
     expect(
       find.descendant(of: panel, matching: find.byType(miuix.MiuixTextField)),
-      findsOneWidget,
+      findsNothing,
     );
     expect(
       find.descendant(of: panel, matching: find.byType(EditableText)),
-      findsOneWidget,
+      findsNothing,
     );
     expect(
       find.descendant(of: panel, matching: find.byType(miuix.MiuixSlider)),
@@ -211,109 +227,92 @@ void main() {
     );
   });
 
-  testWidgets('Escape closes focused quick search without submitting', (
-    t,
-  ) async {
-    final spy = _Spy();
-    final controller = PopoverController();
-    addTearDown(controller.dispose);
-    await _openPanel(t, spy, controller);
-    await t.enterText(find.byType(ui.TextFormField), '未提交的片名');
-    await t.pump();
-    await t.sendKeyEvent(LogicalKeyboardKey.escape);
-    await t.pump();
-    expect(controller.openId, isNull);
-    expect(
-      t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus,
-      isFalse,
-    );
-    await t.pump(Motion.fast);
-    await t.pump(const Duration(milliseconds: 16));
-    expect(find.byKey(PlayerBottomBar.danmakuQuickPanelKey), findsNothing);
-    expect(spy.searches, isEmpty);
-  });
+  testWidgets(
+    'Escape closes keyboard-focused quick controls without searching',
+    (t) async {
+      final spy = _Spy();
+      final controller = PopoverController();
+      addTearDown(controller.dispose);
+      await _openPanel(t, spy, controller);
+      final focus = _quickSliderFocus(t);
+      focus.requestFocus();
+      await t.pump();
+      expect(focus.hasFocus, isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pump();
+      expect(controller.openId, isNull);
+      expect(focus.hasFocus, isFalse);
+      await t.pump(Motion.fast);
+      await t.pump(const Duration(milliseconds: 16));
+      expect(find.byKey(PlayerBottomBar.danmakuQuickPanelKey), findsNothing);
+      expect(spy.searches, isEmpty);
+    },
+  );
 
-  testWidgets('focused quick search survives leaving panel and anchor', (
+  testWidgets(
+    'keyboard-adjusted quick slider survives leaving panel and anchor',
+    (t) async {
+      final spy = _Spy();
+      final controller = PopoverController();
+      addTearDown(controller.dispose);
+      await _openPanel(t, spy, controller);
+      final focus = _quickSliderFocus(t);
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(
+        location: t.getCenter(
+          find.byKey(PlayerBottomBar.danmakuQuickFontScaleKey),
+        ),
+      );
+      addTearDown(mouse.removePointer);
+      focus.requestFocus();
+      await t.pump();
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      expect(spy.fontScale, isNotEmpty);
+      await mouse.moveTo(const Offset(5, 5));
+      await t.pump(
+        PopoverController.closeDelay + const Duration(milliseconds: 1),
+      );
+      expect(controller.openId, 'danmakuQuick');
+      expect(focus.hasFocus, isTrue);
+      await mouse.moveTo(
+        t.getCenter(find.byKey(PlayerBottomBar.danmakuSettingsKey)),
+      );
+      await t.pump();
+      await mouse.moveTo(const Offset(5, 5));
+      await t.pump(
+        PopoverController.closeDelay + const Duration(milliseconds: 1),
+      );
+      expect(controller.openId, 'danmakuQuick');
+      expect(focus.hasFocus, isTrue);
+    },
+  );
+
+  testWidgets('quick controls close after keyboard focus and pointer leave', (
     t,
   ) async {
     final spy = _Spy();
     final controller = PopoverController();
     addTearDown(controller.dispose);
     await _openPanel(t, spy, controller);
-    final field = find.descendant(
-      of: find.byKey(PlayerBottomBar.danmakuQuickPanelKey),
-      matching: find.byType(ui.TextFormField),
-    );
+    final focus = _quickSliderFocus(t);
     final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
-    await mouse.addPointer(location: t.getCenter(field));
+    await mouse.addPointer(
+      location: t.getCenter(
+        find.byKey(PlayerBottomBar.danmakuQuickFontScaleKey),
+      ),
+    );
     addTearDown(mouse.removePointer);
-    await t.enterText(field, '保留正在输入的片名');
+    focus.requestFocus();
     await t.pump();
-
-    // Both the panel and its anchor can schedule a close. Neither should
-    // discard a keyboard session because the pointer happens to move away.
-    await mouse.moveTo(const Offset(5, 5));
-    await t.pump(
-      PopoverController.closeDelay + const Duration(milliseconds: 1),
-    );
-    expect(field, findsOneWidget);
-    await mouse.moveTo(
-      t.getCenter(find.byKey(PlayerBottomBar.danmakuSettingsKey)),
-    );
-    await t.pump();
-    await mouse.moveTo(const Offset(5, 5));
-    await t.pump(
-      PopoverController.closeDelay + const Duration(milliseconds: 1),
-    );
-    expect(field, findsOneWidget);
-    expect(t.widget<ui.TextFormField>(field).controller!.text, '保留正在输入的片名');
-    await t.testTextInput.receiveAction(TextInputAction.search);
-    expect(spy.searches, ['保留正在输入的片名']);
-  });
-
-  testWidgets('quick search closes after focus and pointer both leave', (
-    t,
-  ) async {
-    final spy = _Spy();
-    final controller = PopoverController();
-    addTearDown(controller.dispose);
-    await _openPanel(t, spy, controller);
-    final field = find.byType(ui.TextFormField);
-    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
-    await mouse.addPointer(location: t.getCenter(field));
-    addTearDown(mouse.removePointer);
-    await t.enterText(field, '保留草稿');
-    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await mouse.moveTo(const Offset(5, 5));
     await t.pump();
-    FocusScope.of(t.element(field)).unfocus();
+    focus.unfocus();
     await t.pump();
     await t.pump(
       PopoverController.closeDelay + const Duration(milliseconds: 1),
     );
     expect(controller.openId, isNull);
-    await t.pump(Motion.fast);
-    await t.pump(const Duration(milliseconds: 16));
-    expect(find.byKey(PlayerBottomBar.danmakuQuickPanelKey), findsNothing);
-    expect(spy.searches, isEmpty);
-  });
-
-  testWidgets('explicit close still dismisses a focused quick search', (
-    t,
-  ) async {
-    final spy = _Spy();
-    final controller = PopoverController();
-    addTearDown(controller.dispose);
-    await _openPanel(t, spy, controller);
-    await t.enterText(find.byType(ui.TextFormField), '未提交');
-    await t.pump();
-    await t.tap(find.byKey(PlayerBottomBar.danmakuSettingsKey));
-    await t.pump();
-    expect(controller.openId, isNull);
-    expect(
-      t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus,
-      isFalse,
-    );
     await t.pump(Motion.fast);
     await t.pump(const Duration(milliseconds: 16));
     expect(find.byKey(PlayerBottomBar.danmakuQuickPanelKey), findsNothing);
@@ -321,46 +320,55 @@ void main() {
   });
 
   testWidgets(
-    'search is available in the first floating panel without advanced settings',
+    'explicit close still dismisses keyboard-focused quick controls',
     (t) async {
       final spy = _Spy();
       final controller = PopoverController();
       addTearDown(controller.dispose);
       await _openPanel(t, spy, controller);
-      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
-      await mouse.addPointer(location: const Offset(1, 1));
-      expect(miuixTooltip('搜索弹幕'), findsOneWidget);
-      await mouse.moveTo(t.getCenter(miuixTooltip('搜索弹幕')));
-      await t.pump(const Duration(seconds: 1));
-      await t.pump(const Duration(milliseconds: 220));
-      expect(find.byType(miuix.MiuixPlainTooltip), findsOneWidget);
+      final focus = _quickSliderFocus(t);
+      focus.requestFocus();
+      await t.pump();
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.tap(find.byKey(PlayerBottomBar.danmakuSettingsKey));
+      await t.pump();
+      expect(controller.openId, isNull);
+      expect(focus.hasFocus, isFalse);
+      await t.pump(Motion.fast);
+      await t.pump(const Duration(milliseconds: 16));
+      expect(find.byKey(PlayerBottomBar.danmakuQuickPanelKey), findsNothing);
+      expect(spy.searches, isEmpty);
+    },
+  );
+
+  // Search/draft/Enter/selection business assertions live in the real Modal
+  // workflow suite. This first level only transfers to that host-owned workflow.
+  testWidgets(
+    'search entry closes quick panel before opening stable workflow',
+    (t) async {
+      final spy = _Spy();
+      final controller = PopoverController();
+      addTearDown(controller.dispose);
+      await _openPanel(t, spy, controller);
+      final panel = find.byKey(PlayerBottomBar.danmakuQuickPanelKey);
+      expect(
+        find.descendant(of: panel, matching: find.byType(EditableText)),
+        findsNothing,
+      );
       expect(
         find.descendant(
-          of: find.byType(miuix.MiuixPlainTooltip),
-          matching: find.text('搜索弹幕'),
+          of: panel,
+          matching: find.byType(DanmakuQuickSearchResults),
         ),
-        findsOneWidget,
+        findsNothing,
       );
-      await mouse.removePointer();
-      await t.pump();
-      await t.pump(const Duration(milliseconds: 220));
-      final field = find.descendant(
-        of: find.byKey(PlayerBottomBar.danmakuQuickPanelKey),
-        matching: find.byType(ui.TextFormField),
-      );
-      expect(field, findsOneWidget);
-      await t.enterText(field, '另一部作品');
-      await t.testTextInput.receiveAction(TextInputAction.search);
-      expect(spy.searches, ['另一部作品']);
-      await t.enterText(field, '  按钮搜索  ');
-      await t.tap(miuixTooltip('搜索弹幕'));
-      expect(spy.searches, ['另一部作品', '按钮搜索']);
-      await t.enterText(field, '  ');
-      await t.tap(miuixTooltip('搜索弹幕'));
-      expect(spy.searches, hasLength(2));
       await t.tap(find.byKey(PlayerBottomBar.danmakuQuickSearchKey));
+      await t.pump();
       expect(spy.searchOpened, 1);
+      expect(spy.quickWasOpenWhenSearchOpened, isFalse);
+      expect(controller.openId, isNull);
       expect(spy.advanced, 0);
+      expect(spy.searches, isEmpty);
     },
   );
   testWidgets('Q1 点齿轮 ⇒ 弹出轻量悬浮窗（贴按钮的小卡片）', (t) async {

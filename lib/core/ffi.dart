@@ -107,7 +107,9 @@ typedef _FreeDart = void Function(Pointer<Utf8>);
 /// 改法：计时器由 [_PendingCall] 自己持有，回调到达 / 抛错 / 超时三条路径上
 /// **都**显式 `cancel()`。真正的产品行为（120 秒兜底不变）没变。
 class _PendingCall {
-  _PendingCall(this.completer, this.timer);
+  _PendingCall(this.completer, this.timer)
+    : healthObserver = Zone.current[_healthObserverKey] as void Function(HealthLease?)?;
+  final void Function(HealthLease?)? healthObserver;
   final Completer<dynamic> completer;
   final Timer timer;
 }
@@ -174,8 +176,28 @@ typedef _DetachCallbacksC = Void Function(Size, Size);
 typedef _DetachCallbacksDart = void Function(int, int);
 
 /// 核心抛出的错误（对应 Rust 的 `{"error":..,"kind":..}`）
+class HealthLease {
+  const HealthLease(this.providerId, this.configTag);
+  final String providerId;
+  final String configTag;
+  static bool validTag(Object? tag) => tag is String &&
+      RegExp(r'^tvbox-vod-v1:[a-f0-9]{64}$').hasMatch(tag);
+  static HealthLease? fromJson(Object? value) {
+    if (value is! Map) return null;
+    final id = value['provider_id'];
+    final tag = value['config_tag'];
+    if (id is! String || id.isEmpty || id.length > 256 || !validTag(tag)) return null;
+    return HealthLease(id, tag as String);
+  }
+}
+final _healthObserverKey = Object();
+Future<T> withHealthLeaseObserver<T>(Future<T> Function() body,
+    void Function(HealthLease?) observer) =>
+    runZoned(body, zoneValues: {_healthObserverKey: observer});
+
 class SourinCoreException implements Exception {
-  SourinCoreException(this.message, this.kind, {this.loginKind});
+  SourinCoreException(this.message, this.kind, {this.loginKind, this.healthLease});
+  final HealthLease? healthLease;
 
   final String message;
 
@@ -665,17 +687,10 @@ class SourinCore {
      */
     void completeWith(dynamic value) {
       if (completer.isCompleted) return;
-      if (value is Map && value['error'] != null) {
-        completer.completeError(
-          SourinCoreException(
-            value['error'].toString(),
-            (value['kind'] ?? 'other').toString(),
-            // ★ T9 连带修复：ProviderError.login_kind（网盘类才有，见 model.rs:1361）
-            loginKind: value['login_kind']?.toString(),
-          ),
-        );
-      } else {
-        completer.complete(value);
+      try {
+        completer.complete(_decodeReply(value, pending.healthObserver));
+      } catch (error, stack) {
+        completer.completeError(error, stack);
       }
     }
 
@@ -740,13 +755,33 @@ class SourinCore {
   ///   'provider': 'srca', 'id': '3611',
   /// });
   /// ```
+  static dynamic _decodeReply(dynamic value, void Function(HealthLease?)? observer) {
+    HealthLease? lease;
+    if (value is Map && value['_sourin_health'] == 1) {
+      lease = HealthLease.fromJson(value['health_lease']);
+      observer?.call(lease);
+      if (value['error'] == null) return value['data'];
+    }
+    if (value is Map && value['error'] != null) {
+      throw SourinCoreException(value['error'].toString(),
+        (value['kind'] ?? 'other').toString(),
+        loginKind: value['login_kind']?.toString(), healthLease: lease);
+    }
+    return value;
+  }
+
   static Future<dynamic> callAsync(String cmd, [Map<String, dynamic>? args]) {
     if (_callbacksDetached) {
       return Future.error(StateError('Native callbacks detached for exit'));
     }
+    final observer = Zone.current[_healthObserverKey] as void Function(HealthLease?)?;
+    if (observer != null) args = {...?args, 'with_health_lease': true};
     final transport = debugCallAsyncTransport;
     if (transport != null) {
-      return transport(cmd, args);
+      return transport(cmd, args).then((value) {
+        if (value is Map && value['_sourin_health'] == 1) return _decodeReply(value, observer);
+        return value;
+      });
     }
     _ensureBound();
     _ensureCallbackReady();

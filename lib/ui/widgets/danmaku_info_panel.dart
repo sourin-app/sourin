@@ -36,6 +36,7 @@ import 'miuix_controls.dart' as ui;
 import '../../design/widgets/app_ink_well.dart';
 import '../tokens.dart';
 import 'motion_prefs.dart';
+import 'app_dialog_section.dart';
 import '../../design/icons/app_icons.dart';
 
 /// 一条弹幕来源
@@ -438,6 +439,8 @@ class DanmakuBindRouteView {
     this.bound = false,
     this.active = false,
     this.unbindable = false,
+    this.enabled,
+    this.offsetSeconds,
   });
 
   final DanmakuBindRoute route;
@@ -469,6 +472,10 @@ class DanmakuBindRouteView {
 
   /// 是否允许解绑 —— 本片源自带恒 false（旧10 强制常开语义，Owner 硬边界）。
   final bool unbindable;
+
+  /// Preference state differs from actual supply. Null = unknown/unavailable.
+  final bool? enabled;
+  final double? offsetSeconds;
 }
 
 /// 播放页右侧那个可折叠的「弹幕信息」面板
@@ -567,13 +574,11 @@ class _DanmakuInfoPanelState extends State<DanmakuInfoPanel>
     int? count,
     DanmakuFeedKind source,
     bool error,
-    String? errorText,
-  }) _fingerprint(DanmakuInfoData d) => (
+    String? errorText}) _fingerprint(DanmakuInfoData d) => (
         count: d.count,
         source: d.source,
         error: d.hasError,
-        errorText: d.error,
-      );
+        errorText: d.error);
 
   @override
   void initState() {
@@ -714,8 +719,7 @@ class _DanmakuInfoPanelState extends State<DanmakuInfoPanel>
                 const SizedBox(height: Sp.x2),
                 _kv(
                   label: '作品',
-                  value: d.title!,
-                ),
+                  value: d.title!),
               ],
               const SizedBox(height: Sp.x2),
               _countRow(d),
@@ -763,8 +767,7 @@ class _DanmakuInfoPanelState extends State<DanmakuInfoPanel>
                 const SizedBox(height: Sp.x3),
                 _hint(
                   AppIcons.pause_circle_outline,
-                  '弹幕开关是关的 —— 有数据也不会上屏。',
-                ),
+                  '弹幕开关是关的 —— 有数据也不会上屏。'),
               ],
             ],
           ),
@@ -1265,8 +1268,7 @@ class _DanmakuInfoPanelState extends State<DanmakuInfoPanel>
                 const SizedBox(width: Sp.x2),
                 _pill(
                   text: '备用链路',
-                  color: _warn,
-                ),
+                  color: _warn),
               ],
             ],
           ),
@@ -1318,8 +1320,7 @@ class _DanmakuInfoPanelState extends State<DanmakuInfoPanel>
           style: TextStyle(
             fontSize: 11,
             color: color,
-            fontWeight: FontWeight.w600,
-          ),
+            fontWeight: FontWeight.w600),
         ),
       );
 
@@ -1373,8 +1374,7 @@ class _DanmakuInfoPanelState extends State<DanmakuInfoPanel>
                   style: const TextStyle(
                     fontSize: 11,
                     color: _danger,
-                    height: 1.4,
-                  ),
+                    height: 1.4),
                 ),
               ),
             ),
@@ -1418,8 +1418,7 @@ class _Surface extends StatelessWidget {
         borderRadius: BorderRadius.circular(Radii.sm),
         child: AppInkWell(
           onTap: onTap,
-          child: child,
-        ),
+          child: child),
       ),
     );
   }
@@ -1430,8 +1429,7 @@ class _IconHit extends StatelessWidget {
   const _IconHit({
     required this.icon,
     required this.onTap,
-    this.tooltip,
-  });
+    this.tooltip});
 
   final IconData icon;
   final VoidCallback onTap;
@@ -1501,4 +1499,170 @@ class _UnbindHit extends StatelessWidget {
         DanmakuBindRoute.bili => 'Bili',
         DanmakuBindRoute.localExternal => '本机外部',
       };
+}
+
+/// Host-owned snapshots/actions; no I/O or second binding controller.
+class DanmakuBindingsEditor extends StatefulWidget {
+  const DanmakuBindingsEditor({
+    super.key,
+    required this.bindings,
+    this.onUnbindRoute,
+    this.onSetRouteEnabled,
+    this.onSetRouteOffset,
+  });
+  final List<DanmakuBindRouteView> bindings;
+  final void Function(DanmakuBindRoute route)? onUnbindRoute;
+  final void Function(DanmakuBindRoute route, bool enabled)? onSetRouteEnabled;
+  final void Function(DanmakuBindRoute route, double seconds)? onSetRouteOffset;
+  @override
+  State<DanmakuBindingsEditor> createState() => _DanmakuBindingsEditorState();
+}
+
+class _DanmakuBindingsEditorState extends State<DanmakuBindingsEditor> {
+  final _offsets = <DanmakuBindRoute, TextEditingController>{};
+  final _dirty = <DanmakuBindRoute>{};
+  final _errors = <DanmakuBindRoute, String>{};
+  TextEditingController _offset(DanmakuBindRouteView row) =>
+      _offsets.putIfAbsent(
+        row.route,
+        () => TextEditingController(text: '${row.offsetSeconds}'),
+      );
+  @override
+  void didUpdateWidget(covariant DanmakuBindingsEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    for (final row in widget.bindings) {
+      final old = oldWidget.bindings.where((r) => r.route == row.route);
+      if (old.isEmpty ||
+          old.first.bindId != row.bindId ||
+          old.first.workTitle != row.workTitle ||
+          old.first.episodeNo != row.episodeNo ||
+          old.first.offsetSeconds != row.offsetSeconds) {
+        _offsets[row.route]?.text = '${row.offsetSeconds}';
+        _dirty.remove(row.route);
+        _errors.remove(row.route);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in _offsets.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  void _apply(DanmakuBindRouteView row) {
+    final n = double.tryParse(_offset(row).text.trim());
+    if (n == null || !n.isFinite) {
+      setState(() => _errors[row.route] = '请输入有效的偏移秒数');
+      return;
+    }
+    setState(() => _errors.remove(row.route));
+    widget.onSetRouteOffset?.call(row.route, n);
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    key: const ValueKey('danmaku-bindings-editor'),
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      const AppDialogSection.title('已绑定来源'),
+      if (widget.bindings.isEmpty) const Text('还没有绑定，可在下方搜索并选集'),
+      for (final row in widget.bindings)
+        Padding(
+          key: ValueKey('danmaku-binding-${row.route.name}'),
+          padding: const EdgeInsets.only(bottom: Sp.x3),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                row.label,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              Text(
+                row.bound
+                    ? '${row.workTitle} · ${row.episodeTitle.isNotEmpty ? row.episodeTitle : "第${row.episodeNo}集"} · #${row.bindId}'
+                    : row.note.isNotEmpty
+                    ? row.note
+                    : '未绑定',
+              ),
+              if (row.bound && row.note.isNotEmpty) Text(row.note),
+              if (row.active) const Text('正在供弹'),
+              Wrap(
+                spacing: Sp.x2,
+                runSpacing: Sp.x1,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (row.enabled != null &&
+                      widget.onSetRouteEnabled != null &&
+                      row.route != DanmakuBindRoute.sourceNative)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text('本绑定启用'),
+                        ui.Switch(
+                          key: ValueKey(
+                            'danmaku-binding-enabled-${row.route.name}',
+                          ),
+                          value: row.enabled!,
+                          onChanged: (v) =>
+                              widget.onSetRouteEnabled!(row.route, v),
+                        ),
+                      ],
+                    ),
+                  if (row.bound &&
+                      row.unbindable &&
+                      row.route != DanmakuBindRoute.sourceNative &&
+                      widget.onUnbindRoute != null)
+                    ui.TextButton(
+                      key: ValueKey('danmaku-binding-remove-${row.route.name}'),
+                      onPressed: () => widget.onUnbindRoute!(row.route),
+                      child: const Text('移除绑定'),
+                    ),
+                ],
+              ),
+              if (row.bound &&
+                  row.route != DanmakuBindRoute.sourceNative &&
+                  row.offsetSeconds != null &&
+                  widget.onSetRouteOffset != null)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: ui.TextField(
+                        key: ValueKey(
+                          'danmaku-binding-offset-${row.route.name}',
+                        ),
+                        controller: _offset(row),
+                        keyboardType: const TextInputType.numberWithOptions(
+                          signed: true,
+                          decimal: true,
+                        ),
+                        textInputAction: TextInputAction.done,
+                        decoration: InputDecoration(
+                          labelText: '偏移（秒，负数提前）',
+                          isDense: true,
+                          errorText: _errors[row.route],
+                        ),
+                        onChanged: (_) => setState(() {
+                          _dirty.add(row.route);
+                        }),
+                        onSubmitted: (_) => _apply(row),
+                      ),
+                    ),
+                    const SizedBox(width: Sp.x2),
+                    ui.TextButton(
+                      onPressed: _dirty.contains(row.route)
+                          ? () => _apply(row)
+                          : null,
+                      child: const Text('应用偏移'),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+    ],
+  );
 }

@@ -17,6 +17,7 @@ import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/detail_page.dart';
 import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
+import 'package:sourin_spike/ui/widgets/miuix_tooltip_host.dart';
 
 const _actionKeys = [
   'detail-action-favorite',
@@ -194,7 +195,7 @@ void main() {
       expect(
         find.descendant(
           of: download,
-          matching: find.byType(miuix.MiuixTooltipBox),
+          matching: find.byType(MiuixTooltipHost),
         ),
         findsOneWidget,
       );

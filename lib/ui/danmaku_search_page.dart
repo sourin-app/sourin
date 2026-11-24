@@ -26,6 +26,13 @@ class DanmakuSearchDraft {
   String keyword;
   final Set<int> selectedEpisodeIds;
   bool previewing;
+
+  // Transient editor state stays with the playback session, never UiPrefs.
+  bool keywordEdited = false;
+  double scrollOffset = 0;
+  int channelIndex = 0;
+  final Map<int, int> assignments = {};
+  final List<int> episodeOrder = [];
 }
 
 /// Host-owned search and binding state with an optional session draft.
@@ -44,6 +51,7 @@ class DanmakuSearchPage extends StatefulWidget {
     required this.onBiliSelectPage,
     required this.onClose,
     this.draft,
+    this.bindingEditor,
     this.onReload,
     this.onOpenLocal,
     this.workTitle,
@@ -71,6 +79,9 @@ class DanmakuSearchPage extends StatefulWidget {
   final VoidCallback? onOpenLocal;
   final DanmakuSearchDraft? draft;
 
+  /// Live bindings/callbacks remain owned by the existing player controller.
+  final Widget? bindingEditor;
+
   /// 当前在给**哪一部作品**搜弹幕（宿主传进来；空 = 未知）
   ///
   /// # 为什么需要它（N4-3 #1，真机截图 `.probe/n4-3-layout/n4-3-wide-results.png`）
@@ -94,6 +105,7 @@ enum _SearchChannel { all, danApi, video }
 
 class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
   final _keyword = TextEditingController();
+  late final ScrollController _resultsScroll;
   final _selected = <int>{};
   bool _preview = false;
   bool _dispatching = false;
@@ -142,7 +154,18 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
      */
     final draft = widget.draft;
     final restored = draft?.keyword ?? '';
-    _keyword.text = restored.isNotEmpty ? restored : widget.state.searchKeyword;
+    _keyword.text = restored.isNotEmpty || (draft?.keywordEdited ?? false)
+        ? restored : widget.state.searchKeyword;
+    _resultsScroll = ScrollController(
+      initialScrollOffset: draft?.scrollOffset ?? 0,
+    )..addListener(_saveDraft);
+    _channel =
+        _SearchChannel.values[(draft?.channelIndex ?? 0).clamp(
+          0,
+          _SearchChannel.values.length - 1,
+        )];
+    _assign.addAll(draft?.assignments ?? const <int, int>{});
+    _order.addAll(draft?.episodeOrder ?? const <int>[]);
     _selected.addAll(draft?.selectedEpisodeIds ?? <int>{});
     _preview = draft?.previewing ?? false;
     if (_preview) _seedAssign();
@@ -153,6 +176,15 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
     final draft = widget.draft;
     if (draft == null) return;
     draft.keyword = _keyword.text;
+    draft.keywordEdited = true;
+    draft.channelIndex = _channel.index;
+    if (_resultsScroll.hasClients) draft.scrollOffset = _resultsScroll.offset;
+    draft.assignments
+      ..clear()
+      ..addAll(_assign);
+    draft.episodeOrder
+      ..clear()
+      ..addAll(_order);
     draft.selectedEpisodeIds
       ..clear()
       ..addAll(_selected);
@@ -164,6 +196,8 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
     _saveDraft();
     _keyword.removeListener(_saveDraft);
     _keyword.dispose();
+    _resultsScroll.removeListener(_saveDraft);
+    _resultsScroll.dispose();
     super.dispose();
   }
 
@@ -341,7 +375,10 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
           ],
           selected: _channel.index,
           onSelected: (index) =>
-              setState(() => _channel = _SearchChannel.values[index]),
+              setState(() {
+            _channel = _SearchChannel.values[index];
+            _saveDraft();
+          }),
         ),
       ],
     ),
@@ -478,6 +515,7 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
           Expanded(
             child: SingleChildScrollView(
               key: const ValueKey('danmaku-search-results-scroll'),
+              controller: _resultsScroll,
               /*
              * ★★★ 2026-10-28（N4-3 #9）：**左右必须对称、内容要吃到边**
              *
@@ -487,7 +525,8 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
              * 现在：整页统一 16 的水平内边距，条目行 `contentPadding: zero` 吃到边，
              * 于是"标题 / 输入组 / 条目行"三条边界对齐。
              */
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              padding: const EdgeInsets.symmetric(horizontal: Sp.x4, vertical: Sp.x3,
+              ),
               /*
              * ★ 为什么是 `SingleChildScrollView + Column`，不是 `ListView`
              * ```text
@@ -502,6 +541,10 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (widget.bindingEditor != null) ...[
+                    widget.bindingEditor!,
+                    const SizedBox(height: Sp.x3),
+                  ],
                   if (s.searchLoading || b.loading)
                     const ui.LinearProgressIndicator(),
                   /*

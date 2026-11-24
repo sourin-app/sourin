@@ -2434,6 +2434,7 @@ bool Win32Window::Create(const std::wstring& title,
                          const Point& origin,
                          const Size& size) {
   Destroy();
+  startup_show_completed_ = false;
 
   const wchar_t* window_class =
       WindowClassRegistrar::GetInstance()->GetWindowClass();
@@ -2479,8 +2480,12 @@ bool Win32Window::Create(const std::wstring& title,
    */
   ResolveFramelessConfig();
 
-  HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
+  // Task windows retain their guarded no-activation style. A normal fresh
+  // main window has a taskbar entry even though its first show is inactive.
+  const DWORD extended_style =
+      sourin_task_window::Requested() ? 0 : WS_EX_APPWINDOW;
+  HWND window = CreateWindowEx(
+      extended_style, window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
       Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
       Scale(size.width, scale_factor), Scale(size.height, scale_factor),
       nullptr, nullptr, GetModuleHandle(nullptr), this);
@@ -2636,12 +2641,16 @@ bool Win32Window::Create(const std::wstring& title,
 
 
 bool Win32Window::Show() {
-  wchar_t value[8] = {};
-  if (::GetEnvironmentVariableW(L"SOURIN_TASK_NO_ACTIVATE", value, ARRAYSIZE(value)) > 0 &&
-      value[0] == L'1') {
-    return ShowWindow(window_handle_, SW_SHOWNOACTIVATE);
+  // Both startup callers (Dart after bounds restore and the first-frame
+  // fallback) show without activation. Neither may undo a user minimization.
+  // The task-only WinAPI wrapper still enforces ownership and nonactivation.
+  if (::IsIconic(window_handle_)) {
+    startup_show_completed_ = true;
+    return false;
   }
-  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+  const bool was_visible = ShowWindow(window_handle_, SW_SHOWNOACTIVATE);
+  startup_show_completed_ = true;
+  return was_visible;
 }
 
 
@@ -2659,6 +2668,16 @@ LRESULT CALLBACK Win32Window::WndProc(HWND const window,
     EnableFullDpiSupportIfAvailable(window);
     that->window_handle_ = window;
   } else if (Win32Window* that = GetThisFromHandle(window)) {
+    // Size/center/bounds setup in window_manager uses SetWindowPos without
+    // SWP_NOACTIVATE. Limit suppression to initial presentation and do this
+    // before Flutter/plugin delegates can consume the position message.
+    if (message == WM_WINDOWPOSCHANGING && !that->startup_show_completed_ &&
+        lparam != 0) {
+      reinterpret_cast<WINDOWPOS*>(lparam)->flags |= SWP_NOACTIVATE;
+    }
+    if (message == WM_ACTIVATE && LOWORD(wparam) != WA_INACTIVE) {
+      that->startup_show_completed_ = true;
+    }
     /*
      * 2026-10-05: 给铺满窗口的 FLUTTERVIEW 子窗口装子类化。
      *   幂等（属性哨兵），每条消息都调也不会重复装。
@@ -3448,7 +3467,10 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_ACTIVATE:
-      if (child_content_ != nullptr) {
+      // Losing activation must not take focus back from the new foreground app.
+      if (LOWORD(wparam) != WA_INACTIVE && child_content_ != nullptr &&
+          ::IsWindow(child_content_) && ::IsChild(hwnd, child_content_) &&
+          sourin_task_window::Owned(child_content_)) {
         SetFocus(child_content_);
       }
       /*
@@ -3678,7 +3700,11 @@ void Win32Window::SetChildContent(HWND content) {
   MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
              frame.bottom - frame.top, true);
 
-  SetFocus(child_content_);
+  // Binding the view to a hidden/background window must not activate it.
+  // WM_ACTIVATE retains the normal child-focus/IME handoff after user activation.
+  if (::GetForegroundWindow() == window_handle_) {
+    SetFocus(child_content_);
+  }
 }
 
 RECT Win32Window::GetClientArea() {

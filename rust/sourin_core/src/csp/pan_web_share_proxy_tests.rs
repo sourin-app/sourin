@@ -67,9 +67,16 @@ async fn pan_web_share_proxy_preserves_sticky_mirrors_headers_redirects_and_no_d
         "示例片 甲"
     );
     assert_eq!(
-        site.search("示例 +", 2, ext).await.unwrap().items[0].title,
+        site.search("示例 +", 1, ext).await.unwrap().items[0].title,
         "示例片 甲"
     );
+    let search_requests = second.hits.lock().unwrap().len();
+    let end = site.search("示例 +", 2, ext).await.unwrap();
+    assert!(end.items.is_empty(), "unsupported search paging must not repeat the first page");
+    assert_eq!(end.page, 2);
+    assert_eq!(end.page_count, None);
+    assert_eq!(end.total, None);
+    assert_eq!(second.hits.lock().unwrap().len(), search_requests);
     let detail = site.detail("1234", ext).await.unwrap();
     assert_eq!(detail.title, "示例片 甲");
     assert!(!detail.episodes.is_empty());
@@ -97,7 +104,7 @@ async fn pan_web_share_proxy_preserves_sticky_mirrors_headers_redirects_and_no_d
         assert_eq!(hits[1].uri.host(), Some("panweb-redirect.invalid"));
         assert_eq!(
             hits[2].uri.path(),
-            format!("{PATH_SEARCH}{}/page/2", encode_path("示例 +"))
+            format!("{PATH_SEARCH}{}.html", encode_path("示例 +"))
         );
         assert_eq!(hits[3].uri.path(), format!("{PATH_DETAIL}1234.html"));
     }

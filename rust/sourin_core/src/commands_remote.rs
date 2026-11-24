@@ -608,17 +608,61 @@ pub async fn install_plugin_with_backups(
     url: &str,
     backups: &[String],
 ) -> Result<serde_json::Value, String> {
+    install_plugin_with_expected_id(state, url, backups, None, None).await
+}
+
+/// Existing-source edits validate identity before any file/catalog mutation.
+pub async fn install_plugin_with_expected_id(
+    state: &AppState,
+    url: &str,
+    backups: &[String],
+    expected_id: Option<&str>,
+    expected_file: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let requested_backups = if backups.is_empty() { None } else { Some(backups) };
+    install_plugin_with_optional_backups(state, url, requested_backups, expected_id, expected_file).await
+}
+
+/// The command boundary distinguishes an omitted pool from explicit [].
+pub(crate) async fn install_plugin_with_optional_backups(
+    state: &AppState, url: &str, requested_backups: Option<&[String]>,
+    expected_id: Option<&str>, expected_file: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let backups = requested_backups.unwrap_or(&[]);
     let resolved = crate::plugins::resolve_plugin_url(url)?;
-    let resolved_backups = backups.iter().map(|u| crate::plugins::resolve_plugin_url(u)).collect::<Result<Vec<_>, _>>()?;
-    let urls = crate::source_catalog::validated_urls(&resolved, &resolved_backups)?;
-    // Claim before the first await, even before the downloaded id is known.
-    let epoch = {
+    let mut resolved_backups = backups.iter().map(|u| crate::plugins::resolve_plugin_url(u)).collect::<Result<Vec<_>, _>>()?;
+    // Snapshot the actual existing filename: manually installed files need not
+    // be named after @id. A URL edit must not create a second plugin file.
+    let (epoch, existing, existing_origin) = {
         let _guard = crate::source_catalog::write_lock()?;
-        state.advance_js_epoch_locked()?
+        let existing = if let Some(id) = expected_id {
+            Some(crate::commands_provider::plugin_url_edit_target(
+                &plugins_dir(&state.data_dir), id, expected_file,
+            )?)
+        } else { None };
+        let origin = if let Some(id) = expected_id {
+            crate::source_catalog::catalog_locked(state)?.origins.into_iter()
+                .find(|origin| origin.kind == "js" && origin.provider_ids.iter().any(|p| p == id))
+        } else { None };
+        (state.advance_js_epoch_locked()?, existing, origin)
     };
+    // The source-code editor has no backup-address field. Omission preserves
+    // previously configured mirrors instead of silently replacing them with [].
+    if expected_id.is_some() && requested_backups.is_none() {
+        if let Some(origin) = &existing_origin {
+            resolved_backups = origin.backup_urls.iter()
+                .filter(|url| **url != resolved).cloned().collect();
+        }
+    }
+    let urls = crate::source_catalog::validated_urls(&resolved, &resolved_backups)?;
     let fetched = crate::source_catalog::fetch_validated(&state.proxy, "plugin", &urls, None, |text| {
         let meta = crate::plugins::parse_meta(text);
         if meta.id.is_empty() || meta.name.is_empty() { return Err(crate::source_catalog::Validation::Invalid("内容不是有效 JS 插件".into())); }
+        if expected_id.is_some_and(|id| id != meta.id) {
+            return Err(crate::source_catalog::Validation::Invalid(
+                "链接中的源标识与正在编辑的源不一致，请使用新增入口".into(),
+            ));
+        }
         crate::plugins::validate_source_syntax(text).map_err(crate::source_catalog::Validation::Invalid)?;
         Ok(text.to_owned())
     }).await;
@@ -637,8 +681,20 @@ pub async fn install_plugin_with_backups(
         }
 
         let dir = plugins_dir(&state.data_dir);
+        if expected_id.is_some_and(|id| id != meta.id) {
+            return Err("链接中的源标识与正在编辑的源不一致".into());
+        }
+        if let Some((file, previous)) = &existing {
+            if std::fs::read_to_string(dir.join(file)).ok().as_deref() != Some(previous.as_str()) {
+                return Err("JS 操作已过期：正在编辑的源已变化".into());
+            }
+        }
         let committed = state.advance_js_epoch_locked()?;
-        let (file, bytes) = crate::plugins::save_plugin(&dir, &meta.id, &source)?;
+        let (file, bytes) = if let Some((file, _)) = &existing {
+            let previous = &existing.as_ref().ok_or("正在编辑的源已不存在")?.1;
+            crate::commands_provider::commit_plugin_url_edit(&dir, file, previous, &source, committed)?;
+            (file.clone(), source.len() as u64)
+        } else { crate::plugins::save_plugin(&dir, &meta.id, &source)? };
 
         // File, configured primary/meta and catalog ownership commit under the same gate.
         let src_meta = crate::plugins::PluginSourceMeta {
@@ -653,7 +709,11 @@ pub async fn install_plugin_with_backups(
         crate::plugins::write_plugin_meta(&dir, &meta.id, &src_meta)?;
 
         // 立即重载，让新插件马上可用
-        crate::source_catalog::record_plugin_locked(state, &meta.id, &meta.name, &resolved, &resolved_backups, &used_url, &endpoint)?;
+        if expected_id.is_some() {
+            crate::source_catalog::record_plugin_edit_locked(state, &meta.id, &meta.name, &resolved, &resolved_backups, &used_url, &endpoint)?;
+        } else {
+            crate::source_catalog::record_plugin_locked(state, &meta.id, &meta.name, &resolved, &resolved_backups, &used_url, &endpoint)?;
+        }
         (committed, file, bytes, meta, used_url)
         };
     let n = crate::commands_provider::reload_plugins_at_epoch(state, committed).await?;

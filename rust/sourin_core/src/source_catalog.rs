@@ -1046,6 +1046,20 @@ pub(crate) fn record_plugin_locked(
     state: &AppState, id: &str, name: &str, primary: &str, backups: &[String],
     actual: &str, endpoint: &str,
 ) -> Result<(), String> {
+    record_plugin_settings_locked(state, id, name, primary, backups, actual, endpoint, false)
+}
+
+pub(crate) fn record_plugin_edit_locked(
+    state: &AppState, id: &str, name: &str, primary: &str, backups: &[String],
+    actual: &str, endpoint: &str,
+) -> Result<(), String> {
+    record_plugin_settings_locked(state, id, name, primary, backups, actual, endpoint, true)
+}
+
+fn record_plugin_settings_locked(
+    state: &AppState, id: &str, name: &str, primary: &str, backups: &[String],
+    actual: &str, endpoint: &str, preserve_settings: bool,
+) -> Result<(), String> {
     let mut out = catalog_locked(state)?;
     let urls = validated_urls(primary, backups)?;
     let index = out
@@ -1059,18 +1073,21 @@ pub(crate) fn record_plugin_locked(
         });
         out.origins.len() - 1
     });
+    let previous = out.origins[index].clone();
+    let kept = if preserve_settings { previous.clone() } else { SourceOrigin::default() };
+    let display_name = if preserve_settings && !previous.name.is_empty() { previous.name.clone() } else { name.into() };
     out.origins[index] = SourceOrigin {
-        id: out.origins[index].id.clone(),
+        id: previous.id,
         kind: "js".into(),
-        name: name.into(),
+        name: display_name,
         primary_url: urls[0].clone(),
         backup_urls: urls[1..].to_vec(),
         last_successful_url: Some(actual.into()),
         last_successful_endpoint: Some(endpoint.into()),
         last_success_at: now_secs(),
         provider_ids: vec![id.into()],
-        related_provider_ids: Vec::new(),
-        ..Default::default()
+        related_provider_ids: kept.related_provider_ids.clone(),
+        ..kept
     };
     save(&state.data_dir, &out)
 }

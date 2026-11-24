@@ -44,6 +44,8 @@ mod cover_request;
 pub mod source_discovery;
 #[cfg(test)]
 mod native_catalog_line_tests;
+#[cfg(test)]
+mod feedback_expected_plugin_tests;
 
 // ── 域名池（插件给候选、宿主选路）──
 pub mod hostpool;
@@ -132,6 +134,7 @@ mod live_search_probe;
 pub mod playback;
 
 // ── 首页链路 ──
+pub mod health_config;
 pub mod home;
 
 // ── 命令实现 ──

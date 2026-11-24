@@ -52,25 +52,36 @@ pub async fn get_detail(
     provider: &str,
     id: &str,
 ) -> Result<MediaDetail, String> {
-    let mid = MediaId::new(provider, id);
-    let p = state
-        .registry
-        .route(&mid)
-        .ok_or_else(|| format!("无法路由: {provider}:{id}"))?;
-    let mut d = p.detail(&mid).await.map_err(|e| {
-        /*
-         * ★★★ T4-C 附带（2026-10-31，lead addendum：csp-appget 静默失败必留痕）
-         * cleanenv 审计实锤（.probe/play-audit-cleanenv-2026-10-31.md n=10）：
-         * play_item cmd ok、日志零行、playing=false —— resolve 阶段的失败有
-         * 1214799 补的 write_file_log，而 **detail 阶段**的失败（上游偶发断连）
-         * 在 `map_err(|e| e.message)` 里无声消失 ⇒ 排障黑洞，与 resolve 同构。
-         * 落盘口径与 resolve 完全同款：tag=PLAY、scrub_err_msg 脱敏、id 截 24 字符。
-         */
-        log_detail_failure(provider, id, &e);
-        e.message
-    })?;
-    proxy_cover_one(state, provider, id, &mut d.cover).await;
-    Ok(d)
+    get_detail_with_health(state, provider, id).await.result
+}
+
+pub async fn get_detail_with_health(
+    state: &AppState,
+    provider: &str,
+    id: &str,
+) -> crate::health_config::HealthOutcome<MediaDetail> {
+    let lease = state.registry.route_lease(&MediaId::new(provider, id));
+    let health = lease.as_ref().and_then(|lease| lease.health.clone());
+    let result = async {
+        let mid = MediaId::new(provider, id);
+        let p = lease.ok_or_else(|| format!("无法路由: {provider}:{id}"))?.provider;
+        let mut d = p.detail(&mid).await.map_err(|e| {
+            /*
+             * ★★★ T4-C 附带（2026-10-31，lead addendum：csp-appget 静默失败必留痕）
+             * cleanenv 审计实锤（.probe/play-audit-cleanenv-2026-10-31.md n=10）：
+             * play_item cmd ok、日志零行、playing=false —— resolve 阶段的失败有
+             * 1214799 补的 write_file_log，而 **detail 阶段**的失败（上游偶发断连）
+             * 在 `map_err(|e| e.message)` 里无声消失 ⇒ 排障黑洞，与 resolve 同构。
+             * 落盘口径与 resolve 完全同款：tag=PLAY、scrub_err_msg 脱敏、id 截 24 字符。
+             */
+            log_detail_failure(provider, id, &e);
+            e.message
+        })?;
+        proxy_cover_one(state, provider, id, &mut d.cover).await;
+        Ok(d)
+
+    }.await;
+    crate::health_config::HealthOutcome { result, health }
 }
 
 /// detail 失败的落盘（与 [`resolve_stream`] 的 resolve 失败**同款口径**）
@@ -100,12 +111,23 @@ pub async fn get_sources(
     provider: &str,
     id: &str,
 ) -> Result<Vec<PlaySource>, String> {
-    let mid = MediaId::new(provider, id);
-    let p = state
-        .registry
-        .route(&mid)
-        .ok_or_else(|| format!("无法路由: {provider}:{id}"))?;
-    p.sources(&mid).await.map_err(|e| e.message)
+    get_sources_with_health(state, provider, id).await.result
+}
+
+pub async fn get_sources_with_health(
+    state: &AppState,
+    provider: &str,
+    id: &str,
+) -> crate::health_config::HealthOutcome<Vec<PlaySource>> {
+    let lease = state.registry.route_lease(&MediaId::new(provider, id));
+    let health = lease.as_ref().and_then(|lease| lease.health.clone());
+    let result = async {
+        let mid = MediaId::new(provider, id);
+        let p = lease.ok_or_else(|| format!("无法路由: {provider}:{id}"))?.provider;
+        p.sources(&mid).await.map_err(|e| e.message)
+
+    }.await;
+    crate::health_config::HealthOutcome { result, health }
 }
 
 /// 按播放源拉取剧集（多源换源的二级）
@@ -122,14 +144,26 @@ pub async fn get_episodes(
     id: &str,
     source_code: &str,
 ) -> Result<Vec<Episode>, String> {
-    let mid = MediaId::new(provider, id);
-    let p = state
-        .registry
-        .route(&mid)
-        .ok_or_else(|| format!("无法路由: {provider}:{id}"))?;
-    p.episodes(&mid, source_code)
-        .await
-        .map_err(|e| e.message)
+    get_episodes_with_health(state, provider, id, source_code).await.result
+}
+
+pub async fn get_episodes_with_health(
+    state: &AppState,
+    provider: &str,
+    id: &str,
+    source_code: &str,
+) -> crate::health_config::HealthOutcome<Vec<Episode>> {
+    let lease = state.registry.route_lease(&MediaId::new(provider, id));
+    let health = lease.as_ref().and_then(|lease| lease.health.clone());
+    let result = async {
+        let mid = MediaId::new(provider, id);
+        let p = lease.ok_or_else(|| format!("无法路由: {provider}:{id}"))?.provider;
+        p.episodes(&mid, source_code)
+            .await
+            .map_err(|e| e.message)
+
+    }.await;
+    crate::health_config::HealthOutcome { result, health }
 }
 
 /// ★★★ 解析真实流地址 —— 播放链路的最后一步
@@ -197,165 +231,180 @@ pub async fn resolve_stream(
     id: &str,
     req: Option<PlayRequest>,
 ) -> Result<Vec<StreamCandidate>, String> {
-    /*
-     * ★★★ T9-P1（2026-10-31，lead 批复）：起播链路分段打点。
-     * 真机基线（74 对）：起播→首帧 p50=4.0s / p90=20.4s —— 长尾没法归因，
-     * 因为各段耗时只存在于内存里。本批在 [PLAY] 落五个时间戳：
-     *   ① resolve 开始（本行）② 探测结束 ③ maybe_proxy 结束（本文件）
-     *   ④ open 完成 / ⑤ 首帧已出（Dart player_page.dart）
-     * 脱敏口径沿用 resolve 失败那两条：只记 provider / id 前缀（截 24 字符）。
-     * ★ 零行为变化：只加 Instant 计时与日志，不动任何控制流。
-     */
-    let seg_t0 = std::time::Instant::now();
-    let seg_id_head: String = id.chars().take(24).collect();
-    crate::applog::write_file_log(
-        "PLAY",
-        &format!("起播分段 ① resolve 开始 provider={provider} id~={seg_id_head}"),
-    );
+    resolve_stream_with_health(state, provider, id, req).await.result
+}
 
-    // ① 取流前先确保会话可用
-    if let Some(false) = state.registry.ensure_session(provider).await {
-        return Err("登录已失效，请到「设置 → 账号登录」重新登录".into());
-    }
-
-    let mid = MediaId::new(provider, id);
-    let p = state
-        .registry
-        .route(&mid)
-        .ok_or_else(|| format!("无法路由: {provider}:{id}"))?;
-    let mut list = p
-        .resolve(&mid, &req.unwrap_or_default())
-        .await
+pub async fn resolve_stream_with_health(
+    state: &AppState,
+    provider: &str,
+    id: &str,
+    req: Option<PlayRequest>,
+) -> crate::health_config::HealthOutcome<Vec<StreamCandidate>> {
+    let lease = state.registry.route_lease(&MediaId::new(provider, id));
+    let health = lease.as_ref().and_then(|lease| lease.health.clone());
+    let result = async {
         /*
-         * ★ 2026-10-30（23018 猎捕二轮·观测黑洞，lead 授权修复）：resolve 阶段的
-         *   失败此前**一行日志都不落盘** —— Dart 侧 catch 只进 `_error`
-         *   （player_page.dart:5702 无 AppLog），而 [PLAY] 只在拿到流之后才写
-         *   （player_page.dart:6350）⇒ 现场"连失败日志都没有"无法归因。
-         *   ★ 落盘走 applog::write_file_log（tag=PLAY，对齐 Dart [PLAY] 惯例）：
-         *     `log` 门面在本 crate 无 sink（streamproxy.rs:2179），log::warn 会被
-         *     整个丢弃 —— 2026-10-30 真机已实锤过一次。
-         *   脱敏口径（lead 指定）：只记 provider / 错误类别 / id 前缀（截 24 字符），
-         *   **不含完整 URL 参数与 token**。
+         * ★★★ T9-P1（2026-10-31，lead 批复）：起播链路分段打点。
+         * 真机基线（74 对）：起播→首帧 p50=4.0s / p90=20.4s —— 长尾没法归因，
+         * 因为各段耗时只存在于内存里。本批在 [PLAY] 落五个时间戳：
+         *   ① resolve 开始（本行）② 探测结束 ③ maybe_proxy 结束（本文件）
+         *   ④ open 完成 / ⑤ 首帧已出（Dart player_page.dart）
+         * 脱敏口径沿用 resolve 失败那两条：只记 provider / id 前缀（截 24 字符）。
+         * ★ 零行为变化：只加 Instant 计时与日志，不动任何控制流。
          */
-        .map_err(|e| {
-            let id_head: String = id.chars().take(24).collect();
-            /*
-             * ★★★ 2026-10-30（本批真机抽测暴露）：原来只记 `kind={:?}`（错误类别枚举），
-             * 结果 67 条失败全是 `kind=Other` —— **真实原因一个字都没有**，
-             * 等于白加了这条日志。排障必须看到 `e.message`。
-             *
-             * 脱敏口径（不变）：message 里可能带 URL/token，所以走 scrub_err_msg
-             * 去掉 query 部分与长串凭据，只保留"人能看懂哪里错了"的那截。
-             */
-            let msg = crate::applog::scrub_err_msg(&e.message);
-            crate::applog::write_file_log(
-                "PLAY",
-                &format!(
-                    "resolve 失败 provider={provider} id~={id_head} kind={:?} needs_login={} msg={msg}",
-                    e.kind, e.needs_login
-                ),
-            );
-            /*
-             * ★★★ T9 连带修复·互检打回（2026-10-31）：login_kind 必须越过这条边界。
-             * 原来只返回 e.message ⇒ ProviderError.login_kind（classify_err 翻好的
-             * "哪个盘要登录"）在这里被丢掉 ⇒ ffi err_json 拿不到 ⇒ Dart 恒 null
-             * ⇒ 播放页"点一下直接登录"永远走不到网盘扫码（互检实证：假绿）。
-             *
-             * 私有序列化标记（lead 定的形态）：`\u{1f}login_kind=<盘种>` 追加在
-             * 消息尾部（\x1f = ASCII 单元分隔符，错误正文不可能出现）⇒
-             * dispatch 通用出口 err_json（ffi.rs）统一剥离并发射成可选字段，
-             * **不动 FFI 错误信封的大形状**。⚠️ 追加在落盘**之后**：
-             * 上面的排障日志不吃标记，scrub 后的 message 保持人话。
-             */
-            provider_err_to_string(&e)
-        })?;
-
-    /*
-     * ★★★ task-8（2026-10-30）：resolve 出口先读一遍清单，把**真实整集时长**带进候选。
-     * ```text
-     * 真机取证：那条 dur=6 的清单实为 17 段 EXTINF 求和 82.72s + 2 个 DISCONTINUITY；
-     * mpv 在不连续点重建时间轴 ⇒ stream.duration 报"当前分片时长"、pos 反复归零
-     * ⇒ Owner 看到的「播放都是6秒」是时长读数错，不是内容短。
-     * 硬约束（lead 定死）：①只有 ENDLIST（点播完结）才填 total，直播留 None；
-     *   ②master 追一层子清单；③失败/超时留 None 不阻断起播；
-     *   ④守卫 = kind==Hls 或 URL path 以 .m3u8 结尾（appyqk 把 master.m3u8
-     *     错标成 Mp4 的实测教训：只认 kind 会漏）；⑤discontinuous 只作事实标记。
-     *
-     * ★ P9（2026-10-30 自查立案）：必须在循环**之前**一次批处理，不能按候选串行 await。
-     *   实测串行代价（门禁 p9_batch_probe_wallclock_has_hard_cap，每条清单慢 1200ms）：
-     *       8 条候选 = 9615ms / 32 条候选 = 38457ms  ⇒ 完全线性，且全堆在首帧之前，
-     *   与 Owner 在 1.3 定的「不增加起播延迟」直接冲突。
-     *   probe_candidates 内部并发（限流 8）+ 整批硬截止 2500ms；超截止的候选留 None。
-     *
-     * Ordinary candidates are probed before wrapping. A source-scoped HLS
-     * policy registers first so fact probing uses the same origin guard and
-     * declared nested-URI semantics as playback.
-     * ```
-     */
-    // Scoped playlist rewriting must also guard the fact probe's requests.
-    // Other candidates retain the existing probe-before-wrapper order.
-    prepare_scoped_hls_candidates(&mut list, &state.stream_proxy).await?;
-    crate::hls_facts::probe_candidates_with_proxy(&mut list, state.stream_proxy.clone()).await;
-    {
-        let id_head: String = id.chars().take(24).collect();
-        // ★ T9-P1 分段②：探测结束（含上游 resolve 全程；P9 的 2500ms 批截止在这段里）
+        let seg_t0 = std::time::Instant::now();
+        let seg_id_head: String = id.chars().take(24).collect();
         crate::applog::write_file_log(
             "PLAY",
-            &format!(
-                "起播分段 ② 探测结束 provider={provider} id~={id_head} 候选={} 自resolve开始={}ms",
-                list.len(),
-                seg_t0.elapsed().as_millis()
-            ),
+            &format!("起播分段 ① resolve 开始 provider={provider} id~={seg_id_head}"),
         );
-        for c in &list {
-            if c.playlist_total_ms.is_some() || c.playlist_discontinuous {
-                // 拿到事实就落文件日志（排障用；什么都没读到就不写，避免刷屏）
+
+        // ① 取流前先确保会话可用
+        if let Some(false) = match lease.as_ref() {
+            Some(lease) => state.registry.ensure_session_for_lease(lease).await,
+            None => None,
+        } {
+            return Err("登录已失效，请到「设置 → 账号登录」重新登录".into());
+        }
+
+        let mid = MediaId::new(provider, id);
+        let p = lease.ok_or_else(|| format!("无法路由: {provider}:{id}"))?.provider;
+        let mut list = p
+            .resolve(&mid, &req.unwrap_or_default())
+            .await
+            /*
+             * ★ 2026-10-30（23018 猎捕二轮·观测黑洞，lead 授权修复）：resolve 阶段的
+             *   失败此前**一行日志都不落盘** —— Dart 侧 catch 只进 `_error`
+             *   （player_page.dart:5702 无 AppLog），而 [PLAY] 只在拿到流之后才写
+             *   （player_page.dart:6350）⇒ 现场"连失败日志都没有"无法归因。
+             *   ★ 落盘走 applog::write_file_log（tag=PLAY，对齐 Dart [PLAY] 惯例）：
+             *     `log` 门面在本 crate 无 sink（streamproxy.rs:2179），log::warn 会被
+             *     整个丢弃 —— 2026-10-30 真机已实锤过一次。
+             *   脱敏口径（lead 指定）：只记 provider / 错误类别 / id 前缀（截 24 字符），
+             *   **不含完整 URL 参数与 token**。
+             */
+            .map_err(|e| {
+                let id_head: String = id.chars().take(24).collect();
+                /*
+                 * ★★★ 2026-10-30（本批真机抽测暴露）：原来只记 `kind={:?}`（错误类别枚举），
+                 * 结果 67 条失败全是 `kind=Other` —— **真实原因一个字都没有**，
+                 * 等于白加了这条日志。排障必须看到 `e.message`。
+                 *
+                 * 脱敏口径（不变）：message 里可能带 URL/token，所以走 scrub_err_msg
+                 * 去掉 query 部分与长串凭据，只保留"人能看懂哪里错了"的那截。
+                 */
+                let msg = crate::applog::scrub_err_msg(&e.message);
                 crate::applog::write_file_log(
                     "PLAY",
                     &format!(
-                        "清单事实 id~={id_head} total_ms={:?} discontinuous={}",
-                        c.playlist_total_ms, c.playlist_discontinuous
+                        "resolve 失败 provider={provider} id~={id_head} kind={:?} needs_login={} msg={msg}",
+                        e.kind, e.needs_login
                     ),
                 );
-            }
-        }
-    }
+                /*
+                 * ★★★ T9 连带修复·互检打回（2026-10-31）：login_kind 必须越过这条边界。
+                 * 原来只返回 e.message ⇒ ProviderError.login_kind（classify_err 翻好的
+                 * "哪个盘要登录"）在这里被丢掉 ⇒ ffi err_json 拿不到 ⇒ Dart 恒 null
+                 * ⇒ 播放页"点一下直接登录"永远走不到网盘扫码（互检实证：假绿）。
+                 *
+                 * 私有序列化标记（lead 定的形态）：`\u{1f}login_kind=<盘种>` 追加在
+                 * 消息尾部（\x1f = ASCII 单元分隔符，错误正文不可能出现）⇒
+                 * dispatch 通用出口 err_json（ffi.rs）统一剥离并发射成可选字段，
+                 * **不动 FFI 错误信封的大形状**。⚠️ 追加在落盘**之后**：
+                 * 上面的排障日志不吃标记，scrub 后的 message 保持人话。
+                 */
+                provider_err_to_string(&e)
+            })?;
 
-    // ②③ 逐个候选流处理：流地址 + 独立音轨
-    let mut seg_proxied = 0usize;
-    for c in &mut list {
-        if let Some(local) =
-            crate::streamproxy::maybe_proxy(&state.stream_proxy, &c.url, &c.headers, c.not_web_ready)
-                .await?
+        /*
+         * ★★★ task-8（2026-10-30）：resolve 出口先读一遍清单，把**真实整集时长**带进候选。
+         * ```text
+         * 真机取证：那条 dur=6 的清单实为 17 段 EXTINF 求和 82.72s + 2 个 DISCONTINUITY；
+         * mpv 在不连续点重建时间轴 ⇒ stream.duration 报"当前分片时长"、pos 反复归零
+         * ⇒ Owner 看到的「播放都是6秒」是时长读数错，不是内容短。
+         * 硬约束（lead 定死）：①只有 ENDLIST（点播完结）才填 total，直播留 None；
+         *   ②master 追一层子清单；③失败/超时留 None 不阻断起播；
+         *   ④守卫 = kind==Hls 或 URL path 以 .m3u8 结尾（appyqk 把 master.m3u8
+         *     错标成 Mp4 的实测教训：只认 kind 会漏）；⑤discontinuous 只作事实标记。
+         *
+         * ★ P9（2026-10-30 自查立案）：必须在循环**之前**一次批处理，不能按候选串行 await。
+         *   实测串行代价（门禁 p9_batch_probe_wallclock_has_hard_cap，每条清单慢 1200ms）：
+         *       8 条候选 = 9615ms / 32 条候选 = 38457ms  ⇒ 完全线性，且全堆在首帧之前，
+         *   与 Owner 在 1.3 定的「不增加起播延迟」直接冲突。
+         *   probe_candidates 内部并发（限流 8）+ 整批硬截止 2500ms；超截止的候选留 None。
+         *
+         * Ordinary candidates are probed before wrapping. A source-scoped HLS
+         * policy registers first so fact probing uses the same origin guard and
+         * declared nested-URI semantics as playback.
+         * ```
+         */
+        // Scoped playlist rewriting must also guard the fact probe's requests.
+        // Other candidates retain the existing probe-before-wrapper order.
+        prepare_scoped_hls_candidates(&mut list, &state.stream_proxy).await?;
+        crate::hls_facts::probe_candidates_with_proxy(&mut list, state.stream_proxy.clone()).await;
         {
-            c.url = local;
-            seg_proxied += 1;
-        }
-
-        // ★ 独立音轨也要走同一个代理（漏了就是"有画面没声音"）
-        if let Some(audio) = c.audio_url.clone() {
-            if let Some(local) = crate::streamproxy::maybe_proxy(
-                &state.stream_proxy,
-                &audio,
-                &c.headers,
-                c.not_web_ready,
-            )
-            .await?
-            {
-                c.audio_url = Some(local);
+            let id_head: String = id.chars().take(24).collect();
+            // ★ T9-P1 分段②：探测结束（含上游 resolve 全程；P9 的 2500ms 批截止在这段里）
+            crate::applog::write_file_log(
+                "PLAY",
+                &format!(
+                    "起播分段 ② 探测结束 provider={provider} id~={id_head} 候选={} 自resolve开始={}ms",
+                    list.len(),
+                    seg_t0.elapsed().as_millis()
+                ),
+            );
+            for c in &list {
+                if c.playlist_total_ms.is_some() || c.playlist_discontinuous {
+                    // 拿到事实就落文件日志（排障用；什么都没读到就不写，避免刷屏）
+                    crate::applog::write_file_log(
+                        "PLAY",
+                        &format!(
+                            "清单事实 id~={id_head} total_ms={:?} discontinuous={}",
+                            c.playlist_total_ms, c.playlist_discontinuous
+                        ),
+                    );
+                }
             }
         }
-    }
-    // ★ T9-P1 分段③：maybe_proxy 结束（此后交回 Dart，open 由播放页发起）
-    crate::applog::write_file_log(
-        "PLAY",
-        &format!(
-            "起播分段 ③ maybe_proxy 结束 provider={provider} id~={seg_id_head} proxied={seg_proxied} 自resolve开始={}ms",
-            seg_t0.elapsed().as_millis()
-        ),
-    );
 
-    Ok(list)
+        // ②③ 逐个候选流处理：流地址 + 独立音轨
+        let mut seg_proxied = 0usize;
+        for c in &mut list {
+            if let Some(local) =
+                crate::streamproxy::maybe_proxy(&state.stream_proxy, &c.url, &c.headers, c.not_web_ready)
+                    .await?
+            {
+                c.url = local;
+                seg_proxied += 1;
+            }
+
+            // ★ 独立音轨也要走同一个代理（漏了就是"有画面没声音"）
+            if let Some(audio) = c.audio_url.clone() {
+                if let Some(local) = crate::streamproxy::maybe_proxy(
+                    &state.stream_proxy,
+                    &audio,
+                    &c.headers,
+                    c.not_web_ready,
+                )
+                .await?
+                {
+                    c.audio_url = Some(local);
+                }
+            }
+        }
+        // ★ T9-P1 分段③：maybe_proxy 结束（此后交回 Dart，open 由播放页发起）
+        crate::applog::write_file_log(
+            "PLAY",
+            &format!(
+                "起播分段 ③ maybe_proxy 结束 provider={provider} id~={seg_id_head} proxied={seg_proxied} 自resolve开始={}ms",
+                seg_t0.elapsed().as_millis()
+            ),
+        );
+
+        Ok(list)
+
+    }.await;
+    crate::health_config::HealthOutcome { result, health }
 }
 
 pub(crate) async fn prepare_scoped_hls_candidates(

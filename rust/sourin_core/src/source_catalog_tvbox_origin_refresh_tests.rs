@@ -988,6 +988,7 @@ async fn tvbox_origin_unowned_sidecar_never_borrows_another_parent_backup_or_sta
         .write()
         .unwrap()
         .push(crate::model::PersistedProvider::Tvbox {
+            searchable: None,
             id: legacy_id.into(),
             name: "Legacy row".into(),
             api: url("/cms-legacy"),

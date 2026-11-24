@@ -66,6 +66,7 @@ import 'package:flutter/services.dart';
 import '../core/danmaku.dart' show DanmakuConfig;
 import '../core/device.dart';
 import '../core/ffi.dart' show userErrorText;
+import '../core/home_failure_retry.dart';
 import '../core/player_gestures.dart';
 import '../core/sourin_api.dart';
 import '../core/ui_prefs.dart';
@@ -83,6 +84,7 @@ import 'widgets/settings_motion_panel.dart';
 import 'widgets/app_loading.dart';
 import 'widgets/app_inline_spinner.dart';
 import 'widgets/app_menu.dart';
+import 'widgets/app_dialog_shell.dart';
 // 网盘链接识别（P3）
 import 'widgets/pan_share_dialog.dart';
 import 'widgets/qr_view.dart';
@@ -266,10 +268,16 @@ typedef _GestureChoice<T> = SettingsGestureChoice<T>;
 
 /// 设置页
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, this.onProvidersChanged, this.isTv = false});
+  const SettingsPage({
+    super.key,
+    this.onProvidersChanged,
+    this.onRetryHomeFailures,
+    this.isTv = false,
+  });
 
   /// 源列表变了（启用/停用/导入）→ 通知首页刷新
   final VoidCallback? onProvidersChanged;
+  final HomeFailureRetry? onRetryHomeFailures;
 
   final bool isTv;
 
@@ -829,6 +837,7 @@ class SettingsPageState extends State<SettingsPage> {
     return _openSubPage(
       SourceManagerPage(
         initialType: initialType,
+        onRetryHomeFailures: widget.onRetryHomeFailures,
         onSourcesChanged: () {
           if (!mounted) return;
           widget.onProvidersChanged?.call();
@@ -885,32 +894,29 @@ class SettingsPageState extends State<SettingsPage> {
           final plugin = _plugins.plugins
               .where((p) => p.id == provider.id)
               .firstOrNull;
-          await Navigator.of(context).push<void>(
-            MaterialPageRoute<void>(
-              builder: (_) => SettingsSubPage(
-                title: provider.name,
-                subtitle: '源设置 · 代理、登录与更新',
-                children: [
-                  _ProviderCard(
-                    provider: provider,
-                    expanded: true,
-                    pluginEntry: plugin,
-                    tvboxSource: _tvboxSourceOf(provider.id),
-                    onCopy: _copy,
-                    onEdit: () => _editProvider(provider),
-                    onRemove: () => _removeManagedProvider(provider),
-                    onConfig: plugin == null
-                        ? null
-                        : () => _configPlugin(plugin),
-                    onOverride: () =>
-                        _openOverrideEditor(provider.id, provider.name),
-                    onPluginUpdate: provider.kind == 'js'
-                        ? () => _openPluginUpdate(provider.id, provider.name)
-                        : provider.kind == 'tvbox'
-                        ? () => _openTvboxUpdate(provider.id, provider.name)
-                        : null,
-                  ),
-                ],
+          await showAppDialog<void>(
+            context: context,
+            builder: (dialogContext) => AppDialogShell(
+              key: ValueKey('source-settings-modal-${provider.id}'),
+              title: provider.name,
+              subtitle: '源设置 · 代理、登录与更新',
+              fill: false,
+              onClose: () => Navigator.of(dialogContext).pop(),
+              child: _ProviderCard(
+                provider: provider,
+                expanded: true,
+                pluginEntry: plugin,
+                tvboxSource: _tvboxSourceOf(provider.id),
+                onCopy: _copy,
+                onEdit: () => _editProvider(provider),
+                onRemove: () => _removeManagedProvider(provider),
+                onConfig: plugin == null ? null : () => _configPlugin(plugin),
+                onOverride: () => _openOverrideEditor(provider.id, provider.name),
+                onPluginUpdate: provider.kind == 'js'
+                    ? () => _openPluginUpdate(provider.id, provider.name)
+                    : provider.kind == 'tvbox'
+                    ? () => _openTvboxUpdate(provider.id, provider.name)
+                    : null,
               ),
             ),
           );
@@ -1918,7 +1924,7 @@ class SettingsPageState extends State<SettingsPage> {
          *    链接型的「改上游」在 Rust 侧就是重新安装（install_plugin 会
          *    按 id 覆盖同名插件并记住新的安装链接）。
          */
-        final res = await SourinApi.installPlugin(r.text);
+        final res = await SourinApi.installPlugin(r.text, expectedId: e.id, expectedFile: e.file);
         widget.onProvidersChanged?.call();
         await loadAll();
         _flash('已更新「${res.name}」v${res.version}');
@@ -1927,7 +1933,7 @@ class SettingsPageState extends State<SettingsPage> {
          * ⚠️ `savePluginSource` 是「编辑**已有**插件」——
          *    文件不存在会报错。新建要用 `installPluginSource`。
          */
-        await SourinApi.savePluginSource(e.file, r.text);
+        await SourinApi.savePluginSource(e.file, r.text, providerId: e.id);
         widget.onProvidersChanged?.call();
         await loadAll();
         _flash('已保存');

@@ -104,7 +104,7 @@
 //   ⇒ 用户的心理：打开 → 黑框 → 等几秒 → 还是黑 → **"这功能坏了"** →
 //     关掉 → 报「不能用」。
 //
-// ★ 而这**与"用哪个播放器"无关** —— 等的是**网络（代理 TTFB 3~5s）+ 
+// ★ 而这**与"用哪个播放器"无关** —— 等的是**网络（代理 TTFB 3~5s）+
 //   demux + seek + 解码**，抓帧方案同样要等这么久。
 //   ⇒ 所以 D **既违背 Owner，又修不了用户的病**。
 //
@@ -153,6 +153,8 @@ import '../../core/app_player.dart';
 import '../../core/native_media_transport.dart';
 import '../tokens.dart';
 import 'app_dialog_shell.dart';
+import 'app_dialog_section.dart';
+import 'overlay_motion.dart';
 import 'app_loading.dart';
 import 'skip_timeline.dart';
 import '../../ui/app_palette.dart';
@@ -342,7 +344,8 @@ const double kPreviewMinH = 96;
 /// ⚠️ 若将来有人想省掉这 60px：**不许**直接把 360 改回 300，
 ///    那会让预览把第四行挤出去。要么真的删掉那一行（同时删掉功能），
 ///    要么另找地方安置那两个按钮。
-const double kMidRestH = 360;
+// Reserve two range section headings without crowding the four existing rows.
+const double kMidRestH = 360 + Sp.x16;
 
 /// 中段**之外**的全部高度（**实测**值）
 ///
@@ -787,7 +790,8 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
   ///   ⇒ 以前的表现是"永久转圈，没有报错、没有出路"。
   Future<void> _loadExisting() async {
     try {
-      final m = await SourinApi.getSkipMarker(widget.provider, widget.id)
+      final m = await SourinApi.getSkipMarker(widget.provider, widget.id,
+      )
           .timeout(_kLoadTimeout);
       if (!mounted) return;
       setState(() {
@@ -960,12 +964,14 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
         final a = r.width / r.height;
         if (a.isFinite && a > 0.1 && a < 10.0 && (a - _previewAspect).abs() > 0.001) {
           debugPrint('[SKIPDLG] 预览宽高比 ${_previewAspect.toStringAsFixed(3)}'
-              ' → ${a.toStringAsFixed(3)}（rect=${r.width.toInt()}x${r.height.toInt()}）');
+              ' → ${a.toStringAsFixed(3)}（rect=${r.width.toInt()}x${r.height.toInt()}）',
+          );
           setState(() => _previewAspect = a);
         }
         if (!_firstFrame) {
           debugPrint('[SKIPDLG] ★ 首帧已渲染（rect=${r.width.toInt()}x'
-              '${r.height.toInt()}）—— 预览可见');
+              '${r.height.toInt()}）—— 预览可见',
+          );
           setState(() => _firstFrame = true);
         }
       }
@@ -980,7 +986,8 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
         if (!mounted || AppPlayer.lifecycle.isClosing || _firstFrame) return;
         debugPrint('[SKIPDLG] ★ 首帧已渲染（waitUntilFirstFrameRendered）');
         setState(() => _firstFrame = true);
-      }).catchError((_) {}));
+      }).catchError((_) {}),
+      );
 
       p.stream.position.listen((pos) {
         if (!mounted || AppPlayer.lifecycle.isClosing) return;
@@ -1189,7 +1196,8 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
     final drift = (_rawPos - target).abs();
     if (drift <= 3.0) {
       debugPrint('[SKIPDLG] seek 已落地: 目标 ${target.toStringAsFixed(1)}s，'
-          '实际 ${_rawPos.toStringAsFixed(1)}s');
+          '实际 ${_rawPos.toStringAsFixed(1)}s',
+      );
       return;
     }
 
@@ -1198,7 +1206,8 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
      *   原实现只打"已 seek 到 Ns"，所以**永远看不出失败**。
      */
     debugPrint('[SKIPDLG] ⚠️ seek 疑似被丢弃: 目标 ${target.toStringAsFixed(1)}s，'
-        '实际 ${_rawPos.toStringAsFixed(1)}s（差 ${drift.toStringAsFixed(1)}s）—— 重试一次');
+        '实际 ${_rawPos.toStringAsFixed(1)}s（差 ${drift.toStringAsFixed(1)}s）—— 重试一次',
+    );
 
     final p = _preview;
     if (p == null) return;
@@ -1298,7 +1307,8 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
       return;
     }
     final d = _defaultAt(e);
-    debugPrint('[SKIPDLG] 单击 ${_edgeName(e)}（未设置）⇒ 定格到默认位置 ${_fmtSeconds(d)} 并停住');
+    debugPrint('[SKIPDLG] 单击 ${_edgeName(e)}（未设置）⇒ 定格到默认位置 ${_fmtSeconds(d)} 并停住',
+    );
     unawaited(_previewFrame(d));
   }
 
@@ -1483,7 +1493,8 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
         outroStart: _outroStart,
         outroEnd: _outroEnd,
         autoSkip: _autoSkip,
-      ));
+      ),
+      );
     } on TimeoutException {
       if (!mounted) return;
       setState(() {
@@ -1533,7 +1544,8 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
       _saveError = null;
     });
     try {
-      await SourinApi.clearSkipMarker(widget.provider, widget.id)
+      await SourinApi.clearSkipMarker(widget.provider, widget.id,
+      )
           .timeout(_kLoadTimeout);
       if (!mounted) return;
       setState(() {
@@ -2007,7 +2019,8 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
         // ★ 两个方向词都必须是**真文案**（不是注释里的字）：
         //   撞下界还说"不能超过"，用户就会去改右边那个点。
         final verb = up ? '不能超过' : '不能小于';
-        _toast('${_edgeName(e)}$verb$where（${up ? '上限' : '下限'} ${_fmtSeconds(c)}）');
+        _toast('${_edgeName(e)}$verb$where（${up ? '上限' : '下限'} ${_fmtSeconds(c)}）',
+        );
       }
     });
 
@@ -2139,7 +2152,8 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
       };
       if (v == null) return;
       debugPrint('[SKIPDLG] 边界已改（${_edgeName(e)} = ${_fmtSeconds(v)}）'
-          '→ 预览跟随并**停住**（退出区间循环 + pause + seek）');
+          '→ 预览跟随并**停住**（退出区间循环 + pause + seek）',
+      );
       // ★ 不是 `_previewSeek` —— 那个只 seek 不暂停（见上面的说明）
       unawaited(_previewFrame(v));
     });
@@ -2693,8 +2707,7 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
             const SizedBox(height: Sp.x4),
             ui.TextButton(
               onPressed: _retryLoad,
-              child: const Text('重试'),
-            ),
+              child: const Text('重试')),
           ],
         ),
       ),
@@ -2738,8 +2751,7 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
       return Container(
         padding: const EdgeInsets.symmetric(
           horizontal: Sp.x2,
-          vertical: Sp.x1,
-        ),
+          vertical: Sp.x1),
         decoration: BoxDecoration(
           color: set
               ? accent.withValues(alpha: 0.10)
@@ -3020,8 +3032,7 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
               textAlign: TextAlign.center,
               style: const TextStyle(
                 color: Colors.white70,
-                fontSize: 12,
-              ),
+                fontSize: 12),
             ),
             const SizedBox(height: 4),
             const Text(
@@ -3029,12 +3040,33 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: Colors.white38,
-                fontSize: FontSizes.cap,
-              ),
+                fontSize: FontSizes.cap),
             ),
           ],
         ),
       );
+
+  Future<void> _editEdge(SkipEdge edge) async {
+    if (_busy) return;
+    final value = switch (edge) {
+      SkipEdge.introStart => _introStart,
+      SkipEdge.introEnd => _introEnd,
+      SkipEdge.outroStart => _outroStart,
+      SkipEdge.outroEnd => _outroEnd,
+    };
+    final (lo, hi) = _boundFor(edge);
+    final result = await showAppDialog<(int?,)>(
+      context: context,
+      builder: (_) => SkipTimeInputDialog(
+        title: _edgeName(edge),
+        initialValue: value,
+        minSeconds: lo,
+        maxSeconds: hi,
+      ),
+    );
+    if (!mounted || _busy || result == null) return;
+    _applyEdge(result.$1, edge);
+  }
 
   Widget _rows(AppPalette colors) {
     /*
@@ -3069,6 +3101,10 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
      */
     return Column(
       children: [
+        AppDialogSection.title(
+          '片头',
+          note: _rangeSummary(_introStart, _introEnd),
+        ),
         _EdgeRow(
           label: '片头开始',
           // ★ 配对色条：与时间轴上同组箭头**同色**（task㉝）
@@ -3086,6 +3122,7 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
           onChanged: (v) => _applyEdge(v, SkipEdge.introStart),
           // ★★★ 2026-10-06（task-13 ⑥）：读数文本也能点（见 _tapEdge）
           onTapValue: () => _tapEdge(SkipEdge.introStart),
+          onEdit: () => _editEdge(SkipEdge.introStart),
           previewTip: '预览「片头开始」这一帧',
           /*
            * ══════════════════════════════════════════════════════════
@@ -3119,8 +3156,13 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
           onChanged: (v) => _applyEdge(v, SkipEdge.introEnd),
           // ★★★ 2026-10-06（task-13 ⑥）：读数文本也能点（见 _tapEdge）
           onTapValue: () => _tapEdge(SkipEdge.introEnd),
+          onEdit: () => _editEdge(SkipEdge.introEnd),
           previewTip: '预览「片头结束」这一帧',
           onPreview: (v) => _previewFrame(v),
+        ),
+        AppDialogSection.title(
+          '片尾',
+          note: _rangeSummary(_outroStart, _outroEnd),
         ),
         _EdgeRow(
           label: '片尾开始',
@@ -3133,6 +3175,7 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
           onChanged: (v) => _applyEdge(v, SkipEdge.outroStart),
           // ★★★ 2026-10-06（task-13 ⑥）：读数文本也能点（见 _tapEdge）
           onTapValue: () => _tapEdge(SkipEdge.outroStart),
+          onEdit: () => _editEdge(SkipEdge.outroStart),
           previewTip: '预览「片尾开始」这一帧',
           onPreview: (v) => _previewFrame(v),
         ),
@@ -3147,6 +3190,7 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
           onChanged: (v) => _applyEdge(v, SkipEdge.outroEnd),
           // ★★★ 2026-10-06（task-13 ⑥）：读数文本也能点（见 _tapEdge）
           onTapValue: () => _tapEdge(SkipEdge.outroEnd),
+          onEdit: () => _editEdge(SkipEdge.outroEnd),
           previewTip: '预览「片尾结束」这一帧',
           onPreview: (v) => _previewFrame(v),
         ),
@@ -3337,8 +3381,7 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
         '自动跳过（关掉则只在到达时提示，需手动点）',
         style: TextStyle(
           fontSize: FontSizes.sm,
-          color: colors.mutedForeground,
-        ),
+          color: colors.mutedForeground),
       ),
     );
   }
@@ -3356,7 +3399,7 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
   /// ★ 保留方法名 `_footer`：`test/skip_marker_test.dart` 钉着
   ///   `dlg.contains('_footer(colors)')`（不许改别人的测试）。
   Widget _footer(AppPalette colors) {
-    return Row(
+    return Wrap(
       /*
        * ★ `mainAxisSize: MainAxisSize.min` 是**必须**的（2026-10-19 实测踩到）。
        *
@@ -3372,9 +3415,11 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
        * ⇒ 按钮行只 shrink-wrap（min），**不用任何 flex**；长文案改用
        *   `ConstrainedBox(maxWidth) + FittedBox(scaleDown)` 兜。
        */
-      mainAxisSize: MainAxisSize.min,
+      spacing: Sp.x2,
+      runSpacing: Sp.x1,
       // ★ 靠右 —— 与外壳 `_ActionBar` 的 Row(mainAxisAlignment: end) 一致
-      mainAxisAlignment: MainAxisAlignment.end,
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         /*
          * ⚠️ 错误/校验文案：**不能**用 Flexible（父级宽无界，见上），
@@ -3399,7 +3444,8 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
                   _saveError ?? '区间不合法：需要 起点 < 终点，且片头在片尾之前',
                   maxLines: 1,
                   style: TextStyle(
-                      fontSize: FontSizes.cap, color: colors.error),
+                      fontSize: FontSizes.cap, color: colors.error,
+                  ),
                 ),
               ),
             ),
@@ -3409,7 +3455,10 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
           onPressed: _busy ? null : _reset,
           child: Text(_resetting ? '重置中…' : '重置'),
         ),
-        const SizedBox(width: Sp.x2),
+        ui.TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
         ui.FilledButton(
           onPressed: _canSave ? _save : null,
           child: Text(_saving ? '保存中…' : '确认设置'),
@@ -3477,6 +3526,7 @@ class _EdgeRow extends StatelessWidget {
     this.bound,
     this.accent,
     this.onTapValue,
+    this.onEdit,
     this.previewTip,
   });
 
@@ -3502,6 +3552,7 @@ class _EdgeRow extends StatelessWidget {
   /// ⚠️ 传 null 时行为与改前**完全一致**（读数不可点、▶ 未设置时置灰）——
   ///    单测宿主不传这个参数，旧断言不受影响。
   final VoidCallback? onTapValue;
+  final VoidCallback? onEdit;
 
   /// 预览按钮的 tooltip（null ⇒ 沿用旧的「预览这一点」）
   final String? previewTip;
@@ -3722,7 +3773,9 @@ class _EdgeRow extends StatelessWidget {
         /// 除**三个文字列**外必须占掉的宽（按钮类，宽度是钉死的）
         ///
         /// ⚠️ 提示的宽**不在这里** —— 它是可让位的，见下面的分配。
-        final fixedCore = stepSize * 2 // − / +
+        final fixedCore =
+            (onEdit != null ? stepSize : 0.0) +
+            stepSize * 2 // − / +
             +
             Sp.x2 // 与预览之间的间距
             +
@@ -3778,7 +3831,8 @@ class _EdgeRow extends StatelessWidget {
         // 提示左边有 Sp.x1 的内边距，所以它要 `文字宽 + Sp.x1` 才不省略
         final hintNeed = hint == null
             ? 0.0
-            : math.min(_textWidthOf(context, hint, hintStyle) + Sp.x1, kHintMaxW);
+            : math.min(_textWidthOf(context, hint, hintStyle) + Sp.x1, kHintMaxW,
+              );
 
         final budget = math.max(box.maxWidth - fixedCore, 0.0);
 
@@ -3891,6 +3945,18 @@ class _EdgeRow extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: labelStyle,
+                ),
+              ),
+              if (onEdit != null)
+                SizedBox.square(
+                  dimension: stepSize,
+                  child: ui.IconButton(
+                    tooltip: '输入${label}时间',
+                    onPressed: onEdit,
+                    icon: const Icon(
+                      AppIcons.edit_outlined,
+                      size: FontSizes.base,
+                    ),
                 ),
               ),
               // 当前值（未设置时显示占位）
@@ -4128,4 +4194,123 @@ class _StepBtn extends StatelessWidget {
               : '已到边界（开始不能超过结束）',
         ),
       );
+}
+
+String _rangeSummary(int? start, int? end) => start == null && end == null
+    ? '未设置'
+    : '${start == null ? "—" : _fmtSeconds(start)} — ${end == null ? "—" : _fmtSeconds(end)}';
+
+/// Validates text only; neighbor bounds remain owned by the existing editor.
+({int? seconds, String? error}) parseSkipTimeInput(
+  String text, {
+  required int minSeconds,
+  required int maxSeconds,
+}) {
+  final input = text.trim();
+  if (input.isEmpty) return (seconds: null, error: null);
+  final parts = input.split(':');
+  if (parts.length > 3 ||
+      parts.any((p) => p.isEmpty || p.codeUnits.any((c) => c < 48 || c > 57))) {
+    return (seconds: null, error: '请输入秒数、分:秒或时:分:秒');
+  }
+  final values = parts.map(int.tryParse).toList();
+  if (values.any((v) => v == null) ||
+      (parts.length > 1 && values.last! >= 60) ||
+      (parts.length == 3 && values[1]! >= 60)) {
+    return (seconds: null, error: '分、秒应介于 00 到 59');
+  }
+  var seconds = 0;
+  for (final n in values) {
+    // Reject before multiplying, including over-large hour fields.
+    final field = n!;
+    if (field > maxSeconds || seconds > (maxSeconds - field) ~/ 60) {
+      return (seconds: null,
+        error: '时间应介于 ${_fmtSeconds(minSeconds)} 与 ${_fmtSeconds(maxSeconds)}');
+    }
+    seconds = seconds * 60 + field;
+  }
+  if (seconds < minSeconds || seconds > maxSeconds) {
+    return (
+      seconds: null,
+      error: '时间应介于 ${_fmtSeconds(minSeconds)} 与 ${_fmtSeconds(maxSeconds)}',
+    );
+  }
+  return (seconds: seconds, error: null);
+}
+
+/// Typed entry supplements the existing step and independent preview actions.
+class SkipTimeInputDialog extends StatefulWidget {
+  const SkipTimeInputDialog({
+    super.key,
+    required this.title,
+    this.initialValue,
+    required this.minSeconds,
+    required this.maxSeconds,
+  });
+  final String title;
+  final int? initialValue;
+  final int minSeconds, maxSeconds;
+  @override
+  State<SkipTimeInputDialog> createState() => _SkipTimeInputDialogState();
+}
+
+class _SkipTimeInputDialogState extends State<SkipTimeInputDialog> {
+  late final _text = TextEditingController(
+    text: widget.initialValue == null ? '' : _fmtSeconds(widget.initialValue!),
+  );
+  String? _error;
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _apply() {
+    final parsed = parseSkipTimeInput(
+      _text.text,
+      minSeconds: widget.minSeconds,
+      maxSeconds: widget.maxSeconds,
+    );
+    if (parsed.error != null) {
+      setState(() => _error = parsed.error);
+      return;
+    }
+    Navigator.of(context).pop<(int?,)>((parsed.seconds,));
+  }
+
+  @override
+  Widget build(BuildContext context) => AppDialogShell(
+    title: widget.title,
+    // Compact time entry uses the documented narrow shell width.
+    width: 460,
+    fill: false,
+    onClose: () => Navigator.of(context).pop(),
+    actions: Wrap(
+      spacing: Sp.x2,
+      runSpacing: Sp.x1,
+      children: [
+        ui.TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        ui.FilledButton(onPressed: _apply, child: const Text('应用')),
+      ],
+    ),
+    child: ui.TextField(
+      key: const ValueKey('skip-time-input'),
+      controller: _text,
+      autofocus: true,
+      textInputAction: TextInputAction.done,
+      decoration: InputDecoration(
+        labelText: '时间',
+        hintText: '00:00:00，留空清除此点',
+        helperText: _error == null ? '分:秒或时:分:秒；也可直接输入秒数' : null,
+        errorText: _error,
+      ),
+      onChanged: (_) {
+        if (_error != null) setState(() => _error = null);
+      },
+      onSubmitted: (_) => _apply(),
+    ),
+  );
 }

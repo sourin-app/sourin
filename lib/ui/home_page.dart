@@ -56,10 +56,12 @@ import 'package:material_ui/material_ui.dart';
 import 'widgets/miuix_controls.dart' as ui;
 
 import '../core/disk_cache.dart';
-import '../core/ffi.dart' show SourinCore, userErrorText;
+import '../core/ffi.dart' show HealthLease, SourinCore, userErrorText;
+import '../core/home_failure_retry.dart';
 import '../core/json_utils.dart' show jmapOrNull, jmap, jlist;
 import '../core/snapshot_cover_codec.dart';
 import '../core/sourin_api.dart';
+import '../core/source_health.dart';
 import '../core/ui_prefs.dart';
 import 'live_availability.dart';
 import 'tokens.dart';
@@ -68,6 +70,7 @@ import 'widgets/poster_card.dart';
 import 'widgets/press_feedback.dart';
 import 'widgets/my_shelf.dart';
 import 'widgets/app_inline_spinner.dart';
+import 'widgets/app_loading.dart';
 import 'widgets/source_bar.dart';
 import 'widgets/sourin_scroll_behavior.dart';
 import 'webhome/webhome_page.dart';
@@ -195,7 +198,7 @@ List<ProviderManifest> homeSourceList(List<ProviderManifest> all) => all
   if (enabled.isEmpty || name == null) {
     return ('还没有可用的内容源', '在设置里启用或导入一个内容源即可开始', true);
   }
-  return ('「$name」暂时没有内容', '换一个源看看，或稍后下拉刷新重试', false);
+  return ('「$name」暂时没有内容', '可以点击刷新重试，或换一个源看看', false);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -541,7 +544,8 @@ class HomeListCache {
       SnapshotCacheWrites.run(
         name: _fileNameFor(provider),
         snapshot: s.toJson(),
-        write: (data) => DiskCache.write(_fileNameFor(provider), data, at: s.at),
+        write: (data) =>
+            DiskCache.write(_fileNameFor(provider), data, at: s.at),
         convert: SnapshotCoverCodec.homeToDurable,
       );
 
@@ -609,7 +613,8 @@ class HomeListCache {
           return loaded;
         }
         if ((_lastPut[pid] ?? 0) > revision) continue;
-        if (!_entries.containsKey(pid) && _entries.length >= maxEntries) continue;
+        if (!_entries.containsKey(pid) && _entries.length >= maxEntries)
+          continue;
         // ⚠️ 不走 put()：put 会再写一次盘（预热不该产生写）
         _entries.remove(pid);
         _entries[pid] = snap;
@@ -994,6 +999,7 @@ class HomePage extends StatefulWidget {
   const HomePage({
     super.key,
     this.onOpenDetail,
+    this.onOpenProgressDetail,
     this.onOpenLive,
     this.onBrowse,
     this.onShelfPlay,
@@ -1009,6 +1015,10 @@ class HomePage extends StatefulWidget {
   /// > 多集内容需要选集、多源内容需要换源，这些都挂在 DetailView 上。
   /// > 直接开播放器会让用户**永远只能看第一集**。
   final void Function(String provider, String id)? onOpenDetail;
+
+  /// Opens the same detail route while retaining the clicked history episode.
+  final void Function(String provider, String id, String episodeId)?
+      onOpenProgressDetail;
 
   /// 点直播频道 → 直接进播放器（直播没有剧集/多源，跳详情是多余一步）
   ///
@@ -1065,6 +1075,24 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => HomePageState();
 }
 
+class _HomeFailedSection {
+  const _HomeFailedSection({
+    required this.provider,
+    required this.sectionId,
+    required this.source,
+    required this.configuration,
+    required this.revision,
+    required this.epoch,
+  });
+
+  final String provider;
+  final String sectionId;
+  final SectionSource source;
+  final SourceConfigurationToken configuration;
+  final int revision;
+  final int epoch;
+}
+
 class HomePageState extends State<HomePage> {
   /// 「我的」版块的 key —— 切回首页时要刷新它
   ///
@@ -1081,7 +1109,9 @@ class HomePageState extends State<HomePage> {
   /// 单冒号做分隔符会切错。
   final Map<String, List<MediaItem>> _sectionItems = {};
   final Map<String, String> _sectionErrors = {};
+  final Map<String, _HomeFailedSection> _failedSectionRequests = {};
   final Set<String> _retryingSources = {};
+  final Set<String> _manualRefreshes = {};
 
   /// ★★★ task-11：**已经拉过**（哪怕结果是空）的区块键集合
   ///
@@ -1517,6 +1547,17 @@ class HomePageState extends State<HomePage> {
   int _homeLoadEpoch = 0;
   final Map<String, DateTime> _catalogFetchedAt = {};
 
+  Future<void> _refreshCurrentSource() async {
+    final provider = _currentSource;
+    if (provider.isEmpty || _manualRefreshes.contains(provider)) return;
+    setState(() => _manualRefreshes.add(provider));
+    try {
+      await loadAll(force: true, reason: 'user-refresh');
+    } finally {
+      if (mounted) setState(() => _manualRefreshes.remove(provider));
+    }
+  }
+
   Future<void> loadAll({
     bool force = false,
     String reason = 'unspecified',
@@ -1536,6 +1577,7 @@ class HomePageState extends State<HomePage> {
           _sectionItems.clear();
           _loadedBy.clear();
           _sectionErrors.clear();
+          _failedSectionRequests.clear();
           _retryingSources.clear();
           _fingerprint = '';
           _loading = true;
@@ -1693,6 +1735,7 @@ class HomePageState extends State<HomePage> {
             _sectionItems.clear();
             _loadedBy.clear();
             _sectionErrors.clear();
+            _failedSectionRequests.clear();
             _retryingSources.clear();
             _loading = false;
           }
@@ -1961,7 +2004,7 @@ class HomePageState extends State<HomePage> {
        */
       _maybeProbeLiveStrip();
     } catch (e) {
-      final message = userErrorText(e);
+      final message = SourceFailure.fromError(e).safeSummary;
       debugPrint('[HOME] loadAll 失败：$message');
       if (mounted &&
           epoch == _homeLoadEpoch &&
@@ -1989,33 +2032,64 @@ class HomePageState extends State<HomePage> {
   Future<void> _loadSection(
     String provider,
     String sectionId,
-    SectionSource src,
-  ) async {
+    SectionSource src, {
+    SourceConfigurationToken? retryConfiguration,
+    void Function(bool? succeeded)? onOutcome,
+  }) async {
     final key = '$provider::$sectionId';
     final revision = _aggregateRevision;
     final epoch = _homeLoadEpoch;
+    final health = SourceHealthStore.instance;
+    final configuration = retryConfiguration ?? health.captureConfiguration(provider);
+    HealthLease? actualLease;
+    var sawLease = false;
+    var conflictingLease = false;
+    void captureLease(HealthLease? lease) {
+      if (sawLease &&
+          (actualLease?.providerId != lease?.providerId ||
+              actualLease?.configTag != lease?.configTag)) {
+        conflictingLease = true;
+      }
+      actualLease = lease;
+      sawLease = true;
+    }
+
+    bool ownsConfiguration() => configuration != null &&
+        health.isConfigurationCurrent(configuration) &&
+        sawLease && !conflictingLease && configuration.matchesLease(actualLease);
+    bool mayPublish() => mounted && !_disposed &&
+        revision == _aggregateRevision && epoch == _homeLoadEpoch &&
+        (retryConfiguration == null || ownsConfiguration());
+    bool? outcome;
     try {
+      if (retryConfiguration != null &&
+          (!health.isConfigurationCurrent(retryConfiguration) ||
+              !retryConfiguration.retryAllowed)) return;
       if (src.isCategory && src.categoryId != null) {
-        final page = await SourinApi.getList(provider, src.categoryId!);
-        if (mounted &&
-            revision == _aggregateRevision &&
-            epoch == _homeLoadEpoch) {
+        final page = await SourinApi.getList(
+          provider, src.categoryId!, onHealthLease: captureLease,
+        );
+        if (mayPublish()) {
+          outcome = true;
           setState(() {
             _sectionItems[key] = page.items;
             _sectionErrors.remove(key);
+            _failedSectionRequests.remove(key);
             // ★ task-11：**空结果也算"拉过"** —— 否则缓存命中后的后台刷新
             //   会把这个空区块判成"没拉过"，一帧一次地重拉（见 _loadedBy）。
             _markLoaded(provider, sectionId);
           });
         }
       } else if (src.isRank && src.rankId != null) {
-        final page = await SourinApi.getRank(provider, src.rankId!);
-        if (mounted &&
-            revision == _aggregateRevision &&
-            epoch == _homeLoadEpoch) {
+        final page = await SourinApi.getRank(
+          provider, src.rankId!, onHealthLease: captureLease,
+        );
+        if (mayPublish()) {
+          outcome = true;
           setState(() {
             _sectionItems[key] = page.items;
             _sectionErrors.remove(key);
+            _failedSectionRequests.remove(key);
             _markLoaded(provider, sectionId);
           });
         }
@@ -2024,17 +2098,101 @@ class HomePageState extends State<HomePage> {
     } catch (e) {
       // Keep successful/cached sections visible. Transport failure is not an
       // empty catalog, and an old configuration may not restore its errors.
-      final text = userErrorText(e, fallback: '网络请求未完成');
-      final status = RegExp(r'\bHTTP\s*[:：]?\s*([45]\d{2})\b').firstMatch(text);
-      final message = status == null
-          ? '网络请求未完成，请稍后重试或切换来源'
-          : '源站返回 HTTP ${status.group(1)}，可重试或切换来源';
+      final message = SourceFailure.fromError(e).safeSummary;
       debugPrint('[HOME] 区块 $sectionId 加载失败: $message');
-      if (mounted &&
-          revision == _aggregateRevision &&
-          epoch == _homeLoadEpoch &&
-          _sectionErrors[key] != message) {
-        setState(() => _sectionErrors[key] = message);
+      if (mayPublish()) {
+        outcome = false;
+        setState(() {
+          _sectionErrors[key] = message;
+          if (ownsConfiguration()) {
+            _failedSectionRequests[key] = _HomeFailedSection(
+              provider: provider,
+              sectionId: sectionId,
+              source: src,
+              configuration: configuration!,
+              revision: revision,
+              epoch: epoch,
+            );
+          } else {
+            _failedSectionRequests.remove(key);
+          }
+        });
+      }
+    } finally {
+      onOutcome?.call(outcome);
+    }
+  }
+
+  /// A source card retries only concrete failed home requests already retained
+  /// by this page. It never changes selection, source settings or the catalog.
+  Future<HomeFailureRetryResult> retryFailedSectionsFromSourceCard(
+    String provider,
+  ) async {
+    if (!mounted || _disposed || provider != _currentSource) {
+      return const HomeFailureRetryResult(HomeFailureRetryStatus.unavailable);
+    }
+    if (_retryingSources.contains(provider) ||
+        _manualRefreshes.contains(provider) || _loading) {
+      return const HomeFailureRetryResult(HomeFailureRetryStatus.busy);
+    }
+    final revision = _aggregateRevision;
+    final epoch = _homeLoadEpoch;
+    final retained = _failedSectionRequests.entries.where((entry) =>
+      entry.value.provider == provider && entry.value.revision == revision &&
+      entry.value.epoch == epoch &&
+      _sectionErrors.containsKey(entry.key)).map((entry) => entry.value).toList();
+    if (retained.isEmpty) {
+      return const HomeFailureRetryResult(HomeFailureRetryStatus.unavailable);
+    }
+    final health = SourceHealthStore.instance;
+    bool isCurrent() => mounted && !_disposed && revision == _aggregateRevision &&
+        epoch == _homeLoadEpoch && provider == _currentSource &&
+        retained.every((request) =>
+          health.isConfigurationCurrent(request.configuration) &&
+          request.configuration.retryAllowed);
+    setState(() => _retryingSources.add(provider));
+    var attempted = 0;
+    var succeeded = 0;
+    var failed = 0;
+    HomeFailureRetryResult result(HomeFailureRetryStatus status) =>
+        HomeFailureRetryResult(status,
+          attempted: attempted, succeeded: succeeded, failed: failed);
+    try {
+      final providers = await SourinApi.listProviders();
+      if (!isCurrent()) return result(HomeFailureRetryStatus.stale);
+      if (!homeSourceList(providers).any((p) => p.id == provider)) {
+        return result(HomeFailureRetryStatus.unavailable);
+      }
+      for (final request in retained) {
+        if (!isCurrent()) return result(HomeFailureRetryStatus.stale);
+        final key = '$provider::${request.sectionId}';
+        if (!_sectionErrors.containsKey(key) ||
+            !identical(_failedSectionRequests[key], request)) {
+          return result(HomeFailureRetryStatus.stale);
+        }
+        bool? outcome;
+        attempted++;
+        await _loadSection(
+          provider, request.sectionId, request.source,
+          retryConfiguration: request.configuration,
+          onOutcome: (value) => outcome = value,
+        );
+        if (!isCurrent() || outcome == null) {
+          return result(HomeFailureRetryStatus.stale);
+        }
+        if (outcome!) {
+          succeeded++;
+        } else {
+          failed++;
+        }
+      }
+      if (isCurrent()) _cacheSource(provider);
+      return result(HomeFailureRetryStatus.completed);
+    } catch (_) {
+      return result(HomeFailureRetryStatus.failed);
+    } finally {
+      if (mounted && !_disposed && revision == _aggregateRevision) {
+        setState(() => _retryingSources.remove(provider));
       }
     }
   }
@@ -2293,6 +2451,10 @@ class HomePageState extends State<HomePage> {
               case final String message)
             message,
     ];
+    final failedSectionsKeepContent = visible.any((group) =>
+      group.sections.any((section) =>
+        _sectionErrors.containsKey('${group.provider}::${section.id}') &&
+        _itemsOf(group.provider, section.id).isNotEmpty));
 
     /*
      * ══════════════════════════════════════════════════════════════════
@@ -2330,7 +2492,7 @@ class HomePageState extends State<HomePage> {
      */
     return ui.RefreshIndicator(
       // 用户手动刷新 → force 全拉（原版的刷新语义）
-      onRefresh: () => loadAll(force: true, reason: 'user-refresh'),
+      onRefresh: _refreshCurrentSource,
       /*
        * ★★★ 2026-10-03【内容带】补上原版 `.container` 那一层（**本页唯一缺的层**）
        *
@@ -2385,22 +2547,6 @@ class HomePageState extends State<HomePage> {
                     child: SizedBox(height: AppMetrics.homeTopPadding),
                   ),
 
-                  // ── 错误条 ──
-                  if (_error != null)
-                    /*
-             * ★ 内容带：这里**不再**自己给横向内边距。
-             *
-             * 原版 `HomeView.vue:375` 的 `div.alert` 是 `div.container`（`:348`）的
-             * **直接子元素** ⇒ 它的左沿就是容器的 24 px。
-             * Flutter 侧那一层现在由页根的 `Layout.horizontalInsetOf` 提供
-             * ⇒ 这里再给一次就是 ×2（桌面 48 / TV 96 dp，规格是 24 / 48）。
-             *
-             * ⚠️ `_ErrorBar` **自己**的 `padding: EdgeInsets.symmetric(horizontal: Sp.x4)
-             *    不能动 —— 那是原版 `.alert { padding: var(--sp-3) var(--sp-4) }
-             *    （`HomeView.vue:531`）里的卡片内边距，与容器内边距是两回事。
-             */
-                    SliverToBoxAdapter(child: _ErrorBar(message: _error!)),
-
                   /*
            * ★★★ 「我的」三合一版块（收藏 / 追更 / 历史）
            *
@@ -2428,6 +2574,7 @@ class HomePageState extends State<HomePage> {
                       isTv: widget.isTv,
                       onPlay: widget.onShelfPlay,
                       onOpenDetail: widget.onOpenDetail,
+                      onOpenProgressDetail: widget.onOpenProgressDetail,
                       // ★ task-65：「查看更多」→ 交给 shell 切 tab
                       onSeeAll: widget.onSeeAllShelf,
                     ),
@@ -2468,60 +2615,40 @@ class HomePageState extends State<HomePage> {
                         current: _currentSource,
                         onSelect: _switchSource,
                       ),
+                      refreshing: _manualRefreshes.contains(_currentSource),
+                      onRefresh: _currentSource.isEmpty
+                          ? null
+                          : _refreshCurrentSource,
                     ),
                   ),
 
-                  /*
-           * ══════════════════════════════════════════════════════════
-           * ★★★ 骨架 → 内容：淡入过渡（task-44 B 项，2026-09-26）
-           * ══════════════════════════════════════════════════════════
-           *
-           * 用户原话：
-           * > 6.动画效果加一下,多个动画效果
-           *
-           * # 改之前是什么
-           * ```text
-           * if (_loading)   SliverToBoxAdapter(child: _SkeletonSections())
-           * if (!_loading)  SliverList(...)
-           * ⇒ ★ **硬 if 切换**：骨架瞬间消失、内容瞬间出现
-           *   ⇒ 视觉上"闪一下"，用户分不清"内容加载好了"还是"画面抖了"
-           * ```
-           *
-           * # 现在
-           * ```text
-           * 内容侧（SliverList / 空态）包一层 `FadeInSliver`
-           *   ⇒ 首帧 opacity 0 → 200ms 内升到 1（**淡入**）
-           * ★ 骨架侧**不动**（它被移除时本来就不可见，无需淡出——
-           *   因为它的位置被内容接管，视觉上就是"内容盖上来"）
-           * ```
-           *
-           * # ⚠️ 为什么 `FadeInSliver` 用 `SliverFadeTransition` 而不是 `Opacity`
-           * ```text
-           * `Opacity` 是**盒模型** ⇒ 要放进 `slivers:` 必须再套
-           * `SliverToBoxAdapter` ⇒ ★ 那会把整个 `SliverList` 变成一个盒模型孩子
-           * ⇒ **丢掉懒加载与 sticky**（性能回归）。
-           * ⇒ `SliverFadeTransition` 的 child 就是 **sliver**
-           *   ⇒ 淡入的同时**完全保留** `SliverList` 的懒加载 ✓
-           * ```
-           *
-           * # 判据（Lead 的五条）
-           * ```text
-           * ① 有目的    → 引导注意（告诉用户"内容就绪了"）
-           * ② 不拖慢    → 200ms ≤ 300ms；且加载本就是等待态
-           * ③ 可打断    → 隐式补间不劫持手势
-           * ④ Reduce Motion → 走 `MotionPrefs.duration`（开了 ⇒ 0ms 直接到位）
-           * ⑤ 惯用法    → `TweenAnimationBuilder` + `SliverFadeTransition`
-           * ```
-           */
-
-                  // ── 骨架屏 ──
+                  // Loading keeps the source rail interactive; real content
+                  // retains the existing sliver fade and lazy section layout.
+                  if (!_loading && _error != null)
+                    SliverToBoxAdapter(
+                      child: _SourceFailureCard(
+                        count: 0,
+                        title: visible.isNotEmpty
+                            ? '正在显示上次缓存，本次刷新失败'
+                            : '当前源请求未完成',
+                        message: _error!,
+                        retrying: _manualRefreshes.contains(_currentSource),
+                        onRetry: _refreshCurrentSource,
+                      ),
+                    ),
                   if (_loading)
-                    const SliverToBoxAdapter(child: _SkeletonSections()),
+                    const SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(child: AppLoading()),
+                    ),
 
                   if (!_loading && failures.isNotEmpty)
                     SliverToBoxAdapter(
                       child: _SourceFailureCard(
                         count: failures.length,
+                        title: failedSectionsKeepContent
+                            ? '正在显示上次缓存，本次刷新失败'
+                            : null,
                         message: failures.first,
                         retrying: _retryingSources.contains(_currentSource),
                         onRetry: () => _retryFailedSections(_currentSource),
@@ -2529,7 +2656,10 @@ class HomePageState extends State<HomePage> {
                     ),
 
                   // ── 空状态（★ 淡入）──
-                  if (!_loading && visible.isEmpty)
+                  if (!_loading &&
+                      visible.isEmpty &&
+                      _error == null &&
+                      failures.isEmpty)
                     FadeInSliver(
                       sliver: SliverToBoxAdapter(child: _buildEmptyState()),
                     ),
@@ -2642,9 +2772,16 @@ final sourceBarKey = GlobalKey();
 
 /// 「吸附在顶部」的源条 sliver
 class _StickySourceBar extends SliverPersistentHeaderDelegate {
-  _StickySourceBar({required this.child, required this.visibleCount});
+  _StickySourceBar({
+    required this.child,
+    required this.visibleCount,
+    this.refreshing = false,
+    this.onRefresh,
+  });
 
   final SourceBar child;
+  final bool refreshing;
+  final VoidCallback? onRefresh;
 
   /// ★★★ 本次实际使用的 extent（见 [extentFor]）
   late final double _extentNow = extentFor(visibleCount);
@@ -2780,7 +2917,22 @@ class _StickySourceBar extends SliverPersistentHeaderDelegate {
     if (_extentNow == 0) return child;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
-      child: child,
+      child: onRefresh == null
+          ? child
+          : Row(
+              children: [
+                Expanded(child: child),
+                const SizedBox(width: Sp.x2),
+                ui.IconButton(
+                  key: const ValueKey('home-refresh-current-source'),
+                  tooltip: '刷新当前源',
+                  onPressed: refreshing ? null : onRefresh,
+                  icon: refreshing
+                      ? const AppInlineSpinner()
+                      : const Icon(AppIcons.refresh),
+                ),
+              ],
+            ),
     );
   }
 
@@ -2789,7 +2941,10 @@ class _StickySourceBar extends SliverPersistentHeaderDelegate {
   /// 不比它就会用着**上一次**的 extent —— 那正是非法几何的来源。
   @override
   bool shouldRebuild(_StickySourceBar old) =>
-      old._extentNow != _extentNow || !child.hasSameConfiguration(old.child);
+      old._extentNow != _extentNow ||
+      refreshing != old.refreshing ||
+      onRefresh != old.onRefresh ||
+      !child.hasSameConfiguration(old.child);
 }
 
 /// ★★ 门禁注入点：造一个**真正的** `_StickySourceBar`（不是测试复刻品）
@@ -3901,8 +4056,10 @@ class _SourceFailureCard extends StatelessWidget {
     required this.message,
     required this.retrying,
     required this.onRetry,
+    this.title,
   });
 
+  final String? title;
   final int count;
   final String message;
   final bool retrying;
@@ -3925,7 +4082,7 @@ class _SourceFailureCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '$count 个分类暂时无法加载',
+                      title ?? '$count 个分类暂时无法加载',
                       style: const TextStyle(
                         fontSize: FontSizes.base,
                         fontWeight: FontWeight.w600,
@@ -3949,136 +4106,6 @@ class _SourceFailureCard extends StatelessWidget {
               ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 错误条
-class _ErrorBar extends StatelessWidget {
-  const _ErrorBar({required this.message});
-
-  final String message;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.only(bottom: Sp.x6),
-      padding: const EdgeInsets.symmetric(horizontal: Sp.x4, vertical: Sp.x3),
-      decoration: BoxDecoration(
-        color: colors.errorContainer.withValues(alpha: 0.35),
-        borderRadius: Radii.rLg,
-      ),
-      child: Row(
-        children: [
-          Icon(AppIcons.error_outline, size: 17, color: colors.error),
-          const SizedBox(width: Sp.x3),
-          Expanded(
-            child: Text(
-              message,
-              style: TextStyle(fontSize: FontSizes.sm, color: colors.error),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 骨架屏
-class _SkeletonSections extends StatelessWidget {
-  const _SkeletonSections();
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        for (var i = 0; i < 3; i++)
-          Padding(
-            // 与 _SectionBlock 一致：段间距 Sp.x8（页面级 bottomBarInset 只在页尾）
-            padding: const EdgeInsets.only(bottom: Sp.x8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                /*
-                 * ★ 内容带：骨架标题**不再**自己给横向内边距。
-                 *
-                 * 原版 `.skeleton-sections` / `.skeleton-section`
-                 * （`HomeView.vue:559-560`）都没有横向 padding —— 它们直接挂在
-                 * `.container` 里，横向内边距只有容器那一层。
-                 * ⇒ 现在由页根的 `Layout.horizontalInsetOf` 给。
-                 */
-                const _Shimmer(width: 130, height: 20),
-                const SizedBox(height: Sp.x4),
-                SizedBox(
-                  // 与 _SectionBlock 的轨道逐值相同（否则骨架→内容跳高）
-                  height: PosterCard.heightOf(context, hasSubtitle: true),
-                  child: ListView.separated(
-                    clipBehavior: Clip.antiAlias,
-                    scrollDirection: Axis.horizontal,
-                    physics: const NeverScrollableScrollPhysics(),
-                    // ★ 内容带：骨架轨道也是 ×1（原版 `.skeleton-rail` 无横向 padding，
-                    //   `HomeView.vue:561-566`）⇒ 横向由页根那层给，这里归零。
-                    padding: EdgeInsets.zero,
-                    itemCount: 6,
-                    separatorBuilder: (_, __) => const SizedBox(width: Sp.x3),
-                    itemBuilder: (_, __) => const _Shimmer(
-                      width: AppMetrics.posterWidth,
-                      height: double.infinity,
-                      radius: Radii.md,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-/// 骨架块（带呼吸动画）
-class _Shimmer extends StatefulWidget {
-  const _Shimmer({
-    required this.width,
-    required this.height,
-    this.radius = Radii.sm,
-  });
-
-  final double width;
-  final double height;
-  final double radius;
-
-  @override
-  State<_Shimmer> createState() => _ShimmerState();
-}
-
-class _ShimmerState extends State<_Shimmer>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1200),
-  )..repeat(reverse: true);
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return AnimatedBuilder(
-      animation: _c,
-      builder: (context, _) => Container(
-        width: widget.width,
-        height: widget.height,
-        decoration: BoxDecoration(
-          color: colors.onSurface.withValues(alpha: 0.04 + 0.04 * _c.value),
-          borderRadius: BorderRadius.circular(widget.radius),
         ),
       ),
     );

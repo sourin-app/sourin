@@ -243,3 +243,6 @@ Microsoft/
 # Local seek-validation build roots and NuGet migration marker (generated only).
 /build-seek-click-v[1-8]/
 /NuGet/
+
+# Task-local diagnostic artifacts; never publish traces or native probes.
+/.ops/

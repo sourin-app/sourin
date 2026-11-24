@@ -539,7 +539,9 @@ impl TvboxAggregate {
     }
 
     async fn fanout_search(&self, kw: &str, page: u32) -> Result<Vec<MediaItem>, ProviderError> {
-        let children = self.enabled_children();
+        let children: Vec<_> = self.enabled_children().into_iter()
+            .filter(|provider| provider.manifest().capabilities.search)
+            .collect();
         if children.is_empty() {
             return Ok(Vec::new());
         }
@@ -1367,7 +1369,7 @@ mod tests {
             description: None,
             icon: None,
             id_prefixes: vec![format!("{id}:")],
-            capabilities: Capabilities::default(),
+            capabilities: Capabilities { search: true, ..Default::default() },
             hidden: true,
             cover_headers: Vec::new(),
             config: Vec::new(),

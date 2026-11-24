@@ -140,11 +140,17 @@ impl PanWebShare {
     }
 
     async fn get_html(&self, url: &str) -> Result<(String, String), String> {
-        let resp = self
+        let mut request = self
             .client
             .client()?
             .get(url)
-            .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
+            .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml");
+        // All catalog paths are appended to the configured mirror. Keep that
+        // exact base (including a path prefix), not the loopback proxy address.
+        if let Some((base, _)) = url.split_once("/index.php/") {
+            request = request.header(reqwest::header::REFERER, format!("{base}/"));
+        }
+        let resp = request
             .send()
             .await
             .map_err(|e| format!("请求 {url} 失败：{e}"))?;
@@ -445,18 +451,19 @@ fn parse_items(html: &str) -> Vec<CspItem> {
 /// ext 缺站点时的统一文案（home/list/detail 三处共用，避免三份措辞漂移）
 const SITE_MISSING: &str = "配置里没有站点地址（ext 需要形如 site 数组的镜像列表）";
 
-/// 把一个搜索词编码成**路径段**（只保留 unreserved 字符，其余 `%XX`）。
+/// Match the reference search's Java URLEncoder: UTF-8 form encoding.
+/// Spaces are '+', literal '+' is escaped, '*' stays literal and '~' is escaped.
 ///
-/// ★ 2026-10-26：`search()` 引用了这个名字但实现在别人的整文件写入里被覆盖掉了
-///   ⇒ 整个 lib 编不过（`cannot find function encode_path`）。这里补唯一实现；
-///   不引新依赖，与 `zhinan.rs` 的 `urlencode` 同一口径。
+/// Keep the existing local helper name; only its search-specific wire encoding
+/// changes, with no shared URL encoder or dependency change.
 fn encode_path(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.as_bytes() {
         match *b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'*' => {
                 out.push(*b as char)
             }
+            b' ' => out.push('+'),
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -695,11 +702,7 @@ impl CspSite for PanWebShare {
             return Err(SITE_MISSING.to_string());
         }
         let page = if page == 0 { 1 } else { page };
-        let path = if page <= 1 {
-            format!("{PATH_SHOW}{tid}.html")
-        } else {
-            format!("{PATH_SHOW}{tid}/page/{page}.html")
-        };
+        let path = format!("{PATH_SHOW}{tid}/page/{page}.html");
         self.fetch_first(&sites, &path, |page_url, html| {
             let mut list = list_from_html(html, page, &path)?;
             resolve_item_covers(&mut list.items, page_url);
@@ -759,12 +762,14 @@ impl CspSite for PanWebShare {
             return Err(SITE_MISSING.to_string());
         }
         let page = if page == 0 { 1 } else { page };
+        // Both reference search overloads ignore the supplied page. Treat this
+        // as one-page search rather than repeating its first-page items or
+        // inventing a later-page endpoint or upstream totals.
+        if page > 1 {
+            return Ok(CspList { items: Vec::new(), page, page_count: None, total: None });
+        }
         let enc = encode_path(kw);
-        let path = if page <= 1 {
-            format!("{PATH_SEARCH}{enc}")
-        } else {
-            format!("{PATH_SEARCH}{enc}/page/{page}")
-        };
+        let path = format!("{PATH_SEARCH}{enc}.html");
         self.fetch_first(&sites, &path, |page_url, html| {
             let mut items = parse_search_items(html);
             if items.is_empty() {
@@ -830,6 +835,10 @@ impl CspSite for PanWebShare {
 //    （见本文件头的能力边界 —— 不许把它伪装成"能播"）。
 // ```
 crate::csp::register_site!(PanWebShare);
+
+#[cfg(test)]
+#[path = "feedback55_panweb_reference_request_tests.rs"]
+mod feedback55_reference_request_tests;
 
 #[cfg(test)]
 #[path = "pan_web_share_proxy_tests.rs"]

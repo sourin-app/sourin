@@ -1,6 +1,24 @@
 --- a/lib/src/theme/miuix/components/miuix_textfield.dart
 +++ b/lib/src/theme/miuix/components/miuix_textfield.dart
-@@ -249,6 +249,11 @@
+@@ -69,6 +69,7 @@
+     this.focusNode,
+     this.onChanged,
+     this.label = '',
++    this.semanticLabel,
+     this.useLabelAsPlaceholder = false,
+     this.enabled = true,
+     this.readOnly = false,
+@@ -94,6 +95,9 @@
+   final FocusNode? focusNode;
+   final ValueChanged<String>? onChanged;
+   final String label;
++
++  /// Optional accessible name for the actual editor, independent of its visual label.
++  final String? semanticLabel;
+   final bool useLabelAsPlaceholder;
+   final bool enabled;
+   final bool readOnly;
+@@ -249,6 +253,11 @@
                  colors.backgroundColor, colors.borderColor, borderProgress)!;
  
          return GestureDetector(
@@ -12,3 +30,35 @@
            // 整块区域可点击聚焦（对应 Compose 版整个输入框可点）：背景、内边距、
            // 非交互图标区域点击均唤起键盘。内部 TextField / trailing 按钮等更深层
            // 的手势在竞技场中优先，不受影响。
+@@ -310,6 +319,13 @@
+     );
+   }
+ 
++  Widget _withSemanticLabel(Widget field) {
++    final label = widget.semanticLabel;
++    // Without an explicit name, preserve the existing input subtree unchanged.
++    // The child retains its own value, enabled state and editing/focus actions.
++    return label == null ? field : Semantics(label: label, child: field);
++  }
++
+   Widget _buildTextArea({
+     required TextStyle textStyle,
+     required Color cursorColor,
+@@ -331,7 +347,7 @@
+         // 输入框：Floating 时下移，腾出标签空间
+         Padding(
+           padding: EdgeInsets.only(top: floatOffset),
+-          child: TextField(
++          child: _withSemanticLabel(TextField(
+             controller: _controller,
+             focusNode: _focusNode,
+             enabled: widget.enabled,
+@@ -358,7 +374,7 @@
+               focusedBorder: InputBorder.none,
+               disabledBorder: InputBorder.none,
+             ),
+-          ),
++          )),
+         ),
+         // 标签：Floating 时上移。必须 IgnorePointer——RenderParagraph 参与命中
+         // 测试且 Stack 命中即止，否则占位/标签文字会吞掉点击，点在文字上

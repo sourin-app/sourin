@@ -58,7 +58,7 @@ use std::task::{Context, Poll};
 
 use axum::body::Body;
 use axum::extract::{Path, RawQuery, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -71,6 +71,9 @@ mod cover_diagnostics;
 
 #[path = "streamproxy_playlist_sniff.rs"]
 mod playlist_sniff;
+
+#[path = "playback_disk_cache.rs"]
+pub mod playback_disk_cache;
 
 /*
  * ═══════════════════════════════════════════════════════════════════
@@ -235,6 +238,7 @@ pub struct StreamEntry {
 struct HeaderEntry {
     headers: Vec<(String, String)>,
     hls_query_policy: Option<crate::hls_query_policy::ScopedHlsQueryPolicy>,
+    playback_cache: Option<Arc<playback_disk_cache::CacheSession>>,
 }
 
 // Preserve per-image metadata for saved library records; the actual HTTP request
@@ -305,6 +309,8 @@ pub struct StreamProxy {
     /// 「播到一半突然 404」）。这里补一个 FIFO 记录：只在 `register_at`
     /// 里 push、淘汰时从队首 pop，不参与任何转发逻辑。
     order: Mutex<VecDeque<String>>,
+    playback_cache: Mutex<Option<(std::path::PathBuf, Arc<playback_disk_cache::DiskCache>)>>,
+    cache_only: Mutex<playback_disk_cache::CacheOnlyTable>,
     /// 监听端口（0 = 还没启动 **或已失效**）
     ///
     /// ★★★ task-56：这个字段**必须**在代理退出时清零（见 [`StreamProxy::mark_dead`]）。
@@ -513,6 +519,13 @@ const COVER_MAX: usize = 2048;
 ///    极小值会在端口其实活着的时候随机判死 ⇒ 每播一次就重建一次代理。
 const LIVENESS_PROBE_MS: u64 = 300;
 
+impl StreamProxy {
+    /// Persistent playback-cache commands use the already-owned core data root.
+    pub async fn playback_cache_command(self: &Arc<Self>, data_dir: &std::path::Path, action: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+        playback_disk_cache::command(self, data_dir, action, args).await
+    }
+}
+
 impl Default for StreamProxy {
     fn default() -> Self {
         Self::new()
@@ -586,6 +599,8 @@ impl StreamProxy {
             cover_index: Mutex::new(HashMap::new()),
             hdr_table: Mutex::new(HashMap::new()),
             order: Mutex::new(VecDeque::new()),
+            playback_cache: Mutex::new(None),
+            cache_only: Mutex::new(playback_disk_cache::CacheOnlyTable::default()),
             port: std::sync::atomic::AtomicU16::new(0),
             serve_task: Mutex::new(None),
             start_lock: tokio::sync::Mutex::new(()),
@@ -965,6 +980,7 @@ impl StreamProxy {
             h.insert(hdr_token.clone(), HeaderEntry {
                 headers: headers.clone(),
                 hls_query_policy: hls_query_policy.clone(),
+                playback_cache: None,
             });
             t.insert(token.clone(), StreamEntry {
                 url: url.to_string(),
@@ -1200,6 +1216,7 @@ impl StreamProxy {
                  * 实测漏了中间那条会让 `register` 返回的地址直接 **404**
                  * （而那条地址正是我们发给播放器的，等于全部播不了）。
                  */
+                .route("/b/{token}/{resource}", get(playback_disk_cache::handle_cached_media).options(handle_preflight))
                 .route("/s/{token}", get(handle_stream).options(handle_preflight))
                 .route(
                     "/s/{token}/",
@@ -1383,6 +1400,7 @@ async fn handle_proxied(
     Path(params): Path<HashMap<String, String>>,
     RawQuery(query): RawQuery,
     req_headers: HeaderMap,
+    method: Method,
 ) -> Response {
     let token = params.get("token").cloned().unwrap_or_default();
     let rest = params.get("rest").cloned().unwrap_or_default();
@@ -1424,7 +1442,7 @@ async fn handle_proxied(
     let mut url = format!("{scheme}://{host}/{path}");
     if let Some(query) = query { url.push('?'); url.push_str(&query); }
 
-    forward_request(&proxy, kind, &token, &headers, &url, &req_headers, policy.as_ref()).await
+    forward_request(&proxy, kind, &token, &headers, &url, &req_headers, policy.as_ref(), method == Method::GET).await
 }
 
 /// 转发一次取流
@@ -1459,6 +1477,7 @@ async fn handle_stream(
     Path(params): Path<HashMap<String, String>>,
     RawQuery(query): RawQuery,
     req_headers: HeaderMap,
+    method: Method,
 ) -> Response {
     /*
      * ⚠️ 用 `HashMap<String, String>` 而不是 `(String, Option<String>)`
@@ -1587,7 +1606,7 @@ async fn handle_stream(
 
     let t_start = std::time::Instant::now();
     let resp = forward_request(&proxy, kind, &entry.hdr_token, &entry.headers,
-                               &upstream_url, &req_headers, entry.hls_query_policy.as_ref()).await;
+                               &upstream_url, &req_headers, entry.hls_query_policy.as_ref(), method == Method::GET).await;
     splog!(
         "OUT status={} elapsed={}ms upstream={}",
         resp.status().as_u16(),
@@ -2386,6 +2405,7 @@ async fn forward_request(
     upstream_url: &str,
     req_headers: &HeaderMap,
     hls_query_policy: Option<&crate::hls_query_policy::ScopedHlsQueryPolicy>,
+    cache_get: bool,
 ) -> Response {
     /*
      * ★★★ task-57：用**共享**的 Client（连接池复用），不再每请求新建。
@@ -2396,6 +2416,19 @@ async fn forward_request(
      */
     if hls_query_policy.is_some_and(|policy| !policy.allows_str(upstream_url)) {
         return (StatusCode::BAD_GATEWAY, "播放列表包含未声明的媒体来源").into_response();
+    }
+    let disk_session = if cache_get && matches!(kind, ForwardKind::Media)
+        && playback_disk_cache::cacheable_request(req_headers) {
+        playback_disk_cache::session(proxy, hdr_token)
+    } else {
+        None
+    };
+    if let Some(session) = &disk_session {
+        if let Some(response) = playback_disk_cache::cached_response(
+            session.clone(), proxy.clone(), hdr_token, upstream_url, headers, req_headers,
+        ).await {
+            return response;
+        }
     }
     let client = match proxy.scoped_forward_client(kind, hls_query_policy) {
         Ok(client) => client,
@@ -2461,6 +2494,15 @@ async fn forward_request(
     let mut upstream = match send_headers(rb).await {
         Ok(r) => r,
         Err((e, is_conn)) => {
+            if is_conn {
+                if let Some(session) = &disk_session {
+                    if let Some(response) = playback_disk_cache::offline_playlist(
+                        session.clone(), proxy.clone(), hdr_token, upstream_url, headers,
+                    ).await {
+                        return response;
+                    }
+                }
+            }
             if hls_query_policy.is_some() {
                 splog!("UP scoped request FAILED after {}ms; conn={is_conn}", t_up.elapsed().as_millis());
             } else {
@@ -2718,6 +2760,12 @@ async fn forward_request(
             rewrite_playlist(&text, final_upstream_url.as_str(), &local_base)
         };
 
+        if let Some(session) = &disk_session {
+            playback_disk_cache::observe_playlist(
+                session.clone(), upstream_url, &text, &rewritten, &local_base, headers, &up_headers,
+            ).await;
+        }
+
         // 改写后长度会变，必须去掉上游的 Content-Length（否则截断）
         return Response::builder()
             .status(StatusCode::OK)
@@ -2736,6 +2784,15 @@ async fn forward_request(
                 )
                     .into_response()
             });
+    }
+
+    if let Some(session) = disk_session {
+        if let Some(capture) = playback_disk_cache::response_capture(
+            session, upstream_url, final_upstream_url.as_str(), headers, status, &up_headers, req_headers,
+        ).await {
+            return out.body(playback_disk_cache::tee_response(capture, upstream, sniffed_prefix))
+                .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "组装媒体响应失败").into_response());
+        }
     }
 
     /*
@@ -3123,6 +3180,10 @@ pub(crate) async fn maybe_proxy_with_policy(
     );
     Ok(Some(local))
 }
+
+#[cfg(test)]
+#[path = "streamproxy_disk_cache_tests.rs"]
+mod disk_cache_tests;
 
 #[cfg(test)]
 #[path = "streamproxy_global_proxy_tests.rs"]

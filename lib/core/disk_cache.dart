@@ -92,6 +92,11 @@ class DiskCache {
   DiskCache._();
 
   static String? _dir;
+  static int _dataDirGeneration = 0;
+
+  /// Read-only root-change stamp for advisory consumers holding async tickets.
+  /// Unlike comparing paths, this detects A -> B -> A without observing B.
+  static int get dataDirGeneration => _dataDirGeneration;
 
   /// 数据目录是否已就绪
   static bool get ready => _dir != null;
@@ -103,11 +108,13 @@ class DiskCache {
   ///
   /// ⚠️ 幂等：重复调用只是覆盖同一个值。
   static void init(String dataDir) {
+    if (_dir != dataDir) _dataDirGeneration++;
     _dir = dataDir;
   }
 
   /// 测试专用：重置（不碰磁盘）
   static void debugResetForTest([String? dir]) {
+    _dataDirGeneration++;
     _dir = dir;
   }
 

@@ -260,6 +260,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
+  // Expose the engine's native UIA providers, including ScrollPattern.
+  // The legacy MSAA proxy does not forward scroll offsets to Flutter.
+  project.set_accessibility_mode(flutter::AccessibilityMode::IAccessibleEx);
 
   // Windows page transitions and Miuix glass are smoother with the Skia
   // compositor on the current desktop GPU. Keep a reversible escape hatch for

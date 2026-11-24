@@ -14,6 +14,8 @@ Windows 设置页面下方的备份入口无法通过无障碍操作到达。UIA
 
 该修复支持 Windows 原生 UIA ScrollPattern，不改变鼠标焦点，不制造 AX 位置成功回显。真实页面是否移动仍由运行包截图和新的语义位置确认。
 
+`windows/runner/main.cpp` 在创建项目时启用引擎的 IAccessibleEx 模式。原来的默认模式只通过 MSAA 代理暴露界面，实际 UIA 客户端对所有祖先节点查询 ScrollPattern 都返回空；直接调用原生 provider 的通过不能覆盖这个启动接线缺口。
+
 ## Alternatives considered
 
 - UIA ScrollIntoView：实际返回成功但没有移动，原失败证据保留；不能用接口成功代替页面结果。
@@ -33,3 +35,5 @@ Windows 设置页面下方的备份入口无法通过无障碍操作到达。UIA
 `scroll-red-v1` 的第一项在旧实现下失败，第二项通过；修复后 `scroll-green-v1` 两项通过。Windows 桥接 22 项、公共桥接 23 项通过；新增两项及现有 SetText 两项包含在 22 项中，不重复计数。首次编译的私有类型引用错误保留在 `debug-green-v1`，后继 `debug-green-v2` 正常退出 0。
 
 `release-green-v1` 增量重建 Windows 引擎及档案，自然退出 0。匹配的新应用 AOT、完整包来源核对和实际窗口滚动仍待后继验收，不沿用旧 AOT 宣称新引擎通过。
+
+Windows v4 后继重新执行 gen_snapshot，59 个包文件和 9 个资源通过来源核对。AOT 字节与 v3 一致，但有新的实际生成记录；首次沿用缓存的构建验收失败保留在 `app-build-v4`，通过记录是 `app-build-v4-rebuild-v2`。两个真实窗口分别经过控件视图、完整 UIA 层级查询，均未取得 ScrollPattern，因此滚动未通过。`w24-backup-uia-v4` 后来观察到最小化，守卫停止且发生强制清理，不算生命周期通过；`w24-backup-uia-raw-v4` 经原 Ask/Quit 正常退出、Job 排空，没有强制清理，但操作失败仍保留。启动模式接线的后继实际验收仍待完成。

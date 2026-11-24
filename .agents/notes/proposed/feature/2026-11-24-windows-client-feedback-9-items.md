@@ -6,6 +6,8 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+17最新：[非法时间后恢复编辑焦点](../../implemented/bug-fix/2026-11-25-windows-skip-invalid-input-focus.md)。v23三份实际回执确认原应用报错后Dart失去焦点与setText，MSAA仍显示旧聚焦状态；15步诊断和自然退出/Job排空通过，业务false保留。Windows真实鼠标原按钮1项RED后修复，4项回归通过。新AOT实际纠正与取消/保存/重开仍待验，完整17/18未关闭。
+
 17后继：[时间纠正的原生拒绝](../../implemented/testing/2026-11-25-windows-skip-correction-native-rejection.md)。v22实际预览文字与非法时间提示有限通过；v27与无换行v28同一步原MSAA SetValue返回E_FAIL，两轮false、截图和正常退出/Job排空证据保留。原showAppDialog/语义应用/setText组件1项通过；隔离截图新增有界且不含输入内容的编辑动作只读诊断，3项回归通过。新AOT定位与合法时间/取消/保存/重开继续推进，完整17/18未关闭。
 
 14/17后继：[Windows播放画面的原操作入口](../../implemented/bug-fix/2026-11-25-windows-video-accessible-action.md)。v20实际播放后控制条隐藏，无可命名播放动作，5步业务false原件保留并正常退出；现给原视频tap补齐Windows按钮语义，真实PlayerPage RED后1项回归与5项相邻回归通过。v21实际原画面动作、暂停、原更多→片头片尾与独立预览首帧通过；时间框无名、预览标签竖排的原13步false保留并正常退出，后继[时间与预览标签修复](../../implemented/bug-fix/2026-11-25-windows-skip-input-and-preview-label.md)2项RED后2项回归及2项相邻回归通过，新AOT与保存/取消/重开待验。完整14/17/18保持开放。

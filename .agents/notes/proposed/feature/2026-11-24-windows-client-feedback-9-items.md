@@ -215,6 +215,8 @@ Status: proposed
 
 ### 2026-11-24 实施进度
 
+- Windows v5 已重新构建匹配 AOT，59 个包文件与 9 个资源通过来源核对，包含原生 UIA 启动模式及滚动转发。独立 Windows 桌面内，真实 ScrollPattern 操作使“备份与恢复”入口完整进入客户区，并从原入口打开备份页；初始态读到插件预览、“导出”“选择文件”，没有发现原 null 解析错误。两个进程自然退出、Job 排空，无强制清理，宿主桌面未切换。非输入桌面的系统截图为空白，视觉验收未通过；05 的取消选择、ZIP 预览/合并及 06 WebDAV Toast 仍待完成，整份 18 项计划继续实施。详细失败与部分通过记录见 [Windows 无障碍滚动转发](../../implemented/bug-fix/2026-11-24-windows-accessibility-scroll-offset.md)。
+
 - 最新 Windows v3 已重新构建核心与应用 AOT并暂存，实际 GUI 完成 JS 8580 字节完整保存、正常退出、新 PID 重开读回和取消不写；首尾空白、中文和 emoji 均逐字节一致，源卡片保持首位。两个进程均经原 Ask/Quit 自然退出 0，没有强制清理。10 的这条主要链路通过，最新包全部模式切换矩阵仍待补齐。包和结果索引在外置 `CURRENT_STATE.json`。
 - 备份页入口在设置页下方。标准 UIA ShowOnScreen 返回成功但实际页面未滚动；窗口定向滚轮及放大窗口也未到达入口，系统鼠标和焦点保持不变，原失败保留。[Windows 无障碍滚动转发](../../implemented/bug-fix/2026-11-24-windows-accessibility-scroll-offset.md)已补齐，真实原生 RED 后 Windows 桥接 22 项和公共桥接 23 项通过，Release 引擎自然构建完成。继续重建匹配应用 AOT，再用 UIA ScrollPattern 验证实际页面；05、06 仍待验收，已不等待用户手动滚动。
 - 原图对照后继 v5 的魔方两类列表请求失败，没有取得截图作品或原图对照；结果中的 missingTitles 只表示本轮没有取得样本，不表示作品不存在。01 原失败封面、02 随机夸克实播、04 恢复遮罩及 09 实际媒体切线仍待验证。

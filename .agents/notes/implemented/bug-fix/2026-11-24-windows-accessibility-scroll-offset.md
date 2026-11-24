@@ -37,3 +37,11 @@ Windows 设置页面下方的备份入口无法通过无障碍操作到达。UIA
 `release-green-v1` 增量重建 Windows 引擎及档案，自然退出 0。匹配的新应用 AOT、完整包来源核对和实际窗口滚动仍待后继验收，不沿用旧 AOT 宣称新引擎通过。
 
 Windows v4 后继重新执行 gen_snapshot，59 个包文件和 9 个资源通过来源核对。AOT 字节与 v3 一致，但有新的实际生成记录；首次沿用缓存的构建验收失败保留在 `app-build-v4`，通过记录是 `app-build-v4-rebuild-v2`。两个真实窗口分别经过控件视图、完整 UIA 层级查询，均未取得 ScrollPattern，因此滚动未通过。`w24-backup-uia-v4` 后来观察到最小化，守卫停止且发生强制清理，不算生命周期通过；`w24-backup-uia-raw-v4` 经原 Ask/Quit 正常退出、Job 排空，没有强制清理，但操作失败仍保留。启动模式接线的后继实际验收仍待完成。
+
+Windows v5 包包含 `b318707` 的原生 UIA 启动接线，核心、匹配 AOT、引擎与 9 个资源完成来源核对，共 59 个文件。`w24-backup-uia-native-v5` 在截图前被最小化，守卫停止且发生强制清理；原件保留，没有恢复窗口或记为通过。
+
+独立 Windows 桌面不切换到宿主前台，现有 PID、出生时间、模块、窗口和 Job 守卫保持。系统截图在非输入桌面得到一致空白，因此截图和整轮 `passed` 保持失败。UIA ScrollPattern 已实际存在；首版工具因 GetCursorPos 在该桌面失败而拒绝动作。后继只在确认线程桌面为独立 `SourinAcceptance_` 且与输入桌面不同的情况下允许没有鼠标读数；没有加入 SwitchDesktop、SetCursorPos、SendInput、键盘消息或焦点操作。
+
+`w24-private-scroll-v5` 两次原生百分比滚动后，实际语义树中的“备份与恢复”入口从首屏不可见变为客户区内 `[664,746,1896,804]`。`w24-private-backup-v5` 从该入口打开真实备份页，出现“导出”“选择文件”和“查看插件清单（1 个 · 合计 5.9 KB）”，全树未发现“期望对象”或“实际收到 null”。两个进程都经原 Ask/Quit 自然退出，Job 排空、没有强制清理，宿主输入桌面仍为 Default。
+
+此结果只通过滚动和备份初始化的语义行为，不通过视觉验收或整个 05。选择文件/取消、ZIP 预览与合并、WebDAV Toast 仍待完成。证据在外置 `backup-initial-partial-v5.json`、对应 smoke-runs、`private-desktop-v2` 和 `private-desktop-v3`。最新工具为 `interactive_acceptance_parent_text_v21.py`，名称文字的动作必须转发到相同边界的唯一直接按钮父节点；六项正反资格检查通过，避免把静态文本 Tap 回执误认成页面进入。

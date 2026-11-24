@@ -32,3 +32,7 @@ driver 启动、窗口监视、动作启动、等待原生 helper、截图请求
 v7 视觉部分结果仍为 `webdav-timeout-visual-partial-v7.json` 的 `passed=false`，不能用本轮工具控制覆盖。当前宿主会话观察为 Default、WTS sessionFlags=0（已锁定），已按 computer-use guidance 请求用户解锁，解锁前继续独立准备工作。新 wrapper/driver 的完整 GUI 停止与正常退出联动尚待实际验证。
 
 外置证据根目录：`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/`。对应[合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md) 05、06、18 等验收前置；已通过的 JS 全文保存、重开、取消不写和排序不重复。
+
+用户解锁后，匹配源码的 v8 实际启动。wrapper 在原子更新状态文件时遇到 WinError 5；Python reader 的 Windows sharing 模式短暂阻止替换。内部 driver 检测到状态过期后停止，未执行后续 GUI 指令；owned app 清理完成，wrapper 确认 driver 已退出。该轮是强制清理、整轮失败，证据保存在 `desktop-stop-linkage-actual-partial-v8.json`，不能记成正常 Ask/Quit 通过。
+
+后继派生 `private_desktop_lease_v2.py`、driver v25、issuer v17 和 wrapper v9，保留所有旧文件。原子替换对 PermissionError 只允许最多 250ms 的有限重试，长期拒绝仍失败并使状态过期。新增真实 Windows reader 持有文件时的替换控制，连同原停止与身份控制，共 19 项通过，记录在 `desktop-lease-controls-v2`。第二轮启动前会话再次锁定，wrapper 在 CreateDesktop/CreateProcess 之前停止，没有新客户端进程；用户已再次收到解锁请求。完整 GUI 联动、自然退出和 Toast 验收继续待完成。

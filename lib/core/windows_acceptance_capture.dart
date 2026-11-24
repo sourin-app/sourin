@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
 
 /// Opt-in evidence for an isolated Windows process. This accepts only empty
@@ -147,6 +148,7 @@ class WindowsAcceptanceCapture {
             'width': pixels.width,
             'height': pixels.height,
             'pixelRatio': 1.0,
+            'editableSemantics': pixels.editableSemantics,
           },
         });
         // Keep the original request as evidence; never overwrite or erase it.
@@ -179,10 +181,45 @@ class WindowsAcceptanceCapture {
         data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
         image.width,
         image.height,
+        _editableSemantics(),
       );
     } finally {
       image.dispose();
     }
+  }
+
+  // Read the existing tree only. Never enable semantics, focus an editor, or
+  // export its label/value. This distinguishes Dart action loss from a native
+  // bridge rejection in the explicitly isolated screenshot receipt.
+  Map<String, Object?> _editableSemantics() {
+    final views = WidgetsBinding.instance.renderViews;
+    if (views.length != 1) return {'available': false, 'reason': 'VIEW_COUNT'};
+    final root = views.single.owner?.semanticsOwner?.rootSemanticsNode;
+    if (root == null) return {'available': false, 'reason': 'NO_EXISTING_TREE'};
+    var visited = 0;
+    var truncated = false;
+    final editors = <Map<String, Object?>>[];
+    bool visit(SemanticsNode node) {
+      if (++visited > 2048) {
+        truncated = true;
+        return false;
+      }
+      final data = node.getSemanticsData();
+      if (!node.isMergedIntoParent && data.flagsCollection.isTextField) {
+        editors.add({
+          'id': node.id,
+          'focused': data.flagsCollection.isFocused == ui.Tristate.isTrue,
+          'readOnly': data.flagsCollection.isReadOnly,
+          'setText': data.hasAction(ui.SemanticsAction.setText),
+          'tap': data.hasAction(ui.SemanticsAction.tap),
+        });
+      }
+      node.visitChildren(visit);
+      return !truncated;
+    }
+
+    visit(root);
+    return {'available': true, 'truncated': truncated, 'editors': editors};
   }
 
   Future<void> _publishJson(String leaf, Map<String, Object?> value) async {
@@ -198,8 +235,14 @@ class WindowsAcceptanceCapture {
 }
 
 class _CapturePixels {
-  const _CapturePixels(this.png, this.width, this.height);
+  const _CapturePixels(
+    this.png,
+    this.width,
+    this.height,
+    this.editableSemantics,
+  );
   final List<int> png;
   final int width;
   final int height;
+  final Map<String, Object?> editableSemantics;
 }

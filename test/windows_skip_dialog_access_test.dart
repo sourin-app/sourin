@@ -1,4 +1,5 @@
 import 'dart:ui' as ui;
+import 'dart:async';
 
 import 'package:flutter/rendering.dart';
 import 'package:flutter/semantics.dart';
@@ -8,6 +9,7 @@ import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/widgets/skip_marker_dialog.dart';
+import 'package:sourin_spike/ui/widgets/overlay_motion.dart';
 
 Widget _host(Widget child) {
   final theme = AppTheme.themeFor(Brightness.light);
@@ -19,6 +21,87 @@ Widget _host(Widget child) {
 }
 
 void main() {
+  testWidgets('Windows: invalid time can be corrected after original Apply', (
+    t,
+  ) async {
+    final semantics = t.ensureSemantics();
+    final nav = GlobalKey<NavigatorState>();
+    (int?,)? selected = (999,);
+    final theme = AppTheme.themeFor(Brightness.light);
+    try {
+      await t.pumpWidget(
+        MaterialApp(
+          navigatorKey: nav,
+          theme: theme,
+          builder: (_, body) => AppThemeHost(data: theme, child: body!),
+          home: const Scaffold(body: SizedBox.shrink()),
+        ),
+      );
+      unawaited(
+        showAppDialog<(int?,)>(
+          context: nav.currentContext!,
+          builder: (_) => const SkipTimeInputDialog(
+            title: '片头开始',
+            minSeconds: 0,
+            maxSeconds: 600,
+          ),
+        ).then((value) => selected = value),
+      );
+      await t.pumpAndSettle();
+      SemanticsNode editor() {
+        final nodes = <SemanticsNode>[];
+        bool visit(SemanticsNode node) {
+          if (!node.isMergedIntoParent) nodes.add(node);
+          node.visitChildren(visit);
+          return true;
+        }
+
+        visit(
+          t
+              .binding
+              .renderViews
+              .single
+              .owner!
+              .semanticsOwner!
+              .rootSemanticsNode!,
+        );
+        return nodes.singleWhere(
+          (n) => n.getSemanticsData().flagsCollection.isTextField,
+        );
+      }
+
+      void setText(String value) {
+        final node = editor();
+        expect(
+          node.getSemanticsData().hasAction(ui.SemanticsAction.setText),
+          isTrue,
+        );
+        node.owner!.performAction(node.id, ui.SemanticsAction.setText, value);
+      }
+
+      setText('1:60');
+      await t.pump();
+      final apply = t.getSemantics(find.bySemanticsLabel('应用'));
+      apply.owner!.performAction(apply.id, ui.SemanticsAction.tap);
+      await t.pumpAndSettle();
+      expect(find.text('分、秒应介于 00 到 59'), findsOneWidget);
+      expect(selected, (999,));
+      setText('00:10');
+      await t.pump();
+      expect(
+        t.widget<EditableText>(find.byType(EditableText)).controller.text,
+        '00:10',
+      );
+      final retry = t.getSemantics(find.bySemanticsLabel('应用'));
+      retry.owner!.performAction(retry.id, ui.SemanticsAction.tap);
+      await t.pumpAndSettle();
+      expect(selected, (10,));
+    } finally {
+      await t.pumpWidget(const SizedBox.shrink());
+      semantics.dispose();
+    }
+  });
+
   testWidgets(
     'Windows: typed skip time has a named editable native semantics node',
     (t) async {

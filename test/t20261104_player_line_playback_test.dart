@@ -270,6 +270,62 @@ void main() {
     await _dispose(t);
   });
 
+  testWidgets('Windows: missing line error identifies the selected line', (t) async {
+    PlaybackDiskCache.debugTransport = (_, __) async => null;
+    addTearDown(() => PlaybackDiskCache.debugTransport = null);
+    final requests = <PlayRequest?>[];
+    SourinApi.debugResolveStreamFetcher = (_, __, {PlayRequest? req}) async {
+      requests.add(req);
+      return [];
+    };
+    await _mount(t, episodes: _episodes.sublist(0, 3));
+    for (var i = 0; i < 5; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(requests, hasLength(1));
+    final before = requests.length;
+    expect(debugPlayerOpenEpisodesForProbe(), isTrue);
+    await t.pump(const Duration(milliseconds: 400));
+    await _pickLine(t, '线路B');
+    expect(requests, hasLength(before));
+    await t.tap(miuixTooltip('关闭'));
+    await t.pump(const Duration(milliseconds: 400));
+    final errorText = t.widgetList<Text>(find.byType(Text))
+        .map((w) => w.data ?? '').where((s) => s.contains('没有当前集'));
+    expect(errorText, hasLength(1));
+    expect(errorText.single, contains('线路B'));
+    expect(errorText.single, isNot(contains('线路A')));
+    await _dispose(t);
+  });
+
+  testWidgets('Windows: Chinese different-season line refuses media and history switch', (t) async {
+    PlaybackDiskCache.debugTransport = (_, __) async => null;
+    addTearDown(() => PlaybackDiskCache.debugTransport = null);
+    const eps = [
+      Episode(id: 'A2', title: '第一季第2集', index: 0, flag: '线路A'),
+      Episode(id: 'B2', title: '第二季第2集', index: 1, flag: '线路B'),
+    ];
+    final requests = <PlayRequest?>[];
+    SourinApi.debugResolveStreamFetcher = (_, __, {PlayRequest? req}) async {
+      requests.add(req);
+      return [];
+    };
+    await _mount(t, episodes: eps, episodeIndex: 0);
+    for (var i = 0; i < 5; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(requests, hasLength(1));
+    debugPlayerSetPositionOnlyForProbe(const Duration(seconds: 123));
+    expect(debugPlayerOpenEpisodesForProbe(), isTrue);
+    await t.pump(const Duration(milliseconds: 400));
+    await _pickLine(t, '线路B');
+    expect(requests, hasLength(1));
+    expect(debugPlayerEpisodeIndexForProbe(), 0);
+    expect(debugPlayerPendingSeekForProbe(), const Duration(seconds: 123));
+    expect(debugPlayerErrorForProbe(), contains('没有当前集'));
+    await _dispose(t);
+  });
+
   testWidgets('retry requests the newly selected line episode, not the widget entry',
       (t) async {
     final requests = <PlayRequest?>[];

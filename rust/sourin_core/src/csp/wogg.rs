@@ -299,7 +299,7 @@ pub fn parse_items(html: &str) -> Vec<CspItem> {
         out.push(CspItem {
             id,
             title,
-            cover: re_pic.captures(seg).map(|c| c[1].to_string()),
+            cover: re_pic.captures(seg).map(|c| crate::tvbox::decode_entities(&c[1])),
             subtitle: None,
         });
     }
@@ -386,7 +386,7 @@ pub fn detail_from_html(html: &str, id: &str) -> CspDetail {
         } else {
             title
         },
-        cover: re_pic.captures(html).map(|c| c[1].to_string()),
+        cover: re_pic.captures(html).map(|c| crate::tvbox::decode_entities(&c[1])),
         description: desc,
         episodes,
     }
@@ -581,6 +581,24 @@ mod proxy_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_attributes_decode_html_entities_once_for_list_and_detail() {
+        for attribute in ["data-src", "data-original"] {
+            for (raw, expected) in [
+                ("https://gimg0.baidu.com/gimg/app=2001&amp;n=0&amp;fmt=jpeg", "https://gimg0.baidu.com/gimg/app=2001&n=0&fmt=jpeg"),
+                ("https://img.example/cover?a=1&#38;b=2", "https://img.example/cover?a=1&b=2"),
+                ("https://img.example/cover?a=1&amp;amp;b=2", "https://img.example/cover?a=1&amp;b=2"),
+            ] {
+                let catalogue = format!(r#"<div class="module-item"><a href="/voddetail/113527.html" title="你好，爱美丽"><img {attribute}="{raw}"></a></div>"#);
+                let items = parse_items(&catalogue);
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].cover.as_deref(), Some(expected), "{attribute} list");
+                let detail = format!(r#"<h1 class="page-title">你好，爱美丽</h1><img {attribute}="{raw}">"#);
+                assert_eq!(detail_from_html(&detail, "113527").cover.as_deref(), Some(expected), "{attribute} detail");
+            }
+        }
+    }
 
     /// 真站首页导航片段（2026-10-28 直连 `http://www.wogg.live/` 抓取，逐字）
     const HOME_NAV: &str = r#"<ul class="nav-menu-items"><li class="nav-menu-item selected"><a href="/" class="black" title="首页"><i class="icon-home"></i>首页</a></li><li class="nav-menu-item"><a class="nav-link black" href="/vodtype/1.html"><i class="icon-cate-dy"></i>玩偶电影</a></li><li class="nav-menu-item"><a class="nav-link black" href="/vodtype/2.html"><i class="icon-cate-ds"></i>玩偶剧集</a></li><li class="nav-menu-item"><a class="nav-link black" href="/vodtype/44.html"><i class="icon-cate-dy"></i>臻彩视界</a></li><li class="nav-menu-item"><a class="nav-link black" href="/vodtype/6.html"><i class="icon-cate-ds"></i>短漫剧</a></li></ul>"#;

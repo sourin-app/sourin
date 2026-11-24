@@ -26,6 +26,38 @@ List<SemanticsNode> _nodes(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('Windows: icon accessible name does not repeat its tooltip', (
+    t,
+  ) async {
+    final semantics = t.ensureSemantics();
+    try {
+      await t.pumpWidget(
+        _host(
+          ui.IconButton(
+            tooltip: '关闭',
+            icon: const Icon(Icons.close),
+            onPressed: () {},
+          ),
+        ),
+      );
+      await t.pump();
+      final node = _nodes(t)
+          .singleWhere((n) => n.getSemanticsData().label == '关闭');
+      expect(
+        node.getSemanticsData().tooltip,
+        isEmpty,
+        reason: 'Windows appends tooltip to the label; keep the name once.',
+      );
+      expect(
+        node.getSemanticsData().hasAction(semantics_ui.SemanticsAction.tap),
+        isTrue,
+      );
+      await t.pumpWidget(const SizedBox.shrink());
+    } finally {
+      semantics.dispose();
+    }
+  });
+
   testWidgets(
     'Windows: named icon exposes one button and activates its action',
     (t) async {

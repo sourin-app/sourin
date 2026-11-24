@@ -660,7 +660,13 @@ class IconButton extends StatelessWidget {
       autofocus: autofocus,
       child: body,
     );
-    if (tooltip != null) body = Tooltip(message: tooltip!, child: body);
+    if (tooltip != null) {
+      body = Tooltip(
+        message: tooltip!,
+        excludeFromSemantics: true,
+        child: body,
+      );
+    }
     // Keep the name, tooltip and activation on one accessible button. A
     // separate tooltip node otherwise exposes only its long-press action.
     return MergeSemantics(
@@ -1608,9 +1614,11 @@ class Tooltip extends StatefulWidget {
     this.decoration,
     this.padding,
     this.margin,
+    this.excludeFromSemantics = false,
   });
   final String message;
   final Widget child;
+  final bool excludeFromSemantics;
   final Duration? waitDuration, showDuration;
   final bool preferBelow;
   final double? verticalOffset;
@@ -1673,8 +1681,8 @@ class _TooltipState extends State<Tooltip> {
       return KeyEventResult.ignored;
     },
     child: Semantics(
-      tooltip: widget.message,
-      onLongPress: show,
+      tooltip: widget.excludeFromSemantics ? null : widget.message,
+      onLongPress: widget.excludeFromSemantics ? null : show,
       child: MouseRegion(
         onEnter: (_) => schedule(widget.waitDuration ?? Motion.base),
         onExit: (_) => hide(),

@@ -20,7 +20,7 @@ Status: implemented
 
 ## Alternatives considered
 
-- 延长三秒响应头时限不能使缺失的系统代理端点出现；本轮十二次成功图片请求均在原时限内得到响应头。
+- 延长三秒响应头时限不能使缺失的系统代理端点出现；v9 显式 Windows 代理对照的十二次成功图片请求均在原时限内得到响应头。
 - 自动把直连改成代理会改变用户已选择的路由；本修复只完善“跟随系统”的解析。
 - 把当前图片域名或 IP 写入产品，会把此次网络样本变成长期固定规则。
 
@@ -45,4 +45,8 @@ Windows 手动代理无需另行导出环境变量。只有 PAC 或自动发现�
 
 首轮系统模式资料准备中的 AppGet initV119 请求失败，没有成功回执。后继隔离资料显式把当前 API 主机加入全局 bypass，图片仍走系统代理，真实首页请求成功；这是本轮隔离配置选择，没有把具体域名写进产品。两轮 Windows driver/wrapper 完整通过：原缺图四作品均实际查看到封面，分类页滚动后看到《神探默多克第二十季》，返回首页和原刷新按钮正常工作，新进程重开仍显示恢复的图片。两轮原 Ask/Quit 自然退出 0、双时钟 Job 排空超过八秒，无强制清理、宿主输入、桌面切换或解锁。六张对应真实 Flutter PNG 已查看。
 
-分类页仍实际看到《谎言沉影》等其他图片失败，完整 01 继续开放；源切换回访、其他失败图片和完整展示矩阵尚未关闭。当前包可以验证此次系统代理修复，不代表十八项或普通窗口/任务栏验收全部完成。
+分类页仍实际看到《谎日沉影》等其他图片失败，完整 01 继续开放；源切换回访、其他失败图片和完整展示矩阵尚未关闭。当前包可以验证此次系统代理修复，不代表十八项或普通窗口/任务栏验收全部完成。
+
+后继调查纠正了从截图误读的作品名：“谎言沉影”应为“谎日沉影”，准确名称来自 `w24-appget-covers-system-v10-r2/step-005.done.json` 的真实 MSAA 树。原 `windows-cover-system-runtime-v10.json` 与漏样本的 `remaining-cover-origin-v10/result.json` 保留不覆盖，纠正关联见 `remaining-cover-title-correction-v10.json`。四张原图恢复证据不受影响。
+
+`remaining-cover-origin-v10-r2/result.json` 取得准确样本：该图片在系统代理、直连及直连后再次系统代理中均立即 502；同轮《神探默多克第二十季》仍为系统代理成功、直连失败。`remaining-cover-tls-v10/result.json` 的独立直连失败是 `URLError / gaierror`，没有证实 TLS 缺陷。`remaining-cover-secure-dns-v10-r2/result.json` 与 `remaining-cover-secure-dns-v10-aaaa-v1/result.json` 通过当前 Windows 原生手动代理查询 Google、Cloudflare 的 A 和 AAAA，两家均 HTTP 200、DNS Status=0，但本次未返回 Answer 地址。不能称 NXDOMAIN，也不能据此认定永久退役；该图保留可识别失败状态与重试，不能当作成功图片。首次 DNS 探针错误地要求 void 返回为 True，未执行查询，原失败日志保留。

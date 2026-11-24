@@ -346,6 +346,10 @@ impl WebdavBackend {
 /// 重试参数：坚果云有速率限制，串行 + 指数退避是硬要求
 const MAX_RETRY: u32 = 4;
 const BASE_BACKOFF_MS: u64 = 350;
+// A connectivity check is one bounded observation. Sync/upload operations keep
+// their existing 30-second requests and four attempts.
+const CONNECTIVITY_TIMEOUT: Duration = Duration::from_secs(8);
+
 
 impl WebdavBackend {
     pub fn new(cfg: WebdavConfig) -> Result<Self, String> {
@@ -824,13 +828,25 @@ impl SyncBackend for WebdavBackend {
 
     async fn ping(&self) -> Result<String, String> {
         let resp = self
-            .send_retry(
+            .client
+            .request(
                 reqwest::Method::from_bytes(b"PROPFIND").unwrap(),
-                "",
-                None,
-                vec![("Depth", "0".into())],
+                self.url(""),
             )
-            .await?;
+            .basic_auth(&self.cfg.username, Some(&self.cfg.password))
+            .header("Depth", "0")
+            .timeout(CONNECTIVITY_TIMEOUT)
+            .send()
+            .await
+            .map_err(|error| {
+                if error.is_timeout() {
+                    "请求超时：请检查地址和网络后重试".to_string()
+                } else if error.is_connect() {
+                    "无法连接：请检查地址与网络".to_string()
+                } else {
+                    "连接检查未完成：请检查地址和网络后重试".to_string()
+                }
+            })?;
 
         let code = resp.status().as_u16();
         if code == 207 || code == 200 {
@@ -923,6 +939,75 @@ impl SyncBackend for WebdavBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn ping_uses_authenticated_depth_zero_and_reports_status() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (status, expected) in [(207, "连接正常"), (401, "认证失败"), (404, "路径不存在")]
+        {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                loop {
+                    let mut buffer = [0; 1024];
+                    let count = stream.read(&mut buffer).await.unwrap();
+                    assert!(count > 0 && bytes.len() + count <= 8192);
+                    bytes.extend_from_slice(&buffer[..count]);
+                    if bytes.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8(bytes).unwrap().to_ascii_lowercase();
+                assert!(request.starts_with("propfind /owned/ http/1.1\r\n"));
+                assert!(request.contains("\r\ndepth: 0\r\n"));
+                assert!(request.contains("\r\nauthorization: basic dtpw\r\n"));
+                stream.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+            });
+            let backend = WebdavBackend::new(cfg(&format!("http://{address}/owned/"))).unwrap();
+            let result = backend.ping().await;
+            let text = if status == 207 {
+                result.unwrap()
+            } else {
+                result.unwrap_err()
+            };
+            assert!(text.contains(expected), "{text}");
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn ping_times_out_before_the_ui_command_budget_without_retries() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sent, received) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 8192];
+            assert!(stream.read(&mut buffer).await.unwrap() > 0);
+            sent.send(()).unwrap();
+            // Keep the accepted connection open beyond the production ping
+            // deadline. Reject an implementation that starts another attempt.
+            assert!(
+                tokio::time::timeout(Duration::from_secs(10), listener.accept())
+                    .await
+                    .is_err()
+            );
+            drop(stream);
+        });
+        let backend = WebdavBackend::new(cfg(&format!("http://{address}/"))).unwrap();
+        let started = std::time::Instant::now();
+        let result = tokio::time::timeout(Duration::from_secs(9), backend.ping())
+            .await
+            .expect("Connectivity check must finish before nine seconds");
+        received.await.unwrap();
+        assert!(result.unwrap_err().starts_with("请求超时"));
+        assert!(started.elapsed() < Duration::from_secs(9));
+        server.await.unwrap();
+    }
+
 
     fn cfg(url: &str) -> WebdavConfig {
         WebdavConfig {

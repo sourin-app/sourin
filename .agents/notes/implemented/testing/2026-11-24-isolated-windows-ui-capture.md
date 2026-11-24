@@ -28,4 +28,8 @@ Status: implemented
 
 `test/windows_acceptance_capture_test.dart` 三项通过：正常禁用与隔离条件拒绝；真实绘制页面生成可解码且 RGB 非统一的 PNG；带指令请求、已有输出与非法文件名拒绝。Windows 测试记录位于 `D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/capture-path-v1/`。这些用例只证明截图通路，实际 Windows 包的页面视觉验收继续单独记录。
 
+Windows v6 实际使用该通路产出 1280×800 根页面图像。验收工具独立解码 PNG，核对 CRC、行滤镜、PID、凭据命名空间、客户区尺寸和文件出处，并使用原 RGB 非统一门槛；四项解码控制通过。备份初始页没有原 null 错误；真实 WebDAV 正常、401、404 的 Toast 和原始 120 秒超时失败均取得图像。完整 WebDAV 运行经原 Ask/Quit 自然退出 0、Job 排空，无强制清理，宿主输入桌面前后均为 Default。截图和逐像素比对不是全部 18 项通过；原始超时文本按产品失败记录。
+
+后继滚动工具支持精确命名的静态文字或按钮，仅定位最近的 owned vertical ScrollPattern，不点击定位点或改变焦点。静态文字七项和按钮六项资格控制通过。此前把按钮传给只接受文字的工具，原 exit10 与强制清理保留；不能改成成功运行。
+
 本轮对应[合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md) 05、06 等页面验收前置；没有关闭尚未完成的工作项。

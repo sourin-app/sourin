@@ -143,6 +143,7 @@ struct State {
     limit: u64,
     reserved: u64,
     pins: HashMap<i64, usize>,
+    rejected_blocks: HashMap<i64, String>,
     blocked: bool,
     last_error: Option<String>,
     epoch: u64,
@@ -167,12 +168,7 @@ impl AsRef<[u8]> for BlockLease {
 impl Drop for BlockLease {
     fn drop(&mut self) {
         let mut state = self.cache.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(count) = state.pins.get_mut(&self.id) {
-            *count -= 1;
-            if *count == 0 {
-                state.pins.remove(&self.id);
-            }
-        }
+        self.cache.release_pin_locked(&mut state, self.id);
     }
 }
 
@@ -255,6 +251,7 @@ impl DiskCache {
                 limit,
                 reserved: 0,
                 pins: HashMap::new(),
+                rejected_blocks: HashMap::new(),
                 blocked: false,
                 last_error: None,
                 epoch: 0,
@@ -355,7 +352,26 @@ impl DiskCache {
             .db
             .execute("DELETE FROM blocks WHERE id=?1", [id])
             .map_err(error)?;
+        state.rejected_blocks.remove(&id);
         Ok(bytes)
+    }
+
+    fn release_pin_locked(&self, state: &mut State, id: i64) {
+        let Some(count) = state.pins.get_mut(&id) else {
+            return;
+        };
+        *count -= 1;
+        if *count != 0 {
+            return;
+        }
+        state.pins.remove(&id);
+        // A rejected file stays protected until every original reader finishes.
+        // Removing it now lets the next HTTP retry take the network refill path.
+        if let Some(name) = state.rejected_blocks.get(&id).cloned() {
+            if let Err(reason) = self.remove_locked(state, id, &name) {
+                state.last_error = Some(reason);
+            }
+        }
     }
 
     fn evict_locked(&self, state: &mut State, required: u64) -> CacheResult<bool> {
@@ -629,6 +645,7 @@ impl DiskCache {
                 "UPDATE resources SET complete=0 WHERE key=(SELECT resource_key FROM blocks WHERE id=?1)",
                 [id],
             ).map_err(error)?;
+            state.rejected_blocks.insert(id, name.to_string());
             return Ok(false); // Keep the pinned row/file and immutable in-flight body.
         }
         if !name.strip_suffix(".blob").is_some_and(valid_hash) {
@@ -650,6 +667,7 @@ impl DiskCache {
         ).map_err(error)?;
         transaction.execute("DELETE FROM blocks WHERE id=?1", [id]).map_err(error)?;
         transaction.commit().map_err(error)?;
+        state.rejected_blocks.remove(&id);
         Ok(true) // Re-enter the original reservation/write/admission path.
     }
 
@@ -873,6 +891,8 @@ impl DiskCache {
                     .map_err(error)?;
                 if !state.pins.contains_key(&id) {
                     self.remove_locked(&mut state, id, &name)?;
+                } else {
+                    state.rejected_blocks.insert(id, name);
                 }
                 return Ok(None);
             }
@@ -2274,12 +2294,7 @@ impl Drop for RangeLease {
     fn drop(&mut self) {
         let mut state = self.cache.state.lock().unwrap_or_else(|e| e.into_inner());
         for id in &self.ids {
-            if let Some(count) = state.pins.get_mut(id) {
-                *count -= 1;
-                if *count == 0 {
-                    state.pins.remove(id);
-                }
-            }
+            self.cache.release_pin_locked(&mut state, *id);
         }
     }
 }

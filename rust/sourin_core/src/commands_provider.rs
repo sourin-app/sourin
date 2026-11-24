@@ -302,7 +302,9 @@ pub(crate) async fn reload_plugins_at_epoch(state: &AppState, epoch: u64) -> Res
     if state.js_reload_sequence.load(Ordering::SeqCst) != sequence {
         return Err("JS 重载已过期：已有更新的重载".into());
     }
-    let js_ids: Vec<_> = state.registry.manifests().into_iter()
+    let previous = state.registry.manifests();
+    let previous_order: Vec<_> = previous.iter().map(|m| m.id.clone()).collect();
+    let js_ids: Vec<_> = previous.into_iter()
         .filter(|m| m.kind == "js").map(|m| m.id).collect();
     let n = plugins.len();
     let disabled = crate::commands::load_disabled(&state.data_dir);
@@ -313,7 +315,7 @@ pub(crate) async fn reload_plugins_at_epoch(state: &AppState, epoch: u64) -> Res
         state.registry.register_with_default_enabled(std::sync::Arc::new(p), enabled);
     }
     let order = crate::commands::load_order(&state.data_dir);
-    if !order.is_empty() { state.registry.reorder(&order); }
+    state.registry.reorder(if order.is_empty() { &previous_order } else { &order });
     for (file, why) in failed { log::warn!("插件 {file} 加载失败: {why}"); }
     log::info!("已重新加载 {n} 个 JS 插件");
     Ok(n)

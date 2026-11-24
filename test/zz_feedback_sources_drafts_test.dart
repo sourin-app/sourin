@@ -78,6 +78,33 @@ void main() {
     };
   });
   tearDown(() => SourinCore.debugCallAsyncTransport = null);
+  testWidgets('source save preserves full text including boundary whitespace', (
+    tester,
+  ) async {
+    PluginEditResult? saved;
+    await _plugin(tester, existing: _entry, onResult: (result) => saved = result);
+    await _tap(tester, '源码');
+    final source = '  \n$_source\n${List.filled(360, '// 中文🙂 完整源码\n').join()}\n';
+    expect(source.length, greaterThan(4096));
+    await tester.enterText(_editor(PluginInputKind.source), source);
+    await _tap(tester, '保存');
+    expect(saved?.kind, PluginInputKind.source);
+    expect(saved?.text, source);
+    expect(writes, isEmpty);
+  });
+  testWidgets('link save still removes surrounding paste whitespace', (
+    tester,
+  ) async {
+    PluginEditResult? saved;
+    await _plugin(tester, onResult: (result) => saved = result);
+    await _tap(tester, '链接');
+    await tester.enterText(_editor(PluginInputKind.link), '  $_url \n');
+    await tester.pumpAndSettle();
+    await _tap(tester, '安装');
+    expect(saved?.kind, PluginInputKind.link);
+    expect(saved?.text, _url);
+    expect(writes, isEmpty);
+  });
   testWidgets('source URL source keeps both drafts and source selection', (
     tester,
   ) async {

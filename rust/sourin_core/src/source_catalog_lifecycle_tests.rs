@@ -970,6 +970,44 @@ async fn js_held_reload_hydrate_without_delete_registers_plugin() {
 }
 
 #[tokio::test]
+async fn js_local_save_preserves_registration_position_and_explicit_order() {
+    keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+    assert_eq!(std::env::var("SOURIN_NO_REMOTE_AUTOSTART").ok().as_deref(), Some("1"));
+    let dir = scratch("js-save-order").join("data");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, value) in [
+        ("github-discovery.json", serde_json::json!({"automatic": false})),
+        ("tvbox-update-schedule.json", serde_json::json!({"enabled": false, "intervalSecs": 86400})),
+        ("global-proxy.json", serde_json::json!({"mode": "direct", "scope": "all"})),
+    ] {
+        std::fs::write(dir.join(name), serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+    let state = AppState::bootstrap(dir.clone()).await.unwrap();
+    let installed = crate::commands_remote::install_plugin_source(&state, &plugin_script(1), None).await.unwrap();
+    let file = installed["file"].as_str().unwrap();
+    let previous = state.registry.reorder(&["lifecycle-js".into()]);
+    assert!(previous.len() > 2, "real bootstrap must retain other providers");
+    assert!(!dir.join("provider-order.json").exists());
+    crate::commands_provider::set_enabled_persisted(&state, "lifecycle-js", false).unwrap();
+    let source = format!("  \n{}\n// full source marker 中文🙂\n\n", plugin_script(2));
+    crate::commands_provider::save_plugin_source(&state, file, &source).await.unwrap();
+    let actual: Vec<_> = state.registry.manifests().into_iter().map(|p| p.id).collect();
+    assert_eq!(actual, previous, "saving a JS source must retain its position among other kinds");
+    assert_eq!(std::fs::read(crate::state::plugins_dir(&dir).join(file)).unwrap(), source.as_bytes());
+    assert_disabled(&state, "lifecycle-js");
+    assert!(!dir.join("provider-order.json").exists(), "saving source must not create a user order preference");
+
+    let explicit = vec![previous[2].clone(), "lifecycle-js".into(), previous[1].clone()];
+    std::fs::write(dir.join("provider-order.json"), serde_json::to_vec(&explicit).unwrap()).unwrap();
+    let ordered = state.registry.reorder(&explicit);
+    crate::commands_provider::save_plugin_source(&state, file, &plugin_script(3)).await.unwrap();
+    let actual: Vec<_> = state.registry.manifests().into_iter().map(|p| p.id).collect();
+    assert_eq!(actual, ordered, "persisted explicit order remains authoritative");
+    assert_eq!(crate::commands::load_order(&dir), explicit);
+    assert_disabled(&state, "lifecycle-js");
+}
+
+#[tokio::test]
 async fn js_local_edit_rollback_and_source_clear_retain_ownership_and_user_data() {
     let credential_builder = keyring::mock::default_credential_builder();
     assert!(matches!(credential_builder.persistence(), keyring::credential::CredentialPersistence::EntryOnly));

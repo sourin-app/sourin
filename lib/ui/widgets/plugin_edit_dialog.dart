@@ -440,8 +440,9 @@ class _PluginEditDialogState extends State<PluginEditDialogBody> {
               onPressed: _loadingSource || _ctl.text.trim().isEmpty
                   ? null
                   : () {
-                      final t = _ctl.text.trim();
-                      if (t.isEmpty) return;
+                      final raw = _ctl.text;
+                      if (raw.trim().isEmpty) return;
+                      final t = _kind == PluginInputKind.link ? raw.trim() : raw;
                       Navigator.of(context)
                           .pop(PluginEditResult(kind: _kind, text: t));
                     },

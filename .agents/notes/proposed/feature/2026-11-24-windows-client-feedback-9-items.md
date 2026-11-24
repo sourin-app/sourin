@@ -221,6 +221,9 @@ Status: proposed
 - 05、06 的[备份和连接提示修复](../../implemented/bug-fix/2026-11-24-backup-preview-and-webdav-test-toast.md)源码已落地；8 项反馈回归及合并相邻共 18 项通过。Windows 新包、实际导入和真实 WebDAV 连接矩阵待验证。
 - 08、09 的[动态分类与线路接线修复](../../implemented/bug-fix/2026-11-24-dynamic-categories-and-line-switch-wiring.md)源码已落地：动态目录 3 项及相邻核心共 59 项通过，详情栏换线及相邻共 11 项通过，播放器初始线路 1 项通过。实际魔方响应、父订阅刷新与重启、媒体切线和历史续播仍待新包验收。
 - 当前源码已冻结到新的 Windows 构建目录 `D:/WishProject/daidai_scripts/sourin-w24-build-v1/source`，832 个产品文件，包含本轮修复。新核心和应用 AOT 尚未构建；旧真实数据预览仍为 Release9。
+- Windows 新核心和匹配的本地引擎/AOT 已编译并核对，59 个包文件及 9 个当前资源字节通过来源检查。首次 AOT 验收脚本未识别路径中的 `\.`，原失败保留；后继审查核实实际 gen_snapshot 调用和产物，无需重编。新包仍未进行 GUI 验收。
+- 01 新增[玩耦封面实体修复](../../implemented/bug-fix/2026-11-24-wogg-cover-html-entities.md)：同张真实图片错误地址 400、正确地址 200，实际图片读回；Wogg 相邻 14 项通过，1 个未启用网络用例 ignored 不计通过。该修复需要新的核心后继入包。
+- 当前魔方真实接口返回 6 个分类；公共桥获取当前目录成功，尚未完成 Windows 列表/重启验收。随机夸克取流探针遗漏系统凭据命名空间，不能算隔离或实播通过；已停止该路线、保护诊断原件并去除明文凭据，后续隔离运行必须明确设置 `SOURIN_KEYRING_SERVICE`，登录实播通过正常客户端完成。
 
 ### 本次计划交付
 

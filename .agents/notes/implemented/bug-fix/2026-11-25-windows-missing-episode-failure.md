@@ -25,4 +25,10 @@ Status: implemented
 
 ## Consequences
 
-需要新 Windows AOT 和真实缺集页面后继验收。候选 v16 ZIP 字节与此前失败证据保留。完整09/18项及最终真实数据普通启动仍开放；只测试 Windows，不 push/发布，不派子代理。
+### v17 AOT 实际后继
+
+`w24-panel-v20-r1` 实际17业务步和1572次宿主锁定观察通过。原详情从 B 第3集切缺集 A，真实截图和树均显示“这条线路没有当前集／线路目录”，正文归属 A，未知原因和重试按钮消失；从原线路入口回 B，面板与详情都选 B 第3集，原关闭后媒体仍推进到91.625秒。四张实际截图已查看。
+
+app/driver 原 Ask/Quit 自然 exit 0，Job 零成员，夹具自然结束。退出后只读 SQLite backup 的 B 第3集标题/非零历史与实际 TWO 媒体响应共同通过，汇总 `windows-missing-episode-v20.json` 的 `knownMissingEpisodeLabelAccurate` 为 true。836产品文件和59包文件逐 SHA 相符，仅新界面 AOT 改变。
+
+候选 v16 ZIP 字节与此前失败证据保留。完整09/18项及最终真实数据普通启动仍开放；只测试 Windows，不 push/发布，不派子代理。

@@ -93,6 +93,21 @@ void main() {
     expect(real.businessCode, isNull);
   });
 
+  test('typed parse failures retain a safe reason after persistence', () {
+    final failure = SourceFailure.fromError(
+      SourinCoreException(
+        'class:null https://fixture.invalid/?token=private-fixture Cookie: private',
+        'parse',
+      ),
+    );
+    expect(failure.kind, 'parse');
+    final restored = SourceFailure.fromJson(failure.toJson())!;
+    expect(restored.kind, 'parse');
+    expect(restored.safeSummary, '源返回的数据格式无法解析，可重试或更新源配置');
+    expect(failure.toJson().toString(), isNot(contains('private')));
+    expect(SourceFailure.fromError(StateError('parse: class:null')).kind, 'other');
+  });
+
   test(
     'another category success cannot erase an unresolved category failure',
     () async {

@@ -44,6 +44,7 @@ class SourceFailure {
     return switch (kind) {
       'timeout' => '请求超时，可重试或检查网络',
       'network' => '本次网络请求未完成',
+      'parse' => '源返回的数据格式无法解析，可重试或更新源配置',
       'unauthorized' => '本次请求需要验证身份',
       'not_found' => '本次请求的内容未找到',
       'unsupported' => '当前操作暂不受支持',
@@ -55,6 +56,7 @@ class SourceFailure {
   static const _allowedKinds = {
     'timeout',
     'network',
+    'parse',
     'unauthorized',
     'not_found',
     'unsupported',

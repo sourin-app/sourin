@@ -2444,6 +2444,7 @@ class HomePageState extends State<HomePage> {
     }
 
     final visible = _groups.where((g) => g.provider == _currentSource).toList();
+    final hasVisibleSections = visible.any((group) => group.sections.isNotEmpty);
     final failures = [
       for (final group in visible)
         for (final section in group.sections)
@@ -2628,7 +2629,7 @@ class HomePageState extends State<HomePage> {
                     SliverToBoxAdapter(
                       child: _SourceFailureCard(
                         count: 0,
-                        title: visible.isNotEmpty
+                        title: hasVisibleSections
                             ? '正在显示上次缓存，本次刷新失败'
                             : '当前源请求未完成',
                         message: _error!,
@@ -2657,7 +2658,7 @@ class HomePageState extends State<HomePage> {
 
                   // ── 空状态（★ 淡入）──
                   if (!_loading &&
-                      visible.isEmpty &&
+                      !hasVisibleSections &&
                       _error == null &&
                       failures.isEmpty)
                     FadeInSliver(

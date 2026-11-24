@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'support/miuix_finders.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:sourin_spike/core/playback_disk_cache.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/ui/player/episode_panel.dart';
 import 'package:sourin_spike/ui/player_page.dart';
@@ -27,6 +28,7 @@ Future<void> _mount(
   bool tv = false,
   List<Episode> episodes = _episodes,
   int episodeIndex = 1,
+  String? sourceCode,
 }) async {
   await t.binding.setSurfaceSize(size);
   addTearDown(() => t.binding.setSurfaceSize(null));
@@ -42,6 +44,7 @@ Future<void> _mount(
       episodeIndex: episodeIndex,
       episodeId: episodes[episodeIndex].id,
       episodeTitle: episodes[episodeIndex].title,
+      sourceCode: sourceCode,
       isTv: tv,
       isTouchOnly: size.width < 600,
     ),
@@ -81,6 +84,29 @@ void main() {
     debugPlayerSkipOpenForProbe = false;
     SourinApi.debugResolveStreamFetcher = null;
     SourinApi.debugSkipMarkerFetcher = null;
+  });
+
+  testWidgets('Windows: changing a line replaces the initial source route', (t) async {
+    PlaybackDiskCache.debugTransport = (_, __) async => null;
+    addTearDown(() => PlaybackDiskCache.debugTransport = null);
+    final requests = <PlayRequest?>[];
+    SourinApi.debugResolveStreamFetcher = (_, __, {PlayRequest? req}) async {
+      requests.add(req);
+      return [];
+    };
+    await _mount(t, sourceCode: '线路A');
+    for (var i = 0; i < 5; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(requests.single?.sourceCode, '线路A');
+    expect(debugPlayerOpenEpisodesForProbe(), isTrue);
+    await t.pump();
+    await _pickLine(t, '线路B');
+    expect(requests.last?.episodeId, 'B2');
+    expect(requests.last?.flag, '线路B');
+    expect(requests.last?.sourceCode, '线路B',
+        reason: 'A routed provider must receive the newly selected line, together with its episode.');
+    await _dispose(t);
   });
 
   for (final entry in [

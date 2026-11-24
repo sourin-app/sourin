@@ -829,7 +829,7 @@ class _BackupPanelState extends State<BackupPanel> {
     (label: '追更', n: c['following'] ?? 0),
     (label: '播放进度', n: c['progress'] ?? 0),
     (label: '观看历史', n: c['history'] ?? 0),
-    (label: '片头片尾', n: c['skip_markers'] ?? 0),
+    (label: '片头片尾', n: c['skipMarkers'] ?? c['skip_markers'] ?? 0),
     (label: '内容源', n: c['providers'] ?? 0),
     (label: '插件', n: c['plugins'] ?? 0),
   ];

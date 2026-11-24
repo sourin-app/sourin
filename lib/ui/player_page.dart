@@ -18815,11 +18815,25 @@ class _PlayerPageState extends State<PlayerPage>
                   children: [
                     // ── 视频画面 ──
                     Positioned.fill(
-                      child: Center(
-                        child: Video(
-                          controller: _controller,
-                          controls: NoVideoControls,
-                          fill: Colors.black,
+                      child: Semantics(
+                        // Keep the existing video tap reachable after the bars
+                        // fade out, without changing pointer gestures.
+                        container: Device.isDesktop,
+                        button: Device.isDesktop,
+                        label: Device.isDesktop ? '播放画面' : null,
+                        enabled: Device.isDesktop
+                            ? !(_anySheetOpen || _sheetGuardHold)
+                            : null,
+                        onTap: Device.isDesktop &&
+                                !(_anySheetOpen || _sheetGuardHold)
+                            ? _togglePlay
+                            : null,
+                        child: Center(
+                          child: Video(
+                            controller: _controller,
+                            controls: NoVideoControls,
+                            fill: Colors.black,
+                          ),
                         ),
                       ),
                     ),

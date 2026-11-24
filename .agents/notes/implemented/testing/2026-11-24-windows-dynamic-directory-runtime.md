@@ -21,7 +21,7 @@ Status: implemented
 ## Consequences
 
 - 接受 Windows 受控源的六类导入、三类当前目录、两类实际刷新和新进程重开，覆盖 ID、名称、顺序与删增。
-- 真实 AppGet 请求失败原因、支持空分类源的成功空结果、错误恢复和父订阅更新联动仍待完成，完整 08 继续开放。
+- 真实 AppGet 本次六分类及各分类作品请求已成功；支持空分类源的成功空结果、错误恢复和父订阅更新联动仍待完成，完整 08 继续开放。
 - 夹具作品故意没有图片或媒体，页面占位不能算封面失败，也不能算播放验收。
 
 ## Verification
@@ -34,3 +34,5 @@ Status: implemented
 - 同期 `random-quark-decode-v9/result.json` 从两个真实源读取四部作品，两条明确夸克线路均在取流前返回未登录，无视频地址、无解码帧、播放不通过。四张真实封面 HTTP 取回并解码（JPEG/WebP），对应图像已查看；尚不接受原反馈全部卡片的滚动/重试/显示闭环。
 
 补充[动态分类实现](../bug-fix/2026-11-24-dynamic-categories-and-line-switch-wiring.md)与[锁屏独立桌面](2026-11-24-non-input-windows-desktop-locked.md)；已通过 JS 主链和排序未重测。
+
+11 月 25 日后继 `real-appget-v9/result.json` 实际返回全部、连续剧、电影、综艺、动漫、短剧六分类，各列表 30 作品且内容不同；`w24-real-appget-home-v9` 实际首页分类与作品显示、完整 driver/wrapper 和正常退出通过。本次没有再出现图 4 分类错误，不外推为全部源网络稳定。第二次指令发布前 issuer v9 的 live lease leaf resolve 比较失败，指令未发布；改成稳定 parent 加精确文件名的 issuer v10 后，第 2 读取与第 3 finish 正常通过，失败原件和边界检查均保留。封面仍失败，后续证据及实现见[Windows 系统代理读取](../bug-fix/2026-11-25-windows-system-proxy-fallback.md)。

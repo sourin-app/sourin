@@ -58,6 +58,10 @@ use std::time::Duration;
 const KEYRING_SERVICE: &str = "dsh-media-client-proxy";
 pub const GLOBAL_PROXY: &str = "__global__";
 
+#[cfg(windows)]
+#[path = "windows_system_proxy.rs"]
+mod windows_system_proxy;
+
 #[derive(Clone, Serialize)]
 pub struct LegacyProxyChoice {
     pub source: String,
@@ -144,7 +148,7 @@ pub enum ProxyMode {
     /// 直连（未配置站点的默认值）
     #[default]
     Direct,
-    /// 跟随系统（读环境变量 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY）
+    /// 跟随系统（环境变量优先，Windows 还读取当前用户的手动代理）
     System,
     /// 自定义（该 Provider 专用）
     Custom,
@@ -875,7 +879,8 @@ impl ProxyStore {
         }
     }
 
-    /// 由环境变量推断当前系统代理（供 UI 显示）
+    /// Environment overrides remain first; desktop Windows proxy settings need
+    /// not also be exported to the process environment.
     pub fn system_proxy_hint() -> Option<String> {
         for k in [
             "ALL_PROXY",
@@ -890,7 +895,10 @@ impl ProxyStore {
                 }
             }
         }
-        None
+        #[cfg(windows)]
+        { windows_system_proxy::manual_proxy() }
+        #[cfg(not(windows))]
+        { None }
     }
 }
 
@@ -899,7 +907,7 @@ fn describe(cfg: &ProxyConfig) -> String {
         ProxyMode::Direct => "直连".into(),
         ProxyMode::System => match ProxyStore::system_proxy_hint() {
             Some(v) => format!("跟随系统（{v}）"),
-            None => "跟随系统（未检测到环境变量代理）".into(),
+            None => "跟随系统（未检测到系统代理）".into(),
         },
         ProxyMode::Custom => format!("自定义（{}）", cfg.url.as_deref().unwrap_or("—")),
     }

@@ -567,7 +567,7 @@ class _ProxyPanelState extends State<ProxyPanel> {
             const SizedBox(height: Sp.x3),
             Text(
               _sysHint == null
-                  ? '未检测到环境变量代理（HTTP_PROXY / HTTPS_PROXY / ALL_PROXY）'
+                  ? '未检测到系统代理，请检查系统代理设置或环境变量'
                   : '检测到系统代理：$_sysHint',
               style: TextStyle(
                 fontSize: FontSizes.cap,

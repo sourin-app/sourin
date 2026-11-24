@@ -388,6 +388,50 @@ void main() {
     });
   }
 
+  for (final sample in [
+    (
+      name: 'Quark HLS labeled mp4',
+      url: 'https://video-play-h-zb.drive.quark.cn/qv/owned/media.m3u8?signature=fixture',
+      kind: 'mp4',
+      cacheKind: 'vod_hls',
+    ),
+    (
+      name: 'HLS MIME with opaque URL',
+      url: 'https://media.fixture.invalid/opaque?signature=fixture',
+      kind: 'application/vnd.apple.mpegurl',
+      cacheKind: 'vod_hls',
+    ),
+    (
+      name: 'MP4 with m3u8 only in query',
+      url: 'https://media.fixture.invalid/owned.mp4?return=media.m3u8',
+      kind: 'mp4',
+      cacheKind: 'range_file',
+    ),
+  ]) {
+    testWidgets('production cache type follows ${sample.name}', (tester) async {
+      await _mount(tester);
+      _reopen = (_) async => _miss;
+      _resolve = (_) async => [
+        StreamCandidate(
+          url: sample.url,
+          kind: sample.kind,
+          headers: const [('Referer', 'https://source.fixture.invalid/')],
+        ),
+      ];
+      await _Operation(debugPlayerLoadForProbe()).finish(tester);
+      expect(_registerCalls, hasLength(1));
+      expect(_registerCalls.single.arguments['kind'], sample.cacheKind);
+      expect(_registerCalls.single.arguments['url'], sample.url);
+      expect(_openCalls, hasLength(1));
+      expect(_openCalls.single.uri, sample.url);
+      expect(_openCalls.single.headers, {'Referer': 'https://source.fixture.invalid/'});
+      expect(_events, ['reopen', 'resolve', 'register', 'open']);
+      expect(debugPlayerErrorForProbe(), isNull);
+      expect(tester.takeException(), isNull);
+      await _finishMounted[tester]!();
+    });
+  }
+
   testWidgets('late cache hit cannot replace a newer resolved playback', (tester) async {
     await _mount(tester);
     final staleHit = Completer<dynamic>();

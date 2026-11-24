@@ -215,6 +215,9 @@ Status: proposed
 
 ### 2026-11-24 实施进度
 
+- 11 新增[HLS 缓存分类修复](../../implemented/bug-fix/2026-11-24-playback-cache-hls-kind.md)：夸克真实样本的 m3u8 被标 mp4，旧入口错误注册为 range_file；明确 HLS MIME 也被漏过。现复用播放器已有类型/URL 判据。生产 load→缓存注册→native-open observer 的三项回归通过，原两项失败保留；实际落盘/离线读回和夸克首帧仍待完成，后继匹配 AOT 待生成。
+- 05 [真实文件对话框前置](../../implemented/testing/2026-11-24-owned-backup-file-dialog-preparation.md)完成合法/损坏 ZIP、隔离资料与 native UIA helper 准备，五项错误身份控制通过。合法包不含凭据，预览/inspect 一致，未执行导入；当前宿主锁定，实际文件选择和取消/合并仍未通过。
+
 - 06 新增[离页结果归属修复](../../implemented/bug-fix/2026-11-24-webdav-route-exit-result.md)：真实 Navigator 退场动画期间旧页仍 mounted，成功与失败 Toast 都能串到返回页，两个原失败已保留。结果现在同时检查原路由仍是当前页面；两项新回归和三项相邻 WebDAV 回归通过。该 Dart 改动需要后继匹配 AOT，实际 Windows 离页、主题与去重矩阵仍待完成。
 
 - Windows v7 核心与 AOT 重新构建成功，835 个产品/补丁源文件、59 个包文件及 9 个资源完成来源核对。实际八秒超时与正常重试 Toast 已取得，但外层桌面守卫失败后 driver 仍继续，整轮保持失败，不能宣称 06 完成。后继[隔离桌面停止联动](../../implemented/testing/2026-11-24-private-desktop-stop-linkage.md)的 18 个工具控制通过，完整 GUI 联动与其余验收待继续；当前检测宿主会话锁定，解锁前不启动页面验证。已有 JS 主链通过保留，不重复验证。

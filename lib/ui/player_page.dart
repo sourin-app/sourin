@@ -7733,11 +7733,12 @@ class _PlayerPageState extends State<PlayerPage>
       final metadataOrder = actualOrder < 0 ? initialIdentity?.episodeOrder : actualOrder + 1;
       // Only explicit VOD media types and actual content/episode/line identities.
       // The cache service still verifies HLS VOD/Range support before storing.
-      final cacheKind = switch (st.kind.toLowerCase()) {
-        'hls' => 'vod_hls',
-        'mp4' => 'range_file',
-        _ => '',
-      };
+      // Some providers label their HLS media "mp4" (including Quark).
+      // Reuse the player's kind/URL classification so the native cache can
+      // store the manifest and segments instead of treating them as one file.
+      final cacheKind = playerStreamIsHls(kind: st.kind, url: st.url)
+          ? 'vod_hls'
+          : (st.kind.trim().toLowerCase() == 'mp4' ? 'range_file' : '');
       if (cacheOnly == null &&
           !_isLive &&
           !st.drmProtected &&

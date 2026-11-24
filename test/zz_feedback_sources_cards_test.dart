@@ -1,0 +1,311 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_miuix/miuix.dart' as miuix;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sourin_spike/core/device.dart';
+import 'package:sourin_spike/core/disk_cache.dart';
+import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/core/source_discovery.dart';
+import 'package:sourin_spike/core/source_health.dart';
+import 'package:sourin_spike/core/sourin_api.dart';
+import 'package:sourin_spike/core/ui_prefs.dart';
+import 'package:sourin_spike/ui/app_scaffold.dart';
+import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/settings/source_manager_page.dart';
+import 'package:sourin_spike/ui/settings_page.dart';
+import 'package:sourin_spike/ui/widgets/app_dialog_shell.dart';
+import 'package:sourin_spike/ui/widgets/plugin_edit_dialog.dart';
+import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
+import 'package:sourin_spike/ui/widgets/settings_sub_page.dart';
+
+class _Backend {
+  final writes = <Map<String, dynamic>>[];
+  final enabled = <String, bool>{};
+  int count = 4;
+  int notifications = 0;
+  Future<dynamic> call(String command, Map<String, dynamic>? args) async {
+    switch (command) {
+      case 'list_providers':
+        return [
+          for (var i = 0; i < count; i++)
+            {
+              'id': 'feedback-card-$i',
+              'name': i == 0 ? '完整的较长来源名称用于检查紧凑卡片仍然可辨认' : '来源 $i',
+              'kind': 'js',
+              'enabled': enabled['feedback-card-$i'] ?? i.isEven,
+              'capabilities': {'vod': true, 'search': true},
+            },
+        ];
+      case 'source_catalog_get':
+        return {'origins': <dynamic>[], 'groups': <dynamic>[]};
+      case 'list_plugins':
+        return {
+          'plugins': [
+            for (var i = 0; i < count; i++)
+              {
+                'id': 'feedback-card-$i',
+                'name': '来源 $i',
+                'file': 'fixture-$i.js',
+                'loaded': true,
+              },
+          ],
+          'failed': <dynamic>[],
+        };
+      case 'list_tvbox_sources':
+        return {'sources': <dynamic>[]};
+      case 'read_plugin':
+        return '// @id feedback-card-0\nexport default {}';
+      case 'list_plugin_sources':
+        return {
+          'sources': {'feedback-card-0': 'https://fixture.invalid/original.js'},
+        };
+      case 'list_skip_markers':
+      case 'restore_failures':
+      case 'global_proxy_migration_choices':
+        return <dynamic>[];
+      case 'remote_auto_start':
+      case 'has_proxy_password':
+        return false;
+      case 'remote_status_cmd':
+      case 'list_proxy_configs':
+      case 'source_discovery_status':
+      case 'tvbox_update_schedule_get':
+      case 'system_proxy_hint':
+        return <String, dynamic>{};
+      case 'install_plugin':
+        writes.add({'command': command, ...?args});
+        return {'id': 'feedback-card-0', 'name': '来源 0', 'version': '2'};
+      case 'save_plugin_source':
+        writes.add({'command': command, ...?args});
+        return 1;
+      case 'set_provider_enabled':
+        writes.add({'command': command, ...?args});
+        enabled[args!['id'] as String] = args['enabled'] as bool;
+        return true;
+      default:
+        throw StateError('Unexpected core command: $command');
+    }
+  }
+}
+
+Widget _host(Widget child, Brightness brightness) {
+  final theme = AppTheme.themeFor(brightness);
+  return MaterialApp(
+    theme: theme,
+    builder: (_, child) => AppThemeHost(data: theme, child: child!),
+    home: AppScaffold(child: child),
+  );
+}
+
+Future<_Backend> _mount(
+  WidgetTester tester, {
+  Size size = const Size(1280, 1100),
+  bool settings = false,
+  int count = 4,
+  Brightness brightness = Brightness.light,
+}) async {
+  DiskCache.debugResetForTest();
+  UiPrefs.debugResetForTest();
+  ProxyCache.invalidate();
+  SourceDiscoveryService.current.value = null;
+  Device.overrideKind(
+    size.width < 640 ? DeviceKind.touchOnly : DeviceKind.desktop,
+  );
+  final b = _Backend()..count = count;
+  SourinCore.debugCallAsyncTransport = b.call;
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = size;
+  addTearDown(tester.view.reset);
+  addTearDown(() {
+    SourinCore.debugCallAsyncTransport = null;
+    Device.overrideKind(null);
+    DiskCache.debugResetForTest();
+    UiPrefs.debugResetForTest();
+    ProxyCache.invalidate();
+    SourceDiscoveryService.current.value = null;
+  });
+  final child = settings
+      ? SettingsPage(onProvidersChanged: () => b.notifications++)
+      : SourceManagerPage(
+          onSourcesChanged: () => b.notifications++,
+          onImportTvbox: () async {},
+          onPasteJs: () async {},
+          onEditProvider: (_) async {},
+          onConfigureProvider: (_) async {},
+          onRemoveProvider: (_) async {},
+        );
+  await tester.pumpWidget(_host(child, brightness));
+  await tester.pumpAndSettle();
+  if (settings) {
+    await tester.ensureVisible(find.text('源'));
+    await tester.tap(find.text('源'));
+    await tester.pumpAndSettle();
+  }
+  return b;
+}
+
+Finder _card(int i) => find.byKey(ValueKey('managed-source-feedback-card-$i'));
+Future<void> _finish(WidgetTester tester) async {
+  expect(tester.takeException(), isNull);
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets(
+    'wide cards use actual available width in source order without writes',
+    (tester) async {
+      final b = await _mount(tester);
+      final first = tester.getRect(_card(0));
+      final second = tester.getRect(_card(1));
+      expect(first.top, second.top);
+      expect(second.left, greaterThan(first.right));
+      expect(first.width, lessThan(450));
+      expect(find.byType(miuix.MiuixCard), findsWidgets);
+      expect(
+        find.byKey(const ValueKey('source-configure-feedback-card-0')),
+        findsOneWidget,
+      );
+      expect(b.writes, isEmpty);
+      await _finish(tester);
+    },
+  );
+  testWidgets(
+    'narrow dark cards remain single-column and long names do not overflow',
+    (tester) async {
+      final b = await _mount(
+        tester,
+        size: const Size(360, 900),
+        brightness: Brightness.dark,
+      );
+      final first = tester.getRect(_card(0));
+      await tester.ensureVisible(_card(1));
+      await tester.pumpAndSettle();
+      final second = tester.getRect(_card(1));
+      expect(second.left, first.left);
+      expect(second.width, first.width);
+      expect(second.right, lessThanOrEqualTo(360));
+      expect(b.writes, isEmpty);
+      await _finish(tester);
+    },
+  );
+  testWidgets('many cards stay lazy and exact provider ID owns the switch', (
+    tester,
+  ) async {
+    final b = await _mount(tester, count: 120);
+    expect(
+      find
+          .byWidgetPredicate(
+            (w) =>
+                w.key is ValueKey<String> &&
+                (w.key as ValueKey<String>).value.startsWith(
+                  'managed-source-feedback-card-',
+                ),
+          )
+          .evaluate()
+          .length,
+      lessThan(120),
+    );
+    final target = find.byKey(const ValueKey('source-enabled-feedback-card-0'));
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    expect(b.writes.single['id'], 'feedback-card-0');
+    expect(b.writes.single['enabled'], false);
+    expect(tester.widget<ui.Switch>(target).value, isFalse);
+    expect(b.notifications, 1);
+    await _finish(tester);
+  });
+  testWidgets(
+    'last failed operation is visible and a different resource success cannot hide it',
+    (tester) async {
+      final b = await _mount(tester);
+      await tester.runAsync(() async {
+        // This test observes the UI projection only. Clear the directory rather
+        // than borrowing any other test's cache, and drive real async work here.
+        DiskCache.debugResetForTest();
+        await SourceHealthStore.instance.load();
+        try {
+          await SourceHealthStore.instance.track<void>(
+            'feedback-card-0',
+            SourceOperation.categories,
+            () async {
+              throw SourinCoreException(
+                'HTTP 403 https://fixture.invalid/private?token=fixture-secret',
+                'other',
+              );
+            },
+            resource: 'failed-category',
+          );
+        } catch (_) {}
+        await SourceHealthStore.instance.flush();
+      });
+      await tester.pumpAndSettle();
+      expect(find.textContaining('HTTP 403'), findsWidgets);
+      expect(find.textContaining('fixture-secret'), findsNothing);
+      await tester.runAsync(() async {
+        await SourceHealthStore.instance.track<void>(
+          'feedback-card-0',
+          SourceOperation.categories,
+          () async {},
+          resource: 'other-category',
+        );
+        await SourceHealthStore.instance.flush();
+      });
+      await tester.pumpAndSettle();
+      expect(find.textContaining('HTTP 403'), findsWidgets);
+      expect(b.writes, isEmpty);
+      await _finish(tester);
+    },
+  );
+  testWidgets(
+    'real Settings configure entry mounts a Modal rather than a second subpage',
+    (tester) async {
+      final b = await _mount(tester, settings: true, count: 1);
+      final pages = find.byType(SettingsSubPage).evaluate().length;
+      await tester.tap(
+        find.byKey(const ValueKey('source-configure-feedback-card-0')),
+      );
+      await tester.pumpAndSettle();
+      final modal = find.byKey(
+        const ValueKey('source-settings-modal-feedback-card-0'),
+      );
+      expect(modal, findsOneWidget);
+      expect(tester.widget(modal), isA<AppDialogShell>());
+      expect(find.byType(SettingsSubPage).evaluate().length, pages);
+      expect(
+        find.descendant(of: modal, matching: find.byType(miuix.MiuixCard)),
+        findsWidgets,
+      );
+      expect(b.writes, isEmpty);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(modal, findsNothing);
+      expect(b.notifications, 0);
+      await _finish(tester);
+    },
+  );
+  testWidgets(
+    'existing URL save sends expected ID and only the active URL draft',
+    (tester) async {
+      final b = await _mount(tester, settings: true, count: 1);
+      await tester.tap(find.text('编辑 JS'));
+      await tester.pumpAndSettle();
+      expect(find.byType(PluginEditDialogBody), findsOneWidget);
+      final editor = find.descendant(
+        of: find.byKey(const ValueKey('plugin-edit-link')),
+        matching: find.byType(EditableText),
+      );
+      await tester.enterText(editor, 'https://fixture.invalid/replacement.js');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      final write = b.writes.single;
+      expect(write['command'], 'install_plugin');
+      expect(write['url'], 'https://fixture.invalid/replacement.js');
+      expect(write['expectedId'], 'feedback-card-0');
+      expect(write['expectedFile'], 'fixture-0.js');
+      expect(write.containsKey('source'), false);
+      expect(b.notifications, 1);
+      await _finish(tester);
+    },
+  );
+}

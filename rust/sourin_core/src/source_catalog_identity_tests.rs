@@ -209,6 +209,7 @@ async fn bootstrap_repairs_saved_origins_and_edits_updates_and_restart_stay_isol
             ..Default::default()
         }).unwrap();
         PersistedProvider::Tvbox {
+            searchable: None,
             id: id.into(), name: id.into(), api: "https://api.invalid/vod".into(),
             categories: vec![], parsers: vec![], ext: None,
         }
@@ -320,6 +321,7 @@ fn register_ext_identity_fixture(state: &AppState, id: &str, ext: Option<&str>) 
         },
     }));
     state.third_party.write().unwrap().push(PersistedProvider::Tvbox {
+        searchable: None,
         id: id.into(), name: "Shared site key".into(), api: "csp_XBPQ".into(),
         categories: vec![], parsers: vec![], ext: ext.map(str::to_owned),
     });

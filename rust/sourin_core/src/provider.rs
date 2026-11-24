@@ -703,6 +703,7 @@ pub struct QrLoginPoll {
 
 /// 带能力的 Provider 句柄（Registry 中存放）
 pub struct ProviderHandle {
+    pub(crate) health_config_tag: Option<String>,
     pub provider: std::sync::Arc<dyn MediaProvider>,
     /// 优先级（数字小的优先；用于跨平台聚合时排序）
     pub priority: i32,
@@ -711,9 +712,21 @@ pub struct ProviderHandle {
 }
 
 impl ProviderHandle {
+    pub(crate) fn health_lease(&self) -> Option<crate::health_config::HealthLease> {
+        self.health_config_tag.as_ref().map(|tag| crate::health_config::HealthLease {
+            provider_id: self.provider.manifest().id.clone(),
+            config_tag: tag.clone(),
+        })
+    }
+
+    pub(crate) fn lease(&self) -> crate::health_config::ProviderLease {
+        crate::health_config::ProviderLease { provider: self.provider.clone(), health: self.health_lease() }
+    }
+
     pub fn new(provider: std::sync::Arc<dyn MediaProvider>) -> Self {
         Self {
             provider,
+            health_config_tag: None,
             priority: 100,
             enabled: true,
         }

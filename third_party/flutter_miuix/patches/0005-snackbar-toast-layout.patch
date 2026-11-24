@@ -1,0 +1,80 @@
+--- a/lib/src/theme/miuix/components/miuix_snackbar.dart
++++ b/lib/src/theme/miuix/components/miuix_snackbar.dart
+@@ -454,6 +454,7 @@
+     this.cornerRadius = MiuixSnackbarDefaults.cornerRadius,
+     this.colors,
+     this.insideMargin = MiuixSnackbarDefaults.insideMargin,
++    this.leading,
+     this.blurSigma = 0.0,
+     this.blurBackgroundAlpha = 0.55,
+   });
+@@ -470,6 +471,9 @@
+   /// 卡片内部边距。
+   final EdgeInsetsGeometry insideMargin;
+ 
++  /// Optional semantic icon/content before the message; null preserves layout.
++  final Widget? leading;
++
+   /// 高斯模糊强度（sigma）。> 0 时启用毛玻璃背景，0 为原版纯色背景。
+   ///
+   /// 推荐 25~40。仅在背景内容能透过来时有效（如悬浮在列表之上）。
+@@ -527,6 +531,11 @@
+               child: Row(
+                 crossAxisAlignment: CrossAxisAlignment.center,
+                 children: <Widget>[
++                  if (leading != null)
++                    Padding(
++                      padding: const EdgeInsetsDirectional.only(end: 12),
++                      child: leading,
++                    ),
+                   Expanded(
+                     child: MiuixText(
+                       visuals.message,
+@@ -542,13 +551,11 @@
+                       child: MiuixTextButton(
+                         actionLabel,
+                         onPressed: () => unawaited(data.performAction()),
+-                        cornerRadius:
+-                            MiuixSnackbarDefaults.actionCornerRadius,
++                        cornerRadius: MiuixSnackbarDefaults.actionCornerRadius,
+                         minWidth: 26,
+                         minHeight: 26,
+                         colors: actionColors,
+-                        insideMargin:
+-                            MiuixSnackbarDefaults.actionInsideMargin,
++                        insideMargin: MiuixSnackbarDefaults.actionInsideMargin,
+                         textStyle: const TextStyle(fontSize: 15),
+                       ),
+                     ),
+@@ -564,8 +571,7 @@
+                           child: MiuixIcon(
+                             vector: MiuixIcons.basic.close,
+                             size: 20,
+-                            tint:
+-                                effectiveColors.dismissActionContentColor,
++                            tint: effectiveColors.dismissActionContentColor,
+                             contentDescription: 'Dismiss',
+                           ),
+                         ),
+@@ -597,10 +603,7 @@
+         child: ClipPath(
+           clipper: _SquircleClipper(shape),
+           child: BackdropFilter(
+-            filter: ui.ImageFilter.blur(
+-              sigmaX: blurSigma,
+-              sigmaY: blurSigma,
+-            ),
++            filter: ui.ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+             child: card,
+           ),
+         ),
+@@ -629,8 +632,7 @@
+   final ShapeBorder shape;
+ 
+   @override
+-  ui.Path getClip(ui.Size size) =>
+-      shape.getOuterPath(Offset.zero & size);
++  ui.Path getClip(ui.Size size) => shape.getOuterPath(Offset.zero & size);
+ 
+   @override
+   bool shouldReclip(_SquircleClipper old) => shape != old.shape;

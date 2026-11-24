@@ -31,8 +31,8 @@ async fn read_content(
                 .expect("a real parsed category item");
             (item.title, item.cover)
         }),
-        "search" => site.search("fixture", 2, EXT).await.map(|list| {
-            assert_eq!(list.page, 2);
+        "search" => site.search("fixture", 1, EXT).await.map(|list| {
+            assert_eq!(list.page, 1);
             let item = list
                 .items
                 .into_iter()

@@ -612,6 +612,66 @@ pub struct PluginUpdateInfo {
 /// 而 `list_plugins` 是按文件扫的。所以必须真的扫目录匹配 @id。
 /// ```
 /// 只读文件头（`parse_meta` 只看前 2KB），不执行脚本。
+/// A URL edit is tied to one regular source file, never an arbitrary first @id.
+pub(crate) fn plugin_url_edit_target(
+    dir: &std::path::Path, id: &str, expected_file: Option<&str>,
+) -> Result<(String, String), String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("正在编辑的插件标识不适合保存，请先核对源码 @id".into());
+    }
+    if let Some(file) = expected_file { check_plugin_name(file)?; }
+    let root = dir.canonicalize().map_err(|_| "正在编辑的插件目录已不存在")?;
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|_| "读取插件目录失败")? {
+        let entry = entry.map_err(|_| "读取插件目录项失败")?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if expected_file.is_some_and(|file| file != name) || !name.ends_with(".js") { continue; }
+        let kind = entry.file_type().map_err(|_| "读取插件文件类型失败")?;
+        if !kind.is_file() || kind.is_symlink() {
+            if expected_file == Some(name.as_str()) { return Err("链接编辑只支持普通插件文件".into()); }
+            continue;
+        }
+        let path = entry.path();
+        let canonical = path.canonicalize().map_err(|_| "读取插件文件位置失败")?;
+        if canonical.parent() != Some(root.as_path()) { return Err("插件文件不在源目录内".into()); }
+        let source = std::fs::read_to_string(&path).map_err(|_| "读取插件源码失败")?;
+        if crate::plugins::parse_meta(&source).id == id { found.push((name, source)); }
+    }
+    if found.len() != 1 {
+        return Err(if found.is_empty() { "正在编辑的源已不存在或文件与标识不一致" }
+            else { "同一源标识对应多个文件，请选择具体文件后重试" }.into());
+    }
+    Ok(found.remove(0))
+}
+
+/// Keep the original file intact if preparing or replacing the edit fails.
+pub(crate) fn commit_plugin_url_edit(
+    dir: &std::path::Path, file: &str, previous: &str, source: &str, epoch: u64,
+) -> Result<(), String> {
+    use std::io::Write;
+    check_plugin_name(file)?;
+    let path = dir.join(file);
+    let metadata = std::fs::symlink_metadata(&path).map_err(|_| "正在编辑的插件文件已不存在")?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err("链接编辑只支持普通插件文件".into());
+    }
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(previous) {
+        return Err("JS 操作已过期：正在编辑的源已变化".into());
+    }
+    let temporary = path.with_extension(format!("js-edit-{}-{epoch}.tmp", std::process::id()));
+    let mut staged = std::fs::OpenOptions::new().write(true).create_new(true)
+        .open(&temporary).map_err(|e| format!("准备插件写入失败: {e}"))?;
+    let result = (|| {
+        staged.write_all(source.as_bytes()).map_err(|e| format!("写入插件临时文件失败: {e}"))?;
+        staged.sync_all().map_err(|e| format!("同步插件临时文件失败: {e}"))?;
+        drop(staged);
+        // No remove-before-rename fallback: an error must retain the old file.
+        std::fs::rename(&temporary, &path).map_err(|e| format!("替换插件失败: {e}"))
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&temporary); }
+    result
+}
+
 fn find_plugin_file(dir: &std::path::Path, id: &str) -> Option<(String, String)> {
     let rd = std::fs::read_dir(dir).ok()?;
     for e in rd.flatten() {

@@ -70,11 +70,14 @@ import 'dart:async';
 import 'dart:io' show SocketException;
 
 import '../../core/danmaku.dart';
+import '../../core/danmaku_binding_controls.dart';
 import '../../core/danmaku_network_diagnostics.dart';
 import '../../core/ui_prefs.dart';
 import '../tokens.dart';
 import 'app_dialog_shell.dart';
 import 'app_inline_spinner.dart';
+import 'motion_prefs.dart';
+import 'page_transition.dart';
 import '../../design/icons/app_icons.dart';
 
 /// T27-01：弹幕面板文字统一灰阶 —— 全文件取色只走这里
@@ -1666,7 +1669,8 @@ class DanmakuSettingsDialog extends StatefulWidget {
   State<DanmakuSettingsDialog> createState() => _DanmakuSettingsDialogState();
 }
 
-class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
+class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog>
+    with SingleTickerProviderStateMixin {
   /// ★ 屏蔽词必须是**同一个** controller 活过整个对话框的生命周期。
   ///
   /// 原来 `_blockWordsField()` 每次 build 都 `TextEditingController(text:
@@ -1773,6 +1777,29 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
   /// 而「显示」是与来源无关的中立落点 —— 用户打开面板先看到的是
   /// 「弹幕怎么显示」，那是最常调的东西。
   DanmakuPanelTab _tab = DanmakuPanelTab.display;
+  final _visitedTabs = <DanmakuPanelTab>{DanmakuPanelTab.display};
+  final _tabScroll = {
+    for (final tab in DanmakuPanelTab.values) tab: ScrollController(),
+  };
+  late final _tabMotion = AnimationController(vsync: this, value: 1);
+
+  bool get _reduceTabMotion =>
+      MotionPrefs.reduce(context) ||
+      PageTransitionStyleStore.current.value == PageTransitionStyle.none;
+
+  void _selectTab(DanmakuPanelTab tab) {
+    if (tab == _tab) return;
+    setState(() {
+      _tab = tab;
+      _visitedTabs.add(tab);
+    });
+    if (_reduceTabMotion) {
+      _tabMotion.value = 1;
+    } else {
+      _tabMotion.value = 0;
+      _tabMotion.animateTo(1, duration: Motion.medium, curve: Motion.easeOut);
+    }
+  }
 
   /// 外部视频站这一集的弹幕条数。
   ///
@@ -1814,6 +1841,10 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
 
   @override
   void dispose() {
+    _tabMotion.dispose();
+    for (final controller in _tabScroll.values) {
+      controller.dispose();
+    }
     _blockWords.dispose();
     _blockSearch.dispose();
     _endpointUrl.dispose();
@@ -1823,7 +1854,6 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final s = widget.state;
     /*
      * ★ task-104：根节点形态由 `fill` 决定
      *   fill = true （默认，= 改前行为）  Positioned.fill(...) → 只能直接挂在 Stack 下
@@ -1844,83 +1874,6 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
      *    **钉死不滚**（切页签时它们要一直在），只有下面的设置项滚。
      *    ⇒ 所以 `scrollable: false`，滚动区由本方法自己套。
      */
-    final settings = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (_tab == DanmakuPanelTab.display) ...[
-          _group(_switchSection()),
-          _gap(),
-          /*
-           * ★★ 2026-10-16：补上 [_displaySection]（字号/透明度/速度/显示区域）
-           *
-           * 改前它**全仓零调用** —— 「配置」页签里只有开关和屏蔽词，
-           * 四个滑块加两条说明一整节都没渲染出来（Owner 截图可见）。
-           * 这不是本次重构改坏的：`grep -rn _displaySection lib/ test/`
-           * 改前只有定义处一行命中。
-           */
-          _group(_displaySection()),
-          _gap(),
-          _group(_filterSection()),
-        ] else if (_tab == DanmakuPanelTab.sources) ...[
-          /*
-           * ★★★ 2026-10-18 第四版（Owner 亲自截图四条反馈的核心修复）
-           *
-           * # 这一页回答的唯一问题
-           * ```text
-           * 「这一集的弹幕从哪来、每条路现在什么状态、我要怎么切」
-           * ```
-           * # 为什么四条来源**平级各占一行**（而不是分页签）
-           * ```text
-           * Owner ①：「某个视频站的弹幕设置怎么没了」
-           *   ⇒ 它第三版被我藏成「插件提供」里一枚叫「外部弹幕…」的按钮。
-           *     现在它和 dan-api **平级**，名字就叫出来，一眼可见。
-           * Owner ③：「dan-api只有测试」
-           *   ⇒ 现在 dan-api 那一行带「搜索…」，点开就是搜索+选中+绑定。
-           * Owner ②：「插件提供是什么」
-           *   ⇒ 改名成「本片源自带」，语义是"视频源插件随片给的"，默认勾上。
-           * ```
-           * # 为什么是 ☑/☐ 多选而不是 ●/○ 单选
-           * ```text
-           * Owner 第 11 条：「同时加载并合并」⇒ 多路可以叠加。
-           * （见 enum DanmakuPanelTab 的文档：与第 6 条不冲突）
-           * ```
-           */
-          _group(_sourcesSection()),
-        ] else ...[
-          /*
-           * 高级：要填地址 / 凭证的，99% 用户不需要。
-           *
-           * ★ 2026-10-18：原「官方兜底」tab 已删除（Owner ④
-           *   「这个官方兜底也不知道是啥东西」+ 本构建无内置凭证、必然失败）。
-           *   它的 `_sourceSection` / `_credentialsSection` **保留但不调用**
-           *   （理由见那两个方法上的注释）。
-           */
-          _group(_selfHostedSection()),
-        ],
-        _gap(),
-        /*
-         * ★★ Owner 第 1 条：把 403/401 翻成**能照着做**的中文
-         *
-         * 位置有讲究：排在「服务端返回」**上面** ——
-         * 原文（Missing Authentication Headers）是证据，
-         * 中文指引是结论；用户先看到结论才知道证据在说什么。
-         *
-         * ⚠️ 错误/指引**不受页签影响**：它们是“出事了”的反馈，
-         *    而不是“一项设置”。藏在某个页签后面 ⇒ 用户在另一页签时
-         *    只看到“没弹幕”而看不到为什么。
-         */
-        if (s.error?.hint != null) ...[
-          _gap(),
-          _group(_hintSection(s.error!.hint!)),
-        ],
-        if (s.error != null && widget.onOpenSearch != null)
-          ui.TextButton(
-            onPressed: widget.onOpenSearch,
-            child: const Text('查看请求与服务端详情'),
-          ),
-      ],
-    );
 
     /*
      * 三块固定 + 一块滚动（见上面说明）。
@@ -1939,17 +1892,45 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
           _tabBar(),
           const SizedBox(height: Sp.x2),
           Flexible(
-            child: SingleChildScrollView(
+            child: ValueListenableBuilder<PageTransitionStyle>(
               key: const ValueKey('danmaku-settings-scroll'),
-              padding: const EdgeInsets.only(bottom: Sp.x4),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _statusSection(),
-                  _sourceStatusStrip(),
-                  const SizedBox(height: Sp.x3),
-                  settings,
-                ],
+              valueListenable: PageTransitionStyleStore.current,
+              builder: (context, style, _) => FadeTransition(
+                key: const ValueKey('danmaku-tab-content-motion'),
+                opacity: _reduceTabMotion
+                    ? const AlwaysStoppedAnimation<double>(1)
+                    : _tabMotion,
+                child: IndexedStack(
+                  index: _tab.index,
+                  sizing: StackFit.expand,
+                  children: [
+                    for (final tab in DanmakuPanelTab.values)
+                      Offstage(
+                        offstage: tab != _tab,
+                        child: ExcludeFocus(
+                        excluding: tab != _tab,
+                        child: TickerMode(
+                          enabled: tab == _tab,
+                          child: !_visitedTabs.contains(tab)
+                              ? const SizedBox.shrink()
+                              : SingleChildScrollView(
+                                  key: ValueKey('danmaku-settings-scroll-${tab.name}'),
+                                  controller: _tabScroll[tab],
+                                  padding: const EdgeInsets.only(bottom: Sp.x4),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      _statusSection(), _sourceStatusStrip(),
+                                      const SizedBox(height: Sp.x3),
+                                      _settingsForTab(tab),
+                                    ],
+                                  ),
+                                ),
+                        ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -2008,6 +1989,87 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
 
     // ★ 默认形态与改前**逐像素相同**（fill 语义由外壳接管）
     return shelled;
+  }
+
+  Widget _settingsForTab(DanmakuPanelTab tab) {
+    final s = widget.state;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (tab == DanmakuPanelTab.display) ...[
+          _group(_switchSection()),
+          _gap(),
+          /*
+           * ★★ 2026-10-16：补上 [_displaySection]（字号/透明度/速度/显示区域）
+           *
+           * 改前它**全仓零调用** —— 「配置」页签里只有开关和屏蔽词，
+           * 四个滑块加两条说明一整节都没渲染出来（Owner 截图可见）。
+           * 这不是本次重构改坏的：`grep -rn _displaySection lib/ test/`
+           * 改前只有定义处一行命中。
+           */
+          _group(_displaySection()),
+          _gap(),
+          _group(_filterSection()),
+        ] else if (tab == DanmakuPanelTab.sources) ...[
+          /*
+           * ★★★ 2026-10-18 第四版（Owner 亲自截图四条反馈的核心修复）
+           *
+           * # 这一页回答的唯一问题
+           * ```text
+           * 「这一集的弹幕从哪来、每条路现在什么状态、我要怎么切」
+           * ```
+           * # 为什么四条来源**平级各占一行**（而不是分页签）
+           * ```text
+           * Owner ①：「某个视频站的弹幕设置怎么没了」
+           *   ⇒ 它第三版被我藏成「插件提供」里一枚叫「外部弹幕…」的按钮。
+           *     现在它和 dan-api **平级**，名字就叫出来，一眼可见。
+           * Owner ③：「dan-api只有测试」
+           *   ⇒ 现在 dan-api 那一行带「搜索…」，点开就是搜索+选中+绑定。
+           * Owner ②：「插件提供是什么」
+           *   ⇒ 改名成「本片源自带」，语义是"视频源插件随片给的"，默认勾上。
+           * ```
+           * # 为什么是 ☑/☐ 多选而不是 ●/○ 单选
+           * ```text
+           * Owner 第 11 条：「同时加载并合并」⇒ 多路可以叠加。
+           * （见 enum DanmakuPanelTab 的文档：与第 6 条不冲突）
+           * ```
+           */
+          _group(_sourcesSection()),
+        ] else ...[
+          /*
+           * 高级：要填地址 / 凭证的，99% 用户不需要。
+           *
+           * ★ 2026-10-18：原「官方兜底」tab 已删除（Owner ④
+           *   「这个官方兜底也不知道是啥东西」+ 本构建无内置凭证、必然失败）。
+           *   它的 `_sourceSection` / `_credentialsSection` **保留但不调用**
+           *   （理由见那两个方法上的注释）。
+           */
+          _group(_selfHostedSection()),
+        ],
+        _gap(),
+        /*
+         * ★★ Owner 第 1 条：把 403/401 翻成**能照着做**的中文
+         *
+         * 位置有讲究：排在「服务端返回」**上面** ——
+         * 原文（Missing Authentication Headers）是证据，
+         * 中文指引是结论；用户先看到结论才知道证据在说什么。
+         *
+         * ⚠️ 错误/指引**不受页签影响**：它们是“出事了”的反馈，
+         *    而不是“一项设置”。藏在某个页签后面 ⇒ 用户在另一页签时
+         *    只看到“没弹幕”而看不到为什么。
+         */
+        if (s.error?.hint != null) ...[
+          _gap(),
+          _group(_hintSection(s.error!.hint!)),
+        ],
+        if (s.error != null && widget.onOpenSearch != null)
+          ui.TextButton(
+            onPressed: widget.onOpenSearch,
+            child: const Text('查看请求与服务端详情'),
+          ),
+      ],
+    );
   }
 
   /// 面板标题 —— 缺陷 17：**细节说明的落点**
@@ -2145,7 +2207,10 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
       (DanmakuPanelTab.sources, '弹幕来源'),
       (DanmakuPanelTab.advanced, '高级'),
     ];
-    return Row(
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
       key: const ValueKey('danmaku-settings-tabs'),
       children: [
         for (var index = 0; index < tabs.length; index++) ...[
@@ -2155,13 +2220,35 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
               label: Text(tabs[index].$2),
               selected: _tab == tabs[index].$1,
               showCheckmark: false,
-              onSelected: (_) => setState(() => _tab = tabs[index].$1),
+              onSelected: (_) => _selectTab(tabs[index].$1),
               labelStyle: _tab == tabs[index].$1
                   ? null
                   : const TextStyle(color: DanmakuTextColors.secondary),
             ),
           ),
         ],
+          ],
+        ),
+        const SizedBox(height: Sp.x1),
+        ValueListenableBuilder<PageTransitionStyle>(
+          valueListenable: PageTransitionStyleStore.current,
+          builder: (_, style, __) => AnimatedAlign(
+            key: const ValueKey('danmaku-settings-tab-indicator'),
+            duration: _reduceTabMotion ? Duration.zero : Motion.medium,
+            curve: Motion.easeOut,
+            alignment: Alignment(_tab.index - 1.0, 0),
+            child: FractionallySizedBox(
+              widthFactor: 1 / tabs.length,
+              child: Container(
+                height: Sp.x1,
+                decoration: BoxDecoration(
+                  color: miuix.MiuixTheme.of(context).colors.primary,
+                  borderRadius: Radii.rSm,
+                ),
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -3706,19 +3793,12 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
   final Set<DanmakuFeedChannel> _enabledFeeds = _loadEnabledFeeds();
 
   static Set<DanmakuFeedChannel> _loadEnabledFeeds() {
-    final saved = UiPrefs.get(_feedsPreferenceKey);
     const supported = <DanmakuFeedChannel>{
-      DanmakuFeedChannel.biliSource,
-      DanmakuFeedChannel.biliExternal,
-      DanmakuFeedChannel.danApi,
-      DanmakuFeedChannel.localService,
+      DanmakuFeedChannel.biliSource, DanmakuFeedChannel.biliExternal,
+      DanmakuFeedChannel.danApi, DanmakuFeedChannel.localService,
     };
-    if (saved == null) return {...supported};
-    final names = saved.split(',').toSet();
-    return {
-      DanmakuFeedChannel.biliSource,
-      ...supported.where((channel) => names.contains(channel.name)),
-    };
+    return {for (final ch in supported)
+      if (loadDanmakuGlobalFeedAllowed(ch.name)) ch};
   }
 
   /// 勾选/取消一路来源

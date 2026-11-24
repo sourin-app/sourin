@@ -36,7 +36,8 @@ class Win32Window {
   // |Show| is called. Returns true if the window was created successfully.
   bool Create(const std::wstring& title, const Point& origin, const Size& size);
 
-  // Show the current window. Returns true if the window was successfully shown.
+  // Display at startup without activation or restoring an iconic window.
+  // Returns the prior-visibility value from ShowWindow, not a success flag.
   bool Show();
 
   // Release OS resources associated with window.
@@ -91,6 +92,9 @@ class Win32Window {
   static void UpdateTheme(HWND const window);
 
   bool quit_on_close_ = false;
+
+  // Pre-show plugin bounds setup must not activate a new background window.
+  bool startup_show_completed_ = false;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

@@ -150,6 +150,7 @@ import '../../core/download_dir.dart';
 import '../../core/download_queue.dart';
 import '../../core/sourin_api.dart';
 import 'export_dir.dart';
+import 'data_manage_page.dart' show PlaybackDiskCacheSection;
 import '../tokens.dart';
 // ★ 2026-10-18（Owner 第 12 条）：toast 统一走这里（`showAppToast`）
 import '../widgets/app_toast.dart';
@@ -592,6 +593,8 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
         const SizedBox(height: Sp.x5),
         _queueBlock(colors),
         const SizedBox(height: Sp.x5),
+        const PlaybackDiskCacheSection(),
+        const SizedBox(height: Sp.x5),
         _cacheBlock(colors),
         const SizedBox(height: Sp.x5),
         _logBlock(colors),
@@ -820,7 +823,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
   // ── ④ 缓存上限 ────────────────────────────────────────────────────────
   Widget _cacheBlock(ColorScheme colors) {
     return SettingsBlock(
-      title: '缓存上限与管理',
+      title: '会话缓冲、片段与截图',
       trailing: Text(
         '合计 ${ClipDownloader.humanBytes(_totalBytes)} · 上限 $_cacheLimit MB',
         style: TextStyle(

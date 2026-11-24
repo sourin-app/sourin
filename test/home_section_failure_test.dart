@@ -108,6 +108,11 @@ void main() {
         reason: 'only a successful empty list is empty',
       );
       expect(find.textContaining('HTTP 444'), findsOneWidget);
+      expect(
+        find.text('正在显示上次缓存，本次刷新失败'),
+        findsNothing,
+        reason: 'A successful sibling section is not cached data for the failed section.',
+      );
       expect(find.textContaining('private-fixture'), findsNothing);
       expect(find.textContaining('fixture.invalid'), findsNothing);
       expect(find.text('重试'), findsOneWidget);
@@ -164,6 +169,12 @@ void main() {
     await key.currentState!.loadAll(force: true, reason: 'user-refresh');
     await tester.pumpAndSettle();
     expect(find.text('已有内容'), findsOneWidget);
+    expect(
+      find.text('正在显示上次缓存，本次刷新失败'),
+      findsOneWidget,
+      reason:
+          'The failed section still displays the previous same-source cards.',
+    );
     expect(find.textContaining('HTTP 503'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
     expect(find.text('暂无内容'), findsNothing);

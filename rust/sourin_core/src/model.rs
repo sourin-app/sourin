@@ -1560,6 +1560,10 @@ pub enum PersistedProvider {
         api: String,
         #[serde(default)]
         categories: Vec<TvboxCategoryEntry>,
+        /// Remote search policy; user enabled/hidden state is stored separately.
+        /// Missing/null legacy values mean 1. Only 1 permits search.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        searchable: Option<i64>,
         /// 配置里声明的解析服务前缀（`parses[]` 的 `type: 0`）
         ///
         /// `#[serde(default)]` 让**旧清单**（没有这个字段）照常能读，

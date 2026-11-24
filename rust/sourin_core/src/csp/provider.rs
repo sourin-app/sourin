@@ -60,6 +60,12 @@ pub struct CspProvider {
 }
 
 impl CspProvider {
+    pub fn with_searchable(mut self, searchable: Option<i64>) -> Self {
+        self.manifest.capabilities.search =
+            self.site.supports_search() && crate::tvbox::search_allowed(searchable);
+        self
+    }
+
     /// Supported XBPQ requests use the current application policy on every fetch.
     pub fn with_proxy(mut self, proxy: Arc<crate::proxy::ProxyStore>) -> Self {
         self.pan_routing = Some((proxy.clone(), self.manifest.id.clone()));
@@ -468,6 +474,9 @@ impl MediaProvider for CspProvider {
                 "{} 不支持搜索（该类的能力声明是 false）",
                 self.site.class()
             )));
+        }
+        if !self.manifest.capabilities.search {
+            return Err(ProviderError::unsupported("订阅配置不允许此源参与搜索"));
         }
         let page = if page == 0 { 1 } else { page };
         let out = self

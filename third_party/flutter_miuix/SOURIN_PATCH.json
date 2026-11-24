@@ -1,10 +1,13 @@
 {
   "schemaVersion": 1,
-  "revision": "sourin-text-field-semantics-v1",
+  "revision": "sourin-text-field-semantics-v2",
   "modifiedFiles": [
     "shaders/miuix_os4_glass.frag",
     "lib/src/theme/miuix/components/miuix_glass.dart",
-    "lib/src/theme/miuix/components/miuix_textfield.dart"
+    "lib/src/theme/miuix/components/miuix_textfield.dart",
+    "lib/src/theme/miuix/components/miuix_slider.dart",
+    "lib/src/theme/miuix/components/miuix_snackbar.dart",
+    "lib/src/theme/miuix/foundation/miuix_pressable.dart"
   ],
   "upstreamSha256": "5f673ae1719985353553ae3f87adf9ba4cab038727b46604bb8d2a599659f614",
   "compare2CandidateSha256": "f4b24691e8ada44e9eb6c5fc80a5793872648de9fc2aae3c3880fcd0f3c117fa",
@@ -31,9 +34,53 @@
   "textFieldSemanticsPatch": {
     "file": "lib/src/theme/miuix/components/miuix_textfield.dart",
     "upstreamSha256": "fdff76549dbb0120fa150080f1a7dee46121613a5e728c8c5cd831c95d02491a",
-    "patchedSha256": "f81b2a374555537e667b680b976e4bd9ec640025720c6009608cacb942baa008",
+    "patchedSha256": "1c148200bba91bc90867d0c0020ff53c56c8a35b8e71707f8cd03140450546ed",
     "patchFile": "patches/0003-text-field-focus-semantics.patch",
-    "patchSha256": "ac4bdf3f1a1702df6d52ab9d3dc06f18535e3668d19e4f3a03afc25a563ee9f3",
-    "contract": "Only the inner TextField exposes editing/focus semantics; the outer padded pointer gesture stays enabled/disabled with the input."
+    "patchSha256": "d4b40e75e27435e4710051983ea1dbd6c8e0dbbceedee7b72afa41e789435bb4",
+    "contract": "Only the inner TextField exposes editing/focus semantics; optional semanticLabel names that actual editor without replacing its native value/actions. The original padded pointer-only focus gesture, enabled/disabled gate, controller and onChanged remain unchanged.",
+    "focusOnlyPredecessor": {
+      "revision": "sourin-text-field-semantics-v1",
+      "patchedSha256": "f81b2a374555537e667b680b976e4bd9ec640025720c6009608cacb942baa008",
+      "patchedSize": 13776,
+      "patchSha256": "ac4bdf3f1a1702df6d52ab9d3dc06f18535e3668d19e4f3a03afc25a563ee9f3",
+      "patchSize": 877,
+      "patchUtf8": "--- a/lib/src/theme/miuix/components/miuix_textfield.dart\n+++ b/lib/src/theme/miuix/components/miuix_textfield.dart\n@@ -249,6 +249,11 @@\n                 colors.backgroundColor, colors.borderColor, borderProgress)!;\r\n \r\n         return GestureDetector(\r\n+          // Sourin downstream change (2026-11-16): retain inner input semantics.\r\n+          // The inner TextField owns accessible editing and focus actions.\r\n+          // A second tap node would disappear when disabled and reparent the\r\n+          // surviving editable node during submission.\r\n+          excludeFromSemantics: true,\r\n           // 整块区域可点击聚焦（对应 Compose 版整个输入框可点）：背景、内边距、\r\n           // 非交互图标区域点击均唤起键盘。内部 TextField / trailing 按钮等更深层\r\n           // 的手势在竞技场中优先，不受影响。\r\n"
+    }
+  },
+  "sliderGeometryPatch": {
+    "revision": "sourin-slider-thumb-geometry-v1",
+    "file": "lib/src/theme/miuix/components/miuix_slider.dart",
+    "upstreamSha256": "b19f2f30cc96c480f88234ca21090b3b5223c874b0605fac2da54aaa44723d13",
+    "upstreamSize": 55653,
+    "patchedSha256": "81b08351465e50c0e462d02d4449afaa78a802e8f7d1b841f91aac4dbff9a676",
+    "patchedSize": 56687,
+    "patchFile": "patches/0004-slider-thumb-geometry.patch",
+    "patchSha256": "3b04408997c8905f6c398bf3552c7c4f2934ea998c608c4c70209fd308fdf827",
+    "patchSize": 22039,
+    "contract": "Record the existing horizontal optional thumbRadius visual/hit knob geometry and painter clip ordering, plus existing formatting; preserve original axis inset/value mapping, vertical/range defaults and gesture ownership. This metadata does not modify working source."
+  },
+  "snackbarLayoutPatch": {
+    "revision": "sourin-snackbar-toast-layout-v1",
+    "file": "lib/src/theme/miuix/components/miuix_snackbar.dart",
+    "upstreamSha256": "dacdfc14e5344d11e9e5422fdbe93c4346de8c8efbd1a556707b693dc04821ef",
+    "upstreamSize": 22382,
+    "patchedSha256": "51820eea97187cb049145f43ae18b5a52eac268175c5ff1dad59f5c883a14327",
+    "patchedSize": 22572,
+    "patchFile": "patches/0005-snackbar-toast-layout.patch",
+    "patchSha256": "35f19caae9e7254db8edbfee1430b39bb2ee11ddeee01acb7bb039ce9951b7da",
+    "patchSize": 3197,
+    "contract": "Record the existing optional leading content slot and directional padding plus formatting; retain original actual Snackbar message/action/dismiss queue and timing. This metadata does not modify working source."
+  },
+  "pressableAllocationPatch": {
+    "revision": "sourin-pressable-lazy-allocation-v1",
+    "file": "lib/src/theme/miuix/foundation/miuix_pressable.dart",
+    "upstreamSha256": "273fc0997f9aa6baaaee45a645c3d7e55b8452cd0f7f7b3ec71cdac9b7c901b1",
+    "upstreamSize": 13353,
+    "patchedSha256": "9809f24b9b1971403241951ac29452509a406483439ed63f5cfee7d931108bd5",
+    "patchedSize": 13500,
+    "patchFile": "patches/0006-pressable-allocation.patch",
+    "patchSha256": "c998c31d30cc9e2335cbe91b6b3da180b49e6cd774b8558041e1f5640d28c2f4",
+    "patchSize": 1795,
+    "contract": "Register the existing lazy optional sink/tilt AnimationController allocation and disposal. Overlay allocation and original gestures, keyboard, focus, semantics and animation parameters remain unchanged; authenticate the original via the pinned release archive, not HEAD."
   }
 }

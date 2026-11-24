@@ -5,6 +5,7 @@
 //! 2. **优先级排序**：`origin_preference` 让官方源排在公共采集源前面
 //! 3. **懒加载预留**：匹配声明常驻，实现按需加载（provider 上百个时必需）
 
+use crate::health_config::{HealthLease, HealthOutcome, ProviderLease};
 use crate::model::*;
 use crate::provider::*;
 use std::collections::HashMap;
@@ -52,16 +53,24 @@ impl Registry {
     /// Restore late providers with their saved switch before making them visible.
     /// Replacing an existing provider keeps its current switch and position.
     pub fn register_with_default_enabled(&self, provider: Arc<dyn MediaProvider>, enabled: bool) {
+        self.register_with_default_enabled_and_health(provider, enabled, None);
+    }
+
+    pub fn register_with_default_enabled_and_health(
+        &self, provider: Arc<dyn MediaProvider>, enabled: bool, tag: Option<String>,
+    ) {
         let mut list = self.providers.write().unwrap();
         let id = provider.manifest().id.clone();
         // Replacing implementation must not reset the user's disabled flag or
         // position. Imports, subscription updates and plugin reloads share this path.
         if let Some(handle) = list.iter_mut().find(|h| h.provider.manifest().id == id) {
             handle.provider = provider;
+            handle.health_config_tag = tag;
             return;
         }
         let mut handle = ProviderHandle::new(provider);
         handle.enabled = enabled;
+        handle.health_config_tag = tag;
         list.push(handle);
         // 按优先级稳定排序
         list.sort_by_key(|h| h.priority);
@@ -149,6 +158,12 @@ impl Registry {
             .collect()
     }
 
+    pub fn manifests_with_health(&self) -> Vec<(ProviderManifest, Option<HealthLease>)> {
+        self.providers.read().unwrap().iter()
+            .map(|h| (h.provider.manifest().clone(), h.health_lease()))
+            .collect()
+    }
+
     /// 仅启用的
     pub fn enabled_manifests(&self) -> Vec<ProviderManifest> {
         self.providers
@@ -183,29 +198,26 @@ impl Registry {
 
     /// 按 id 取 Provider
     pub fn get(&self, id: &str) -> Option<Arc<dyn MediaProvider>> {
-        self.providers
-            .read()
-            .unwrap()
-            .iter()
-            .find(|h| h.provider.manifest().id == id)
-            .map(|h| h.provider.clone())
+        self.get_lease(id).map(|lease| lease.provider)
     }
 
-    /// ★ 按 MediaId 路由 —— 优先用 `id_prefixes` 精确匹配，回退到 provider 字段
+    pub fn get_lease(&self, id: &str) -> Option<ProviderLease> {
+        self.providers.read().unwrap().iter()
+            .find(|h| h.provider.manifest().id == id)
+            .map(ProviderHandle::lease)
+    }
+
     pub fn route(&self, id: &MediaId) -> Option<Arc<dyn MediaProvider>> {
-        // 1. 直接按 provider 字段
-        if let Some(p) = self.get(&id.provider) {
-            return Some(p);
-        }
-        // 2. 按 id_prefixes 匹配（借鉴 Stremio，实现多源协作）
+        self.route_lease(id).map(|lease| lease.provider)
+    }
+
+    pub fn route_lease(&self, id: &MediaId) -> Option<ProviderLease> {
         let list = self.providers.read().unwrap();
-        for h in list.iter().filter(|h| h.enabled) {
-            let m = h.provider.manifest();
-            if m.id_prefixes.iter().any(|p| id.native.starts_with(p)) {
-                return Some(h.provider.clone());
-            }
-        }
-        None
+        list.iter().find(|h| h.provider.manifest().id == id.provider)
+            .or_else(|| list.iter().filter(|h| h.enabled).find(|h| {
+                h.provider.manifest().id_prefixes.iter().any(|p| id.native.starts_with(p))
+            }))
+            .map(ProviderHandle::lease)
     }
 
     /// ★ 跨 Provider 搜索聚合（错误隔离：单个失败不影响整体）
@@ -230,7 +242,7 @@ impl Registry {
         let mut results = Vec::new();
         let mut skipped = Vec::new();
 
-        self.for_each_search(keyword, page, |outcome| {
+        self.for_each_search(keyword, page, |outcome, _| {
             match outcome {
                 Ok(r) => results.push(r),
                 Err(s) => skipped.push(s),
@@ -291,6 +303,7 @@ impl Registry {
     where
         F: FnMut(
             std::result::Result<(String, String, Page<MediaItem>), (String, String)>,
+            Option<HealthLease>,
         ) -> bool,
     {
         /// ★ 并发上限 = 12（依据见上表：6→12 快 28%，12→26 只快 15% 但资源翻倍）
@@ -326,16 +339,15 @@ impl Registry {
         // TVBox children are first-level sources even in older configurations
         // that persisted hidden=true. Exclude the aggregate fan-out entry to
         // avoid duplicate calls; keep ordinary hidden-source fallback semantics.
-        let candidates: Vec<(Arc<dyn MediaProvider>, bool)> = self
+        let candidates: Vec<(ProviderLease, bool)> = self
             .providers
             .read()
             .unwrap()
             .iter()
             .filter(|h| h.enabled && h.provider.manifest().capabilities.search && h.provider.manifest().id != crate::tvbox_aggregate::AGGREGATE_ID)
             .map(|h| {
-                let p = h.provider.clone();
-                let hidden = p.manifest().hidden && p.manifest().kind != "tvbox";
-                (p, hidden)
+                let m = h.provider.manifest();
+                (h.lease(), m.hidden && m.kind != "tvbox")
             })
             .collect();
         let mut targets: Vec<_> = candidates
@@ -378,7 +390,7 @@ impl Registry {
         let kw = keyword.to_string();
         let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT));
         let mut set: tokio::task::JoinSet<
-            std::result::Result<(String, String, Page<MediaItem>), (String, String)>,
+            HealthOutcome<(String, String, Page<MediaItem>), (String, String)>,
         > = tokio::task::JoinSet::new();
 
         for p in targets {
@@ -387,7 +399,8 @@ impl Registry {
             set.spawn(async move {
                 // 拿到许可才真正发请求（最多 6 个同时在飞）
                 let _permit = permit_sem.acquire().await.expect("semaphore 不会关闭");
-                run_one(p, kw, page).await
+                let ProviderLease { provider, health } = p;
+                HealthOutcome { result: run_one(provider, kw, page).await, health }
             });
         }
 
@@ -407,7 +420,7 @@ impl Registry {
                     continue;
                 }
             };
-            if !on_result(outcome) {
+            if !on_result(outcome.result, outcome.health) {
                 set.abort_all();
                 return;
             }
@@ -491,8 +504,17 @@ impl Registry {
          * 首批里只要有一个 2s 的源，0.3s 就到的结果也要压到 2s ——
          * 恰好毁掉流式的核心价值。详见 `for_each_search` 的说明。
          */
-        self.for_each_search(keyword, page, |outcome| on_result(outcome))
-            .await;
+        self.for_each_search(keyword, page, |outcome, _| on_result(outcome)).await;
+    }
+
+    pub async fn search_all_stream_with_health<F>(&self, keyword: &str, page: u32, on_result: F)
+    where
+        F: FnMut(
+            std::result::Result<(String, String, Page<MediaItem>), (String, String)>,
+            Option<HealthLease>,
+        ) -> bool,
+    {
+        self.for_each_search(keyword, page, on_result).await;
     }
 
     /// ★ 跨 Provider 聚合首页（每个 provider 一个分区组）
@@ -590,27 +612,36 @@ impl Registry {
     /// Load only the selected enabled source. Unlike aggregate browsing, its
     /// error must reach the caller instead of becoming a successful empty home.
     pub async fn home_for_provider(&self, id: &str) -> Result<(String, String, Vec<Section>)> {
-        let provider = {
-            let handles = self.providers.read().unwrap();
-            let handle = handles.iter()
-                .find(|h| h.provider.manifest().id == id && h.enabled)
-                .ok_or_else(|| ProviderError::new(ErrorKind::NotFound, "该内容源已停用或不存在"))?;
-            let manifest = handle.provider.manifest();
+        self.home_for_provider_with_health(id).await.result
+    }
+
+    pub async fn home_for_provider_with_health(
+        &self, id: &str,
+    ) -> HealthOutcome<(String, String, Vec<Section>), ProviderError> {
+        let lease = self.providers.read().unwrap().iter()
+            .find(|h| h.provider.manifest().id == id && h.enabled)
+            .map(ProviderHandle::lease);
+        let Some(ProviderLease { provider, health }) = lease else {
+            return HealthOutcome {
+                result: Err(ProviderError::new(ErrorKind::NotFound, "该内容源已停用或不存在")),
+                health: None,
+            };
+        };
+        let result = async {
+            let manifest = provider.manifest();
             if !manifest.working {
                 return Err(ProviderError::new(ErrorKind::Broken, "该内容源暂不可用"));
             }
-            handle.provider.clone()
-        };
-        let sections = tokio::time::timeout(std::time::Duration::from_secs(8), provider.home())
-            .await.map_err(|_| ProviderError::network("首页目录请求超时，请重试或切换来源"))??;
-        // A source can be disabled/replaced while its network request is pending.
-        let still_enabled = self.providers.read().unwrap().iter()
-            .any(|h| h.enabled && Arc::ptr_eq(&h.provider, &provider));
-        if !still_enabled {
-            return Err(ProviderError::new(ErrorKind::NotFound, "内容源配置已变更，请刷新"));
-        }
-        let manifest = provider.manifest();
-        Ok((manifest.id.clone(), manifest.name.clone(), sections))
+            let sections = tokio::time::timeout(std::time::Duration::from_secs(8), provider.home())
+                .await.map_err(|_| ProviderError::network("首页目录请求超时，请重试或切换来源"))??;
+            let still_enabled = self.providers.read().unwrap().iter()
+                .any(|h| h.enabled && Arc::ptr_eq(&h.provider, &provider));
+            if !still_enabled {
+                return Err(ProviderError::new(ErrorKind::NotFound, "内容源配置已变更，请刷新"));
+            }
+            Ok((manifest.id.clone(), manifest.name.clone(), sections))
+        }.await;
+        HealthOutcome { result, health }
     }
 
     /// 全部直播频道聚合（按 provider 分组）
@@ -703,7 +734,13 @@ impl Registry {
     ///
     /// ⚠️ **绝不在此处尝试绕过验证码** —— 需要人工介入时就是要人工介入。
     pub async fn ensure_session(&self, provider_id: &str) -> Option<bool> {
-        let p = self.get(provider_id)?;
+        let lease = self.get_lease(provider_id)?;
+        self.ensure_session_for_lease(&lease).await
+    }
+
+    pub async fn ensure_session_for_lease(&self, lease: &ProviderLease) -> Option<bool> {
+        let p = &lease.provider;
+        let provider_id = &p.manifest().id;
 
         // 1) 不需要登录的源（某电视台等）直接放行
         if !p.manifest().capabilities.login_required {
@@ -1093,6 +1130,33 @@ mod tests {
                 items: vec![],
             }])
         }
+    }
+
+    #[test]
+    fn health_lease_keeps_provider_and_tag_paired_across_replacements() {
+        let registry = Registry::new();
+        let make_provider = || -> Arc<dyn MediaProvider> {
+            Arc::new(FakeProvider::new(false, false, false, false))
+        };
+        let (a, b, unmanaged) = (make_provider(), make_provider(), make_provider());
+        let media = MediaId::new("fake", "item");
+        registry.register_with_default_enabled_and_health(a.clone(), false, Some("a".into()));
+        let a_lease = registry.get_lease("fake").unwrap();
+        registry.register_with_default_enabled_and_health(b.clone(), true, Some("b".into()));
+        let b_lease = registry.route_lease(&media).unwrap();
+        registry.register(unmanaged.clone());
+        let current = registry.get_lease("fake").unwrap();
+
+        assert!(Arc::ptr_eq(&a_lease.provider, &a));
+        assert_eq!(a_lease.health, Some(HealthLease { provider_id: "fake".into(), config_tag: "a".into() }));
+        assert!(Arc::ptr_eq(&b_lease.provider, &b));
+        assert_eq!(b_lease.health, Some(HealthLease { provider_id: "fake".into(), config_tag: "b".into() }));
+        assert!(Arc::ptr_eq(&current.provider, &unmanaged));
+        assert!(current.health.is_none());
+        let rows = registry.manifests_with_health();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].1.is_none());
+        assert!(registry.enabled_manifests().is_empty(), "replacement must retain the user switch");
     }
 
     // ─────────── 首页判据：看 `home()` 拿不拿得到内容（2026-10-15 修正）───────────

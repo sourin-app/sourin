@@ -16,6 +16,7 @@ async fn selected_csp_startup_and_saved_restore_factories_route_through_the_glob
         assert_eq!(proxy.hits.lock().unwrap().len(), before + 1, "startup factory failed to inject {id}");
     }
     let saved: Vec<_> = classes.iter().map(|(class, _)| PersistedProvider::Tvbox {
+        searchable: None,
         id: format!("saved-{class}"), name: format!("Saved {class}"), api: format!("csp_{class}"),
         categories: Vec::new(), parsers: Vec::new(), ext: None,
     }).collect();

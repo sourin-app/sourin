@@ -66,6 +66,7 @@ import 'package:sourin_spike/shell.dart';
 import 'package:sourin_spike/ui/spatial_nav.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as controls;
 
 /// 可聚焦块
 ///
@@ -1499,12 +1500,10 @@ void main() {
               '这个返回值就是守卫的直接证据');
     });
 
-    testWidgets('④-D 真实 ShellPage 冷启动：焦点必须落在**最靠上**的真控件上',
-        (t) async {
+    testWidgets('④-D 真实 ShellPage 冷启动：焦点必须落在**最靠上**的真控件上', (t) async {
       _tvViewport(t);
       Device.overrideKind(DeviceKind.tv);
       addTearDown(() => Device.overrideKind(null));
-
       final theme = AppTheme.themeFor(Brightness.dark);
       await t.pumpWidget(MaterialApp(
         theme: theme,
@@ -1513,63 +1512,53 @@ void main() {
         home: const ShellPage(coreError: 'PathAccessException: Permission denied'),
       ));
       await t.pump(const Duration(milliseconds: 100));
-
       final focus = FocusManager.instance.primaryFocus;
       debugPrint('【④-D】ShellPage 冷启动后 primaryFocus=${_describe(focus)}');
       debugPrint('【④-D】候选=${spatialNavCandidates}');
 
-      /*
-       * ★★ 这一条测的是**生产接线**：`shell.dart:1236` 的
-       *    `primeFocusSoon()` 真的在 `initState` 里被调用了。
-       *
-       * # ⚠️ 为什么断言"最靠上"而不是只断言"是叶子"（实测踩到）
-       *
-        * 当前 960px 布局使用 Miuix 侧栏，最上方是首页导航按钮；
-        * 它的应用 Focus 下还有被 ExcludeFocus 排除的包内节点。
-        * 因此“没有物理子节点”不能作为控件判据。
-        *
-        * 保留最上最左候选的几何契约，并确认焦点属于真实首页按钮、
-        * 内部节点不可独立聚焦，以及一次 Down 只到相邻直播按钮。
-        * 首页也有 autofocus，所以本例不再单独证明 prime 的贡献；
-        * ④-A / ④-B 继续用无 autofocus 的控件区分 prime 前后行为。
-       */
+      // The current shell uses the real Miuix bottom bar, not the retired rail.
+      // Its topmost candidate in this error-page fixture is the retry button.
+      // Preserve exact geometry, real control identity, semantic focus-leaf
+      // checks and no-repriming; ④-A/④-B separately cover no-autofocus priming.
       expect(focus, isNotNull, reason: '★ 冷启动后不能没有焦点');
       expect(focus, isNot(isA<FocusScopeNode>()),
-          reason: '★ 不能停在容器上 —— 那等于"遥控器失灵"');
+          reason: '★ 不能停在容器上 —— 那等于遥控器失灵');
       expect(focus!.canRequestFocus, isTrue);
       expect(focus.children, isNotEmpty,
           reason: '★ 必须覆盖真实 Miuix 适配器的被排除内部节点');
       expect(focus.descendants.any((node) => node.canRequestFocus), isFalse,
           reason: '★ 应用控件下面没有独立可聚焦目标，仍是可导航的叶子');
 
-      final home = find.byKey(const ValueKey('shell-nav-home'));
-      final live = find.byKey(const ValueKey('shell-nav-live'));
+      final retry = find.widgetWithText(controls.OutlinedButton, '重新尝试启动');
+      final navigation = find.byKey(const ValueKey('shell-navigation-bar'));
+      final home = find.ancestor(
+          of: find.descendant(of: navigation, matching: find.text(AppTab.home.label)),
+          matching: find.byType(FocusableActionDetector));
+      final live = find.ancestor(
+          of: find.descendant(of: navigation, matching: find.text(AppTab.live.label)),
+          matching: find.byType(FocusableActionDetector));
+      expect(retry, findsOneWidget);
+      expect(navigation, findsOneWidget);
       expect(home, findsOneWidget);
       expect(live, findsOneWidget);
-      expect(
-          find.ancestor(
-              of: find.byElementPredicate(
-                  (element) => identical(element, focus.context)),
-              matching: home),
-          findsOneWidget,
-          reason: '★ 焦点必须属于真实首页导航控件，不能只碰巧有相同矩形');
+      expect(find.ancestor(
+          of: find.byElementPredicate((e) => identical(e, focus.context)),
+          matching: retry), findsOneWidget,
+          reason: '★ 焦点必须属于真实重试按钮，不能只碰巧有相同矩形');
 
       final candidates = List<Rect>.from(spatialNavCandidates);
       expect(candidates, isNotEmpty,
           reason: '前置：候选池不能是空的，否则下面的比较恒真');
       candidates.sort((x, y) {
         final dy = x.top.compareTo(y.top);
-        if (dy != 0) return dy;
-        return x.left.compareTo(y.left);
+        return dy != 0 ? dy : x.left.compareTo(y.left);
       });
       final topMost = candidates.first;
       final focusRect = _rectOf(focus);
       debugPrint('【④-D】最靠上的候选=$topMost 实际焦点矩形=$focusRect');
-
       expect(focusRect, topMost,
-          reason: '★ `primeFocusSoon()` 的落点是"最靠上最靠左"的候选。'
-              '真实侧栏控件必须出现在候选池中');
-      expect(focusRect, t.getRect(home));
+          reason: '★ primeFocusSoon 的落点是最靠上最靠左的真实候选');
+      expect(focusRect, t.getRect(retry));
       expect(focusRect!.width, greaterThan(0));
       expect(focusRect.height, greaterThan(0));
       expect(primeFocus(), isFalse,
@@ -1578,16 +1567,24 @@ void main() {
 
       await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await t.pump();
+      final firstNavigation = FocusManager.instance.primaryFocus;
+      expect(firstNavigation, isNotNull);
+      expect(firstNavigation, isNot(same(focus)));
+      expect(find.ancestor(
+          of: find.byElementPredicate((e) => identical(e, firstNavigation!.context)),
+          matching: home), findsOneWidget,
+          reason: '★ 一次 Down 必须只到下方首页按钮，不能跳过导航项');
+      expect(_rectOf(firstNavigation!), t.getRect(home));
+
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.pump();
       final next = FocusManager.instance.primaryFocus;
       expect(next, isNotNull);
-      expect(next, isNot(same(focus)));
-      expect(
-          find.ancestor(
-              of: find.byElementPredicate(
-                  (element) => identical(element, next!.context)),
-              matching: live),
-          findsOneWidget,
-          reason: '★ 一次 Down 必须只到紧邻的直播按钮，不能跳过或二次步进');
+      expect(next, isNot(same(firstNavigation)));
+      expect(find.ancestor(
+          of: find.byElementPredicate((e) => identical(e, next!.context)),
+          matching: live), findsOneWidget,
+          reason: '★ 一次 Right 必须只到紧邻直播按钮，不能跳过或二次步进');
       expect(_rectOf(next!), t.getRect(live));
       expect(t.takeException(), isNull);
     });

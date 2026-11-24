@@ -213,6 +213,7 @@ class MyShelf extends StatefulWidget {
     super.key,
     this.onPlay,
     this.onOpenDetail,
+    this.onOpenProgressDetail,
     this.isTv = false,
     this.onSeeAll,
     this.compact = false,
@@ -229,6 +230,10 @@ class MyShelf extends StatefulWidget {
   onPlay;
 
   final void Function(String provider, String id)? onOpenDetail;
+
+  /// Opens the same detail route while retaining the clicked history episode.
+  final void Function(String provider, String id, String episodeId)?
+      onOpenProgressDetail;
 
   final bool isTv;
   final bool compact;
@@ -1235,6 +1240,17 @@ class MyShelfState extends State<MyShelf> {
   //  卡片数据（三个 tab 统一成一种形状）
   // ═══════════════════════════════════════════════════════════════════
 
+  void _openCardDetail(_Card card) {
+    final episodeId = card.episodeId;
+    final openProgress = widget.onOpenProgressDetail;
+    if (_tab == ShelfTab.history && episodeId != null &&
+        episodeId.isNotEmpty && openProgress != null) {
+      openProgress(card.provider, card.id, episodeId);
+      return;
+    }
+    widget.onOpenDetail?.call(card.provider, card.id);
+  }
+
   List<_Card> get _cards {
     switch (_tab) {
       case ShelfTab.following:
@@ -1798,7 +1814,7 @@ class MyShelfState extends State<MyShelf> {
                       unread: c.unread ?? 0,
                       onTap: () {
                         if (c.provider.isNotEmpty && c.id.isNotEmpty) {
-                          widget.onOpenDetail?.call(c.provider, c.id);
+                          _openCardDetail(c);
                         }
                       },
                     ),
@@ -1895,7 +1911,7 @@ class MyShelfState extends State<MyShelf> {
                               );
                               return;
                             }
-                            widget.onOpenDetail?.call(c.provider, c.id);
+                            _openCardDetail(c);
                           },
                         ),
                         /*

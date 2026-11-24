@@ -93,6 +93,7 @@ import '../core/app_log.dart' show AppLog;
 import '../core/download_queue.dart' show DownloadQueue, DownloadTask;
 import '../core/models.dart' show Episode, MediaDetail;
 import '../core/sourin_api.dart' show Progress, SourinApi;
+import '../core/playback_resume.dart' show CachedPlaybackIdentity;
 // ★ task-12 缺陷 A：右侧按**磁盘状态**判（扫盘结果 + 本地会话组织）
 import 'cache_page.dart'
     show
@@ -158,6 +159,7 @@ class MediaPage extends StatefulWidget {
     this.cover,
     this.episodeId,
     this.episodeTitle,
+    this.initialCachedIdentity,
     this.sourceCode,
     this.episodes = const [],
     this.episodeIndex,
@@ -203,6 +205,7 @@ class MediaPage extends StatefulWidget {
   final String? cover;
   final String? episodeId;
   final String? episodeTitle;
+  final CachedPlaybackIdentity? initialCachedIdentity;
   final String? sourceCode;
   final List<Episode> episodes;
   final int? episodeIndex;
@@ -1607,6 +1610,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
       cover: widget.cover,
       episodeId: widget.episodeId,
       episodeTitle: widget.episodeTitle,
+      initialCachedIdentity: widget.initialCachedIdentity,
       sourceCode: widget.sourceCode,
       episodes: widget.episodes,
       episodeIndex: widget.episodeIndex,

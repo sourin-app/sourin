@@ -190,6 +190,7 @@ fn build_site_provider_dispatches_csp_to_rust_impl() {
 fn build_site_provider_rejects_unimplemented_class() {
     // 手工造一个「没实现的类」的 job（正常 collect_sites 不会产生它）
     let job = SiteJob {
+        searchable: None,
         index: 0,
         key: "x".to_string(),
         name: "木偶".to_string(),

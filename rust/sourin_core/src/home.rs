@@ -54,8 +54,19 @@ pub async fn get_home(state: &AppState) -> Result<Vec<serde_json::Value>, String
 /// Selected-source homepage. The aggregate command remains available to callers
 /// that explicitly need every provider.
 pub async fn get_provider_home(state: &AppState, provider: &str) -> Result<Vec<serde_json::Value>, String> {
-    let (id, name, sections) = state.registry.home_for_provider(provider).await.map_err(|e| e.message)?;
-    Ok(vec![serde_json::json!({ "provider": id, "providerName": name, "sections": sections })])
+    get_provider_home_with_health(state, provider).await.result
+}
+
+pub async fn get_provider_home_with_health(
+    state: &AppState, provider: &str,
+) -> crate::health_config::HealthOutcome<Vec<serde_json::Value>> {
+    let outcome = state.registry.home_for_provider_with_health(provider).await;
+    crate::health_config::HealthOutcome {
+        result: outcome.result.map(|(id, name, sections)| {
+            vec![serde_json::json!({ "provider": id, "providerName": name, "sections": sections })]
+        }).map_err(|e| e.message),
+        health: outcome.health,
+    }
 }
 
 /// 取某个源的分类列表
@@ -65,11 +76,21 @@ pub async fn get_categories(
     state: &AppState,
     provider: &str,
 ) -> Result<Vec<crate::model::Category>, String> {
-    let p = state
-        .registry
-        .get(provider)
-        .ok_or_else(|| format!("找不到 Provider: {provider}"))?;
-    p.categories().await.map_err(|e| e.message)
+    get_categories_with_health(state, provider).await.result
+}
+
+pub async fn get_categories_with_health(
+    state: &AppState,
+    provider: &str,
+) -> crate::health_config::HealthOutcome<Vec<crate::model::Category>> {
+    let lease = state.registry.get_lease(provider);
+    let health = lease.as_ref().and_then(|lease| lease.health.clone());
+    let result = async {
+        let p = lease.ok_or_else(|| format!("找不到 Provider: {provider}"))?.provider;
+        p.categories().await.map_err(|e| e.message)
+
+    }.await;
+    crate::health_config::HealthOutcome { result, health }
 }
 
 /// ★ 榜单内容（首页 `SectionSource::Rank` 区块用）
@@ -85,13 +106,25 @@ pub async fn get_rank(
     rank_id: &str,
     page: u32,
 ) -> Result<crate::model::Page<crate::model::MediaItem>, String> {
-    let p = state
-        .registry
-        .get(provider)
-        .ok_or_else(|| format!("找不到 Provider: {provider}"))?;
-    let mut r = p.rank(rank_id, page).await.map_err(|e| e.message)?;
-    proxy_covers(state, provider, &mut r.items).await;
-    Ok(r)
+    get_rank_with_health(state, provider, rank_id, page).await.result
+}
+
+pub async fn get_rank_with_health(
+    state: &AppState,
+    provider: &str,
+    rank_id: &str,
+    page: u32,
+) -> crate::health_config::HealthOutcome<crate::model::Page<crate::model::MediaItem>> {
+    let lease = state.registry.get_lease(provider);
+    let health = lease.as_ref().and_then(|lease| lease.health.clone());
+    let result = async {
+        let p = lease.ok_or_else(|| format!("找不到 Provider: {provider}"))?.provider;
+        let mut r = p.rank(rank_id, page).await.map_err(|e| e.message)?;
+        proxy_covers(state, provider, &mut r.items).await;
+        Ok(r)
+
+    }.await;
+    crate::health_config::HealthOutcome { result, health }
 }
 
 /// ★ 分类列表（首页 `SectionSource::Category` 区块用）
@@ -117,20 +150,32 @@ pub async fn get_list(
     category_id: &str,
     page: u32,
 ) -> Result<crate::model::Page<crate::model::MediaItem>, String> {
-    let p = state
-        .registry
-        .get(provider)
-        .ok_or_else(|| format!("找不到 Provider: {provider}"))?;
-    let mut r = p
-        .list(crate::provider::ListRequest {
-            category_id: category_id.to_string(),
-            page,
-            filters: Default::default(),
-        })
-        .await
-        .map_err(|e| e.message)?;
-    proxy_covers(state, provider, &mut r.items).await;
-    Ok(r)
+    get_list_with_health(state, provider, category_id, page).await.result
+}
+
+pub async fn get_list_with_health(
+    state: &AppState,
+    provider: &str,
+    category_id: &str,
+    page: u32,
+) -> crate::health_config::HealthOutcome<crate::model::Page<crate::model::MediaItem>> {
+    let lease = state.registry.get_lease(provider);
+    let health = lease.as_ref().and_then(|lease| lease.health.clone());
+    let result = async {
+        let p = lease.ok_or_else(|| format!("找不到 Provider: {provider}"))?.provider;
+        let mut r = p
+            .list(crate::provider::ListRequest {
+                category_id: category_id.to_string(),
+                page,
+                filters: Default::default(),
+            })
+            .await
+            .map_err(|e| e.message)?;
+        proxy_covers(state, provider, &mut r.items).await;
+        Ok(r)
+
+    }.await;
+    crate::health_config::HealthOutcome { result, health }
 }
 
 /// 把条目里的封面 URL 换成本地代理地址

@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../tokens.dart';
 import 'miuix_controls.dart' as ui;
+import 'app_dialog_shell.dart';
+import 'overlay_motion.dart';
 
 List<String> sourceBackupUrls(String text) => text
     .split(RegExp(r'[\r\n]+'))
@@ -38,6 +40,7 @@ class SourceAddressFields extends StatelessWidget {
         key: const ValueKey('source-address-name'),
         controller: name,
         enabled: enabled,
+        onChanged: (_) => onChanged?.call(),
         decoration: const InputDecoration(
           labelText: '来源名称',
           hintText: '可选，用于区分聚合来源',
@@ -72,3 +75,32 @@ class SourceAddressFields extends StatelessWidget {
     ],
   );
 }
+
+/// Draft dismissal is shared by source addresses and the JS/URL editor.
+/// Neither choice persists configuration; only each form's explicit save does.
+Future<bool> confirmSourceDraftDiscard(BuildContext context) async =>
+    await showAppDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AppDialogShell(
+        title: '放弃未保存的修改？',
+        fill: false,
+        onClose: () => Navigator.of(dialogContext).pop(false),
+        child: const Text('关闭后，本次修改不会保存。'),
+        actions: Wrap(
+          spacing: Sp.x2,
+          runSpacing: Sp.x2,
+          alignment: WrapAlignment.end,
+          children: [
+            ui.TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('继续编辑'),
+            ),
+            ui.FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('放弃修改'),
+            ),
+          ],
+        ),
+      ),
+    ) ==
+    true;

@@ -85,6 +85,8 @@ class ProviderManifest {
     this.brokenReason,
     this.enabled = true,
     this.hidden = false,
+    this.healthConfigManaged = false,
+    this.healthConfigTag,
   });
 
   final String id;
@@ -115,6 +117,8 @@ class ProviderManifest {
   /// ⚠️ 旧核心没有这个键 ⇒ 按 false（不隐藏）—— 那时也确实没有聚合器。
   /// ```
   final bool hidden;
+  final bool healthConfigManaged;
+  final String? healthConfigTag;
 
   factory ProviderManifest.fromJson(Map<String, dynamic> j) => ProviderManifest(
         id: jstr(j, 'id'),
@@ -132,6 +136,8 @@ class ProviderManifest {
         brokenReason: j['broken_reason'] as String?,
         enabled: j['enabled'] as bool? ?? true,
         hidden: j['hidden'] as bool? ?? false,
+        healthConfigManaged: j['health_config_managed'] == true,
+        healthConfigTag: j['health_config_tag'] is String ? j['health_config_tag'] as String : null,
       );
 }
 

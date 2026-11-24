@@ -30,9 +30,28 @@ LOADER_PATCH_SHA256 = '67da828cdfe8bb2771111133af3014cc6a85647fae121e7f5774f8ab5
 TEXT_FIELD = 'lib/src/theme/miuix/components/miuix_textfield.dart'
 TEXT_FIELD_PATCH = 'patches/0003-text-field-focus-semantics.patch'
 TEXT_FIELD_ORIGINAL_SHA256 = 'fdff76549dbb0120fa150080f1a7dee46121613a5e728c8c5cd831c95d02491a'
-TEXT_FIELD_PATCHED_SHA256 = 'f81b2a374555537e667b680b976e4bd9ec640025720c6009608cacb942baa008'
-TEXT_FIELD_PATCH_SHA256 = 'ac4bdf3f1a1702df6d52ab9d3dc06f18535e3668d19e4f3a03afc25a563ee9f3'
-ADDITIONS = {'UPSTREAM_FILES.json', 'SOURIN_PATCH.json', 'SOURIN_PATCHES.md', PATCH, LOADER_PATCH, TEXT_FIELD_PATCH}
+TEXT_FIELD_PATCHED_SHA256 = '1c148200bba91bc90867d0c0020ff53c56c8a35b8e71707f8cd03140450546ed'
+TEXT_FIELD_PATCH_SHA256 = 'd4b40e75e27435e4710051983ea1dbd6c8e0dbbceedee7b72afa41e789435bb4'
+# Retain the authenticated prior focus-only bytes independently of the new patch.
+TEXT_FIELD_FOCUS_ONLY_PATCHED_SHA256 = 'f81b2a374555537e667b680b976e4bd9ec640025720c6009608cacb942baa008'
+TEXT_FIELD_FOCUS_ONLY_PATCH_SHA256 = 'ac4bdf3f1a1702df6d52ab9d3dc06f18535e3668d19e4f3a03afc25a563ee9f3'
+SLIDER = 'lib/src/theme/miuix/components/miuix_slider.dart'
+SLIDER_PATCH = 'patches/0004-slider-thumb-geometry.patch'
+SLIDER_ORIGINAL_SHA256 = 'b19f2f30cc96c480f88234ca21090b3b5223c874b0605fac2da54aaa44723d13'
+SLIDER_PATCHED_SHA256 = '81b08351465e50c0e462d02d4449afaa78a802e8f7d1b841f91aac4dbff9a676'
+SLIDER_PATCH_SHA256 = '3b04408997c8905f6c398bf3552c7c4f2934ea998c608c4c70209fd308fdf827'
+SNACKBAR = 'lib/src/theme/miuix/components/miuix_snackbar.dart'
+SNACKBAR_PATCH = 'patches/0005-snackbar-toast-layout.patch'
+SNACKBAR_ORIGINAL_SHA256 = 'dacdfc14e5344d11e9e5422fdbe93c4346de8c8efbd1a556707b693dc04821ef'
+SNACKBAR_PATCHED_SHA256 = '51820eea97187cb049145f43ae18b5a52eac268175c5ff1dad59f5c883a14327'
+SNACKBAR_PATCH_SHA256 = '35f19caae9e7254db8edbfee1430b39bb2ee11ddeee01acb7bb039ce9951b7da'
+PRESSABLE = 'lib/src/theme/miuix/foundation/miuix_pressable.dart'
+PRESSABLE_PATCH = 'patches/0006-pressable-allocation.patch'
+PRESSABLE_ORIGINAL_SHA256 = '273fc0997f9aa6baaaee45a645c3d7e55b8452cd0f7f7b3ec71cdac9b7c901b1'
+PRESSABLE_PATCHED_SHA256 = '9809f24b9b1971403241951ac29452509a406483439ed63f5cfee7d931108bd5'
+PRESSABLE_PATCH_SHA256 = 'c998c31d30cc9e2335cbe91b6b3da180b49e6cd774b8558041e1f5640d28c2f4'
+ADDITIONS = {'UPSTREAM_FILES.json', 'SOURIN_PATCH.json', 'SOURIN_PATCHES.md',
+             PATCH, LOADER_PATCH, TEXT_FIELD_PATCH, SLIDER_PATCH, SNACKBAR_PATCH, PRESSABLE_PATCH}
 SHADERS = {
     'miuix_bloom_stroke.frag', 'miuix_os4_glass.frag', 'miuix_os4_mask.frag',
     'miuix_os4_stroke.frag', 'miuix_os4_shadow.frag', 'miuix_os4_rim.frag',
@@ -157,7 +176,7 @@ def verify(vendor_root, archive_path=None):
             f'extra={sorted(actual_paths - expected_paths)}')
     for path, entry in included.items():
         safe_path(path)
-        if path in (GLASS, LOADER, TEXT_FIELD):
+        if path in (GLASS, LOADER, TEXT_FIELD, SLIDER, SNACKBAR, PRESSABLE):
             continue
         data = (vendor_root / path).read_bytes()
         require(len(data) == entry['size'] and sha256(data) == entry['sha256'],
@@ -167,8 +186,8 @@ def verify(vendor_root, archive_path=None):
     pubspec = (vendor_root / 'pubspec.yaml').read_text(encoding='utf-8')
     declared = set(re.findall(r'^\s+- shaders/([^\s]+)\s*$', pubspec, re.MULTILINE))
     require(declared == SHADERS, 'Package shader declarations differ from the complete set.')
-    require(metadata['schemaVersion'] == 1 and metadata['modifiedFiles'] == [GLASS, LOADER, TEXT_FIELD],
-            'Only the three pinned shader, loader and input patches may differ upstream.')
+    require(metadata['schemaVersion'] == 1 and metadata['modifiedFiles'] == [GLASS, LOADER, TEXT_FIELD, SLIDER, SNACKBAR, PRESSABLE],
+            'Only the six fixed shader, loader, input, slider, snackbar and pressable patches may differ upstream.')
     require(metadata['upstreamManifestSha256'] == MANIFEST_SHA256,
             'Patch metadata does not bind the upstream manifest.')
     require(metadata['patchFile'] == PATCH and metadata['patchSha256'] == PATCH_SHA256,
@@ -210,6 +229,8 @@ def verify(vendor_root, archive_path=None):
             'Demand-loader reverse patch does not reconstruct the exact upstream file.')
     require(apply_patch_bytes(loader_original, loader_patch, target=LOADER) == loader_patched,
             'Demand-loader replay does not reconstruct the exact downstream file.')
+    require(metadata['revision'] == 'sourin-text-field-semantics-v2',
+            'Text-field metadata revision differs.')
     text_field = metadata['textFieldSemanticsPatch']
     require((text_field['file'], text_field['upstreamSha256'], text_field['patchedSha256'],
              text_field['patchFile'], text_field['patchSha256']) ==
@@ -225,6 +246,55 @@ def verify(vendor_root, archive_path=None):
             'Text-field reverse patch does not reconstruct the exact upstream file.')
     require(apply_patch_bytes(text_field_original, text_field_patch, target=TEXT_FIELD) == text_field_patched,
             'Text-field replay does not reconstruct the exact downstream file.')
+    # The previous revision is retained as exact raw patch bytes in JSON, not a
+    # normalized source digest or an unpinned runtime-derived acceptance value.
+    predecessor = text_field['focusOnlyPredecessor']
+    require((predecessor['revision'], predecessor['patchedSha256'],
+             predecessor['patchedSize'], predecessor['patchSha256'], predecessor['patchSize']) ==
+            ('sourin-text-field-semantics-v1', TEXT_FIELD_FOCUS_ONLY_PATCHED_SHA256,
+             13776, TEXT_FIELD_FOCUS_ONLY_PATCH_SHA256, 877),
+            'Text-field focus-only predecessor metadata differs.')
+    predecessor_patch = predecessor['patchUtf8'].encode('utf-8')
+    require(len(predecessor_patch) == 877 and
+            sha256(predecessor_patch) == TEXT_FIELD_FOCUS_ONLY_PATCH_SHA256,
+            'Text-field focus-only predecessor raw patch bytes differ.')
+    predecessor_patched = apply_patch_bytes(text_field_original, predecessor_patch, target=TEXT_FIELD)
+    require(len(predecessor_patched) == 13776 and
+            sha256(predecessor_patched) == TEXT_FIELD_FOCUS_ONLY_PATCHED_SHA256,
+            'Text-field focus-only replay does not reconstruct the exact pinned prior file.')
+    require(apply_patch_bytes(predecessor_patched, predecessor_patch, reverse=True,
+                              target=TEXT_FIELD) == text_field_original,
+            'Text-field focus-only reverse does not reconstruct the exact upstream file.')
+    # Each newly registered file has its own fixed original/source/patch pins.
+    # It is not accepted merely because it appears in the modified-file inventory.
+    for name, revision, target, patch_path, original_hash, original_size, patched_hash, patched_size, patch_hash, patch_size in (
+        ('sliderGeometryPatch', 'sourin-slider-thumb-geometry-v1', SLIDER, SLIDER_PATCH,
+         SLIDER_ORIGINAL_SHA256, 55653, SLIDER_PATCHED_SHA256, 56687, SLIDER_PATCH_SHA256, 22039),
+        ('snackbarLayoutPatch', 'sourin-snackbar-toast-layout-v1', SNACKBAR, SNACKBAR_PATCH,
+         SNACKBAR_ORIGINAL_SHA256, 22382, SNACKBAR_PATCHED_SHA256, 22572, SNACKBAR_PATCH_SHA256, 3197),
+        ('pressableAllocationPatch', 'sourin-pressable-lazy-allocation-v1', PRESSABLE, PRESSABLE_PATCH,
+         PRESSABLE_ORIGINAL_SHA256, 13353, PRESSABLE_PATCHED_SHA256, 13500, PRESSABLE_PATCH_SHA256, 1795),
+    ):
+        binding = metadata[name]
+        require((binding['revision'], binding['file'], binding['patchFile'],
+                 binding['upstreamSha256'], binding['upstreamSize'],
+                 binding['patchedSha256'], binding['patchedSize'],
+                 binding['patchSha256'], binding['patchSize']) ==
+                (revision, target, patch_path, original_hash, original_size,
+                 patched_hash, patched_size, patch_hash, patch_size),
+                f'{name} metadata differs from fixed pins.')
+        source_bytes = (vendor_root / target).read_bytes()
+        patch_bytes = (vendor_root / patch_path).read_bytes()
+        require(len(source_bytes) == patched_size and sha256(source_bytes) == patched_hash,
+                f'{name} current raw source differs.')
+        require(len(patch_bytes) == patch_size and sha256(patch_bytes) == patch_hash,
+                f'{name} raw patch differs.')
+        original_bytes = apply_patch_bytes(source_bytes, patch_bytes, reverse=True, target=target)
+        require(len(original_bytes) == original_size == included[target]['size'] and
+                sha256(original_bytes) == original_hash == included[target]['sha256'],
+                f'{name} reverse does not reconstruct authenticated upstream bytes.')
+        require(apply_patch_bytes(original_bytes, patch_bytes, target=target) == source_bytes,
+                f'{name} forward replay does not reconstruct exact current raw bytes.')
     if archive_path is not None:
         verify_archive(archive_path, manifest)
     return {
@@ -233,7 +303,7 @@ def verify(vendor_root, archive_path=None):
         'version': '1.3.0',
         'vendorFiles': len(actual_paths),
         'upstreamFiles': len(included),
-        'unchangedUpstreamFiles': len(included) - 3,
+        'unchangedUpstreamFiles': len(included) - 6,
         'shaderFiles': len(SHADERS),
         'archiveVerified': archive_path is not None,
         'archiveSha256': ARCHIVE_SHA256,
@@ -249,6 +319,22 @@ def verify(vendor_root, archive_path=None):
         'textFieldPatchedSha256': TEXT_FIELD_PATCHED_SHA256,
         'textFieldPatchSha256': TEXT_FIELD_PATCH_SHA256,
         'exactTextFieldPatchRoundTrip': True,
+        'originalTextFieldSha256': TEXT_FIELD_ORIGINAL_SHA256,
+        'textFieldFocusOnlyPatchedSha256': TEXT_FIELD_FOCUS_ONLY_PATCHED_SHA256,
+        'textFieldFocusOnlyPatchSha256': TEXT_FIELD_FOCUS_ONLY_PATCH_SHA256,
+        'exactTextFieldFocusOnlyPatchRoundTrip': True,
+        'sliderOriginalSha256': SLIDER_ORIGINAL_SHA256,
+        'sliderPatchedSha256': SLIDER_PATCHED_SHA256,
+        'sliderPatchSha256': SLIDER_PATCH_SHA256,
+        'exactSliderPatchRoundTrip': True,
+        'snackbarOriginalSha256': SNACKBAR_ORIGINAL_SHA256,
+        'snackbarPatchedSha256': SNACKBAR_PATCHED_SHA256,
+        'snackbarPatchSha256': SNACKBAR_PATCH_SHA256,
+        'exactSnackbarPatchRoundTrip': True,
+        'pressableOriginalSha256': PRESSABLE_ORIGINAL_SHA256,
+        'pressablePatchedSha256': PRESSABLE_PATCHED_SHA256,
+        'pressablePatchSha256': PRESSABLE_PATCH_SHA256,
+        'exactPressablePatchRoundTrip': True,
         'runtimeValidation': 'Not performed by this read-only source verifier.',
     }
 

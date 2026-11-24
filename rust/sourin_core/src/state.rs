@@ -313,90 +313,24 @@ impl AppState {
                 }
                 // TVBox 源是纯 HTTP 协议，不需要握手 → 同步重建即可，
                 // 分类表在导入时已探测并持久化，这里不再联网。
-                PersistedProvider::Tvbox {
-                    id,
-                    name,
-                    api,
-                    categories,
-                    parsers,
-                    ext,
-                } => {
-                    /*
-                     * ★★★ 第19项收口：`csp_Xxx` 必须走 **csp 路由**，不许走苹果CMS
-                     *
-                     * # 为什么这里要分支（改前是单一路径）
-                     * csp 源的 api 是 `"csp_Bili"`（不是 URL）：
-                     * ```text
-                     * TvboxAppleCmsProvider::new("csp_Bili") → Err("接口地址不是 http(s)")
-                     * ⇒ 用户重启后源消失，且日志只有一句"恢复失败"
-                     * ```
-                     * 现在按 api 形态分流：
-                     * ```text
-                     * csp_Xxx → csp::provider::CspProvider::new(id, name, api, ext, categories)
-                     * 其余    → TvboxAppleCmsProvider::new(...)（原行为一字未改）
-                     * ```
-                     *
-                     * # 未实现的类：如实降级，不静默、不 panic、不连坐
-                     * ```text
-                     * · 落一条 warn（含类名与原因）
-                     * · 记进 restore_failures ⇒ 写入 data_dir/restore-failures.json（可查询）
-                     * · **只跳过这一条**：其余源照常恢复
-                     * ```
-                     * 为什么不做成 panic 或整体失败：一条旧配置里的坏类
-                     * 不该让用户所有源都起不来（那正是本文件反复强调的
-                     * "单个源失败只跳过它自己"）。
-                     */
-                    if crate::csp::is_csp(api) {
-                        /*
-                         * ★ 2026-10-28：记下"配置里已经有的 csp 类"
-                         *   —— 下面「内置 csp 源」要跳过它们，否则同一个类会出两条源。
-                         */
-                        imported_csp_apis.insert(api.to_string());
-                        let ext_text = ext.as_deref().unwrap_or("");
-                        match crate::csp::provider::CspProvider::new(
-                            id.clone(),
-                            name.clone(),
-                            api,
-                            ext_text,
-                            categories.clone(),
-                            // ★ 从落盘的 TVBox 源记录恢复 ⇒ 同样是"导入来源"
-                            //   （判据是来源，不是 id 命名 —— 见 CspProvider::new 的注释）
-                            true,
-                            // 导入的子站藏起来（经聚合二级页使用）
-                            true,
-                        ) {
-                            Ok(p) => {
-                                registry.register(Arc::new(p.with_proxy(proxy.clone())));
-                                ok += 1;
-                            }
-                            Err(e) => {
-                                log::warn!(
-                                    "csp 源 {id}（{api}）恢复失败（已跳过，其余源不受影响）: {e}"
-                                );
-                                restore_failures.push(crate::persist::RestoreFailure {
-                                    id: id.clone(),
-                                    api: api.clone(),
-                                    reason: e,
-                                });
-                            }
+                config @ PersistedProvider::Tvbox { id, api, .. } => {
+                    let normalized_api = crate::tvbox::normalize_api_url(api);
+                    let is_csp = crate::csp::is_csp(&normalized_api);
+                    if is_csp {
+                        imported_csp_apis.insert(normalized_api);
+                    }
+                    match crate::tvbox::build_persisted_site_provider(config, proxy.clone()) {
+                        Ok((provider, tag)) => {
+                            registry.register_with_default_enabled_and_health(provider, true, Some(tag));
+                            ok += 1;
                         }
-                    } else {
-                        match crate::tvbox::TvboxAppleCmsProvider::new(
-                            id.clone(),
-                            name.clone(),
-                            api,
-                            categories.clone(),
-                        ) {
-                            Ok(p) => {
-                                registry.register(Arc::new(
-                                    p.with_proxy(proxy.clone())
-                                        .with_parsers(parsers.clone()),
-                                ));
-                                ok += 1;
-                            }
-                            // 单个源失败只跳过它自己 —— 不影响其余源与内置插件
-                            Err(e) => log::warn!("TVBox 源 {id} 恢复失败（已跳过）: {e}"),
+                        Err(e) if is_csp => {
+                            log::warn!("csp 源 {id}（{api}）恢复失败（已跳过，其余源不受影响）: {e}");
+                            restore_failures.push(crate::persist::RestoreFailure {
+                                id: id.clone(), api: api.clone(), reason: e,
+                            });
                         }
+                        Err(e) => log::warn!("TVBox 源 {id} 恢复失败（已跳过）: {e}"),
                     }
                 }
             }
@@ -1455,6 +1389,7 @@ mod tests {
             ("bad-scheme", "ftp://example.invalid/vod"),
             ("ok-3", "https://example.invalid/third/vod"),
         ].into_iter().map(|(id, api)| PersistedProvider::Tvbox {
+            searchable: None,
             id: id.into(), name: id.into(), api: api.into(),
             categories: vec![], parsers: vec![], ext: None,
         }).collect();

@@ -36,6 +36,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../tokens.dart';
+import '../../core/sourin_api.dart' show PlaybackErrorText;
+import 'motion_prefs.dart';
 import '../../design/icons/app_icons.dart';
 
 /// 挂在 `MaterialApp.builder` 里的 toast 宿主
@@ -191,6 +193,29 @@ class _AppToasterState extends State<AppToaster> {
       });
       return;
     }
+    message = PlaybackErrorText.forDisplay(message)
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (message.isEmpty) return;
+    final existing = _entries
+        .where(
+          (entry) =>
+              entry.message == message &&
+              entry.style?.icon == style?.icon &&
+              entry.style?.accent == style?.accent &&
+              entry.style?.actionLabel == style?.actionLabel &&
+              entry.style?.onAction == style?.onAction,
+        )
+        .firstOrNull;
+    if (existing != null) {
+      existing.expiration?.cancel();
+      existing.expiration = Timer(duration, () => _dismiss(existing.id));
+      setState(
+        () => existing.remainingTicks = (duration.inMilliseconds / 100).ceil(),
+      );
+      _startClock();
+      return;
+    }
     final e = _ToastEntry(
       message,
       style,
@@ -252,7 +277,7 @@ class _AppToasterState extends State<AppToaster> {
             Positioned(
               left: 0,
               right: 0,
-              bottom: Sp.x10,
+              bottom: Sp.bottomBarInset + Sp.x3,
               // WidgetsApp's Navigator Scope is a closed traversal loop. The
               // global visual overlay joins the active page's focus scope so
               // Tab can reach it without moving focus when a toast appears.
@@ -310,8 +335,17 @@ class _ToastCardState extends State<_ToastCard> {
   @override
   Widget build(BuildContext context) {
     final colors = miuix.MiuixSnackbarDefaults.snackbarColors(context);
-    return Opacity(
-      opacity: widget.fade,
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: MotionPrefs.duration(context, Motion.fast),
+      curve: Motion.easeOut,
+      builder: (context, value, child) => Opacity(
+        opacity: value * widget.fade,
+        child: Transform.translate(
+          offset: Offset(0, Sp.x2 * (1 - value)),
+          child: child,
+        ),
+      ),
       child: Padding(
         padding: const EdgeInsets.only(top: Sp.x2, left: Sp.x3, right: Sp.x3),
         child: Center(
@@ -354,19 +388,29 @@ class _ToastCardState extends State<_ToastCard> {
                   button: true,
                   label: '关闭提示：${widget.message}',
                   onTap: widget.onClose,
-                  child: miuix.MiuixSnackbar(
-                    data: _ToastData(
-                      widget.message,
-                      widget.style,
-                      widget.onClose,
-                    ),
-                    colors: miuix.MiuixSnackbarColors(
-                      containerColor: colors.containerColor,
-                      contentColor: colors.contentColor,
-                      actionContentColor: colors.actionContentColor,
-                      dismissActionContentColor: colors.contentColor,
-                      actionContainerColor:
-                          widget.style?.accent ?? colors.actionContainerColor,
+                  child: IntrinsicWidth(
+                    child: miuix.MiuixSnackbar(
+                      leading: widget.style?.icon == null
+                          ? null
+                          : Icon(
+                              widget.style!.icon,
+                              size: Sp.x5,
+                              color:
+                                  widget.style?.accent ?? colors.contentColor,
+                            ),
+                      data: _ToastData(
+                        widget.message,
+                        widget.style,
+                        widget.onClose,
+                      ),
+                      colors: miuix.MiuixSnackbarColors(
+                        containerColor: colors.containerColor,
+                        contentColor: colors.contentColor,
+                        actionContentColor: colors.actionContentColor,
+                        dismissActionContentColor: colors.contentColor,
+                        actionContainerColor:
+                            widget.style?.accent ?? colors.actionContainerColor,
+                      ),
                     ),
                   ),
                 ),

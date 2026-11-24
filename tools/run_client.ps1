@@ -153,8 +153,17 @@ if ($Dev) {
     # 只读真实目录，只往 $DataDir 写；已有的文件不覆盖（见该脚本头部）。
     & (Join-Path $PSScriptRoot "seed_dev_data.ps1") -Target $DataDir
     if ($LASTEXITCODE -ne 0) { throw "seed_dev_data.ps1 失败（exit $LASTEXITCODE）" }
-    & $flutter run -t lib/shell.dart "--dart-define=DATA_DIR_OVERRIDE=$DataDir" @credArgs
-    exit $LASTEXITCODE
+    # This is the ordinary developer launch, not the task-window launcher.
+    # Limit the environment change to the child launch and restore the caller.
+    $previousTaskNoActivate = $env:SOURIN_TASK_NO_ACTIVATE
+    try {
+        $env:SOURIN_TASK_NO_ACTIVATE = $null
+        & $flutter run -t lib/shell.dart "--dart-define=DATA_DIR_OVERRIDE=$DataDir" @credArgs
+        $devExitCode = $LASTEXITCODE
+    } finally {
+        $env:SOURIN_TASK_NO_ACTIVATE = $previousTaskNoActivate
+    }
+    exit $devExitCode
 }
 
 # ── ③ 编（**-t lib/shell.dart 是硬编码的，改不了**）──
@@ -243,15 +252,24 @@ if ($BuildOnly) { Ok "只编不跑（-BuildOnly）"; exit 0 }
 
 # ── ⑤ 启动 ──
 Step 5 "启动客户端"
-Get-Process sourin_spike -ErrorAction SilentlyContinue | ForEach-Object {
-    Write-Host "  关掉已在跑的 pid=$($_.Id)"
-    $_.CloseMainWindow() | Out-Null; Start-Sleep -Milliseconds 700
-    if (-not $_.HasExited) { $_.Kill() }
+# Preserve any running client. The native single-instance mutex owns handoff.
+# A normal launch must not inherit a previous task's no-activation policy.
+$previousTaskNoActivate = $env:SOURIN_TASK_NO_ACTIVATE
+try {
+    $env:SOURIN_TASK_NO_ACTIVATE = $null
+    $p = Start-Process -FilePath $exe -WorkingDirectory $rel -PassThru
+} finally {
+    $env:SOURIN_TASK_NO_ACTIVATE = $previousTaskNoActivate
 }
-$p = Start-Process -FilePath $exe -WorkingDirectory $rel -PassThru
 Start-Sleep -Seconds 6
 $p.Refresh()
-if ($p.HasExited) { throw "客户端起来后立刻退出了（exit $($p.ExitCode)）—— 看 %APPDATA%\app.sourin.player\logs\ 最新那份" }
+if ($p.HasExited) {
+    if ($p.ExitCode -eq 0) {
+        Ok "启动进程正常结束（exit 0）；已有实例由原单实例逻辑处理，未关闭已有进程。"
+        exit 0
+    }
+    throw "客户端起来后立刻退出了（exit $($p.ExitCode)）—— 看 %APPDATA%\app.sourin.player\logs\ 最新那份"
+}
 Ok "pid=$($p.Id)  标题=[$($p.MainWindowTitle)]  工作集=$([math]::Round($p.WorkingSet64/1MB,1)) MB"
 Write-Host ""
 Write-Host "  数据目录 = $env:APPDATA\app.sourin.player（产品正常行为；-Dev 才会隔离）" -ForegroundColor DarkGray

@@ -3516,13 +3516,9 @@ fn store_guard() -> std::sync::MutexGuard<'static, ()> {
 fn store_write_atomic(path: &std::path::Path, body: &str) -> std::result::Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, body).map_err(|e| format!("写入临时文件失败: {e}"))?;
-    /*
-     * ⚠️ Windows 的 `rename` 在**目标已存在**时会失败（不像 POSIX 会覆盖）——
-     *    所以先删目标。删与改名之间有极小窗口（目标短暂不存在），
-     *    读侧那时拿到"文件不存在" → 同样兜底成空 map。
-     *    这比"读到半截 JSON"好：**不存在**是明确的，半截是**欺骗性**的。
-     */
-    let _ = std::fs::remove_file(path);
+    // rename replaces an existing file on Windows as well. Keep the old file
+    // until replacement succeeds: deleting it first loses valid credentials
+    // and config when the later rename is rejected (for example by a lock).
     std::fs::rename(&tmp, path).map_err(|e| format!("替换数据文件失败: {e}"))
 }
 
@@ -3576,6 +3572,7 @@ fn config_read(
 }
 
 /// 写一个配置值
+#[cfg(test)]
 fn config_write(
     dir: &std::path::Path,
     plugin_id: &str,
@@ -3618,7 +3615,7 @@ pub fn config_write_many(
     plugin_id: &str,
     values: &serde_json::Map<String, serde_json::Value>,
 ) -> std::result::Result<usize, String> {
-    let mut n = 0;
+    let mut accepted = Vec::with_capacity(values.len());
     for (k, v) in values {
         let Some(field) = fields.iter().find(|f| &f.key == k) else {
             // ⚠️ 未声明的键**直接忽略**而不是报错：
@@ -3629,10 +3626,25 @@ pub fn config_write_many(
         if !config_value_ok(field, v) {
             return Err(format!("配置项「{}」的值类型不对", field.label));
         }
-        config_write(dir, plugin_id, k, v.clone())?;
-        n += 1;
+        accepted.push((k, v));
     }
-    Ok(n)
+    if accepted.is_empty() {
+        return Ok(0);
+    }
+
+    // Validate the entire edit before changing any field, then merge under the
+    // same lock as host.store so its unrelated session/config keys survive.
+    let written = accepted.len();
+    let _guard = store_guard();
+    let mut map = store_load(dir, plugin_id);
+    for (key, value) in accepted {
+        map.insert(format!("{CONFIG_PREFIX}{key}"), value.clone());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建插件数据目录失败: {e}"))?;
+    let body = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
+    store_write_atomic(&store_path(dir, plugin_id), &body)
+        .map_err(|e| format!("写入插件数据失败: {e}"))?;
+    Ok(written)
 }
 
 /// 值是否符合该控件的类型
@@ -7300,6 +7312,159 @@ globalThis.plugin = {
         assert!(r.get("幽灵项").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn config_batch_fixture_dir(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "sourin-config-batch-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn config_batch_rejects_late_invalid_value_without_partial_commit() {
+        let dir = config_batch_fixture_dir("invalid");
+        let fields = vec![field("a_endpoint", "text"), field("z_enabled", "switch")];
+        store_write(&dir, "p1", "session", Some("retained-session".into())).unwrap();
+        config_write(&dir, "p1", "a_endpoint", serde_json::json!("old-endpoint")).unwrap();
+        config_write(&dir, "p1", "z_enabled", serde_json::json!(true)).unwrap();
+        let before = std::fs::read(store_path(&dir, "p1")).unwrap();
+        let values = serde_json::json!({
+            "a_endpoint": "new-endpoint",
+            "z_enabled": "invalid-switch-value",
+        });
+        let values = values.as_object().unwrap();
+        assert_eq!(values.keys().next().unwrap(), "a_endpoint");
+
+        let error = config_write_many(&dir, &fields, "p1", values)
+            .expect_err("the second declared field has the wrong type");
+
+        assert!(error.contains("z_enabled"));
+        assert_eq!(
+            config_read(&dir, "p1", "a_endpoint"),
+            Some(serde_json::json!("old-endpoint")),
+            "reject the complete edit before changing its first valid field"
+        );
+        assert_eq!(std::fs::read(store_path(&dir, "p1")).unwrap(), before);
+        assert_eq!(store_read(&dir, "p1", "session").as_deref(), Some("retained-session"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn config_batch_undeclared_only_has_no_disk_write() {
+        let dir = config_batch_fixture_dir("unknown");
+        let fields = vec![field("endpoint", "text")];
+        let values = serde_json::json!({"retired_key": "ignored"});
+
+        let written = config_write_many(&dir, &fields, "p1", values.as_object().unwrap()).unwrap();
+
+        assert_eq!(written, 0);
+        assert!(!dir.exists(), "ignoring unknown keys must not create a data file or directory");
+    }
+
+    #[test]
+    fn config_batch_writes_declared_values_and_preserves_store_and_other_config() {
+        let dir = config_batch_fixture_dir("merge");
+        store_write(&dir, "p1", "endpoint", Some("store-value".into())).unwrap();
+        store_write(&dir, "p1", "session", Some("retained-session".into())).unwrap();
+        config_write(&dir, "p1", "untouched", serde_json::json!("retained-config")).unwrap();
+        let fields = vec![field("endpoint", "text"), field("enabled", "switch")];
+        let values = serde_json::json!({
+            "endpoint": "new-endpoint", "enabled": true, "retired_key": "ignored",
+        });
+
+        let written = config_write_many(&dir, &fields, "p1", values.as_object().unwrap()).unwrap();
+
+        assert_eq!(written, 2);
+        assert_eq!(config_read(&dir, "p1", "endpoint"), Some(serde_json::json!("new-endpoint")));
+        assert_eq!(config_read(&dir, "p1", "enabled"), Some(serde_json::json!(true)));
+        assert_eq!(config_read(&dir, "p1", "untouched"), Some(serde_json::json!("retained-config")));
+        assert_eq!(store_read(&dir, "p1", "endpoint").as_deref(), Some("store-value"));
+        assert_eq!(store_read(&dir, "p1", "session").as_deref(), Some("retained-session"));
+        let disk: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(store_path(&dir, "p1")).unwrap()
+        ).unwrap();
+        assert!(disk.get("cfg:retired_key").is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn store_atomic_locked_temporary_rename_failure_keeps_old_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = config_batch_fixture_dir("locked-temp");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = store_path(&dir, "p1");
+        let old = br#"{"session":"retained-session"}"#;
+        std::fs::write(&path, old).unwrap();
+        let temporary = path.with_extension("json.tmp");
+        std::fs::write(&temporary, b"placeholder").unwrap();
+        // Allow the helper's temporary write, but deny deleting/renaming its
+        // source file. This fails the real rename after the write succeeds.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2) // FILE_SHARE_READ | FILE_SHARE_WRITE
+            .open(&temporary)
+            .unwrap();
+        let replacement = r#"{"session":"new-session"}"#;
+
+        let error = store_write_atomic(&path, replacement)
+            .expect_err("the open temporary file must reject rename");
+        drop(held);
+
+        assert!(error.contains("替换数据文件失败"));
+        assert_eq!(std::fs::read(&temporary).unwrap(), replacement.as_bytes());
+        assert_eq!(
+            std::fs::read(&path).expect("a failed rename must retain the old destination"),
+            old
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn store_atomic_locked_destination_failure_keeps_old_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = config_batch_fixture_dir("locked-target");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = store_path(&dir, "p1");
+        let old = br#"{"session":"retained-session"}"#;
+        std::fs::write(&path, old).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2) // FILE_SHARE_READ | FILE_SHARE_WRITE
+            .open(&path)
+            .unwrap();
+
+        let error = store_write_atomic(&path, r#"{"session":"new-session"}"#)
+            .expect_err("the open destination must reject replacement");
+        drop(held);
+
+        assert!(error.contains("替换数据文件失败"));
+        assert_eq!(std::fs::read(&path).unwrap(), old);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn store_atomic_replaces_existing_windows_file_without_losing_store() {
+        let dir = config_batch_fixture_dir("replace-target");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = store_path(&dir, "p1");
+        std::fs::write(&path, br#"{"session":"retained-session","cfg:endpoint":"old"}"#).unwrap();
+        let replacement = r#"{"session":"retained-session","cfg:endpoint":"new"}"#;
+
+        store_write_atomic(&path, replacement).unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), replacement.as_bytes());
+        assert!(!path.with_extension("json.tmp").exists());
+        assert_eq!(store_read(&dir, "p1", "session").as_deref(), Some("retained-session"));
+        assert_eq!(config_read(&dir, "p1", "endpoint"), Some(serde_json::json!("new")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// 配置与 `host.store` **互不干扰**（同一文件、不同前缀）

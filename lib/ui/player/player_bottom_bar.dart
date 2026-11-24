@@ -122,8 +122,10 @@ class _BarAction {
     this.active = false,
     this.popoverId,
     this.key,
+    this.group = 0,
   });
 
+  final int group;
   final IconData icon;
   final String? label;
   final String? tooltip;
@@ -599,6 +601,7 @@ class PlayerBottomBar extends StatelessWidget {
     return [
       if (hasEpisodes && !isTouch)
         _BarAction(
+          group: 0,
           icon: AppIcons.list,
           label: '选集',
           tooltip: '选集',
@@ -606,6 +609,7 @@ class PlayerBottomBar extends StatelessWidget {
         ),
       if (streams.length > 1)
         _BarAction(
+          group: 1,
           icon: AppIcons.high_quality,
           label: '清晰度',
           tooltip: '清晰度',
@@ -614,6 +618,7 @@ class PlayerBottomBar extends StatelessWidget {
         ),
       if (lineOptions.length > 1)
         _BarAction(
+          group: 1,
           icon: AppIcons.swap_horiz,
           label: '线路',
           tooltip: '线路',
@@ -630,6 +635,7 @@ class PlayerBottomBar extends StatelessWidget {
        */
       if (trackGroups.isNotEmpty)
         _BarAction(
+          group: 1,
           icon: AppIcons.closed_caption,
           tooltip: '字幕与音轨',
           popoverId: PlayerPopoverIds.tracks,
@@ -673,6 +679,7 @@ class PlayerBottomBar extends StatelessWidget {
            * `comments_disabled` (bubble with a slash = "commentary off") so the
            * on/off pair stays as legible as subtitles/subtitles_off was.
            */
+          group: 1,
           key: danmakuToggleKey,
           icon: danmakuEnabled ? AppIcons.comment : AppIcons.comments_disabled,
           label: '弹幕',
@@ -695,6 +702,7 @@ class PlayerBottomBar extends StatelessWidget {
           //
           //   宿主没给 `danmakuQuick`（老调用点 / 测试夹具）⇒ 退回旧行为：
           //   直连 `onDanmakuSettings`（一次点开全屏大卡片），保兼容。
+          group: 1,
           key: danmakuSettingsKey,
           // 2026-10-15 (Owner): a gear, not the slider/tune glyph -- the gear is
           // what the streaming sites pair with the danmaku toggle.
@@ -707,6 +715,7 @@ class PlayerBottomBar extends StatelessWidget {
         ),
       ],
       _BarAction(
+        group: 2,
         icon: AppIcons.more_horiz,
         label: '更多',
         tooltip: '更多',
@@ -729,12 +738,14 @@ class PlayerBottomBar extends StatelessWidget {
          * disabled rather than absent, which is what the original design said.
          */
         _BarAction(
+          group: 3,
           icon: AppIcons.skip_previous,
           tooltip: '上一集',
           enabled: hasPrev,
           onTap: onPrev,
         ),
         _BarAction(
+          group: 3,
           icon: AppIcons.skip_next,
           tooltip: '下一集',
           enabled: hasNext,
@@ -742,6 +753,7 @@ class PlayerBottomBar extends StatelessWidget {
         ),
       ],
       _BarAction(
+        group: 4,
         icon: fullscreen ? AppIcons.fullscreen_exit : AppIcons.fullscreen,
         tooltip: fullscreen ? '退出全屏' : '全屏',
         onTap: onToggleFullscreen,
@@ -924,25 +936,10 @@ class PlayerBottomBar extends StatelessWidget {
               key: danmakuQuickSearchKey,
               label: '搜索弹幕',
               hint: '详情 / 批量绑定',
-              onTap: d.onOpenSearch!,
-            ),
-            if (d.loadNotice.isNotEmpty) PopoverGroupLabel(d.loadNotice),
-            if (d.onSearch != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(Sp.x3, 0, Sp.x3, Sp.x3),
-                child: _QuickDanmakuSearch(
-                  keyword: d.searchKeyword,
-                  loading: d.searchLoading,
-                  onSearch: d.onSearch!,
-                ),
-              ),
-            DanmakuQuickSearchResults(
-              results: d.searchResults,
-              loading: d.searchLoading,
-              searched: d.searchSearched,
-              stale: d.searchStale,
-              failed: d.searchFailed,
-              onPickMatch: d.onPickMatch,
+              onTap: () {
+                controller.close();
+                d.onOpenSearch!();
+              },
             ),
             const PopoverDivider(),
           ],
@@ -1014,7 +1011,10 @@ class PlayerBottomBar extends StatelessWidget {
             key: danmakuQuickAdvancedKey,
             label: '高级设置',
             hint: '凭证 / 屏蔽词',
-            onTap: d.onOpenAdvanced,
+            onTap: () {
+              controller.close();
+              d.onOpenAdvanced();
+            },
           ),
         ],
       ),
@@ -1553,6 +1553,7 @@ class PlayerBottomBar extends StatelessWidget {
             onTap: onTogglePlay,
             big: true,
           ),
+          const SizedBox(width: Sp.x2),
           _VolumeControl(
             muted: muted,
             volume: volume,
@@ -1560,6 +1561,7 @@ class PlayerBottomBar extends StatelessWidget {
             onVolume: onVolume,
             compact: avail < 400,
           ),
+          const SizedBox(width: Sp.x2),
           _PopoverButton(
             controller: controller,
             id: PlayerPopoverIds.rate,
@@ -1571,45 +1573,73 @@ class PlayerBottomBar extends StatelessWidget {
 
         // ── 条件项（选集 / 清晰度 / 字幕 / 弹幕 / 更多 / 下一集）──
         final secondary = <Widget>[
-          for (final a in actions)
-            if (a.popoverId == null && a.onTap == null)
-              _BarIconButton(
-                key: a.key,
-                icon: a.icon,
-                tooltip: a.tooltip,
-                enabled: a.enabled,
-                active: a.active,
-              )
-            // ★ CR-18：`popoverId != null` 就要走 [_PopoverButton]。
-            //   以前这里只判 `label != null`，于是「字幕与音轨」这类
-            //   **只有图标 + popoverId** 的条目落到下面的 `_BarIconButton`,
-            //   而它的 onTap 本来就是 null ⇒ `IconButton.onPressed == null`
-            //   ⇒ 永远点不动、永远灰着，弹层也就永远打不开。
-            else if (a.label != null || a.popoverId != null)
-              _PopoverButton(
-                key: a.key,
-                controller: controller,
-                id: a.popoverId ?? '',
-                icon: a.icon,
-                label: a.label,
-                tooltip: a.tooltip,
-                active: a.active,
-                onTap: a.onTap,
-              )
-            else
-              _BarIconButton(
-                key: a.key,
-                icon: a.icon,
-                tooltip: a.tooltip,
-                enabled: a.enabled,
-                active: a.active,
-                onTap: a.onTap,
+          for (var index = 0; index < actions.length; index++) ...[
+            if (index > 0)
+              SizedBox(
+                key: ValueKey('player-control-gap-$index'),
+                width: actions[index - 1].group == actions[index].group
+                    ? Sp.x1
+                    : Sp.x3,
               ),
+            if (actions[index] case final a)
+              if (a.popoverId == null && a.onTap == null)
+                _BarIconButton(
+                  key: a.key,
+                  icon: a.icon,
+                  tooltip: a.tooltip,
+                  enabled: a.enabled,
+                  active: a.active,
+                )
+              // ★ CR-18：`popoverId != null` 就要走 [_PopoverButton]。
+              //   以前这里只判 `label != null`，于是「字幕与音轨」这类
+              //   **只有图标 + popoverId** 的条目落到下面的 `_BarIconButton`,
+              //   而它的 onTap 本来就是 null ⇒ `IconButton.onPressed == null`
+              //   ⇒ 永远点不动、永远灰着，弹层也就永远打不开。
+              else if (a.label != null || a.popoverId != null)
+                _PopoverButton(
+                  key: a.key,
+                  controller: controller,
+                  id: a.popoverId ?? '',
+                  icon: a.icon,
+                  label: a.label,
+                  tooltip: a.tooltip,
+                  active: a.active,
+                  onTap: a.onTap,
+                )
+              else
+                _BarIconButton(
+                  key: a.key,
+                  icon: a.icon,
+                  tooltip: a.tooltip,
+                  enabled: a.enabled,
+                  active: a.active,
+                  onTap: a.onTap,
+                ),
+          ],
         ];
 
         final wide = avail >= _kBarRowWidth;
         if (wide) {
-          return Row(children: [...primary, const Spacer(), ...secondary]);
+          return Row(
+            children: [
+              ...primary,
+              const SizedBox(width: Sp.x4),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, remaining) => SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minWidth: remaining.maxWidth),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: secondary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
         }
         // 窄 / 中档：第一行常驻 + 弹性 + 全屏，其余条件项横滑兜底
         return Column(
@@ -2328,8 +2358,9 @@ class PlayerBufferedRange {
 class PlayerProgressSlider extends StatefulWidget {
   static const Key sliderKey = ValueKey<String>('player-progress-miuix-slider');
   static const Key bufferKey = ValueKey<String>('player-progress-buffer');
-  static const double trackHeight = 4;
-  static const double hitHeight = 28;
+  static const double trackHeight = Sp.x1;
+  static const double hitHeight = Sp.x10;
+  static const double thumbRadius = Sp.x1 + Sp.x1 / 2;
   static const Color thumbColor = Colors.white;
 
   const PlayerProgressSlider({
@@ -2402,6 +2433,7 @@ class _PlayerProgressSliderState extends State<PlayerProgressSlider> {
                 key: PlayerProgressSlider.sliderKey,
                 height: PlayerProgressSlider.hitHeight,
                 trackHeight: height,
+                thumbRadius: PlayerProgressSlider.thumbRadius,
                 value: shown,
                 max: total,
                 activeColor: const Color(0xFF32C7FF),
@@ -2644,62 +2676,6 @@ class _DanmakuSendInlineState extends State<DanmakuSendInline> {
       ],
     );
   }
-}
-
-class _QuickDanmakuSearch extends StatefulWidget {
-  const _QuickDanmakuSearch({
-    required this.keyword,
-    required this.onSearch,
-    this.loading = false,
-  });
-  final String keyword;
-  final ValueChanged<String> onSearch;
-  final bool loading;
-  @override
-  State<_QuickDanmakuSearch> createState() => _QuickDanmakuSearchState();
-}
-
-class _QuickDanmakuSearchState extends State<_QuickDanmakuSearch> {
-  late final _controller = TextEditingController(text: widget.keyword);
-  @override
-  void didUpdateWidget(_QuickDanmakuSearch oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.keyword != widget.keyword &&
-        _controller.text == oldWidget.keyword) {
-      _controller.text = widget.keyword;
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    if (widget.loading) return;
-    final keyword = _controller.text.trim();
-    if (keyword.isNotEmpty) widget.onSearch(keyword);
-  }
-
-  @override
-  Widget build(BuildContext context) => ui.TextFormField(
-    controller: _controller,
-    textInputAction: TextInputAction.search,
-    onFieldSubmitted: (_) => _submit(),
-    style: const TextStyle(color: Colors.white, fontSize: FontSizes.sm),
-    decoration: InputDecoration(
-      hintText: '输入片名',
-      hintStyle: const TextStyle(color: Colors.white60),
-      isDense: true,
-      contentPadding: const EdgeInsets.all(Sp.x3),
-      suffixIcon: ui.IconButton(
-        tooltip: '搜索弹幕',
-        onPressed: widget.loading ? null : _submit,
-        icon: const Icon(AppIcons.search, color: Colors.white),
-      ),
-    ),
-  );
 }
 
 /// The same search results owned by the player, presented in its quick panel.

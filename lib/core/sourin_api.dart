@@ -41,13 +41,14 @@
 import 'package:flutter/foundation.dart'
     show ValueListenable, ValueNotifier, visibleForTesting;
 
-import 'dart:async' show scheduleMicrotask;
+import 'dart:async' show scheduleMicrotask, unawaited;
 import 'dart:convert' show jsonEncode;
 
 import 'ffi.dart';
 import 'json_utils.dart';
 import 'models.dart';
 import 'stream_prepare.dart';
+import 'source_health.dart';
 
 /*
  * ★ 把模型一起 export（2026-09-22）
@@ -212,11 +213,13 @@ class SourinApi {
           (row['cover'] != null && row['cover'] is! String)) {
         throw const FormatException('Invalid snapshot cover response');
       }
-      converted.add(SnapshotCoverItem(
-        provider: expected.provider,
-        id: expected.id,
-        cover: row['cover'] as String?,
-      ));
+      converted.add(
+        SnapshotCoverItem(
+          provider: expected.provider,
+          id: expected.id,
+          cover: row['cover'] as String?,
+        ),
+      );
     }
     return List<SnapshotCoverItem>.unmodifiable(converted);
   }
@@ -446,16 +449,30 @@ class SourinApi {
     String? name,
     String? primaryUrl,
     List<String>? backupUrls,
-  }) async => SourceCatalog.fromJson(
-    jmap(
-      await SourinCore.callAsync('source_catalog_set_origin', {
-        'id': id,
-        if (name != null) 'name': name,
-        if (primaryUrl != null) 'primaryUrl': primaryUrl,
-        if (backupUrls != null) 'backupUrls': backupUrls,
-      }),
-    ),
-  );
+  }) async {
+    final catalog = SourceCatalog.fromJson(
+      jmap(
+        await SourinCore.callAsync('source_catalog_set_origin', {
+          'id': id,
+          if (name != null) 'name': name,
+          if (primaryUrl != null) 'primaryUrl': primaryUrl,
+          if (backupUrls != null) 'backupUrls': backupUrls,
+        }),
+      ),
+    );
+    if (primaryUrl != null || backupUrls != null) {
+      _searchHealthEpoch++;
+      for (final origin in catalog.origins.where((origin) => origin.id == id)) {
+        for (final provider in {
+          ...origin.providerIds,
+          ...origin.relatedProviderIds,
+        }) {
+          SourceHealthStore.instance.invalidateProvider(provider);
+        }
+      }
+    }
+    return catalog;
+  }
 
   static Future<SourceCatalog> sourceCatalogSelectProviders(
     String groupId,
@@ -646,13 +663,29 @@ class SourinApi {
   static Future<TvboxDedupeResult> Function()? debugTvboxAggregateDedupe;
 
   static Future<List<ProviderManifest>> listProviders() async {
-    final r = await SourinCore.callAsync('list_providers');
-    // ★ A′：被聚合器接管的子站（hidden）不在列表里单独出现；
-    //   但它们的 id 仍然有效（收藏/进度/弹幕绑定照旧路由）。
-    return jlist<ProviderManifest>(
-      r,
-      ProviderManifest.fromJson,
-    ).where((m) => !m.hidden).toList();
+    final store = SourceHealthStore.instance;
+    final reloadTicket = store.beginConfigurationReload();
+    final r = await SourinCore.callAsync('list_providers', {
+      'with_health_config': true,
+    });
+    final manifests = jlist<ProviderManifest>(r, ProviderManifest.fromJson);
+    if (r is List) {
+      store.setCurrentConfigurations(
+        manifests.map(
+          (m) => (
+            id: m.id,
+            managed: m.healthConfigManaged,
+            tag: m.healthConfigTag,
+          ),
+        ),
+        reloadTicket: reloadTicket,
+        retryAllowed: {
+          for (final m in manifests)
+            m.id: m.enabled && m.working && !m.hidden && m.capabilities.vod,
+        },
+      );
+    }
+    return manifests.where((m) => !m.hidden).toList();
   }
 
   /// 源的显示顺序
@@ -890,6 +923,15 @@ class SourinApi {
     return ProviderManifest.fromJson(jmap(r) ?? {});
   }
 
+  static void _invalidateProviderHealth(Iterable<String> providerIds) {
+    final ids = providerIds.where((id) => id.isNotEmpty).toSet();
+    if (ids.isEmpty) return;
+    _searchHealthEpoch++;
+    for (final id in ids) {
+      SourceHealthStore.instance.invalidateProvider(id);
+    }
+  }
+
   /// 安装 HTTP 源（连上去读契约，自动生成 manifest）
   static Future<ProviderManifest> installHttpProvider(
     String baseUrl, {
@@ -899,7 +941,9 @@ class SourinApi {
       'base_url': baseUrl,
       if (headers != null) 'headers': headers,
     });
-    return ProviderManifest.fromJson(jmap(r) ?? {});
+    final manifest = ProviderManifest.fromJson(jmap(r));
+    _invalidateProviderHealth([manifest.id]);
+    return manifest;
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -919,18 +963,23 @@ class SourinApi {
   }
 
   /// Homepage selection fetches one enabled provider, without aggregate fan-out.
-  static Future<List<ProviderGroup>> getProviderHome(String provider) async {
-    final hook = debugHomeFetcher;
-    if (hook != null) {
-      return (await hook())
-          .where((group) => group.provider == provider)
-          .toList();
-    }
-    final result = await SourinCore.callAsync('get_provider_home', {
-      'provider': provider,
-    });
-    return jlist<ProviderGroup>(result, ProviderGroup.fromJson).toList();
-  }
+  static Future<List<ProviderGroup>> getProviderHome(String provider) =>
+      SourceHealthStore.instance.track(
+        provider,
+        SourceOperation.home,
+        () async {
+          final hook = debugHomeFetcher;
+          if (hook != null) {
+            return (await hook())
+                .where((group) => group.provider == provider)
+                .toList();
+          }
+          final result = await SourinCore.callAsync('get_provider_home', {
+            'provider': provider,
+          });
+          return jlist<ProviderGroup>(result, ProviderGroup.fromJson).toList();
+        },
+      );
 
   /// **真实实现**（不经 hook）—— 只给探针在计数包装里"转发"用
   ///
@@ -950,23 +999,37 @@ class SourinApi {
   }
 
   /// 某源的分类列表
-  static Future<List<Category>> getCategories(String provider) async {
-    final r = await SourinCore.callAsync('get_categories', {
-      'provider': provider,
-    });
-    return jlist<Category>(r, Category.fromJson).toList();
-  }
+  static Future<List<Category>> getCategories(String provider) =>
+      SourceHealthStore.instance.track(
+        provider,
+        SourceOperation.categories,
+        () async {
+          final r = await SourinCore.callAsync('get_categories', {
+            'provider': provider,
+          });
+          return jlist<Category>(r, Category.fromJson).toList();
+        },
+      );
 
   /// 某源的排行榜
   static Future<Page<MediaItem>> getRank(
     String provider,
     String rankId, {
     int page = 1,
+    void Function(HealthLease?)? onHealthLease,
   }) async {
     // ★ 探针注入点（默认 null ⇒ 生产路径逐字不变）
-    final hook = debugRankFetcher;
-    if (hook != null) return hook(provider, rankId, page: page);
-    return getRankReal(provider, rankId, page: page);
+    return SourceHealthStore.instance.track(
+      provider,
+      SourceOperation.rank,
+      () async {
+        final hook = debugRankFetcher;
+        if (hook != null) return hook(provider, rankId, page: page);
+        return getRankReal(provider, rankId, page: page);
+      },
+      resource: rankId,
+      onHealthLease: onHealthLease,
+    );
   }
 
   /// 真实实现（不经 hook）—— 理由同 [getHomeReal]
@@ -992,11 +1055,20 @@ class SourinApi {
     String provider,
     String categoryId, {
     int page = 1,
+    void Function(HealthLease?)? onHealthLease,
   }) async {
     // ★ 探针注入点（默认 null ⇒ 生产路径逐字不变）
-    final hook = debugListFetcher;
-    if (hook != null) return hook(provider, categoryId, page: page);
-    return getListReal(provider, categoryId, page: page);
+    return SourceHealthStore.instance.track(
+      provider,
+      SourceOperation.list,
+      () async {
+        final hook = debugListFetcher;
+        if (hook != null) return hook(provider, categoryId, page: page);
+        return getListReal(provider, categoryId, page: page);
+      },
+      resource: categoryId,
+      onHealthLease: onHealthLease,
+    );
   }
 
   /// 真实实现（不经 hook）—— 理由同 [getHomeReal]
@@ -1015,36 +1087,53 @@ class SourinApi {
   }
 
   /// 作品详情（含剧集列表）
-  static Future<MediaDetail> getDetail(String provider, String id) async {
-    final r = await SourinCore.callAsync('get_detail', {
-      'provider': provider,
-      'id': id,
-    });
-    return MediaDetail.fromJson(jmap(r) ?? {});
-  }
+  static Future<MediaDetail> getDetail(String provider, String id) =>
+      SourceHealthStore.instance.track(
+        provider,
+        SourceOperation.detail,
+        () async {
+          final r = await SourinCore.callAsync('get_detail', {
+            'provider': provider,
+            'id': id,
+          });
+          return MediaDetail.fromJson(jmap(r) ?? {});
+        },
+        resource: id,
+      );
 
   /// 播放源列表（一个作品可能有多个源）
-  static Future<List<PlaySource>> getSources(String provider, String id) async {
-    final r = await SourinCore.callAsync('get_sources', {
-      'provider': provider,
-      'id': id,
-    });
-    return jlist<PlaySource>(r, PlaySource.fromJson).toList();
-  }
+  static Future<List<PlaySource>> getSources(String provider, String id) =>
+      SourceHealthStore.instance.track(
+        provider,
+        SourceOperation.sources,
+        () async {
+          final r = await SourinCore.callAsync('get_sources', {
+            'provider': provider,
+            'id': id,
+          });
+          return jlist<PlaySource>(r, PlaySource.fromJson).toList();
+        },
+        resource: id,
+      );
 
   /// 某源下的剧集列表
   static Future<List<Episode>> getEpisodes(
     String provider,
     String id,
     String sourceCode,
-  ) async {
-    final r = await SourinCore.callAsync('get_episodes', {
-      'provider': provider,
-      'id': id,
-      'source_code': sourceCode,
-    });
-    return jlist<Episode>(r, Episode.fromJson).toList();
-  }
+  ) => SourceHealthStore.instance.track(
+    provider,
+    SourceOperation.episodes,
+    () async {
+      final r = await SourinCore.callAsync('get_episodes', {
+        'provider': provider,
+        'id': id,
+        'source_code': sourceCode,
+      });
+      return jlist<Episode>(r, Episode.fromJson).toList();
+    },
+    resource: jsonEncode([id, sourceCode]),
+  );
 
   /// 解析出**可直接播放的地址**（返回候选列表，不是一个）
   ///
@@ -1067,19 +1156,22 @@ class SourinApi {
     String provider,
     String id, {
     PlayRequest? req,
-  }) async {
-    final fake = debugResolveStreamFetcher;
-    if (fake != null) {
-      // 门禁注入：fake 顶替核心层传输（生产路径永为 null）
-      // —— 见 [debugResolveStreamFetcher] 的说明。
-      return await fake(provider, id, req: req);
-    }
-    final r = await SourinCore.callAsync('resolve_stream', {
-      'provider': provider,
-      'id': id,
-      if (req != null) 'req': req.toJson(),
-    });
-    /*
+  }) => SourceHealthStore.instance.track(
+    provider,
+    SourceOperation.resolve,
+    () async {
+      final fake = debugResolveStreamFetcher;
+      if (fake != null) {
+        // 门禁注入：fake 顶替核心层传输（生产路径永为 null）
+        // —— 见 [debugResolveStreamFetcher] 的说明。
+        return await fake(provider, id, req: req);
+      }
+      final r = await SourinCore.callAsync('resolve_stream', {
+        'provider': provider,
+        'id': id,
+        if (req != null) 'req': req.toJson(),
+      });
+      /*
      * ★★ task-33：出口处过一遍预处理
      *
      * # 为什么挂在这里（而不是 player_page）
@@ -1094,9 +1186,14 @@ class SourinApi {
      * ⚠⚠ 这一步**不改任何现有行为**：
      *    老插件不传 needs_host_resolve ⇒ 列表原样返回（prepare 内部直接 return list）。
      */
-    final raw = jlist<StreamCandidate>(r, StreamCandidate.fromJson).toList();
-    return StreamPreparer.prepare(raw);
-  }
+      final raw = jlist<StreamCandidate>(r, StreamCandidate.fromJson).toList();
+      return StreamPreparer.prepare(raw);
+    },
+    resource: jsonEncode([id, req?.toJson()]),
+    failureOf: (streams) => streams.any((stream) => stream.isPlayable)
+        ? null
+        : const SourceFailure(kind: 'no_playable'),
+  );
 
   /// 挑第一个**能播**的候选
   ///
@@ -1120,6 +1217,16 @@ class SourinApi {
   // ═══════════════════════════════════════════════════════════════════
   //  搜索
   // ═══════════════════════════════════════════════════════════════════
+
+  static int _searchHealthEpoch = 0;
+
+  @visibleForTesting
+  static Future<void> Function(
+    String cmd,
+    Map<String, dynamic> args,
+    bool Function(dynamic event) onEvent,
+  )?
+  debugSearchStreamTransport;
 
   /// 跨源搜索（等全部源返回后一次性给结果）
   ///
@@ -1167,10 +1274,12 @@ class SourinApi {
     String keyword,
     bool Function(SearchStreamEvent) onEvent, {
     int page = 1,
-  }) => SourinCore.callStream(
-    'search_all_stream',
-    {'keyword': keyword, 'page': page},
-    (ev) {
+  }) {
+    final healthEpoch = ++_searchHealthEpoch;
+    final store = SourceHealthStore.instance;
+    final healthTicket = store.issueTicket();
+    final observations = <Future<void>>[];
+    bool handleEvent(dynamic ev) {
       /*
            * ★★ 必须先把 JSON Map 转成 SearchStreamEvent（2026-09-22 实测踩到）
            *
@@ -1193,9 +1302,64 @@ class SourinApi {
         // ⚠️ SourinCoreException 是 (message, kind) 两个参数
         throw SourinCoreException(event.error ?? '流式搜索失败', 'other');
       }
-      return onEvent(event);
-    },
-  );
+      final accepted = onEvent(event);
+      if (accepted && event.provider.isNotEmpty) {
+        // Core emits Hit for successful empty pages; Miss is a failed request.
+        final lease = ev is Map && ev['_sourin_health'] == 1
+            ? HealthLease.fromJson(ev['health_lease'])
+            : null;
+        observations.add(
+          store
+              .observe(
+                event.provider,
+                SourceOperation.search,
+                failure: event.kind == SearchEventKind.miss
+                    ? SourceFailure.fromError(
+                        SourinCoreException(event.reason ?? '搜索请求未完成', 'other'),
+                      )
+                    : null,
+                healthLease: lease,
+                issueTicket: healthTicket,
+                isCurrent: () =>
+                    lease != null || healthEpoch == _searchHealthEpoch,
+              )
+              .then<void>(
+                (_) {},
+                onError: (Object _, StackTrace __) {
+                  // A diagnostic-store failure must not fail the business stream.
+                },
+              ),
+        );
+      }
+      return accepted;
+    }
+
+    void finishHealth() {
+      if (observations.isEmpty) {
+        store.releaseTicket(healthTicket);
+      } else {
+        // Keep the ticket through observation, but let the business stream
+        // complete as soon as the native stream finishes.
+        unawaited(
+          Future.wait(observations).whenComplete(() {
+            store.releaseTicket(healthTicket);
+          }),
+        );
+      }
+    }
+
+    try {
+      final callStream = debugSearchStreamTransport ?? SourinCore.callStream;
+      return callStream('search_all_stream', {
+        'keyword': keyword,
+        'page': page,
+        'with_health_lease': true,
+      }, handleEvent).whenComplete(finishHealth);
+    } catch (_) {
+      finishHealth();
+      rethrow;
+    }
+  }
 
   // ═══════════════════════════════════════════════════════════════════
   //  直播
@@ -1946,26 +2110,43 @@ class SourinApi {
   ///
   /// ⚠️ 这个命令是「编辑**已有**插件」，不是「新建」——
   /// 文件不存在会报错。新建请用 [installPluginSource]。
-  static Future<int> savePluginSource(String file, String source) async {
+  static Future<int> savePluginSource(
+    String file,
+    String source, {
+    String? providerId,
+  }) async {
     final r = await SourinCore.callAsync('save_plugin_source', {
       'file': file,
       'source': source,
     });
+    if (providerId != null && providerId.isNotEmpty) {
+      _searchHealthEpoch++;
+      SourceHealthStore.instance.invalidateProvider(providerId);
+    }
     return r is int ? r : 0;
   }
 
   /// 从 URL 安装插件（自动解析各种插件市场链接）
   static Future<PluginInstallResult> installPlugin(
     String url, {
-    List<String> backupUrls = const [],
+    List<String>? backupUrls,
     String? name,
+    String? expectedId,
+    String? expectedFile,
   }) async {
     final r = await SourinCore.callAsync('install_plugin', {
       'url': url,
-      if (backupUrls.isNotEmpty) 'backupUrls': backupUrls,
+      if (backupUrls != null) 'backupUrls': backupUrls,
       if (name != null) 'name': name,
+      if (expectedId != null) 'expectedId': expectedId,
+      if (expectedFile != null) 'expectedFile': expectedFile,
     });
-    return PluginInstallResult.fromJson(jmap(r) ?? {});
+    final result = PluginInstallResult.fromJson(jmap(r) ?? {});
+    if (result.id.isNotEmpty) {
+      _searchHealthEpoch++;
+      SourceHealthStore.instance.invalidateProvider(result.id);
+    }
+    return result;
   }
 
   /// 从本地内容安装插件
@@ -1977,7 +2158,12 @@ class SourinApi {
       'source': source,
       if (nameHint != null) 'name_hint': nameHint,
     });
-    return PluginInstallResult.fromJson(jmap(r) ?? {});
+    final result = PluginInstallResult.fromJson(jmap(r) ?? {});
+    if (result.id.isNotEmpty) {
+      _searchHealthEpoch++;
+      SourceHealthStore.instance.invalidateProvider(result.id);
+    }
+    return result;
   }
 
   // ── 网盘分享识别与凭据状态（P3）──────────────────────────────────
@@ -2184,7 +2370,9 @@ class SourinApi {
     // ⚠️ 这里**不用** `jmap(r) ?? {}`：`jmap` 返回非空类型（null 直接抛），
     //    加 `?? {}` 会多出两条 dead_code 告警。同文件的旧写法是历史遗留，
     //    新代码不再跟着抄。
-    return TvboxImportResult.fromJson(jmap(r));
+    final result = TvboxImportResult.fromJson(jmap(r));
+    _invalidateProviderHealth(result.imported.map((source) => source.id));
+    return result;
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -2301,7 +2489,15 @@ class SourinApi {
       'applyNew': applyNew,
       'deleteMissing': deleteMissing,
     });
-    return TvboxSourceUpdate.fromJson(jmap(r));
+    final result = TvboxSourceUpdate.fromJson(jmap(r));
+    if (result.updated) {
+      _invalidateProviderHealth([
+        ...result.added.map((source) => source.id),
+        ...result.changed.map((source) => source.id),
+        ...result.deleted.map((source) => source.id),
+      ]);
+    }
+    return result;
   }
 
   /// 移除一个 TVBox 源，并**同时忘掉它的订阅链接**
@@ -2422,7 +2618,9 @@ class SourinApi {
     final r = await SourinCore.callAsync('update_plugin_from_source', {
       'id': id,
     });
-    return PluginUpdateResult.fromJson(jmap(r) ?? {});
+    final result = PluginUpdateResult.fromJson(jmap(r) ?? {});
+    if (result.updated) _invalidateProviderHealth([id]);
+    return result;
   }
 
   /// 列出某个插件的**历史版本档**（新的在前）—— 回滚弹窗的数据源
@@ -2449,7 +2647,9 @@ class SourinApi {
       'id': id,
       'version': version,
     });
-    return PluginUpdateResult.fromJson(jmap(r) ?? {});
+    final result = PluginUpdateResult.fromJson(jmap(r) ?? {});
+    if (result.rolledBack) _invalidateProviderHealth([id]);
+    return result;
   }
 
   /// 给插件指定/清除安装来源链接
@@ -2498,7 +2698,9 @@ class SourinApi {
       'id': id,
       'values': values,
     });
-    return r is int ? r : 0;
+    final written = r is int ? r : 0;
+    if (written > 0) _invalidateProviderHealth([id]);
+    return written;
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -4165,6 +4367,7 @@ class TvboxUpdateSchedule {
 /// 一条**新增**的远端站点（本地还没有）
 class TvboxRemoteSite {
   const TvboxRemoteSite({
+    this.id = '',
     this.key = '',
     this.name = '',
     this.api = '',
@@ -4172,6 +4375,8 @@ class TvboxRemoteSite {
     this.kindTag = '',
   });
 
+  /// Applied update rows carry the actual local identity; remote-only rows do not.
+  final String id;
   final String key;
   final String name;
   final String api;
@@ -4197,6 +4402,7 @@ class TvboxRemoteSite {
   final String kindTag;
 
   factory TvboxRemoteSite.fromJson(Map<String, dynamic> j) => TvboxRemoteSite(
+    id: j['id'] as String? ?? '',
     key: j['key'] as String? ?? '',
     name: j['name'] as String? ?? '',
     api: j['api'] as String? ?? '',
@@ -4262,17 +4468,22 @@ class TvboxSiteChange {
 /// 一条直播订阅归属变化；播放列表地址不是点播站的 api。
 /// 移除归属的响应可以省略 url；旧核心没有直播字段时保留空默认值。
 class TvboxLiveMembershipChange {
-  const TvboxLiveMembershipChange({this.id = '', this.name = '', this.url = ''});
+  const TvboxLiveMembershipChange({
+    this.id = '',
+    this.name = '',
+    this.url = '',
+  });
 
   final String id;
   final String name;
   final String url;
 
-  factory TvboxLiveMembershipChange.fromJson(Map<String, dynamic> j) => TvboxLiveMembershipChange(
-    id: j['id'] as String? ?? '',
-    name: j['name'] as String? ?? '',
-    url: j['url'] as String? ?? '',
-  );
+  factory TvboxLiveMembershipChange.fromJson(Map<String, dynamic> j) =>
+      TvboxLiveMembershipChange(
+        id: j['id'] as String? ?? '',
+        name: j['name'] as String? ?? '',
+        url: j['url'] as String? ?? '',
+      );
 }
 
 /// 一个订阅链接的检测结果
@@ -4502,31 +4713,36 @@ class TvboxSourceUpdate {
   /// 远端配置里因为类型不支持而跳过的 site 数
   final int skippedByType;
 
-  factory TvboxSourceUpdate.fromJson(Map<String, dynamic> j) =>
-      TvboxSourceUpdate(
-        updated: j['updated'] == true,
-        reason: (j['reason'] as String?)?.trim().isEmpty ?? true
-            ? null
-            : (j['reason'] as String).trim(),
-        updateClockWarning: (j['updateClockWarning'] as String?)?.trim().isEmpty ?? true
-            ? null
-            : (j['updateClockWarning'] as String).trim(),
-        sourceUrl: j['sourceUrl'] as String? ?? '',
-        added: jlist(j['added'], TvboxRemoteSite.fromJson),
-        changed: jlist(j['changed'], TvboxRemoteSite.fromJson),
-        removed: jlist(j['removed'], TvboxLocalSite.fromJson),
-        deleted: jlist(j['deleted'], TvboxLocalSite.fromJson),
-        notApplied: jlist(j['notApplied'], TvboxRemoteSite.fromJson),
-        failed: jlist(j['failed'], TvboxRemoteSite.fromJson),
-        liveAdded: jlist(j['liveAdded'], TvboxLiveMembershipChange.fromJson),
-        liveRemoved: jlist(j['liveRemoved'], TvboxLiveMembershipChange.fromJson),
-        liveNotApplied: jlist(j['liveNotApplied'], TvboxLiveMembershipChange.fromJson),
-        liveDeleted: jlist(j['liveDeleted'], TvboxLiveMembershipChange.fromJson),
-        liveMembershipChanged: j['liveMembershipChanged'] == true,
-        unchanged: (j['unchanged'] as num?)?.toInt() ?? 0,
-        unchangedForeign: (j['unchangedForeign'] as num?)?.toInt() ?? 0,
-        skippedByType: (j['skippedByType'] as num?)?.toInt() ?? 0,
-      );
+  factory TvboxSourceUpdate.fromJson(
+    Map<String, dynamic> j,
+  ) => TvboxSourceUpdate(
+    updated: j['updated'] == true,
+    reason: (j['reason'] as String?)?.trim().isEmpty ?? true
+        ? null
+        : (j['reason'] as String).trim(),
+    updateClockWarning:
+        (j['updateClockWarning'] as String?)?.trim().isEmpty ?? true
+        ? null
+        : (j['updateClockWarning'] as String).trim(),
+    sourceUrl: j['sourceUrl'] as String? ?? '',
+    added: jlist(j['added'], TvboxRemoteSite.fromJson),
+    changed: jlist(j['changed'], TvboxRemoteSite.fromJson),
+    removed: jlist(j['removed'], TvboxLocalSite.fromJson),
+    deleted: jlist(j['deleted'], TvboxLocalSite.fromJson),
+    notApplied: jlist(j['notApplied'], TvboxRemoteSite.fromJson),
+    failed: jlist(j['failed'], TvboxRemoteSite.fromJson),
+    liveAdded: jlist(j['liveAdded'], TvboxLiveMembershipChange.fromJson),
+    liveRemoved: jlist(j['liveRemoved'], TvboxLiveMembershipChange.fromJson),
+    liveNotApplied: jlist(
+      j['liveNotApplied'],
+      TvboxLiveMembershipChange.fromJson,
+    ),
+    liveDeleted: jlist(j['liveDeleted'], TvboxLiveMembershipChange.fromJson),
+    liveMembershipChanged: j['liveMembershipChanged'] == true,
+    unchanged: (j['unchanged'] as num?)?.toInt() ?? 0,
+    unchangedForeign: (j['unchangedForeign'] as num?)?.toInt() ?? 0,
+    skippedByType: (j['skippedByType'] as num?)?.toInt() ?? 0,
+  );
 }
 
 // ═══════════════════════════════════════════════════════════════════════

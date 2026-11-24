@@ -114,6 +114,7 @@ async fn appdrama_restart_preserves_saved_configuration_and_both_enabled_choices
     let rows: Vec<_> = ["apple-enabled", "apple-disabled"]
         .into_iter()
         .map(|id| PersistedProvider::Tvbox {
+            searchable: None,
             id: id.into(),
             name: id.into(),
             api: "csp_AppDrama".into(),

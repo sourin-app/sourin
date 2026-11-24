@@ -29,4 +29,6 @@ Windows v6 从真实“测试连接”按钮取得正常、401、404 的底部 T
 
 两个真实本机 HTTP 用例通过：验证认证、完整目录、Depth 与 207/401/404；保持连接不响应，九秒内返回“请求超时”，十秒观察窗没有第二个连接。结果记录在外置 `webdav-ping-tests-v1`，自然 exit 0，两个用例通过、没有忽略项。该结果证明核心连接路径，后继 Windows 包的实际 Toast 仍单独验收。
 
+匹配源码的 Windows v7 已完成核心与 AOT 构建、835 个产品/补丁源文件、59 个包文件和 9 个资源的来源核对。实际超时只发一次 PROPFIND，页面显示正确的简短超时 Toast，之后正常重试也有“连接正常”图像。但两轮外层桌面守卫读取失败，driver 仍继续；正常重试位于守卫停止之后，故 `webdav-timeout-visual-partial-v7.json` 的整轮结果为失败。该事实及图像保留，后继[停止联动](../testing/2026-11-24-private-desktop-stop-linkage.md)已经补齐工具控制，完整 Windows 验收仍待继续。
+
 对应[合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md) 06。本项没有关闭备份文件选择、深色主题、迟到结果或其余 18 项验收。

@@ -1193,8 +1193,8 @@ class _DetailPageState extends State<DetailPage> {
     return null;
   }
 
-  Future<void> _followPlayerEpisodeSource() async {
-    final source = _sourceForPlayerEpisode(widget.currentEpisodeId);
+  Future<void> _followPlayerEpisodeSource({String? sourceCode}) async {
+    final source = sourceCode ?? _sourceForPlayerEpisode(widget.currentEpisodeId);
     if (source == null || source == _activeSource) {
       _scheduleEpisodeScroll();
       return;
@@ -1448,6 +1448,7 @@ class _DetailPageState extends State<DetailPage> {
         progress.generation < _playbackGeneration) {
       return;
     }
+    final newSession = progress.generation != _playbackGeneration;
     _playbackGeneration = progress.generation;
     _progressEpoch++;
     setState(() {
@@ -1462,6 +1463,20 @@ class _DetailPageState extends State<DetailPage> {
         duration: progress.duration.inSeconds,
       );
     });
+    // Returning to the same episode after a missing line changes the player
+    // session, but not its episode id. Follow that session once; position ticks
+    // must not reset a line the user is browsing.
+    if (newSession) {
+      final source =
+          progress.sourceCode ?? _sourceForPlayerEpisode(progress.episodeId);
+      if (source != null &&
+          _sourceNodes
+              .expand((node) => node.flattened)
+              .any((node) => node.code == source)) {
+        _browsedLineFlag = null;
+        unawaited(_followPlayerEpisodeSource(sourceCode: source));
+      }
+    }
   }
   // ★ 2026-10-18（Owner 第 12 条）：`String? _toast` 字段已删除 ——
   //   `_flash` 改走 `showAppToast`，本页不再自己持有提示状态。

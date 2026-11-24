@@ -12,6 +12,8 @@ Status: proposed
 
 ## Problem
 
+09 新实际失败及修复：[同一集返回线路时详情同步](../../implemented/bug-fix/2026-11-25-windows-same-episode-line-source-observation.md)。v14 原 B 第3集→A 缺集→面板切回 B 第3集后，播放器正确但详情仍为 A，原总 false 保留。新增会话线路观察源码修复、16 项详情相邻回归（含4项 Windows 针对性）和另3项 Windows 播放器回归通过；后继新 AOT 与同路线实机验收待完成。缺集上部原因文字、09/15 其他矩阵和 18 项整体继续开放。
+
 09/15 最新：[实际面板验收与提示重复名称修复](../../implemented/bug-fix/2026-11-25-windows-panel-acceptance-and-tooltip-name.md)。v13 包 15 步实际 Windows 验收通过：B 乱序源标题、第1集高亮、错误页/播放页原按钮关闭、重新打开、切回 A 实际媒体。1350 次锁屏观察、原 Ask/Quit 与 Job 排空通过。新增“关闭. 关闭”重复名称源码修正与 4 项回归通过，后继新包名称验收待完成；09/15 其余矩阵和 18 项整体仍开放。
 
 09/15 后继：[Windows 剧集源标题与图标按钮动作](../../implemented/bug-fix/2026-11-25-windows-episode-titles-and-icon-actions.md)完成源码修复，3 项 Windows 针对性回归与 27 项相邻回归通过。原 v15 实际关闭失败及新测试生命周期失败原件保留；新包实际页面验收待后继，不能据组件通过关闭 09/15 或 18 项整体。

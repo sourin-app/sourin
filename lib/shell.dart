@@ -84,6 +84,7 @@ import 'core/playback_resume.dart' show CachedPlaybackIdentity;
 import 'core/ffi.dart';
 import 'core/ui_prefs.dart';
 import 'core/window_bounds.dart';
+import 'core/windows_acceptance_capture.dart';
 import 'delivery_test.dart';
 import 'core/sourin_api.dart' show SectionSource, SourinApi;
 import 'core/home_failure_retry.dart';
@@ -881,11 +882,17 @@ Future<void> main() async {
    * ⚠️ 只在环境变量开时才包这一层（生产零开销）。
    */
   final shotMode = Platform.environment['SOURIN_SHOT'] == '1';
+  final acceptanceCapture = await WindowsAcceptanceCapture.open(
+    environment: Platform.environment,
+    windows: Platform.isWindows,
+    boundaryKey: _probeShotKey,
+  );
   Widget app = SourinApp(coreError: coreError, coreDataDir: coreDataDir);
-  if (shotMode) {
+  if (shotMode || acceptanceCapture != null) {
     app = RepaintBoundary(key: _probeShotKey, child: app);
   }
   runApp(app);
+  acceptanceCapture?.start();
 
   /*
    * ══════════════════════════════════════════════════════════════════

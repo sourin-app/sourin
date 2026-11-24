@@ -1475,6 +1475,12 @@ class _DetailPageState extends State<DetailPage> {
               .any((node) => node.code == source)) {
         _browsedLineFlag = null;
         unawaited(_followPlayerEpisodeSource(sourceCode: source));
+      } else if (source != null &&
+          (_detail?.episodes.any((episode) => episode.flag == source) ?? false)) {
+        // Some catalogues expose one provider source ('default') with several
+        // episode flags. Follow the flag picker without querying it as a source.
+        setState(() => _browsedLineFlag = source);
+        _scheduleEpisodeScroll();
       }
     }
   }

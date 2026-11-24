@@ -45,6 +45,7 @@ void main() {
   final consumed = <String>{};
   var noSources = false;
   var nestedSources = false;
+  var flatEpisodeLines = false;
   var expectedPreference = '';
 
   setUp(() {
@@ -56,6 +57,7 @@ void main() {
     consumed.clear();
     noSources = false;
     nestedSources = false;
+    flatEpisodeLines = false;
     expectedPreference = '';
     UiPrefs.debugResetForTest({});
     SourinCore.debugCallAsyncTransport = (command, args) async {
@@ -72,7 +74,9 @@ void main() {
                     {'id': '$work:single:2', 'title': '$work 单线路二'},
                   ]
                 : _episodes(work),
-            'sources': noSources
+            'sources': flatEpisodeLines
+                ? [{'code': 'default', 'title': 'Windows catalogue', 'count': 5}]
+                : noSources
                 ? <Object>[]
                 : nestedSources
                 ? [
@@ -90,7 +94,7 @@ void main() {
             return await held[key]!.future;
           }
           return _episodes(work)
-              .where((episode) => episode['flag'] == source)
+              .where((episode) => flatEpisodeLines && source == 'default' || episode['flag'] == source)
               .toList();
         case 'get_progress':
           return null;
@@ -328,6 +332,41 @@ void main() {
       await _advance(tester);
       expect(calls, hasLength(requests), reason: 'Position updates must not reload the catalogue.');
       expectSilent();
+      expect(tester.takeException(), isNull);
+    } finally {
+      await finish(tester);
+      progress.dispose();
+    }
+  });
+
+  testWidgets('Windows: default catalogue episode lines follow same-episode recovery without refetch', (tester) async {
+    flatEpisodeLines = true;
+    _numberedEpisodes = true;
+    MediaPlaybackProgress observe(int generation, String source) =>
+      MediaPlaybackProgress(provider: _provider, id: 'work', generation: generation,
+        sourceCode: source, episodeId: 'work:line-b:2', episodeTitle: '第02集',
+        position: const Duration(seconds: 91), duration: const Duration(minutes: 30));
+    final progress = ValueNotifier<MediaPlaybackProgress?>(observe(1, 'line-b'));
+    String? source() => tester.widget<DetailSourcePicker>(find.byType(DetailSourcePicker)).active;
+    try {
+      await mount(tester, 'work:line-b:2', progress: progress);
+      expect(source(), 'line-b');
+      final option = find.descendant(of: find.byType(DetailSourcePicker), matching: find.text('line-c'));
+      await tester.ensureVisible(option);
+      await tester.tap(option);
+      await _advance(tester);
+      expect(source(), 'line-c');
+      expect(pickedLines, ['line-c']);
+      final before = calls.length;
+      progress.value = observe(2, 'line-b');
+      await _advance(tester);
+      expect(source(), 'line-b');
+      expect(episodeActive(tester, '第02集'), isTrue);
+      expect(calls, hasLength(before), reason: 'These are episode flags under default, not provider source codes.');
+      progress.value = observe(1, 'line-c');
+      await _advance(tester);
+      expect(source(), 'line-b');
+      expect(played, isEmpty);
       expect(tester.takeException(), isNull);
     } finally {
       await finish(tester);

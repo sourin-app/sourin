@@ -215,6 +215,7 @@ Status: proposed
 
 ### 2026-11-24 实施进度
 
+- 08 新增[实际动态目录验收](../../implemented/testing/2026-11-24-windows-dynamic-directory-runtime.md)：生产 CSP 源六类导入后当前接口返回新三类，真实首页显示三类；原刷新按钮将页面更新为新两类，正常退出后新进程重开仍为两类，完整 driver/wrapper 均通过。真实 AppGet 请求失败、成功空目录与父更新联动尚未完成。同期真实四作品封面取回并解码；两条夸克线路因隔离资料未登录而在取流前失败，02 仍未通过。
 - 06 新增锁屏下整轮深色四种 WebDAV 结果与超时恢复验收：正常、401、404、八秒超时 Toast 实际查看，面板上部 600 行像素不变，1959 次锁定观察、全部步骤、正常退出和 Job 排空通过。测试工具的共享读取/替换冲突已有针对性控制，旧失败保留。05 未选文件初始态正常；文件选择与合并仍待资料隔离。06 在途离页、点击去重和其他 Toast 尚未全部通过，详见[独立桌面验收](../../implemented/testing/2026-11-24-non-input-windows-desktop-locked.md)。
 - 11 新增 1 GiB 实际 FIFO 压力：26 项逻辑媒体合计约 1.13 GB，物理占用未越过 data capacity；读取中的 42 块保留，72 个未 pin 旧块按 FIFO 前缀淘汰。完整 body 校验、pin 释放、原生全清理及退出后只读数据库审计通过；GUI 清理取消、活动写入和半写恢复仍待验。详见[缓存原生边界验收](../../implemented/testing/2026-11-24-windows-cache-native-boundaries.md)。
 - 按用户“休息期间自行找锁屏可测试办法”的最新要求，新增[非输入 Windows 桌面](../../implemented/testing/2026-11-24-non-input-windows-desktop-locked.md)：902 次实际锁定观察期间，首页/设置读取与截图通过，原 Ask/Quit 自然退出 0，无强制清理。旧失败保留；后续页面继续使用独立桌面，已不等待用户解锁。普通任务栏/托盘与文件选择资料隔离仍各自待验。

@@ -1,0 +1,545 @@
+diff --git a/engine/src/flutter/shell/platform/common/accessibility_bridge.cc b/engine/src/flutter/shell/platform/common/accessibility_bridge.cc
+index d2524d35c1d..482a1917c0d 100644
+--- a/engine/src/flutter/shell/platform/common/accessibility_bridge.cc
++++ b/engine/src/flutter/shell/platform/common/accessibility_bridge.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "accessibility_bridge.h"
+ 
++#include <algorithm>
++#include <cmath>
++#include <limits>
+ #include <functional>
+ #include <utility>
+ 
+@@ -19,6 +22,27 @@ constexpr int kHasScrollingAction =
+     FlutterSemanticsAction::kFlutterSemanticsActionScrollUp |
+     FlutterSemanticsAction::kFlutterSemanticsActionScrollDown;
+ 
++namespace {
++// Flutter exports one scroll range, so only an unambiguous axis can be
++// represented by the native X/Y attributes. Infinite sliver extents cannot
++// provide meaningful UIA percentages.
++template <typename Node>
++bool HasValidScrollOffset(const Node& node) {
++  const bool horizontal = node.actions &
++      (kFlutterSemanticsActionScrollLeft | kFlutterSemanticsActionScrollRight);
++  const bool vertical = node.actions &
++      (kFlutterSemanticsActionScrollUp | kFlutterSemanticsActionScrollDown);
++  return (node.actions & kFlutterSemanticsActionScrollToOffset) &&
++      node.flags->is_enabled != FlutterTristate::kFlutterTristateFalse &&
++      horizontal != vertical && std::isfinite(node.scroll_position) &&
++      std::isfinite(node.scroll_extent_min) &&
++      std::isfinite(node.scroll_extent_max) &&
++      node.scroll_extent_min >= std::numeric_limits<int>::min() &&
++      node.scroll_extent_max <= std::numeric_limits<int>::max() &&
++      std::ceil(node.scroll_extent_min) < std::floor(node.scroll_extent_max);
++}
++}  // namespace
++
+ // AccessibilityBridge
+ AccessibilityBridge::AccessibilityBridge()
+     : tree_(std::make_unique<ui::AXTree>()) {
+@@ -410,12 +434,20 @@ void AccessibilityBridge::SetActionsFromFlutterUpdate(
+   if (actions & FlutterSemanticsAction::kFlutterSemanticsActionDecrease) {
+     node_data.AddAction(ax::mojom::Action::kDecrement);
+   }
++  if (HasValidScrollOffset(node)) {
++    node_data.AddAction(ax::mojom::Action::kSetScrollOffset);
++  }
+   // Every node has show on screen action.
+   node_data.AddAction(ax::mojom::Action::kScrollToMakeVisible);
+ 
+   if (actions & FlutterSemanticsAction::kFlutterSemanticsActionSetSelection) {
+     node_data.AddAction(ax::mojom::Action::kSetSelection);
+   }
++  if ((actions & FlutterSemanticsAction::kFlutterSemanticsActionSetText) &&
++      node.flags->is_text_field && !node.flags->is_read_only &&
++      node.flags->is_enabled != FlutterTristate::kFlutterTristateFalse) {
++    node_data.AddAction(ax::mojom::Action::kSetValue);
++  }
+   if (actions & FlutterSemanticsAction::
+                     kFlutterSemanticsActionDidGainAccessibilityFocus) {
+     node_data.AddAction(ax::mojom::Action::kSetAccessibilityFocus);
+@@ -462,6 +494,25 @@ void AccessibilityBridge::SetIntAttributesFromFlutterUpdate(
+   node_data.AddIntAttribute(ax::mojom::IntAttribute::kTextDirection,
+                             node.text_direction);
+ 
++  if (HasValidScrollOffset(node)) {
++    const bool horizontal = node.actions &
++        (kFlutterSemanticsActionScrollLeft | kFlutterSemanticsActionScrollRight);
++    const int minimum = static_cast<int>(std::ceil(node.scroll_extent_min));
++    const int maximum = static_cast<int>(std::floor(node.scroll_extent_max));
++    const int position = static_cast<int>(std::round(std::clamp(
++        node.scroll_position, static_cast<double>(minimum),
++        static_cast<double>(maximum))));
++    node_data.AddIntAttribute(horizontal ? ax::mojom::IntAttribute::kScrollXMin
++                                        : ax::mojom::IntAttribute::kScrollYMin,
++                             minimum);
++    node_data.AddIntAttribute(horizontal ? ax::mojom::IntAttribute::kScrollXMax
++                                        : ax::mojom::IntAttribute::kScrollYMax,
++                             maximum);
++    node_data.AddIntAttribute(horizontal ? ax::mojom::IntAttribute::kScrollX
++                                        : ax::mojom::IntAttribute::kScrollY,
++                             position);
++  }
++
+   int sel_start = node.text_selection_base;
+   int sel_end = node.text_selection_extent;
+   if (flags->is_text_field && !flags->is_read_only && !node.value.empty()) {
+diff --git a/engine/src/flutter/shell/platform/windows/accessibility_bridge_windows_unittests.cc b/engine/src/flutter/shell/platform/windows/accessibility_bridge_windows_unittests.cc
+index 3f7ff3d21a3..f6f6b0d4074 100644
+--- a/engine/src/flutter/shell/platform/windows/accessibility_bridge_windows_unittests.cc
++++ b/engine/src/flutter/shell/platform/windows/accessibility_bridge_windows_unittests.cc
+@@ -7,10 +7,17 @@
+ #include <comdef.h>
+ #include <comutil.h>
+ #include <oleacc.h>
++#include <uiautomation.h>
++#include <limits>
+ 
++#include <string>
++#include <variant>
+ #include <vector>
+ 
+ #include "flutter/fml/macros.h"
++#include "flutter/fml/string_conversion.h"
++#include "flutter/shell/platform/common/client_wrapper/include/flutter/standard_message_codec.h"
++#include "flutter/third_party/accessibility/ax/ax_action_data.h"
+ #include "flutter/shell/platform/embedder/embedder.h"
+ #include "flutter/shell/platform/embedder/test_utils/proc_table_replacement.h"
+ #include "flutter/shell/platform/windows/flutter_platform_node_delegate_windows.h"
+@@ -90,8 +97,9 @@ class AccessibilityBridgeWindowsSpy : public AccessibilityBridgeWindows {
+ class FlutterWindowsViewSpy : public FlutterWindowsView {
+  public:
+   FlutterWindowsViewSpy(FlutterWindowsEngine* engine,
+-                        std::unique_ptr<WindowBindingHandler> handler)
+-      : FlutterWindowsView(kImplicitViewId,
++                        std::unique_ptr<WindowBindingHandler> handler,
++                        FlutterViewId view_id = kImplicitViewId)
++      : FlutterWindowsView(view_id,
+                            engine,
+                            std::move(handler),
+                            false,
+@@ -302,6 +310,306 @@ TEST(AccessibilityBridgeWindows, DispatchAccessibilityAction) {
+   EXPECT_EQ(actual_action, kFlutterSemanticsActionCopy);
+ }
+ 
++// These are native bridge tests. The embedder endpoint is observed by a test
++// proc; they do not establish Dart execution, onChanged, saving, or restart.
++TEST(AccessibilityBridgeWindows, SetTextMsaaDispatchesCodecPayloadAndView) {
++  for (FlutterViewId view_id : {kImplicitViewId, FlutterViewId{71}}) {
++    auto engine = GetTestEngine();
++    auto handler = std::make_unique<NiceMock<MockWindowBindingHandler>>();
++    EXPECT_CALL(*handler, Focus()).Times(0);
++    FlutterWindowsViewSpy view{engine.get(), std::move(handler), view_id};
++    EngineModifier modifier{engine.get()};
++    modifier.SetViewById(&view, view_id);
++    view.OnUpdateSemanticsEnabled(true);
++    auto bridge = GetAccessibilityBridgeSpy(view);
++    PopulateAXTree(bridge);
++
++    auto flags = FlutterSemanticsFlags{};
++    flags.is_text_field = true;
++    flags.is_enabled = FlutterTristate::kFlutterTristateTrue;
++    FlutterSemanticsNode2 field{sizeof(FlutterSemanticsNode2), 1};
++    field.flags2 = &flags;
++    field.actions = kFlutterSemanticsActionSetText;
++    field.label = "editable field";
++    field.value = "original value";
++    bridge->AddFlutterSemanticsNodeUpdate(field);
++    bridge->CommitUpdates();
++    bridge->ResetRecords();
++    auto node = bridge->GetFlutterPlatformNodeDelegateFromID(1).lock();
++    ASSERT_NE(node, nullptr);
++    EXPECT_TRUE(node->GetData().HasAction(ax::mojom::Action::kSetValue));
++    auto accessible = node->GetNativeViewAccessible();
++    ASSERT_NE(accessible, nullptr);
++
++    size_t calls = 0;
++    std::string received;
++    modifier.embedder_api().SendSemanticsAction = MOCK_ENGINE_PROC(
++        SendSemanticsAction,
++        ([&](FLUTTER_API_SYMBOL(FlutterEngine) engine,
++             const FlutterSendSemanticsActionInfo* info) {
++          ++calls;
++          EXPECT_EQ(info->view_id, view_id);
++          EXPECT_EQ(info->node_id, uint64_t{1});
++          EXPECT_EQ(info->action, kFlutterSemanticsActionSetText);
++          auto decoded = StandardMessageCodec::GetInstance().DecodeMessage(
++              info->data, info->data_length);
++          EXPECT_NE(decoded, nullptr);
++          if (decoded) {
++            auto text = std::get_if<std::string>(decoded.get());
++            EXPECT_NE(text, nullptr);
++            if (text) {
++              received = *text;
++            }
++          }
++          return kSuccess;
++        }));
++
++    const std::vector<std::string> values{
++        "", "plain text",
++        fml::Utf16ToUtf8(u"\u63d2\u4ef6\n\U0001F642"),
++        std::string(7000, 'x') + "\nend"};
++    for (const auto& expected : values) {
++      SCOPED_TRACE(expected.size());
++      calls = 0;
++      received = "not dispatched";
++      const auto wide = fml::Utf8ToUtf16(expected);
++      BSTR value = SysAllocStringLen(
++          reinterpret_cast<const OLECHAR*>(wide.data()),
++          static_cast<UINT>(wide.size()));
++      ASSERT_NE(value, nullptr);
++      VARIANT self{};
++      self.vt = VT_I4;
++      self.lVal = CHILDID_SELF;
++      const HRESULT result = accessible->put_accValue(self, value);
++      SysFreeString(value);
++      EXPECT_EQ(result, S_OK);
++      EXPECT_EQ(calls, size_t{1});
++      EXPECT_EQ(received, expected);
++      // COM success means dispatch; it must not manufacture an AX value echo.
++      EXPECT_EQ(node->GetData().GetStringAttribute(
++                    ax::mojom::StringAttribute::kValue),
++                "original value");
++      EXPECT_TRUE(bridge->focused_nodes().empty());
++    }
++  }
++}
++
++TEST(AccessibilityBridgeWindows, SetTextRejectsUnsupportedOrRestrictedNodes) {
++  struct Case {
++    bool text_field;
++    bool read_only;
++    FlutterTristate enabled;
++    bool supports_set_text;
++    bool allowed;
++  };
++  const std::vector<Case> cases{
++      {true, false, FlutterTristate::kFlutterTristateTrue, true, true},
++      {true, false, FlutterTristate::kFlutterTristateNone, true, true},
++      {true, false, FlutterTristate::kFlutterTristateTrue, false, false},
++      {false, false, FlutterTristate::kFlutterTristateTrue, true, false},
++      {true, true, FlutterTristate::kFlutterTristateTrue, true, false},
++      {true, false, FlutterTristate::kFlutterTristateFalse, true, false},
++  };
++  for (size_t index = 0; index < cases.size(); ++index) {
++    SCOPED_TRACE(index);
++    const auto& test = cases[index];
++    auto engine = GetTestEngine();
++    auto handler = std::make_unique<NiceMock<MockWindowBindingHandler>>();
++    EXPECT_CALL(*handler, Focus()).Times(0);
++    FlutterWindowsViewSpy view{engine.get(), std::move(handler)};
++    EngineModifier modifier{engine.get()};
++    modifier.SetImplicitView(&view);
++    view.OnUpdateSemanticsEnabled(true);
++    auto bridge = GetAccessibilityBridgeSpy(view);
++    PopulateAXTree(bridge);
++    auto flags = FlutterSemanticsFlags{};
++    flags.is_text_field = test.text_field;
++    flags.is_read_only = test.read_only;
++    flags.is_enabled = test.enabled;
++    FlutterSemanticsNode2 field{sizeof(FlutterSemanticsNode2), 1};
++    field.flags2 = &flags;
++    field.label = "field";
++    field.value = "original value";
++    field.actions = test.supports_set_text
++                        ? kFlutterSemanticsActionSetText
++                        : static_cast<FlutterSemanticsAction>(0);
++    bridge->AddFlutterSemanticsNodeUpdate(field);
++    bridge->CommitUpdates();
++    auto node = bridge->GetFlutterPlatformNodeDelegateFromID(1).lock();
++    ASSERT_NE(node, nullptr);
++    EXPECT_EQ(node->GetData().HasAction(ax::mojom::Action::kSetValue),
++              test.allowed);
++    size_t calls = 0;
++    FlutterSemanticsAction last_action = kFlutterSemanticsActionCopy;
++    modifier.embedder_api().SendSemanticsAction = MOCK_ENGINE_PROC(
++        SendSemanticsAction,
++        ([&](FLUTTER_API_SYMBOL(FlutterEngine) engine,
++             const FlutterSendSemanticsActionInfo* info) {
++          ++calls;
++          last_action = info->action;
++          return kSuccess;
++        }));
++    VARIANT self{};
++    self.vt = VT_I4;
++    self.lVal = CHILDID_SELF;
++    BSTR value = SysAllocString(L"updated");
++    ASSERT_NE(value, nullptr);
++    const HRESULT result =
++        node->GetNativeViewAccessible()->put_accValue(self, value);
++    SysFreeString(value);
++    EXPECT_EQ(result, test.allowed ? S_OK : E_FAIL);
++    EXPECT_EQ(calls, test.allowed ? size_t{1} : size_t{0});
++    if (test.allowed) {
++      EXPECT_EQ(last_action, kFlutterSemanticsActionSetText);
++    }
++    // Existing non-SetValue dispatch must still use the common delegate.
++    calls = 0;
++    ui::AXActionData action;
++    action.action = ax::mojom::Action::kDoDefault;
++    EXPECT_TRUE(node->AccessibilityPerformAction(action));
++    EXPECT_EQ(calls, size_t{1});
++    EXPECT_EQ(last_action, kFlutterSemanticsActionTap);
++  }
++}
++
++
++// Exercise the native UIA provider endpoint. Product scrolling is verified
++// separately with a running Flutter page; COM success alone is not acceptance.
++TEST(AccessibilityBridgeWindows, ScrollOffsetUiaDispatchesTypedPayloadAndView) {
++  for (FlutterViewId view_id : {kImplicitViewId, FlutterViewId{71}}) {
++    for (bool horizontal : {false, true}) {
++      auto engine = GetTestEngine();
++      auto handler = std::make_unique<NiceMock<MockWindowBindingHandler>>();
++      EXPECT_CALL(*handler, Focus()).Times(0);
++      FlutterWindowsViewSpy view{engine.get(), std::move(handler), view_id};
++      EngineModifier modifier{engine.get()};
++      modifier.SetViewById(&view, view_id);
++      view.OnUpdateSemanticsEnabled(true);
++      auto bridge = GetAccessibilityBridgeSpy(view);
++      PopulateAXTree(bridge);
++      auto flags = FlutterSemanticsFlags{};
++      FlutterSemanticsNode2 field{sizeof(FlutterSemanticsNode2), 1};
++      field.flags2 = &flags;
++      field.label = "scrollable content";
++      field.actions = static_cast<FlutterSemanticsAction>(
++          kFlutterSemanticsActionScrollToOffset |
++          (horizontal ? kFlutterSemanticsActionScrollRight
++                      : kFlutterSemanticsActionScrollDown));
++      field.scroll_position = 110;
++      field.scroll_extent_min = 10;
++      field.scroll_extent_max = 1010;
++      bridge->AddFlutterSemanticsNodeUpdate(field);
++      bridge->CommitUpdates();
++      bridge->ResetRecords();
++      auto node = bridge->GetFlutterPlatformNodeDelegateFromID(1).lock();
++      ASSERT_NE(node, nullptr);
++      EXPECT_TRUE(node->GetData().HasAction(ax::mojom::Action::kSetScrollOffset));
++      EXPECT_EQ(node->GetData().GetIntAttribute(
++          horizontal ? ax::mojom::IntAttribute::kScrollX
++                     : ax::mojom::IntAttribute::kScrollY), 110);
++      size_t calls = 0;
++      std::vector<double> received;
++      modifier.embedder_api().SendSemanticsAction = MOCK_ENGINE_PROC(
++          SendSemanticsAction,
++          ([&](FLUTTER_API_SYMBOL(FlutterEngine) engine,
++               const FlutterSendSemanticsActionInfo* info) {
++            ++calls;
++            EXPECT_EQ(info->view_id, view_id);
++            EXPECT_EQ(info->node_id, uint64_t{1});
++            EXPECT_EQ(info->action, kFlutterSemanticsActionScrollToOffset);
++            auto decoded = StandardMessageCodec::GetInstance().DecodeMessage(
++                info->data, info->data_length);
++            EXPECT_NE(decoded, nullptr);
++            if (decoded) {
++              auto offsets = std::get_if<std::vector<double>>(decoded.get());
++              EXPECT_NE(offsets, nullptr);
++              if (offsets) received = *offsets;
++            }
++            return kSuccess;
++          }));
++      IScrollProvider* scroll = nullptr;
++      ASSERT_EQ(node->GetNativeViewAccessible()->QueryInterface(
++                    IID_PPV_ARGS(&scroll)), S_OK);
++      ASSERT_NE(scroll, nullptr);
++      BOOL scrollable = FALSE;
++      EXPECT_EQ(horizontal ? scroll->get_HorizontallyScrollable(&scrollable)
++                           : scroll->get_VerticallyScrollable(&scrollable), S_OK);
++      EXPECT_TRUE(scrollable);
++      EXPECT_EQ(scroll->SetScrollPercent(horizontal ? 50 : 0,
++                                        horizontal ? 0 : 50), S_OK);
++      EXPECT_EQ(calls, size_t{1});
++      EXPECT_EQ(received, (horizontal ? std::vector<double>{510, 0}
++                                     : std::vector<double>{0, 510}));
++      scroll->Release();
++      // Clamp an out-of-range native request; retain the unaffected axis.
++      ui::AXActionData action;
++      action.action = ax::mojom::Action::kSetScrollOffset;
++      action.target_point = gfx::Point(2000, -500);
++      EXPECT_TRUE(node->AccessibilityPerformAction(action));
++      EXPECT_EQ(calls, size_t{2});
++      EXPECT_EQ(received, (horizontal ? std::vector<double>{1010, 0}
++                                     : std::vector<double>{0, 10}));
++      EXPECT_TRUE(bridge->focused_nodes().empty());
++    }
++  }
++}
++
++TEST(AccessibilityBridgeWindows, ScrollOffsetRejectsInvalidOrUnsupportedNodes) {
++  struct Case { int actions; double min; double max; double pos; bool disabled; };
++  const int vertical = kFlutterSemanticsActionScrollToOffset |
++                       kFlutterSemanticsActionScrollDown;
++  const std::vector<Case> cases{
++      {kFlutterSemanticsActionScrollDown, 0, 1000, 0, false},
++      {kFlutterSemanticsActionScrollToOffset, 0, 1000, 0, false},
++      {vertical | kFlutterSemanticsActionScrollRight, 0, 1000, 0, false},
++      {vertical, 1000, 0, 0, false},
++      {vertical, 0, 0, 0, false},
++      {vertical, 0, std::numeric_limits<double>::infinity(), 0, false},
++      {vertical, 0, 1000, std::numeric_limits<double>::quiet_NaN(), false},
++      {vertical, 0, 1e20, 0, false},
++      {vertical, 0, 1000, 0, true},
++  };
++  for (const auto& test : cases) {
++    auto engine = GetTestEngine();
++    auto handler = std::make_unique<NiceMock<MockWindowBindingHandler>>();
++    EXPECT_CALL(*handler, Focus()).Times(0);
++    FlutterWindowsViewSpy view{engine.get(), std::move(handler)};
++    EngineModifier modifier{engine.get()};
++    modifier.SetImplicitView(&view);
++    view.OnUpdateSemanticsEnabled(true);
++    auto bridge = GetAccessibilityBridgeSpy(view);
++    PopulateAXTree(bridge);
++    auto flags = FlutterSemanticsFlags{};
++    flags.is_enabled = test.disabled ? FlutterTristate::kFlutterTristateFalse
++                                    : FlutterTristate::kFlutterTristateTrue;
++    FlutterSemanticsNode2 field{sizeof(FlutterSemanticsNode2), 1};
++    field.flags2 = &flags;
++    field.label = "invalid scrolling";
++    field.actions = static_cast<FlutterSemanticsAction>(test.actions);
++    field.scroll_position = test.pos;
++    field.scroll_extent_min = test.min;
++    field.scroll_extent_max = test.max;
++    bridge->AddFlutterSemanticsNodeUpdate(field);
++    bridge->CommitUpdates();
++    auto node = bridge->GetFlutterPlatformNodeDelegateFromID(1).lock();
++    ASSERT_NE(node, nullptr);
++    size_t calls = 0;
++    modifier.embedder_api().SendSemanticsAction = MOCK_ENGINE_PROC(
++        SendSemanticsAction,
++        ([&](FLUTTER_API_SYMBOL(FlutterEngine) engine,
++             const FlutterSendSemanticsActionInfo* info) {
++          ++calls;
++          return kSuccess;
++        }));
++    ui::AXActionData action;
++    action.action = ax::mojom::Action::kSetScrollOffset;
++    action.target_point = gfx::Point(0, 500);
++    EXPECT_FALSE(node->GetData().HasAction(ax::mojom::Action::kSetScrollOffset));
++    EXPECT_FALSE(node->AccessibilityPerformAction(action));
++    EXPECT_EQ(calls, size_t{0});
++  }
++}
++
+ TEST(AccessibilityBridgeWindows, OnAccessibilityEventAlert) {
+   ExpectWinEventFromAXEvent(0, ui::AXEventGenerator::Event::ALERT,
+                             ax::mojom::Event::kAlert);
+diff --git a/engine/src/flutter/shell/platform/windows/flutter_platform_node_delegate_windows.cc b/engine/src/flutter/shell/platform/windows/flutter_platform_node_delegate_windows.cc
+index a548d70c10d..07934997b02 100644
+--- a/engine/src/flutter/shell/platform/windows/flutter_platform_node_delegate_windows.cc
++++ b/engine/src/flutter/shell/platform/windows/flutter_platform_node_delegate_windows.cc
+@@ -4,9 +4,14 @@
+ 
+ #include <oleacc.h>
+ 
++#include <algorithm>
++#include <vector>
++
+ #include "flutter/shell/platform/windows/flutter_platform_node_delegate_windows.h"
+ 
+ #include "flutter/fml/logging.h"
++#include "flutter/shell/platform/common/client_wrapper/include/flutter/standard_message_codec.h"
++#include "flutter/third_party/accessibility/ax/ax_action_data.h"
+ #include "flutter/shell/platform/windows/accessibility_bridge_windows.h"
+ #include "flutter/shell/platform/windows/flutter_windows_view.h"
+ #include "flutter/third_party/accessibility/ax/ax_clipping_behavior.h"
+@@ -34,6 +39,81 @@ bool FlutterPlatformNodeDelegateWindows::IsIAccessibleExEnabled() {
+   return view_->GetEngine()->iaccessibleex_enabled();
+ }
+ 
++// |ui::AXPlatformNodeDelegate|
++bool FlutterPlatformNodeDelegateWindows::AccessibilityPerformAction(
++    const ui::AXActionData& data) {
++  if (data.action == ax::mojom::Action::kSetScrollOffset) {
++    const auto& node_data = GetData();
++    if (!node_data.HasAction(ax::mojom::Action::kSetScrollOffset) ||
++        node_data.GetRestriction() == ax::mojom::Restriction::kDisabled) {
++      return false;
++    }
++    const bool horizontal = node_data.HasIntAttribute(
++        ax::mojom::IntAttribute::kScrollXMax);
++    const bool vertical = node_data.HasIntAttribute(
++        ax::mojom::IntAttribute::kScrollYMax);
++    if (horizontal == vertical) {
++      return false;
++    }
++    const auto minimum_attribute = horizontal
++        ? ax::mojom::IntAttribute::kScrollXMin
++        : ax::mojom::IntAttribute::kScrollYMin;
++    const auto maximum_attribute = horizontal
++        ? ax::mojom::IntAttribute::kScrollXMax
++        : ax::mojom::IntAttribute::kScrollYMax;
++    if (!node_data.HasIntAttribute(minimum_attribute)) {
++      return false;
++    }
++    const int minimum = node_data.GetIntAttribute(minimum_attribute);
++    const int maximum = node_data.GetIntAttribute(maximum_attribute);
++    if (minimum >= maximum) {
++      return false;
++    }
++    const double offset = std::clamp(
++        horizontal ? data.target_point.x() : data.target_point.y(),
++        minimum, maximum);
++    auto bridge = std::static_pointer_cast<AccessibilityBridgeWindows>(
++        bridge_.lock());
++    if (!bridge) {
++      return false;
++    }
++    // Dart SemanticsAction.scrollToOffset requires Float64List, not List.
++    auto encoded = StandardMessageCodec::GetInstance().EncodeMessage(
++        EncodableValue(std::vector<double>{horizontal ? offset : 0.0,
++                                           vertical ? offset : 0.0}));
++    if (!encoded) {
++      return false;
++    }
++    bridge->DispatchAccessibilityAction(
++        GetAXNode()->id(), kFlutterSemanticsActionScrollToOffset,
++        fml::MallocMapping::Copy(encoded->data(), encoded->size()));
++    return true;
++  }
++  if (data.action != ax::mojom::Action::kSetValue) {
++    return FlutterPlatformNodeDelegate::AccessibilityPerformAction(data);
++  }
++
++  const auto& node_data = GetData();
++  if (!node_data.IsTextField() || node_data.IsReadOnlyOrDisabled() ||
++      !node_data.HasAction(ax::mojom::Action::kSetValue)) {
++    return false;
++  }
++  auto bridge =
++      std::static_pointer_cast<AccessibilityBridgeWindows>(bridge_.lock());
++  if (!bridge) {
++    return false;
++  }
++  auto encoded = StandardMessageCodec::GetInstance().EncodeMessage(
++      EncodableValue(data.value));
++  if (!encoded) {
++    return false;
++  }
++  bridge->DispatchAccessibilityAction(
++      GetAXNode()->id(), kFlutterSemanticsActionSetText,
++      fml::MallocMapping::Copy(encoded->data(), encoded->size()));
++  return true;
++}
++
+ // |ui::AXPlatformNodeDelegate|
+ void FlutterPlatformNodeDelegateWindows::Init(std::weak_ptr<OwnerBridge> bridge,
+                                               ui::AXNode* node) {
+diff --git a/engine/src/flutter/shell/platform/windows/flutter_platform_node_delegate_windows.h b/engine/src/flutter/shell/platform/windows/flutter_platform_node_delegate_windows.h
+index 22b49cb08c9..cc78b2f16e1 100644
+--- a/engine/src/flutter/shell/platform/windows/flutter_platform_node_delegate_windows.h
++++ b/engine/src/flutter/shell/platform/windows/flutter_platform_node_delegate_windows.h
+@@ -25,6 +25,9 @@ class FlutterPlatformNodeDelegateWindows : public FlutterPlatformNodeDelegate {
+ 
+   bool IsIAccessibleExEnabled() override;
+ 
++  // |ui::AXPlatformNodeDelegate|
++  bool AccessibilityPerformAction(const ui::AXActionData& data) override;
++
+   // |ui::AXPlatformNodeDelegate|
+   void Init(std::weak_ptr<OwnerBridge> bridge, ui::AXNode* node) override;
+ 

@@ -20,7 +20,15 @@ Type1 TVBox `tvbox.rs:detail` 仅返回 provider source `default`，同时返回
 
 `default-catalogue-source-green-v19` 5 项 Windows 针对性回归通过，包含该默认目录线路恢复、旧通知拒收、不增加 get_episodes 请求；`default-catalogue-detail-adjacent-v19` 17 项详情/失败回归通过，包含这5项，不重复相加。上轮原播放器3项 Windows 回归未因未触及其实现而重复。已通过 JS 全文/重开/取消和源排序未重测。
 
-本次实际失败、组件结果和源码实现分开记录。新 AOT 与同一实际 Windows 失败路线仍须完成，不能将17项组件回归当作完整 09 通过。
+本次实际失败、组件结果和源码实现分开记录。后继 v16 AOT 通过同一实际 Windows 失败路线，不能将此子项当作完整 09 通过。
+
+### v16 包实际后继
+
+`w24-panel-v19-r1` 的17业务步、1896次宿主锁定观察通过。B 第1集故意断连后，从原线路面板选择带完整源标题的 B 第3集，实际媒体起播；详情 A 缺集后，从错误页原线路入口回 B，面板和详情均选 B 第3集，关闭原面板后详情仍选 B，视频推进到88.208秒。三张实际截图已查看。
+
+原 Ask/Quit 正常退出，app/driver exit 0，Job 最终零成员，媒体夹具自然结束。退出后只读 SQLite backup 的 B 第3集标题与非零历史、实际 `/b-three.mp4` 200/206 和 TWO 媒体共同通过。汇总为 `D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/windows-default-source-v19.json`，结果 true；v14/v15 的失败记录继续保留。
+
+缺集提示仍显示“播放失败／说不清是哪一侧”，`knownMissingEpisodeLabelAccurate` 明确 false，作为后续缺陷。普通窗口启动、夸克实播和完整 09/15/18 均未据此通过。
 
 ## Consequences
 

@@ -26,4 +26,6 @@ Status: implemented
 
 最终写法明确保留 mounted 条件，避免异步 context 检查告警；相同五项在 `toast-route-green-v2` 再次通过。定向分析没有错误或警告，仅原有一条 prefer_const_constructors 信息，记录在 `toast-route-analysis-v2.log`。最终源码以 green-v2 的输入哈希为准。
 
+源码提交 c0ef969 的 Windows v8 核心与应用构建自然成功，实际重新执行 gen_snapshot；835 个产品/补丁源文件、59 个包文件与 9 个资源通过核对。新 AOT SHA256 为 E54434D4E742A032505A11D6A47CA9544668532B4CE928E5725FB237AB6E5141。候选包位于 `D:/WishProject/daidai_scripts/sourin-w24-build-v1/runtime`，完整记录为外置 `toast-route-package-v8.json`，旧包字节已归档核对。新包已经匹配源码，但完整页面验收与真实数据正常启动交付尚未完成。
+
 上述是 Windows 上的组件回归，实际客户端的深色主题、去重和离页场景仍待验收。外置证据根目录为 `D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/`。本条补充[WebDAV Toast 与连接时限](2026-11-24-webdav-connectivity-deadline.md)，沿用[合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md) 06。

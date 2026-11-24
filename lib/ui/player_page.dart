@@ -2540,7 +2540,10 @@ class _PlayerPageState extends State<PlayerPage>
         ? matches.single
         : null;
     if (selectedLine && ep != null && ep.flag != _selectedFlag) {
-      throw StateError('这条线路没有当前集，请选择其他集');
+      throw SourinCoreException(
+        '这条线路没有当前集，请选择其他集',
+        'missing_episode',
+      );
     }
     final line = ep == null
         ? const <Episode>[]
@@ -2593,7 +2596,7 @@ class _PlayerPageState extends State<PlayerPage>
         // so the error identifies the requested line rather than the old open.
         _attempt.contextLabel = _attemptContext;
         _error = '这条线路没有当前集，请选择其他集';
-        _errorKind = null;
+        _errorKind = 'missing_episode';
         _errorLoginKind = null;
         _loading = false;
       }

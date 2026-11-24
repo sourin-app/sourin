@@ -5153,6 +5153,9 @@ const Duration kPlaybackTimeoutWindowSlack = Duration(milliseconds: 500);
 /// ⚠️ 窗口**必须**由 [kPlaybackNetworkTimeoutSeconds] 算出来，
 ///    不许写字面量 5.0 —— 否则哪天把 `network-timeout` 调大，这一档永远不命中。
 enum PlaybackFailureKind {
+  /// Selected line catalogue has no episode matching the current episode.
+  missingEpisode,
+
   /// 源解析失败：插件没返回可播地址 / 返回的地址本身不可用
   source,
 
@@ -5221,6 +5224,7 @@ class PlaybackFailure {
   ///
   /// ⚠️ 不许出现：宿主类名、内部代理地址、开发过程用语。
   String get headline => switch (kind) {
+    PlaybackFailureKind.missingEpisode => '这条线路没有当前集',
     PlaybackFailureKind.source => '这个源没有返回可播放地址',
     /*
      * ★★★ 2026-10-18（第 66 轮 R2，Owner 真机反馈）
@@ -5260,6 +5264,7 @@ class PlaybackFailure {
 
   /// 给用户的**下一步**（空串 = 没什么可说的，别硬凑）
   String get nextStep => switch (kind) {
+    PlaybackFailureKind.missingEpisode => '换一条线路，或从这条线路选择其他集。',
     PlaybackFailureKind.source => '换一个源，或者换一集再试。',
     /*
      * ★ 2026-10-18（R2 同批）：原文是「点『重试』。如果一直这样，重启客户端。」
@@ -5305,6 +5310,9 @@ class PlaybackFailure {
 ///   `network` / `unknown` **不冒认**——写「说不清」比写错强。
 /// ```
 enum PlaybackFailureOwner {
+  /// A known catalogue mismatch; no media request or decoder failure occurred.
+  catalogue,
+
   /// 插件侧（源解析失败 / 插件返回空列表 / 插件抛错）
   plugin,
 
@@ -5327,6 +5335,7 @@ extension PlaybackFailureOwnerText on PlaybackFailureOwner {
   /// ⚠️ 不许出现：宿主类名、内部代理地址、"插件"以外的实现术语、
   ///    开发过程用语、具体端口。
   String get label => switch (this) {
+    PlaybackFailureOwner.catalogue => '线路目录',
     PlaybackFailureOwner.plugin => '插件侧问题',
     PlaybackFailureOwner.player => '播放器问题',
     PlaybackFailureOwner.service => '播放服务/网络问题',
@@ -5345,6 +5354,7 @@ extension PlaybackFailureOwnerText on PlaybackFailureOwner {
 ///   不许 UI 里再写一份 switch。
 /// ```
 PlaybackFailureOwner ownerOf(PlaybackFailureKind kind) => switch (kind) {
+  PlaybackFailureKind.missingEpisode => PlaybackFailureOwner.catalogue,
   // ── 插件侧 ──────────────────────────────────────────────
   // 「这个源没有返回可播放地址」= 插件取流失败 / 返回空列表 /
   // 返回的地址本身不可用 ⇒ 就是插件那一侧的事。
@@ -5764,6 +5774,16 @@ class PlaybackErrorText {
      */
     final display = forDisplay(text);
     final lower = text.toLowerCase();
+
+    // Only an explicit catalogue decision establishes this failure. Upstream
+    // prose alone cannot prove which episode is missing from a selected line.
+    if (kindHint == 'missing_episode') {
+      return PlaybackFailure(
+        kind: PlaybackFailureKind.missingEpisode,
+        detail: display,
+        canRetry: false,
+      );
+    }
 
     /*
      * ── ⓪′ 夸克 21001「file not found」＝文件已不存在（N-23018，2026-11-01）──

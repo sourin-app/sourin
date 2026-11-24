@@ -215,6 +215,12 @@ Status: proposed
 
 ### 2026-11-24 实施进度
 
+- 06 新增锁屏下整轮深色四种 WebDAV 结果与超时恢复验收：正常、401、404、八秒超时 Toast 实际查看，面板上部 600 行像素不变，1959 次锁定观察、全部步骤、正常退出和 Job 排空通过。测试工具的共享读取/替换冲突已有针对性控制，旧失败保留。05 未选文件初始态正常；文件选择与合并仍待资料隔离。06 在途离页、点击去重和其他 Toast 尚未全部通过，详见[独立桌面验收](../../implemented/testing/2026-11-24-non-input-windows-desktop-locked.md)。
+- 11 新增 1 GiB 实际 FIFO 压力：26 项逻辑媒体合计约 1.13 GB，物理占用未越过 data capacity；读取中的 42 块保留，72 个未 pin 旧块按 FIFO 前缀淘汰。完整 body 校验、pin 释放、原生全清理及退出后只读数据库审计通过；GUI 清理取消、活动写入和半写恢复仍待验。详见[缓存原生边界验收](../../implemented/testing/2026-11-24-windows-cache-native-boundaries.md)。
+- 按用户“休息期间自行找锁屏可测试办法”的最新要求，新增[非输入 Windows 桌面](../../implemented/testing/2026-11-24-non-input-windows-desktop-locked.md)：902 次实际锁定观察期间，首页/设置读取与截图通过，原 Ask/Quit 自然退出 0，无强制清理。旧失败保留；后续页面继续使用独立桌面，已不等待用户解锁。普通任务栏/托盘与文件选择资料隔离仍各自待验。
+
+- Windows v9 已生成与 `af38238` 产品源码匹配的新 AOT，835 个产品/补丁文件、59 个包文件与 9 个资源通过来源核对。新增[Windows 缓存原生边界验收](../../implemented/testing/2026-11-24-windows-cache-native-boundaries.md)：新进程在媒体/API 断开后从磁盘渲染 74 帧并推进 3 秒，原生单项清理和关闭/开启通过；该合成媒体无音轨，不作为夸克实播、Flutter 页面或全部 11 通过。容量/FIFO 和实际页面继续验证，原探针统计错误保持失败原件。
+
 - 11 新增[HLS 缓存分类修复](../../implemented/bug-fix/2026-11-24-playback-cache-hls-kind.md)：夸克真实样本的 m3u8 被标 mp4，旧入口错误注册为 range_file；明确 HLS MIME 也被漏过。现复用播放器已有类型/URL 判据。生产 load→缓存注册→native-open observer 的三项回归通过，原两项失败保留；实际落盘/离线读回和夸克首帧仍待完成，后继匹配 AOT 待生成。
 - 05 [真实文件对话框前置](../../implemented/testing/2026-11-24-owned-backup-file-dialog-preparation.md)完成合法/损坏 ZIP、隔离资料与 native UIA helper 准备，五项错误身份控制通过。合法包不含凭据，预览/inspect 一致，未执行导入；当前宿主锁定，实际文件选择和取消/合并仍未通过。
 

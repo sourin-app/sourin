@@ -291,10 +291,15 @@ void main() {
     await t.tap(miuixTooltip('关闭'));
     await t.pump(const Duration(milliseconds: 400));
     final errorText = t.widgetList<Text>(find.byType(Text))
-        .map((w) => w.data ?? '').where((s) => s.contains('没有当前集'));
+        .map((w) => w.data ?? '').where((s) => s.contains('没有当前集，请选择其他集'));
     expect(errorText, hasLength(1));
     expect(errorText.single, contains('线路B'));
     expect(errorText.single, isNot(contains('线路A')));
+    expect(find.text('这条线路没有当前集'), findsOneWidget);
+    expect(find.text('线路目录'), findsOneWidget);
+    expect(find.text('说不清是哪一侧'), findsNothing);
+    expect(find.text('重试'), findsNothing);
+    expect(find.text('线路'), findsOneWidget);
     await _dispose(t);
   });
 

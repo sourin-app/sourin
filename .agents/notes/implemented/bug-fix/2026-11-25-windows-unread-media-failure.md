@@ -14,7 +14,9 @@ v34实际Windows中，测试服务器返回HTTP头但暂不发送视频正文。
 
 ## Verification
 
-原实际失败在外置`windows-feedback-20261124-v1/media-input-actual-red-v34/result.json`，截图、零字节请求记录与原源码均保留；7步业务操作及原Ask/Quit自然exit0、连续8.044秒Job排空通过，但提示业务false。该轮未触发60秒阶段时限，不能当作阶段超时通过。两项分类/原错误卡组件在旧源码上确实RED，证据`media-input-red-v35`。修复后的`media-input-green-v35`有96项通过，默认跳过的原生套件在`media-input-native-adjacent-v35`显式启用后7项通过，共103项；静态分析无error但有既有位置的warning/info，未做旧基线对照，不称全绿。新Windows包实际后继继续。
+原实际失败在外置`windows-feedback-20261124-v1/media-input-actual-red-v34/result.json`，截图、零字节请求记录与原源码均保留；7步业务操作及原Ask/Quit自然exit0、连续8.044秒Job排空通过，但提示业务false。该轮未触发60秒阶段时限，不能当作阶段超时通过。两项分类/原错误卡组件在旧源码上确实RED，证据`media-input-red-v35`。修复后的`media-input-green-v35`有96项通过，默认跳过的原生套件在`media-input-native-adjacent-v35`显式启用后7项通过，共103项；静态分析无error但有warning/info，未做旧基线对照，不称全绿。
+
+v35新AOT实际后继`w24-player-timeout-v35-r1`通过：原生同样37.13秒报错时，实际页面显示“未能读取有效媒体数据／说不清是哪一侧”，重试/换线可见，作品、集数、线路及源归属正确。媒体字节放行后旧失败页仍保持；原重试重新打开媒体，实际画面推进到17秒，退出后历史位置也大于17秒。PID52640自然exit0、Job连续8.029秒149次零成员，强制清理false，隔离资料SQLite完整。840份源码、67份运行包及ZIP字节重新核对通过；汇总`media-input-actual-fixed-v35/result.json`。没有宿主输入、个人资料测试写入或音轨验收；仍不能据此关闭首帧后缓冲停滞和60秒时限矩阵。
 
 ## Alternatives considered
 

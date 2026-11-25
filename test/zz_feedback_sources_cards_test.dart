@@ -162,6 +162,7 @@ void main() {
       final first = tester.getRect(_card(0));
       final second = tester.getRect(_card(1));
       expect(first.top, second.top);
+      expect(first.bottom, second.bottom);
       expect(second.left, greaterThan(first.right));
       expect(first.width, lessThan(450));
       expect(find.byType(miuix.MiuixCard), findsWidgets);
@@ -245,6 +246,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('HTTP 403'), findsWidgets);
       expect(find.textContaining('fixture-secret'), findsNothing);
+      expect(tester.getRect(_card(0)).bottom, tester.getRect(_card(1)).bottom);
       await tester.runAsync(() async {
         await SourceHealthStore.instance.track<void>(
           'feedback-card-0',
@@ -256,6 +258,7 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(find.textContaining('HTTP 403'), findsWidgets);
+      expect(tester.getRect(_card(0)).bottom, tester.getRect(_card(1)).bottom);
       expect(b.writes, isEmpty);
       await _finish(tester);
     },

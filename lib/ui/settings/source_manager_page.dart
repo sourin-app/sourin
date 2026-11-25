@@ -712,7 +712,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     },
   );
 
-  Widget _sourceRow(ProviderManifest provider) {
+  Widget _sourceRow(ProviderManifest provider, {bool stretch = false}) {
     final origin = _originOf(provider.id);
     final group = _groupOf(provider.id);
     final followsSubscription =
@@ -840,6 +840,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                   );
                 },
               ),
+              if (stretch) const Spacer(),
               Wrap(
                 spacing: Sp.x2,
                 runSpacing: Sp.x1,
@@ -948,19 +949,21 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
               if (index >= rowStart) {
                 final first = (index - rowStart) * columns;
                 if (columns == 1) return _sourceRow(visible[first]);
-                return Row(
+                return IntrinsicHeight(
                   key: ValueKey('managed-source-row-${visible[first].id}'),
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (var column = 0; column < columns; column++) ...[
-                      if (column > 0) const SizedBox(width: Sp.x3),
-                      Expanded(
-                        child: first + column < visible.length
-                            ? _sourceRow(visible[first + column])
-                            : const SizedBox.shrink(),
-                      ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var column = 0; column < columns; column++) ...[
+                        if (column > 0) const SizedBox(width: Sp.x3),
+                        Expanded(
+                          child: first + column < visible.length
+                              ? _sourceRow(visible[first + column], stretch: true)
+                              : const SizedBox.shrink(),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 );
               }
               return Column(

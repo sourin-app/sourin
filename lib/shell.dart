@@ -5722,9 +5722,34 @@ class _ShellPageState extends State<ShellPage>
 
       final d = await SourinApi.getDetail(provider, id);
       var eps = d.episodes;
-      if (eps.isEmpty) {
+      String? sourceCode;
+      final selectedInDetail = selectedEpisodeId != null &&
+          eps.any((episode) => episode.id == selectedEpisodeId);
+      final remembered = UiPrefs.sourcePref(provider, id);
+      final rememberedSource = d.sources
+          .expand((source) => source.flattened)
+          .where((source) => source.code == remembered)
+          .firstOrNull;
+      // Detail may contain only the default source. Resolve the remembered
+      // catalogue before selecting an episode, so the player and sidebar start
+      // with the same source and can read that episode's saved progress.
+      if (!selectedInDetail && remembered.isNotEmpty && rememberedSource != null) {
+        sourceCode = rememberedSource.code;
+        try {
+          eps = await SourinApi.getEpisodes(provider, id, sourceCode);
+        } catch (e) {
+          debugPrint('[NAV] 记住的播放源目录加载失败：$e');
+          stopSelected('上次播放线路的剧集加载失败，请稍后重试。');
+          return;
+        }
+      } else if (!selectedInDetail && remembered.isNotEmpty &&
+          eps.any((episode) => episode.flag == remembered)) {
+        sourceCode = remembered;
+        eps = eps.where((episode) => episode.flag == remembered).toList();
+      } else if (eps.isEmpty) {
         final code = d.sources.isNotEmpty ? d.sources.first.code : null;
         if (code != null && code.isNotEmpty) {
+          sourceCode = code;
           eps = await SourinApi.getEpisodes(provider, id, code);
         }
       }
@@ -5769,6 +5794,7 @@ class _ShellPageState extends State<ShellPage>
           id,
           episodeId: ep.id,
           episodeTitle: ep.title,
+          sourceCode: sourceCode ?? ep.flag,
           episodeIndex: best,
           episodes: eps,
         ),
@@ -5820,6 +5846,7 @@ class _ShellPageState extends State<ShellPage>
     String? cover,
     String? episodeId,
     String? episodeTitle,
+    String? sourceCode,
     int? episodeIndex,
     CachedPlaybackIdentity? initialCachedIdentity,
     List<Episode> episodes = const <Episode>[],
@@ -5836,6 +5863,7 @@ class _ShellPageState extends State<ShellPage>
         // ★ T9：把"从哪一集开始"透传给播放器（三者同传，理由见上）。
         episodeId: episodeId,
         episodeTitle: episodeTitle,
+        sourceCode: sourceCode,
         episodeIndex: episodeIndex,
         episodes: episodes,
         isTv: Device.isTv,

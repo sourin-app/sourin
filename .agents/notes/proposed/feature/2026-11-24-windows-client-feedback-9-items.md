@@ -6,6 +6,8 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+11容量后继：[Windows容量拒绝与恢复](../../implemented/testing/2026-11-25-windows-cache-capacity-recovery.md)。实际当前v29核心在512 KiB数据容量下拒绝1 MiB块，仍完整交付媒体；提高容量后原隔离资料新进程保存42块完整SHA、reopen命中及自然退出/SQLite审计通过。工具第0字节门控和过宽的所有旧地址complete判定两份false保留，没有重复原拒绝或原缓存清理链。同一进程恢复、活动读保护、实际磁盘写入中断与长列表滚动待验，11保持开放。
+
 18打包实际失败后继：[运行时安装目录修复](../../implemented/bug-fix/2026-11-25-windows-compiler-runtime-packaging.md)。v28真实Flutter安装失败与原回执保留；目标目录表达式被默认相对安装规则保留为文字。新规则先发现工具链DLL，再显式安装到目标目录；真实可执行目标工程原RED安装exit 1、后继exit 0及8个DLL字节/清单核对通过。产品后继包和guest冷启动仍待验，18保持开放。
 
 18打包后继：[编译器运行时纳入安装清单](../../implemented/bug-fix/2026-11-25-windows-compiler-runtime-packaging.md)。原v27主程序/插件有包外CRT导入，三个必要DLL未在包内；CMake现在按工具链生产Release CRT并纳入install manifest，组装器拒绝缺失成员。6项Windows打包测试和实际源码模块安装8个微软签名AMD64 DLL通过。Dart/核心未变，后继包与新系统冷启动仍待验，不能以静态缺口或安装工程通过关闭18。

@@ -132,6 +132,10 @@ Future<void> _open(WidgetTester t, {Size win = const Size(1280, 800)}) async {
   t.view.devicePixelRatio = 1.0;
   addTearDown(t.view.reset);
 
+  // Dispose the previous route when this helper is used for multiple widths.
+  // Otherwise the old modal covers "open" and the next tap never opens it.
+  await t.pumpWidget(const SizedBox.shrink());
+  await t.pump();
   await t.pumpWidget(_host(Builder(
     builder: (ctx) => ElevatedButton(
       onPressed: () => showDialog<SkipMarkerResult>(
@@ -436,7 +440,9 @@ void main() {
       // ignore: avoid_print
       print('[ACCENT] 四行 y = ${ys.map((e) => e.toStringAsFixed(1)).toList()}');
 
-      for (var i = 1; i < ys.length; i++) {
+      // The two ranges have separate section headings. Measure the spacing
+      // inside each range; the cross-range gap includes the outro heading.
+      for (final i in [1, 3]) {
         final gap = ys[i] - ys[i - 1];
         expect(
           gap,

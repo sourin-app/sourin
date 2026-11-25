@@ -2562,7 +2562,10 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
                             const SizedBox(height: Sp.x4),
 
                             // ── 四条读数 + 微调 ──
-                            _rows(colors),
+                            _rows(
+                              colors,
+                              sideBySide: boxH < 640 && boxW >= 760,
+                            ),
 
                             const SizedBox(height: Sp.x2),
 
@@ -3004,7 +3007,7 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
     _applyEdge(result.$1, edge);
   }
 
-  Widget _rows(AppPalette colors) {
+  Widget _rows(AppPalette colors, {bool sideBySide = false}) {
     /*
      * ══════════════════════════════════════════════════════════════════
      * ★★★ 四行必须**一屏可见**（2026-09-24 用户截图：只看得到两行）
@@ -3035,8 +3038,7 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
      * ⚠️ 只压**垂直**方向，命中区仍 >= 32x32（桌面鼠标够用；
      *    触摸端本来也不该用这么密的四行 —— 那是另一个问题）。
      */
-    return Column(
-      children: [
+    final rows = <Widget>[
         AppDialogSection.title(
           '片头',
           note: _rangeSummary(_introStart, _introEnd),
@@ -3130,8 +3132,21 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
           previewTip: '预览「片尾结束」这一帧',
           onPreview: (v) => _previewFrame(v),
         ),
-      ],
-    );
+    ];
+    // A short desktop window has room for the two ranges beside each other.
+    // Keep each range's heading and original controls together, without
+    // shrinking their hit areas or putting the fourth control below the fold.
+    if (sideBySide) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: Column(children: rows.take(3).toList())),
+          const SizedBox(width: Sp.x4),
+          Expanded(child: Column(children: rows.skip(3).toList())),
+        ],
+      );
+    }
+    return Column(children: rows);
   }
 
   /// 「整段」预览两个按钮（片头整段 / 片尾整段）

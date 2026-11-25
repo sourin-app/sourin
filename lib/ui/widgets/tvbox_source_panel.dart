@@ -50,6 +50,7 @@ import 'miuix_controls.dart' as ui;
 
 import '../../core/ffi.dart' show userErrorText;
 import '../../core/sourin_api.dart';
+import '../../core/source_health.dart' show SourceFailure;
 import '../../design/widgets/app_glass_dialog.dart';
 import '../../design/widgets/app_text_button.dart';
 import 'overlay_motion.dart';
@@ -1090,7 +1091,7 @@ class TvboxUpdateResultView extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final r = result;
-    if (!r.updated) {
+    if (!r.updated && !r.hasFailures) {
       return _resultBox(colors, [
         Text(
           r.reason ?? '远端与本地一致，没有改动',
@@ -1120,21 +1121,26 @@ class TvboxUpdateResultView extends StatelessWidget {
       ...r.added,
       ...r.changed,
     ]);
+    final failedProbes = [
+      ...r.added,
+      ...r.changed,
+    ].where((site) => site.probeFailed?.trim().isNotEmpty ?? false).toList();
 
     return _resultBox(colors, [
       Text(
-        '已更新',
+        r.hasFailures ? (r.updated ? '部分更新失败' : '更新失败') : '已更新',
         style: TextStyle(
           fontSize: FontSizes.sm,
           fontWeight: FontWeight.w600,
-          color: colors.primary,
+          color: r.hasFailures ? colors.error : colors.primary,
         ),
       ),
       _tvboxUpdateClockWarning(colors, r),
-      if (!r.hasLiveOutcome ||
-          r.added.isNotEmpty ||
-          r.changed.isNotEmpty ||
-          r.deleted.isNotEmpty) ...[
+      if (r.updated &&
+          (!r.hasLiveOutcome ||
+              r.added.isNotEmpty ||
+              r.changed.isNotEmpty ||
+              r.deleted.isNotEmpty)) ...[
         const SizedBox(height: Sp.x1),
         Text(
           '新增 ${r.added.length} · 变更 ${r.changed.length} · 删除 ${r.deleted.length}',
@@ -1169,9 +1175,19 @@ class TvboxUpdateResultView extends StatelessWidget {
       if (r.failed.isNotEmpty) ...[
         const SizedBox(height: Sp.x1),
         Text(
-          '有 ${r.failed.length} 个新站探测失败，没有注册',
+          '${r.failed.length} 个源更新失败，本次变更未应用；已有配置保留',
           style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
         ),
+        for (final site in r.failed) _failureRow(colors, site, site.reason),
+      ],
+      if (failedProbes.isNotEmpty) ...[
+        const SizedBox(height: Sp.x1),
+        Text(
+          '${failedProbes.length} 个源已保存配置，但可用性检查失败',
+          style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
+        ),
+        for (final site in failedProbes)
+          _failureRow(colors, site, site.probeFailed),
       ],
       if (r.notApplied.isNotEmpty) ...[
         const SizedBox(height: Sp.x1),
@@ -1196,6 +1212,15 @@ class TvboxUpdateResultView extends StatelessWidget {
         ),
       ],
     ]);
+  }
+
+  Widget _failureRow(ColorScheme colors, TvboxRemoteSite site, String? reason) {
+    final name = site.name.trim().isEmpty ? '未命名源' : site.name;
+    final summary = SourceFailure.fromError(reason ?? '').safeSummary;
+    return Text(
+      '$name：$summary',
+      style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
+    );
   }
 }
 

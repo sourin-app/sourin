@@ -176,7 +176,7 @@ void main() {
       final body = dialogBody();
       for (final s in [
         "'新增 \${r.added.length} · 变更 \${r.changed.length} · 删除 \${r.deleted.length}'",
-        "'有 \${r.failed.length} 个新站探测失败，没有注册'",
+        "'\${r.failed.length} 个源更新失败，本次变更未应用；已有配置保留'",
         "'按你的选择跳过了 \${r.notApplied.length} 个新增站'",
       ]) {
         expect(body.contains(s), isTrue, reason: '缺了这一条：\$s');

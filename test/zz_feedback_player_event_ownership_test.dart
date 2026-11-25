@@ -683,6 +683,52 @@ void main() {
     },
   );
 
+  for (final terminal in ['dispose', 'timeout', 'eof']) {
+    testWidgets('unconfirmed resume keeps history after $terminal', (tester) async {
+      var now = Duration.zero;
+      debugPlayerAttemptNowForProbe = () => now;
+      await _mount(tester);
+      final native = tester.widget<Video>(find.byType(Video)).controller.player.platform
+          as NativePlayer;
+      final saves = <Map<String, dynamic>>[];
+      SourinCore.debugCallAsyncTransport = (command, args) async {
+        if (command == 'save_progress') saves.add(Map.of(args!));
+        return null;
+      };
+      debugPlayerSetResumeReadForProbe((key) async => key == 'seekable' ? 'yes' : 'no');
+      debugPlayerSetOpenForProbe((_, {required bool play}) async {
+        debugPlayerPushDurationForProbe(const Duration(seconds: 600));
+      });
+      debugPlayerSetResumeSeekForProbe((target) async {
+        debugPlayerPushPositionForProbe(target);
+      });
+      debugPlayerSetPendingSeekForProbe(const Duration(seconds: 300));
+      await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+      debugPlayerPushWidthForProbe(960);
+      debugPlayerPushBufferingForProbe(false);
+      await tester.pump();
+      expect(find.text('正在恢复播放位置…'), findsOneWidget);
+      // Native seeks can echo their target or EOF without playing that data.
+      debugPlayerPushPositionForProbe(const Duration(seconds: 600));
+      if (terminal == 'timeout') {
+        now = const Duration(seconds: 61);
+        await tester.pump(const Duration(seconds: 1));
+        expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.failed);
+      } else if (terminal == 'eof') {
+        // The production subscriptions must receive these native boundaries.
+        // ignore: invalid_use_of_protected_member
+        native.playingController.add(false);
+        // ignore: invalid_use_of_protected_member
+        native.completedController.add(true);
+        await tester.pump();
+      }
+      await tester.pump(const Duration(seconds: 6));
+      await _finishMounted[tester]!();
+      expect(saves, isEmpty,
+          reason: 'BUSINESS_RED_RESUME_EXIT: unconfirmed position must never replace the saved300s');
+    });
+  }
+
   testWidgets('replay after clamped resume retires the old resume wait', (
     tester,
   ) async {
@@ -690,6 +736,11 @@ void main() {
     final native = tester.widget<Video>(find.byType(Video)).controller.player.platform
         as NativePlayer;
     final requests = <Duration>[];
+    final saves = <Map<String, dynamic>>[];
+    SourinCore.debugCallAsyncTransport = (command, args) async {
+      if (command == 'save_progress') saves.add(Map.of(args!));
+      return null;
+    };
     expect(debugPlayerSetOpenForProbe((_, {required bool play}) async {
       debugPlayerPushDurationForProbe(const Duration(seconds: 600));
     }), isTrue);
@@ -711,6 +762,8 @@ void main() {
     native.playingController.add(false);
     native.completedController.add(true);
     await tester.pump();
+    await debugPlayerSaveProgressForProbe();
+    expect(saves, isEmpty, reason: 'EOF alone does not confirm the resumed position');
     native.completedController.add(false);
     native.playingController.add(true);
     await tester.pump();
@@ -721,6 +774,8 @@ void main() {
     expect(find.text('正在恢复播放位置…'), findsNothing,
         reason: 'BUSINESS_RED_EOF_RESUME: replay must not wait for the previous 599s target');
     expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.playing);
+    await debugPlayerSaveProgressForProbe();
+    expect(saves.single['position'], 1, reason: 'Actual replay progress is saved normally');
     expect(tester.takeException(), isNull);
     await _finishMounted[tester]!();
   });
@@ -890,6 +945,47 @@ void main() {
     await tester.pump();
     expect(seeks, [const Duration(seconds: 300)]);
     expect(find.textContaining('当前视频暂不支持恢复'), findsNothing);
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('timeout retry keeps original resume instead of native EOF echo', (tester) async {
+    var now = Duration.zero;
+    debugPlayerAttemptNowForProbe = () => now;
+    await _mount(tester);
+    final seeks = <Duration>[];
+    final saves = <Map<String, dynamic>>[];
+    SourinCore.debugCallAsyncTransport = (command, args) async {
+      if (command == 'save_progress') saves.add(Map.of(args!));
+      return null;
+    };
+    debugPlayerSetResumeReadForProbe((key) async => key == 'seekable' ? 'yes' : 'no');
+    debugPlayerSetResumeSeekForProbe((target) async {
+      seeks.add(target);
+      debugPlayerPushPositionForProbe(target);
+    });
+    debugPlayerSetOpenForProbe((_, {required bool play}) async {
+      debugPlayerPushDurationForProbe(const Duration(seconds: 600));
+    });
+    debugPlayerSetPendingSeekForProbe(const Duration(seconds: 300));
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    debugPlayerPushWidthForProbe(960);
+    debugPlayerPushPositionForProbe(const Duration(seconds: 600));
+    now = const Duration(seconds: 61);
+    await tester.pump(const Duration(seconds: 1));
+    expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.failed);
+    final resolve = Completer<List<StreamCandidate>>();
+    var resolving = false;
+    SourinApi.debugResolveStreamFetcher = (_, __, {PlayRequest? req}) {
+      resolving = true;
+      return resolve.future;
+    };
+    final retry = _Opening(debugPlayerLoadForProbe());
+    await _waitFor(tester, () => resolving, 'original retry resolving');
+    await debugPlayerSaveProgressForProbe();
+    expect(saves, isEmpty, reason: 'Retry metadata waiting must retain the same history guard');
+    resolve.complete([const StreamCandidate(url: _url, kind: 'mp4')]);
+    await retry.finish(tester);
+    expect(seeks, [const Duration(seconds: 300), const Duration(seconds: 300)]);
     await _finishMounted[tester]!();
   });
 

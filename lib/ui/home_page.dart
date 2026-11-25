@@ -1220,6 +1220,7 @@ class HomePageState extends State<HomePage> {
   ///    「一共启用了几个」这个读数仍然完整保留在日志里
   ///    （见 `loadAll` 的 `[HOME] 已启用 → N 个` 那一行）。
   List<ProviderManifest> _enabled = [];
+  (String, String)? _unavailableHomeHint;
 
   /// 每个源各记各的滚动位置（同一页面内换源用）
   final Map<String, double> _railScroll = {};
@@ -1572,6 +1573,7 @@ class HomePageState extends State<HomePage> {
       if (mounted) {
         setState(() {
           _enabled = [];
+          _unavailableHomeHint = null;
           _groups = [];
           _allGroups = [];
           _sectionItems.clear();
@@ -1647,6 +1649,16 @@ class HomePageState extends State<HomePage> {
        * 当前源却还是它」的错配（那正是空态与解析打架的成因）。
        */
       final homeSources = homeSourceList(enabled);
+      final visibleEnabled = enabled.where(
+        (p) =>
+            !p.hidden && p.id != kTvboxAggregateId && p.kind != 'declarative',
+      );
+      final (String, String)? unavailableHomeHint =
+          homeSources.isNotEmpty || visibleEnabled.isEmpty
+          ? null
+          : visibleEnabled.any((p) => providesHomeContent(p) && !p.working)
+          ? ('已启用的首页内容源暂不可用', '源已声明不可用，可在设置中查看原因或更新配置')
+          : ('已启用的源不提供首页内容', '在设置中启用支持首页内容的源');
       debugPrint(
         '[HOME] 已启用 → ${enabled.length} 个: '
         '${enabled.take(5).map((p) => p.id).join(", ")}',
@@ -1713,6 +1725,7 @@ class HomePageState extends State<HomePage> {
               _allGroups.isNotEmpty ||
               _sectionItems.isNotEmpty ||
               _loadedBy.isNotEmpty ||
+              _error != null ||
               _loading);
       if (sourcesChanged) {
         _catalogFetchedAt.clear();
@@ -1725,9 +1738,13 @@ class HomePageState extends State<HomePage> {
         _groups = [];
         _fingerprint = _sourceFingerprint(current);
       }
-      if (sourcesChanged || current != _currentSource || clearHome) {
+      if (sourcesChanged ||
+          current != _currentSource ||
+          clearHome ||
+          unavailableHomeHint != _unavailableHomeHint) {
         setState(() {
           _enabled = homeSources;
+          _unavailableHomeHint = unavailableHomeHint;
           _currentSource = current;
           if (homeSources.isEmpty) {
             _groups = [];
@@ -1738,6 +1755,7 @@ class HomePageState extends State<HomePage> {
             _failedSectionRequests.clear();
             _retryingSources.clear();
             _loading = false;
+            _error = null;
           }
         });
       }
@@ -2405,6 +2423,14 @@ class HomePageState extends State<HomePage> {
 
   /// 空态：文案由顶层纯函数 [emptyStateText] 决定（便于单测直接覆盖）
   Widget _buildEmptyState() {
+    final hint = _unavailableHomeHint;
+    if (_enabled.isEmpty && hint != null) {
+      return _EmptyState(
+        icon: AppIcons.inbox_outlined,
+        title: hint.$1,
+        desc: hint.$2,
+      );
+    }
     final (title, desc, noSourceAtAll) = emptyStateText(
       enabled: _enabled,
       current: _currentSource,

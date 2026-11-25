@@ -525,6 +525,48 @@ void main() {
     await _finish(tester);
   });
 
+  for (final entry in ['quality', 'stream']) {
+    testWidgets('$entry selection keeps the current episode position', (
+      tester,
+    ) async {
+      final opened = <_Opened>[];
+      await _mount(tester, opened);
+      expect(
+        debugPlayerSetPositionOnlyForProbe(const Duration(seconds: 55)),
+        isTrue,
+      );
+      final bar = tester.widget<PlayerBottomBar>(find.byType(PlayerBottomBar));
+      if (entry == 'quality') {
+        bar.onPickQuality!(_newStream.url);
+      } else {
+        bar.onPickStream!(_newStream);
+      }
+      await _waitFor(tester, () => opened.isNotEmpty);
+      expect(opened.single.media.uri, _newStream.url);
+      expect(
+        debugPlayerPendingSeekForProbe(),
+        const Duration(seconds: 55),
+        reason: 'Changing the address must resume the same episode, not restart it',
+      );
+      expect(debugPlayerEpisodeIndexForProbe(), 0);
+      await _finish(tester);
+    });
+  }
+
+  testWidgets('another candidate keeps a pending resume ahead of native position', (
+    tester,
+  ) async {
+    final opened = <_Opened>[];
+    await _mount(tester, opened);
+    expect(debugPlayerSetPositionOnlyForProbe(const Duration(seconds: 1)), isTrue);
+    expect(debugPlayerSetPendingSeekForProbe(const Duration(seconds: 95)), isTrue);
+    _pickNew(tester);
+    await _waitFor(tester, () => opened.isNotEmpty);
+    expect(debugPlayerPendingSeekForProbe(), const Duration(seconds: 95));
+    expect(opened.single.media.uri, _newStream.url);
+    await _finish(tester);
+  });
+
   group('hwdec lifecycle', () {
     testWidgets('a late ready property cannot read again after unmount', (
       tester,

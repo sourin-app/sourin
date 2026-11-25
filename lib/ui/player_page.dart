@@ -8643,11 +8643,22 @@ class _PlayerPageState extends State<PlayerPage>
     ];
   }
 
+  void _pickStreamCandidate(StreamCandidate stream) {
+    // Changing an address keeps this episode's resume intent. Capture it before
+    // native open resets position; an in-flight resume takes precedence.
+    if (!_isLive) {
+      final position = _pendingSeek ?? _position;
+      _pendingSeek = position > Duration.zero ? position : null;
+      if (_pendingSeek != null) _resumedThisSession = true;
+    }
+    unawaited(_startPlayback(stream));
+  }
+
   /// 按 url 切流（popover 里选中一项 ⇒ 与旧抽屉同一动作）
   void _pickQualityByLabel(String url) {
     for (final s in _streams) {
       if (s.url == url) {
-        unawaited(_startPlayback(s));
+        _pickStreamCandidate(s);
         return;
       }
     }
@@ -19895,7 +19906,7 @@ class _PlayerPageState extends State<PlayerPage>
                         popover: _popover,
                         streams: _streams,
                         currentStream: _current,
-                        onPickStream: (s) => _startPlayback(s),
+                        onPickStream: _pickStreamCandidate,
                         qualityOptions: _qualityPopoverOptions(),
                         onPickQuality: _pickQualityByLabel,
                         currentQuality:
@@ -20790,7 +20801,7 @@ class _PlayerPageState extends State<PlayerPage>
                                 // ★★ 2026-10-19（R3-④ 补漏）：**选中线路即关**这条路
                                 //    同样会有第 2 击落到播放区（用户点线路时常常连点）。
                                 _holdSheetGuard();
-                                _startPlayback(s);
+                                _pickStreamCandidate(s);
                               },
                               onClose: () {
                                 setState(() => _streamSheetOpen = false);

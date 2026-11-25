@@ -25,8 +25,18 @@ Status: implemented
 
 针对性测试原代码有三项 RED；首轮后继的一项等待不足及五项旧输入框定位失败完整保留。修改前预设基线同样五项失败。修正异步测试等待和当前控件定位后，`webdav-list-green-v36-r2` 在 Windows 的四项列表测试及相邻备份、预设、面板和 Toast 共 72 项通过。
 
-证据根目录：`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/`，包含 `webdav-list-actual-red-v35/result.json`、`webdav-list-red-v36`、`webdav-list-green-v36`、`webdav-presets-baseline-v36` 和 `webdav-list-green-v36-r2`。后继包及实际页面复验尚待完成。
+证据根目录：`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/`，包含 `webdav-list-actual-red-v35/result.json`、`webdav-list-red-v36`、`webdav-list-green-v36`、`webdav-presets-baseline-v36` 和 `webdav-list-green-v36-r2`。
+
+v36 新应用 AOT 对应源码提交 `7a6a7f6`，840 个源码输入、67 个运行文件和 ZIP 成员均逐 SHA 核对通过。ZIP `D:/WishProject/daidai_scripts/sourin-w24-build-v1/Sourin-Windows-v36-candidate-20261125.zip` 为 49234837 字节，SHA256 `13B85DDF49EEF071537F4618FC9176A0F42DFAEEA99A004A3798D448EBBBBEDD`。核心未改，沿用已核对的 v33 核心。
+
+非输入桌面 `w24-webdav-list-v36-r1` 实际显示了正确账号错误和原地重试按钮。但 Windows 无障碍仍返回滚动前的按钮边界，步骤14被守卫拒绝且没有调用动作，整体 false 保留在 `webdav-list-partial-v36.json`。原 Ask/Quit 自然退出0，149次连续 Job 零成员、8.0459秒，无强制清理。启动前过早导航和新树缺少旧锚点的两次工具失败也保留；没有放宽守卫。
+
+独立 Windows 10 后继通过：仅使用新隔离资料、假 DAV 凭据及 `sourin-feedback17-smoke-w24-webdav-guest-v36` namespace，启动器核对67个包文件。实际鼠标沿设置→备份页→列表看到账号失败；恢复服务后原“重新加载备份”发出第二次列表请求，6.0008秒后207响应，页面清除错误并显示真实0份空态。首次401与后继207均有请求日志，未发生PUT/DELETE。截图261、263实际查看，12个guest动作通过；原X正常退出PID5040、exit0、窗口消失。原进程句柄日志由guest命令44取得。
+
+汇总 `webdav-list-guest-accepted-v36.json` 仅确认失败提示、原按钮重试及成功空态。被动截图262在请求后约0.35秒仍是旧错误画面，不算读取中显示通过；不修改该原图或追认成功。guest正常产品退出后暂停，fixture正常停止，没有宿主输入、焦点或个人资料修改。该虚拟机耗时不作为07性能证据。
+
+笔记关系及提交覆盖检查通过；总格式门禁仍为既有39条错误，相对先前基线没有新增，不能称总门禁绿色。
 
 ## Consequences
 
-云端读取失败不再报告备份数为零，用户可以原地重试。这里只完成列表状态实现与回归；WebDAV 的其他初始化失败、完整 05/06、18 项总验收及真实资料普通启动仍保持开放。
+云端读取失败不再报告备份数为零，用户可以原地重试。列表状态实现、回归、匹配源码包及实际401恢复链通过；Windows无障碍滚动边界偏差未解决，读取中过渡帧、其他初始化失败、完整05/06、18项总验收及真实资料普通启动仍保持开放。

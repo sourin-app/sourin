@@ -32,6 +32,8 @@ VM 与 loopback 回执服务已实际启动，QMP 连续读取为 running；gues
 
 运行原件位于 `D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/windows-full-session-isolation-v1/guest-v1/`，包括 preparation/start/media-v2 回执、原 PPM、PNG、QMP 状态及磁盘读取证据。静态依赖结果位于同级 `windows-runtime-dependencies-v40.json`。
 
+安装已继续完成文件复制、组件和设备准备。首次启动的原 `guest-install-034.png` 显示“Why did my PC restart?”，系统安装失败证据保留，未当作产品启动失败。只对已观察到的guest安装页操作Next；原立即点击批次只获得焦点，后继在原已聚焦按钮上Enter，实际画面转到Just a moment，再到 `guest-install-042.png` 的“We're getting everything ready for you”。宿主鼠标、键盘、焦点、锁屏和桌面仍未操作；没有自动认证操作、修改安全设置或重启VM。最新relay PID为32432，介质为task-media-v5，旧早期回执和guest-ready缺口保留。
+
 ## Consequences
 
 继续等待并核对安装与专用账号 ready 回执，然后验证原 v27 普通冷启动、备份选择器和任务栏/托盘。guest Windows 10 的外壳结果单独注明环境；软件 VM 性能不能替代 07 的同机旧新 5 冷/20 热对比。

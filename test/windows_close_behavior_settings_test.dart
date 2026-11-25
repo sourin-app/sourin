@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/app_tray.dart';
@@ -66,5 +67,53 @@ void main() {
       expect(tester.widget<SettingsGesturePill>(option).selected, isTrue);
       expect(tester.takeException(), isNull);
     }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('close dialog keeps the mounted settings selection in sync', (
+    tester,
+  ) async {
+    UiPrefs.debugResetForTest();
+    addTearDown(UiPrefs.debugResetForTest);
+    final calls = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const channel = MethodChannel('window_manager');
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final theme = AppTheme.themeFor(Brightness.light);
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: AppTray.navigatorKey,
+      theme: theme,
+      builder: (context, child) => AppThemeHost(data: theme, child: child!),
+      home: const Scaffold(body: ThemeSettingsPage()),
+    ));
+    await tester.pumpAndSettle();
+    final ask = find.widgetWithText(SettingsGesturePill, '询问并记住选择');
+    final tray = find.widgetWithText(SettingsGesturePill, '最小化到托盘');
+    expect(tester.widget<SettingsGesturePill>(ask).selected, isTrue);
+    AppTray.instance.onWindowClose();
+    await tester.pumpAndSettle();
+    expect(find.text('要关闭还是彻底退出？'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(calls, isNot(contains('hide')));
+    expect(tester.widget<SettingsGesturePill>(ask).selected, isTrue);
+    AppTray.instance.onWindowClose();
+    await tester.pumpAndSettle();
+    // The dialog and settings have the same label; select the dialog button.
+    await tester.tap(find.text('最小化到托盘').last);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(calls, contains('hide'));
+    expect(AppTray.instance.action, CloseAction.tray);
+    expect(find.text('要关闭还是彻底退出？'), findsNothing);
+    expect(tester.widget<SettingsGesturePill>(tray).selected, isTrue);
+    expect(tester.widget<SettingsGesturePill>(ask).selected, isFalse);
+    expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }

@@ -77,6 +77,10 @@ class AppTray with TrayListener, WindowListener {
   static final AppTray instance = AppTray._();
 
   static const String closeActionKey = 'dsh.closeAction';
+  static final ChangeNotifier _closeActionChanges = ChangeNotifier();
+
+  /// The close dialog can change this preference while settings stays mounted.
+  static Listenable get closeActionChanges => _closeActionChanges;
 
   /// ★ 全局 Navigator key —— 由 `shell.dart` 挂到 `MaterialApp.navigatorKey` 上。
   ///
@@ -392,7 +396,9 @@ class AppTray with TrayListener, WindowListener {
 
   /// 记住用户的选择（设置页也用它改回来）
   static void rememberCloseAction(CloseAction a) {
+    final previous = instance.action;
     UiPrefs.set(closeActionKey, a.name);
+    if (previous != a) _closeActionChanges.notifyListeners();
     debugPrint('[TRAY] 记住关闭行为 = ${a.name}');
   }
 

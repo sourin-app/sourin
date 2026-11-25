@@ -128,22 +128,24 @@ class _ThemeSettingsPageState extends State<ThemeSettingsPage> {
         SettingsBlock(
           title: '关闭窗口时',
           children: [
-            Wrap(
-              spacing: Sp.x3,
-              runSpacing: Sp.x3,
-              children: [
-                for (final choice in const <CloseAction, String>{
-                  CloseAction.ask: '询问并记住选择',
-                  CloseAction.tray: '最小化到托盘',
-                  CloseAction.quit: '彻底退出',
-                }.entries)
-                  SettingsGesturePill(
-                    text: choice.value,
-                    selected: AppTray.instance.action == choice.key,
-                    onTap: () =>
-                        setState(() => AppTray.rememberCloseAction(choice.key)),
-                  ),
-              ],
+            AnimatedBuilder(
+              animation: AppTray.closeActionChanges,
+              builder: (context, _) => Wrap(
+                spacing: Sp.x3,
+                runSpacing: Sp.x3,
+                children: [
+                  for (final choice in const <CloseAction, String>{
+                    CloseAction.ask: '询问并记住选择',
+                    CloseAction.tray: '最小化到托盘',
+                    CloseAction.quit: '彻底退出',
+                  }.entries)
+                    SettingsGesturePill(
+                      text: choice.value,
+                      selected: AppTray.instance.action == choice.key,
+                      onTap: () => AppTray.rememberCloseAction(choice.key),
+                    ),
+                ],
+              ),
             ),
             const SizedBox(height: Sp.x3),
             const Text('点击窗口关闭按钮时生效。选择询问后，下次关闭时可重新选择。'),

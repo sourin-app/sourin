@@ -33,6 +33,7 @@ class MediaPlaybackProgress {
     required this.position,
     required this.duration,
     this.sourceCode,
+    this.pendingResumePosition,
   });
 
   final String provider;
@@ -42,6 +43,9 @@ class MediaPlaybackProgress {
   final String? episodeTitle;
   final Duration position;
   final Duration duration;
+  /// Requested position while a replacement stream is not ready. Keep this
+  /// separate from observed playback so a failed resolve cannot erase resume.
+  final Duration? pendingResumePosition;
   /// The selected request line, including a missing-episode selection. The
   /// episode id alone can still identify the previous line in that state.
   final String? sourceCode;

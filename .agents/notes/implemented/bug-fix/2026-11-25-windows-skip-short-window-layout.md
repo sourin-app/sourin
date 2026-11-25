@@ -24,4 +24,4 @@ v33 的 900×600 深色实际截图却显示片尾开始部分被裁、片尾结
 - `skip-short-window-adjacent-v33`：18 通过、1 条旧分组行距测试失败。旧期待误把两组间的片尾标题算成色条增加行高；`skip-pair-height-baseline-red-v33` 在未改的 HEAD 产品也得到相同 68/40 失败。原件保留为 `skip_pair_grouping_before-v33.dart`；测试改为核对每组内部实际行距，不能据跨组标题得出控件行高回退。
 - `skip-short-window-adjacent-v33-r2`：19 项通过，包含前述两项。旧多宽度 helper 重复挂同一 MaterialApp 导致旧 Modal 遮住下一次 open，命中警告原件保留；增加卸载前一条路由后 `skip-pair-height-widths-green-v33-r3` 10 项通过，每个宽度都新开弹窗，不重复计为 29 项。静态分析无 error/warning，四条既有 info 未改。
 
-对应矮窗新 AOT、实际原四点输入和截图后继继续推进。完整 17、18 项与真实数据普通启动保持开放。只测试 Windows，不 push/发布、不派代理、不修改个人资料。
+对应矮窗新 AOT 与[原四点输入、550秒预览和保存实际后继](../testing/2026-11-25-windows-skip-short-window-native.md)已通过；范围提示、下方开关、键盘和片尾自动跳过等剩余场景继续推进。完整 17、18 项与真实数据普通启动保持开放。只测试 Windows，不 push/发布、不派代理、不修改个人资料。

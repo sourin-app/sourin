@@ -364,6 +364,9 @@ class SearchPageState extends State<SearchPage> {
   /// 而不是干等一个转圈 —— 这是流畅感的关键。
   int _settled = 0;
   int _totalProviders = 0;
+  int _enabledSourceCount = 0;
+  bool _providerLoading = true;
+  bool _providerLoadFailed = false;
 
   /// 当前这次搜索的关键词
   ///
@@ -454,18 +457,34 @@ class SearchPageState extends State<SearchPage> {
     try {
       final providers = await SourinApi.listProviders();
       final enabled = providers
-          .where((p) => p.enabled && !p.hidden && p.kind != 'declarative')
-          .map((p) => p.id)
-          .toSet();
+          .where((p) => p.enabled)
+          .toList(growable: false);
+      // Aggregate children search independently; the fan-out entry is not an
+      // additional target. Read capabilities rather than guessing from names.
+      final sources = enabled.where((p) => p.id != kTvboxAggregateId);
+      final searchableCount = sources.where((p) => p.capabilities.search).length;
       if (mounted && epoch == _providerEpoch) {
         // Membership must refresh even when the displayed count is unchanged.
-        _enabledProviderIds = enabled;
-        if (_totalProviders != enabled.length) {
-          setState(() => _totalProviders = enabled.length);
+        _enabledProviderIds = enabled.map((p) => p.id).toSet();
+        if (_totalProviders != searchableCount ||
+            _enabledSourceCount != sources.length ||
+            _providerLoading || _providerLoadFailed) {
+          setState(() {
+            _totalProviders = searchableCount;
+            _enabledSourceCount = sources.length;
+            _providerLoading = false;
+            _providerLoadFailed = false;
+          });
         }
       }
     } catch (e) {
       debugPrint('[SEARCH] 取源数失败: $e');
+      if (mounted && epoch == _providerEpoch) {
+        setState(() {
+          _providerLoading = false;
+          _providerLoadFailed = true;
+        });
+      }
     }
   }
 
@@ -497,6 +516,9 @@ class SearchPageState extends State<SearchPage> {
       _lastKeyword = '';
       _enabledProviderIds = const {};
       _totalProviders = 0;
+      _enabledSourceCount = 0;
+      _providerLoading = true;
+      _providerLoadFailed = false;
     });
     _providerLoad = _loadProviderCount();
     await Future.wait([_providerLoad!, _loadAggChannelNames()]);
@@ -507,7 +529,12 @@ class SearchPageState extends State<SearchPage> {
     if (kw.isEmpty) return;
     final providerEpoch = _providerEpoch;
     await _providerLoad;
-    if (!mounted || providerEpoch != _providerEpoch) return;
+    if (!mounted ||
+        providerEpoch != _providerEpoch ||
+        _providerLoadFailed ||
+        _totalProviders == 0) {
+      return;
+    }
 
     // ★ 取消上一次（否则旧源的延迟结果会追加到新列表里）
     _cancelCurrent();
@@ -744,7 +771,12 @@ class SearchPageState extends State<SearchPage> {
   ///    与 `debugBeginSearch` 各对应真实链路里的一段（`_doSearch` / `_loadProviderCount`）。
   @visibleForTesting
   void debugSetProviderCount(int n) {
-    setState(() => _totalProviders = n);
+    setState(() {
+      _totalProviders = n;
+      _enabledSourceCount = n;
+      _providerLoading = false;
+      _providerLoadFailed = false;
+    });
   }
 
   /// ★ 测试注入口：模拟**流结束**（真实链路里 `_doSearch` 的 try 结束分支，见 :394-400）
@@ -1000,6 +1032,9 @@ class SearchPageState extends State<SearchPage> {
                                   ),
                                   onPressed:
                                       (_searching ||
+                                          _providerLoading ||
+                                          _providerLoadFailed ||
+                                          _totalProviders == 0 ||
                                           _controller.text.trim().isEmpty)
                                       ? null
                                       : _doSearch,
@@ -1023,13 +1058,41 @@ class SearchPageState extends State<SearchPage> {
 
                   const SliverToBoxAdapter(child: SizedBox(height: Sp.x6)),
 
-                  // ── 无可搜索源 ──
-                  if (_totalProviders == 0)
+                  if (_providerLoading)
                     const SliverToBoxAdapter(
                       child: EmptyState(
                         icon: AppIcons.travel_explore_outlined,
-                        title: '当前没有支持搜索的内容源',
-                        hint: '某电视台官方无公开搜索接口。启用其它内容源后即可在这里一起搜索。',
+                        title: '正在读取内容源',
+                      ),
+                    )
+                  else if (_providerLoadFailed)
+                    SliverToBoxAdapter(
+                      child: Column(
+                        children: [
+                          const EmptyState(
+                            icon: AppIcons.travel_explore_outlined,
+                            title: '内容源读取失败',
+                            hint: '请重新读取后再试',
+                            padding: EdgeInsets.symmetric(vertical: Sp.x6),
+                          ),
+                          ui.TextButton(
+                            onPressed: providersChanged,
+                            child: const Text('重新读取内容源'),
+                          ),
+                        ],
+                      ),
+                    )
+                  // ── 无可搜索源 ──
+                  else if (_totalProviders == 0)
+                    SliverToBoxAdapter(
+                      child: EmptyState(
+                        icon: AppIcons.travel_explore_outlined,
+                        title: _enabledSourceCount == 0
+                            ? '尚未启用内容源'
+                            : '已启用的内容源暂不支持搜索',
+                        hint: _enabledSourceCount == 0
+                            ? '在设置中启用或导入支持搜索的内容源'
+                            : '可在设置中启用其他支持搜索的内容源',
                       ),
                     )
                   // ── ★★ 骨架只在「一个源都还没回来」时显示 ──

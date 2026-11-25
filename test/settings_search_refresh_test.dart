@@ -421,7 +421,7 @@ void main() {
       SourinCore.debugCallAsyncTransport = (command, _) async {
         if (command == 'list_providers') {
           return [
-            {'id': 'focus-source', 'name': '搜索源', 'enabled': true},
+            {'id': 'focus-source', 'name': '搜索源', 'enabled': true, 'capabilities': {'search': true}},
           ];
         }
         throw StateError(command);
@@ -505,7 +505,9 @@ void main() {
     SourinCore.debugCallAsyncTransport = (command, _) async {
       if (command == 'list_providers') {
         return [
-          {'id': providerId, 'name': '搜索源', 'enabled': true},
+          {'id': providerId, 'name': '搜索源', 'enabled': true, 'capabilities': {'search': true}},
+          if (providerId == 'tvbox_agg')
+            {'id': 'child', 'name': '可搜索子源', 'enabled': true, 'kind': 'tvbox', 'capabilities': {'search': true}},
         ];
       }
       throw StateError(command);
@@ -545,7 +547,7 @@ void main() {
   });
 
   testWidgets(
-    'empty search metadata avoids rebuilding and never starts stream',
+    'empty search metadata replaces loading once and never starts stream',
     (tester) async {
       final providers = Completer<dynamic>();
       SourinCore.debugCallAsyncTransport = (command, _) {
@@ -562,13 +564,16 @@ void main() {
       final page = tester.element(find.byType(SearchPage));
       providers.complete(<dynamic>[]);
       await tester.idle();
-      expect(page.dirty, isFalse);
+      expect(page.dirty, isTrue);
+      await tester.pumpAndSettle();
+      expect(find.text('尚未启用内容源'), findsOneWidget);
       await tester.enterText(find.byType(EditableText), '测试');
       await tester.pump();
-      await tester.tap(find.byType(ui.FilledButton));
+      expect(tester.widget<ui.FilledButton>(find.byType(ui.FilledButton)).onPressed, isNull);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
       expect(searches, 0);
-      expect(find.text('当前没有支持搜索的内容源'), findsOneWidget);
+      expect(find.text('尚未启用内容源'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     },

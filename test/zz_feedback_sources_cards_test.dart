@@ -55,6 +55,8 @@ class _Backend {
         return {'sources': <dynamic>[]};
       case 'read_plugin':
         return '// @id feedback-card-0\nexport default {}';
+      case 'read_plugin_editor':
+        return {'kind': 'link', 'link': 'https://fixture.invalid/original.js', 'source': '// @id feedback-card-0\nexport default {}'};
       case 'list_plugin_sources':
         return {
           'sources': {'feedback-card-0': 'https://fixture.invalid/original.js'},
@@ -72,6 +74,7 @@ class _Backend {
       case 'tvbox_update_schedule_get':
       case 'system_proxy_hint':
         return <String, dynamic>{};
+      case 'save_plugin_editor':
       case 'install_plugin':
         writes.add({'command': command, ...?args});
         return {'id': 'feedback-card-0', 'name': '来源 0', 'version': '2'};
@@ -285,7 +288,30 @@ void main() {
     },
   );
   testWidgets(
-    'existing URL save sends expected ID and only the active URL draft',
+    'source manager install uses the same independent link and JS form',
+    (tester) async {
+      final b = await _mount(tester, settings: true, count: 1);
+      await tester.ensureVisible(find.text('安装 JS'));
+      await tester.tap(find.text('安装 JS'));
+      await tester.pumpAndSettle();
+      expect(find.byType(PluginEditDialogBody), findsOneWidget);
+      final link = find.descendant(of: find.byKey(const ValueKey('plugin-edit-link')), matching: find.byType(EditableText));
+      final source = find.descendant(of: find.byKey(const ValueKey('plugin-edit-source')), matching: find.byType(EditableText));
+      expect(link, findsOneWidget);
+      expect(source, findsOneWidget);
+      await tester.enterText(link, 'https://fixture.invalid/new.js');
+      await tester.enterText(source, '// independent local draft');
+      await tester.tap(find.text('链接'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('安装'));
+      await tester.pumpAndSettle();
+      expect(b.writes.single, {'command': 'save_plugin_editor', 'kind': 'link', 'link': 'https://fixture.invalid/new.js', 'source': '// independent local draft'});
+      expect(b.notifications, 1);
+      await _finish(tester);
+    },
+  );
+  testWidgets(
+    'existing URL save sends expected ID and both independent fields',
     (tester) async {
       final b = await _mount(tester, settings: true, count: 1);
       await tester.tap(find.text('编辑 JS'));
@@ -299,11 +325,12 @@ void main() {
       await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
       final write = b.writes.single;
-      expect(write['command'], 'install_plugin');
-      expect(write['url'], 'https://fixture.invalid/replacement.js');
+      expect(write['command'], 'save_plugin_editor');
+      expect(write['kind'], 'link');
+      expect(write['link'], 'https://fixture.invalid/replacement.js');
       expect(write['expectedId'], 'feedback-card-0');
       expect(write['expectedFile'], 'fixture-0.js');
-      expect(write.containsKey('source'), false);
+      expect(write['source'], '// @id feedback-card-0\nexport default {}');
       expect(b.notifications, 1);
       await _finish(tester);
     },

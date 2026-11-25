@@ -167,10 +167,15 @@ class SnapshotCoverItem {
   };
 }
 
-/// 源影核心 API
-///
-/// 全部方法都是静态的 —— 核心是单例（`SourinCore` 内部就是静态状态），
-/// 做成实例方法反而会让人误以为可以有多个。
+/// Independently persisted plugin inputs and the active selection.
+class PluginEditorConfig {
+  const PluginEditorConfig({required this.useLink, required this.link, required this.source});
+  final bool useLink;
+  final String link;
+  final String source;
+}
+
+/// 源影核心 API。静态方法共享同一个核心实例。
 class SourinApi {
   SourinApi._();
 
@@ -2129,6 +2134,32 @@ class SourinApi {
       SourceHealthStore.instance.invalidateProvider(providerId);
     }
     return r is int ? r : 0;
+  }
+
+  static Future<PluginEditorConfig> readPluginEditor(String file, String id) async {
+    final value = jmap(await SourinCore.callAsync('read_plugin_editor', {'file': file, 'id': id}));
+    if (value['link'] is! String || value['source'] is! String ||
+        (value['kind'] != 'link' && value['kind'] != 'source')) {
+      throw StateError('无法读取插件编辑配置');
+    }
+    return PluginEditorConfig(useLink: value['kind'] == 'link', link: value['link'] as String, source: value['source'] as String);
+  }
+
+  static Future<PluginInstallResult> savePluginEditor({
+    required bool useLink, required String link, required String source,
+    String? expectedId, String? expectedFile,
+  }) async {
+    final value = await SourinCore.callAsync('save_plugin_editor', {
+      'kind': useLink ? 'link' : 'source', 'link': link, 'source': source,
+      if (expectedId != null) 'expectedId': expectedId,
+      if (expectedFile != null) 'expectedFile': expectedFile,
+    });
+    final result = PluginInstallResult.fromJson(jmap(value));
+    if (result.id.isNotEmpty) {
+      _searchHealthEpoch++;
+      SourceHealthStore.instance.invalidateProvider(result.id);
+    }
+    return result;
   }
 
   /// 从 URL 安装插件（自动解析各种插件市场链接）

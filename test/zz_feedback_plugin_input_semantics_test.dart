@@ -7,7 +7,6 @@ import 'package:sourin_spike/core/device.dart';
 import 'package:sourin_spike/core/disk_cache.dart';
 import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/source_discovery.dart';
-import 'package:sourin_spike/core/source_health.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
@@ -64,17 +63,32 @@ class _Backend {
       case 'list_plugins':
         return {
           'plugins': [
-            {'id': _id, 'name': 'Named input fixture', 'file': _file, 'loaded': true},
+            {
+              'id': _id,
+              'name': 'Named input fixture',
+              'file': _file,
+              'loaded': true,
+            },
           ],
           'failed': <dynamic>[],
         };
       case 'list_tvbox_sources':
         return {'sources': <dynamic>[]};
+      case 'read_plugin_editor':
+        expect(args!['file'], _file);
+        expect(args['id'], _id);
+        return {
+          'kind': hasLink ? 'link' : 'source',
+          'link': hasLink || writes.isNotEmpty ? url : '',
+          'source': source,
+        };
       case 'read_plugin':
         expect(args!['file'], _file);
         return source;
       case 'list_plugin_sources':
-        return {'sources': <String, String>{if (hasLink) _id: url}};
+        return {
+          'sources': <String, String>{if (hasLink) _id: url},
+        };
       case 'global_proxy_migration_choices':
       case 'list_skip_markers':
       case 'restore_failures':
@@ -88,17 +102,17 @@ class _Backend {
       case 'tvbox_update_schedule_get':
       case 'system_proxy_hint':
         return <String, dynamic>{};
-      case 'save_plugin_source':
+      case 'save_plugin_editor':
         writes.add({'command': command, ...?args});
         if (failSourceSave) {
-          throw SourinCoreException('Owned host transport save failure', 'network');
+          throw SourinCoreException(
+            'Owned host transport save failure',
+            'network',
+          );
         }
         source = args!['source'] as String;
-        return 1;
-      case 'install_plugin':
-        writes.add({'command': command, ...?args});
-        url = args!['url'] as String;
-        hasLink = true;
+        url = args['link'] as String;
+        hasLink = args['kind'] == 'link';
         return {'id': _id, 'name': 'Named input fixture', 'version': '2.0.0'};
       default:
         unexpected.add(command);
@@ -163,7 +177,11 @@ List<SemanticsNode> _nodes(WidgetTester tester) {
   final result = <SemanticsNode>[];
   final seen = <int>{};
   void visit(SemanticsNode node) {
-    expect(seen.add(node.id), isTrue, reason: 'A live semantic node has one parent');
+    expect(
+      seen.add(node.id),
+      isTrue,
+      reason: 'A live semantic node has one parent',
+    );
     if (!node.isMergedIntoParent) result.add(node);
     node.visitChildren((child) {
       expect(child.parent, same(node));
@@ -171,12 +189,21 @@ List<SemanticsNode> _nodes(WidgetTester tester) {
       return true;
     });
   }
-  visit(tester.binding.renderViews.single.owner!.semanticsOwner!.rootSemanticsNode!);
+
+  visit(
+    tester.binding.renderViews.single.owner!.semanticsOwner!.rootSemanticsNode!,
+  );
   return result;
 }
 
-String _tree(WidgetTester tester) => tester.binding.renderViews.single.owner!
-    .semanticsOwner!.rootSemanticsNode!.toStringDeep();
+String _tree(WidgetTester tester) => tester
+    .binding
+    .renderViews
+    .single
+    .owner!
+    .semanticsOwner!
+    .rootSemanticsNode!
+    .toStringDeep();
 
 SemanticsNode _input(
   WidgetTester tester,
@@ -184,37 +211,63 @@ SemanticsNode _input(
   String expectedValue,
 ) {
   final label = kind == PluginInputKind.link ? '插件链接' : '插件 JS 源码';
-  expect(_editor(kind), findsOneWidget, reason: 'The actual editor must finish loading');
-  final adapter = tester.widget<ui.TextField>(find.byKey(ValueKey('plugin-edit-${kind.name}')));
-  expect(adapter.decoration!.labelText, label, reason: 'Keep the original persistent visual label');
+  expect(
+    _editor(kind),
+    findsOneWidget,
+    reason: 'The actual editor must finish loading',
+  );
+  final adapter = tester.widget<ui.TextField>(
+    find.byKey(ValueKey('plugin-edit-${kind.name}')),
+  );
+  expect(
+    adapter.decoration!.labelText,
+    label,
+    reason: 'Keep the original persistent visual label',
+  );
   expect(find.text(label), findsOneWidget);
   final leaves = _nodes(tester).where((node) {
     final data = node.getSemanticsData();
     return data.flagsCollection.isTextField && data.label == label;
   }).toList();
-  expect(leaves, hasLength(1), reason:
-      'NAMED_EDITABLE_LEAF_REQUIRED: label must belong to the real text field, '
-      'not merely its static-text sibling or a group.\n${_tree(tester)}');
+  expect(
+    leaves,
+    hasLength(1),
+    reason:
+        'NAMED_EDITABLE_LEAF_REQUIRED: label must belong to the real text field, '
+        'not merely its static-text sibling or a group.\n${_tree(tester)}',
+  );
   final leaf = leaves.single;
   final data = leaf.getSemanticsData();
   expect(data.value, expectedValue);
   expect(data.flagsCollection.isEnabled, semantics_ui.Tristate.isTrue);
   expect(data.hasAction(semantics_ui.SemanticsAction.setText), isTrue);
   expect(data.hasAction(semantics_ui.SemanticsAction.tap), isTrue);
-  expect(tester.widget<EditableText>(_editor(kind)).controller.text, expectedValue);
+  expect(
+    tester.widget<EditableText>(_editor(kind)).controller.text,
+    expectedValue,
+  );
   return leaf;
 }
 
-SemanticsNode _button(WidgetTester tester, String label, {bool enabled = true}) {
+SemanticsNode _button(
+  WidgetTester tester,
+  String label, {
+  bool enabled = true,
+}) {
   final controls = _nodes(tester).where((node) {
     final data = node.getSemanticsData();
     return data.label == label && data.flagsCollection.isButton;
   }).toList();
   expect(controls, hasLength(1), reason: _tree(tester));
   final node = controls.single;
-  expect(node.getSemanticsData().flagsCollection.isEnabled,
-      enabled ? semantics_ui.Tristate.isTrue : semantics_ui.Tristate.isFalse);
-  expect(node.getSemanticsData().hasAction(semantics_ui.SemanticsAction.tap), enabled);
+  expect(
+    node.getSemanticsData().flagsCollection.isEnabled,
+    enabled ? semantics_ui.Tristate.isTrue : semantics_ui.Tristate.isFalse,
+  );
+  expect(
+    node.getSemanticsData().hasAction(semantics_ui.SemanticsAction.tap),
+    enabled,
+  );
   return node;
 }
 
@@ -236,8 +289,16 @@ Future<void> _setText(
   before.owner!.performAction(id, semantics_ui.SemanticsAction.setText, next);
   await tester.pumpAndSettle();
   final after = _input(tester, kind, next);
-  expect(after.id, id, reason: 'Editing must retain the actual accessible input node');
-  expect(after.parent!.id, parent, reason: 'A value change must not reparent the editor');
+  expect(
+    after.id,
+    id,
+    reason: 'Editing must retain the actual accessible input node',
+  );
+  expect(
+    after.parent!.id,
+    parent,
+    reason: 'A value change must not reparent the editor',
+  );
 }
 
 Future<void> _unmount(WidgetTester tester, _Backend backend) async {
@@ -248,113 +309,195 @@ Future<void> _unmount(WidgetTester tester, _Backend backend) async {
 }
 
 void main() {
-  testWidgets('named source leaf invokes real onChanged and Save empty-to-nonempty', (tester) async {
-    final semantics = tester.ensureSemantics();
-    final backend = _Backend();
-    try {
-      await _mount(tester, backend);
-      _input(tester, PluginInputKind.source, _source);
-      _button(tester, '保存');
-      await _setText(tester, PluginInputKind.source, _source, ' \n ');
-      _button(tester, '保存', enabled: false);
-      final save = tester.widget<ui.FilledButton>(find.descendant(
-          of: find.byType(PluginEditDialogBody), matching: find.byType(ui.FilledButton)));
-      expect(save.onPressed, isNull, reason: 'The parent dialog, not only the leaf, must rebuild');
-      expect(backend.writes, isEmpty);
-      await _setText(tester, PluginInputKind.source, ' \n ', _changedSource);
-      _button(tester, '保存');
-      expect(tester.widget<ui.FilledButton>(find.descendant(
-          of: find.byType(PluginEditDialogBody), matching: find.byType(ui.FilledButton))).onPressed, isNotNull);
-      await _press(tester, '保存');
-      expect(find.byType(PluginEditDialogBody), findsNothing);
-      expect(backend.writes, [
-        {'command': 'save_plugin_source', 'file': _file, 'source': _changedSource},
-      ]);
-      expect(backend.notifications, 1);
-      expect(backend.source, _changedSource);
-      await _open(tester);
-      _input(tester, PluginInputKind.source, _changedSource);
-    } finally {
-      await _unmount(tester, backend);
-      semantics.dispose();
-    }
-  });
+  testWidgets(
+    'named source leaf invokes real onChanged and Save empty-to-nonempty',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final backend = _Backend();
+      try {
+        await _mount(tester, backend);
+        _input(tester, PluginInputKind.source, _source);
+        _button(tester, '保存');
+        await _setText(tester, PluginInputKind.source, _source, ' \n ');
+        _button(tester, '保存', enabled: false);
+        final save = tester.widget<ui.FilledButton>(
+          find.descendant(
+            of: find.byType(PluginEditDialogBody),
+            matching: find.byType(ui.FilledButton),
+          ),
+        );
+        expect(
+          save.onPressed,
+          isNull,
+          reason: 'The parent dialog, not only the leaf, must rebuild',
+        );
+        expect(backend.writes, isEmpty);
+        await _setText(tester, PluginInputKind.source, ' \n ', _changedSource);
+        _button(tester, '保存');
+        expect(
+          tester
+              .widget<ui.FilledButton>(
+                find.descendant(
+                  of: find.byType(PluginEditDialogBody),
+                  matching: find.byType(ui.FilledButton),
+                ),
+              )
+              .onPressed,
+          isNotNull,
+        );
+        await _press(tester, '保存');
+        expect(find.byType(PluginEditDialogBody), findsNothing);
+        expect(backend.writes, [
+          {
+            'command': 'save_plugin_editor',
+            'kind': 'source',
+            'link': '',
+            'source': _changedSource,
+            'expectedId': _id,
+            'expectedFile': _file,
+          },
+        ]);
+        expect(backend.notifications, 1);
+        expect(backend.source, _changedSource);
+        await _open(tester);
+        _input(tester, PluginInputKind.source, _changedSource);
+      } finally {
+        await _unmount(tester, backend);
+        semantics.dispose();
+      }
+    },
+  );
 
-  testWidgets('named link-source-link preserves drafts and sends original target identity', (tester) async {
-    final semantics = tester.ensureSemantics();
-    final backend = _Backend(hasLink: true);
-    const changedUrl = 'https://fixture.invalid/replacement.js';
-    try {
-      await _mount(tester, backend);
-      _input(tester, PluginInputKind.link, _url);
-      await _setText(tester, PluginInputKind.link, _url, changedUrl);
-      await _press(tester, '源码');
-      _input(tester, PluginInputKind.source, _source);
-      final sourceController = tester.widget<EditableText>(_editor(PluginInputKind.source)).controller;
-      await _setText(tester, PluginInputKind.source, _source, _changedSource);
-      await _press(tester, '链接');
-      _input(tester, PluginInputKind.link, changedUrl);
-      await _press(tester, '源码');
-      expect(tester.widget<EditableText>(_editor(PluginInputKind.source)).controller, same(sourceController));
-      _input(tester, PluginInputKind.source, _changedSource);
-      await _press(tester, '链接');
-      await _press(tester, '保存');
-      expect(backend.writes, [
-        {'command': 'install_plugin', 'url': changedUrl, 'expectedId': _id, 'expectedFile': _file},
-      ]);
-      expect(backend.source, _source, reason: 'Inactive source draft must not be submitted');
-      expect(backend.notifications, 1);
-    } finally {
-      await _unmount(tester, backend);
-      semantics.dispose();
-    }
-  });
+  testWidgets(
+    'named link-source-link preserves drafts and sends original target identity',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final backend = _Backend(hasLink: true);
+      const changedUrl = 'https://fixture.invalid/replacement.js';
+      try {
+        await _mount(tester, backend);
+        _input(tester, PluginInputKind.link, _url);
+        await _setText(tester, PluginInputKind.link, _url, changedUrl);
+        await _press(tester, '源码');
+        _input(tester, PluginInputKind.source, _source);
+        final sourceController = tester
+            .widget<EditableText>(_editor(PluginInputKind.source))
+            .controller;
+        await _setText(tester, PluginInputKind.source, _source, _changedSource);
+        await _press(tester, '链接');
+        _input(tester, PluginInputKind.link, changedUrl);
+        await _press(tester, '源码');
+        expect(
+          tester
+              .widget<EditableText>(_editor(PluginInputKind.source))
+              .controller,
+          same(sourceController),
+        );
+        _input(tester, PluginInputKind.source, _changedSource);
+        await _press(tester, '链接');
+        await _press(tester, '保存');
+        expect(backend.writes, [
+          {
+            'command': 'save_plugin_editor',
+            'kind': 'link',
+            'link': changedUrl,
+            'source': _changedSource,
+            'expectedId': _id,
+            'expectedFile': _file,
+          },
+        ]);
+        expect(
+          backend.source,
+          _changedSource,
+          reason: 'Inactive draft is saved independently',
+        );
+        await _open(tester);
+        await tester.tap(_editor(PluginInputKind.source));
+        await tester.pumpAndSettle();
+        _input(tester, PluginInputKind.source, _changedSource);
+        await tester.tap(_editor(PluginInputKind.link));
+        await tester.pumpAndSettle();
+        _input(tester, PluginInputKind.link, changedUrl);
+        expect(backend.notifications, 1);
+      } finally {
+        await _unmount(tester, backend);
+        semantics.dispose();
+      }
+    },
+  );
 
-  testWidgets('named source-link-source submits only current complete JS and preserves source id', (tester) async {
-    final semantics = tester.ensureSemantics();
-    final backend = _Backend();
-    try {
-      await _mount(tester, backend);
-      await _setText(tester, PluginInputKind.source, _source, _changedSource);
-      await _press(tester, '链接');
-      _input(tester, PluginInputKind.link, '');
-      _button(tester, '保存', enabled: false);
-      await _setText(tester, PluginInputKind.link, '', _url);
-      await _press(tester, '源码');
-      _input(tester, PluginInputKind.source, _changedSource);
-      await _press(tester, '保存');
-      expect(backend.writes, [
-        {'command': 'save_plugin_source', 'file': _file, 'source': _changedSource},
-      ]);
-      expect(backend.source, contains('@id named-input'));
-      expect(backend.hasLink, isFalse);
-      expect(backend.notifications, 1);
-    } finally {
-      await _unmount(tester, backend);
-      semantics.dispose();
-    }
-  });
+  testWidgets(
+    'named source-link-source saves both fields with source selected and preserves source id',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final backend = _Backend();
+      try {
+        await _mount(tester, backend);
+        await _setText(tester, PluginInputKind.source, _source, _changedSource);
+        await _press(tester, '链接');
+        _input(tester, PluginInputKind.link, '');
+        _button(tester, '保存', enabled: false);
+        await _setText(tester, PluginInputKind.link, '', _url);
+        await _press(tester, '源码');
+        _input(tester, PluginInputKind.source, _changedSource);
+        await _press(tester, '保存');
+        expect(backend.writes, [
+          {
+            'command': 'save_plugin_editor',
+            'kind': 'source',
+            'link': _url,
+            'source': _changedSource,
+            'expectedId': _id,
+            'expectedFile': _file,
+          },
+        ]);
+        expect(backend.source, contains('@id named-input'));
+        expect(backend.hasLink, isFalse);
+        expect(backend.notifications, 1);
+      } finally {
+        await _unmount(tester, backend);
+        semantics.dispose();
+      }
+    },
+  );
 
-  testWidgets('named input host failed Save does not announce success or replace the loaded source', (tester) async {
-    final semantics = tester.ensureSemantics();
-    final backend = _Backend()..failSourceSave = true;
-    try {
-      await _mount(tester, backend);
-      await _setText(tester, PluginInputKind.source, _source, _changedSource);
-      await _press(tester, '保存');
-      expect(backend.writes, [
-        {'command': 'save_plugin_source', 'file': _file, 'source': _changedSource},
-      ]);
-      expect(backend.notifications, 0, reason: 'The real Settings error branch must run');
-      expect(backend.source, _source);
-      expect(find.byType(PluginEditDialogBody), findsNothing,
-          reason: 'Modal disappearance alone is not successful persistence');
-      await _open(tester);
-      _input(tester, PluginInputKind.source, _source);
-      expect(backend.writes, hasLength(1));
-    } finally {
-      await _unmount(tester, backend);
-      semantics.dispose();
-    }
-  });
+  testWidgets(
+    'named input host failed Save does not announce success or replace the loaded source',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final backend = _Backend()..failSourceSave = true;
+      try {
+        await _mount(tester, backend);
+        await _setText(tester, PluginInputKind.source, _source, _changedSource);
+        await _press(tester, '保存');
+        expect(backend.writes, [
+          {
+            'command': 'save_plugin_editor',
+            'kind': 'source',
+            'link': '',
+            'source': _changedSource,
+            'expectedId': _id,
+            'expectedFile': _file,
+          },
+        ]);
+        expect(
+          backend.notifications,
+          0,
+          reason: 'The real Settings error branch must run',
+        );
+        expect(backend.source, _source);
+        expect(
+          find.byType(PluginEditDialogBody),
+          findsNothing,
+          reason: 'Modal disappearance alone is not successful persistence',
+        );
+        await _open(tester);
+        _input(tester, PluginInputKind.source, _source);
+        expect(backend.writes, hasLength(1));
+      } finally {
+        await _unmount(tester, backend);
+        semantics.dispose();
+      }
+    },
+  );
 }

@@ -66,6 +66,9 @@ pub mod sync;
 
 // ── 插件引擎 ──
 pub mod plugins;
+pub mod plugin_editor;
+#[cfg(test)]
+mod plugin_editor_tests;
 
 // ── 源个性化覆盖层（二次编排 / 劫持）──
 //

@@ -1747,21 +1747,13 @@ class SettingsPageState extends State<SettingsPage> {
     if (!mounted) return;
     final r = await showPluginEditDialog(context: context);
     if (r == null || !mounted) return;
-
     try {
-      if (r.kind == PluginInputKind.link) {
-        // 链接型 ⇒ 走「按链接安装」（会解析插件市场链接并记住来源）
-        final res = await SourinApi.installPlugin(r.text);
-        widget.onProvidersChanged?.call();
-        await loadAll();
-        _flash('已安装「${res.name}」v${res.version}');
-      } else {
-        // 源码型 ⇒ 新建（文件不存在也能建，与 savePluginSource 不同）
-        final res = await SourinApi.installPluginSource(r.text);
-        widget.onProvidersChanged?.call();
-        await loadAll();
-        _flash('已安装「${res.name}」v${res.version}');
-      }
+      final res = await SourinApi.savePluginEditor(
+        useLink: r.kind == PluginInputKind.link, link: r.link, source: r.source,
+      );
+      widget.onProvidersChanged?.call();
+      await loadAll();
+      _flash('已安装「${res.name}」v${res.version}');
     } catch (e) {
       _flash('安装失败：$e');
     }
@@ -1912,32 +1904,14 @@ class SettingsPageState extends State<SettingsPage> {
     if (!mounted) return;
     final r = await showPluginEditDialog(context: context, existing: e);
     if (r == null || !mounted) return;
-
     try {
-      if (r.kind == PluginInputKind.link) {
-        /*
-         * ★ 链接型：走既有的「按链接安装」（`install_plugin`）。
-         *
-         * ⚠️ 为什么不调 `savePluginSource`：那个是「编辑已有插件的源码」，
-         *    它会把 sidecar 文件覆盖成这段文本 —— 传一个 URL 进去，
-         *    插件文件就变成了一行网址，**插件直接坏掉**。
-         *    链接型的「改上游」在 Rust 侧就是重新安装（install_plugin 会
-         *    按 id 覆盖同名插件并记住新的安装链接）。
-         */
-        final res = await SourinApi.installPlugin(r.text, expectedId: e.id, expectedFile: e.file);
-        widget.onProvidersChanged?.call();
-        await loadAll();
-        _flash('已更新「${res.name}」v${res.version}');
-      } else {
-        /*
-         * ⚠️ `savePluginSource` 是「编辑**已有**插件」——
-         *    文件不存在会报错。新建要用 `installPluginSource`。
-         */
-        await SourinApi.savePluginSource(e.file, r.text, providerId: e.id);
-        widget.onProvidersChanged?.call();
-        await loadAll();
-        _flash('已保存');
-      }
+      await SourinApi.savePluginEditor(
+        useLink: r.kind == PluginInputKind.link, link: r.link, source: r.source,
+        expectedId: e.id, expectedFile: e.file,
+      );
+      widget.onProvidersChanged?.call();
+      await loadAll();
+      _flash('已保存');
     } catch (err) {
       _flash('保存失败：$err');
     }

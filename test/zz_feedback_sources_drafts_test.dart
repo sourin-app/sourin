@@ -68,6 +68,9 @@ void main() {
   setUp(() {
     writes.clear();
     SourinCore.debugCallAsyncTransport = (command, _) async {
+      if (command == 'read_plugin_editor') {
+        return {'kind': 'link', 'link': _url, 'source': _source};
+      }
       if (command == 'read_plugin') return _source;
       if (command == 'list_plugin_sources')
         return {
@@ -82,14 +85,21 @@ void main() {
     tester,
   ) async {
     PluginEditResult? saved;
-    await _plugin(tester, existing: _entry, onResult: (result) => saved = result);
+    await _plugin(
+      tester,
+      existing: _entry,
+      onResult: (result) => saved = result,
+    );
     await _tap(tester, '源码');
-    final source = '  \n$_source\n${List.filled(360, '// 中文🙂 完整源码\n').join()}\n';
+    final source =
+        '  \n$_source\n${List.filled(360, '// 中文🙂 完整源码\n').join()}\n';
     expect(source.length, greaterThan(4096));
     await tester.enterText(_editor(PluginInputKind.source), source);
     await _tap(tester, '保存');
     expect(saved?.kind, PluginInputKind.source);
     expect(saved?.text, source);
+    expect(saved?.source, source);
+    expect(saved?.link, _url);
     expect(writes, isEmpty);
   });
   testWidgets('link save still removes surrounding paste whitespace', (
@@ -140,14 +150,27 @@ void main() {
     expect(writes, isEmpty);
   });
   testWidgets(
-    'automatic URL detection remains reversible and only URL submits',
+    'typing never changes the explicit mode or copies into the other field',
     (tester) async {
       PluginEditResult? saved;
       await _plugin(tester, onResult: (result) => saved = result);
       await tester.enterText(_editor(PluginInputKind.source), _url);
       await tester.pumpAndSettle();
       expect(_editor(PluginInputKind.link), findsOneWidget);
-      await _tap(tester, '源码');
+      expect(
+        tester
+            .widget<ui.ChoiceChip>(find.widgetWithText(ui.ChoiceChip, '源码'))
+            .selected,
+        isTrue,
+      );
+      expect(
+        tester
+            .widget<EditableText>(_editor(PluginInputKind.link))
+            .controller
+            .text,
+        isEmpty,
+      );
+      await tester.enterText(_editor(PluginInputKind.link), _url);
       await tester.enterText(_editor(PluginInputKind.source), _source);
       await _tap(tester, '链接');
       expect(
@@ -249,6 +272,22 @@ void main() {
       );
       await _tap(tester, '取消');
       expect(find.byType(PluginEditDialogBody), findsNothing);
+    },
+  );
+  testWidgets(
+    'changing only the selected mode is an unsaved change',
+    (tester) async {
+      await _plugin(tester, existing: _entry);
+      await _tap(tester, '源码');
+      await _tap(tester, '取消');
+      expect(find.text('放弃未保存的修改？'), findsOneWidget);
+      expect(writes, isEmpty);
+      await _tap(tester, '继续编辑');
+      expect(tester.widget<ui.ChoiceChip>(find.widgetWithText(ui.ChoiceChip, '源码')).selected, isTrue);
+      await _tap(tester, '取消');
+      await _tap(tester, '放弃修改');
+      expect(find.byType(PluginEditDialogBody), findsNothing);
+      expect(writes, isEmpty);
     },
   );
   testWidgets(

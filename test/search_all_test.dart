@@ -70,11 +70,19 @@
 // ⚠️ **本文件所有静态断言从此断言 `stripComments(...)` 的结果**，
 //    **不再**断言原始文本 —— 见下面各 `setUpAll` 的写法。
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/core/source_health.dart';
+import 'package:sourin_spike/core/sourin_api.dart';
+import 'package:sourin_spike/ui/search_page.dart';
+import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 
 import '_support/strip_comments.dart';
+import 'feedback_search_source_states_test.dart' as harness;
 
 void main() {
   group('搜索页必须用**流式**搜索（不是 searchAll）', () {
@@ -91,26 +99,37 @@ void main() {
       );
     });
 
-    test('★★ 搜索页用 searchAllStream，不用 searchAll', () {
-      expect(
-        searchPage.contains('SourinApi.searchAllStream('),
-        isTrue,
-        reason: '★ 必须用流式版 —— 非流式要等**所有**源跑完（实测 37 秒），'
-            '而流式首个结果 0.25 秒就到。'
-            '原版 Owner 明确要求「搜索结束一个就显示一个」',
-      );
-      /*
-       * ⚠️ 用正则而不是 `contains('searchAll(')` ——
-       *    后者会被 `searchAllStream(` 命中（子串匹配的经典坑）。
-       */
-      final bareSearchAll =
-          RegExp(r'SourinApi\.searchAll\((?!Stream)').hasMatch(searchPage);
-      expect(
-        bareSearchAll,
-        isFalse,
-        reason: '★ 搜索页**不得**调非流式的 `searchAll` —— '
-            '那是遥控桥专用的（要"一次拿全再整理成 60 条"）',
-      );
+    testWidgets('搜索页在实际流结束前展示首个结果', (tester) async {
+      final done = Completer<void>();
+      late bool Function(dynamic) emit;
+      SourinApi.debugSearchStreamTransport = (command, args, onEvent) {
+        expect(command, 'search_all_stream');
+        expect(args['keyword'], '测试');
+        emit = onEvent;
+        return done.future;
+      };
+      addTearDown(() {
+        SourinApi.debugSearchStreamTransport = null;
+        SourinCore.debugCallAsyncTransport = null;
+        SearchPageState.debugAggChannelNamesFetcher = null;
+        if (!done.isCompleted) done.complete();
+      });
+      await harness.mount(tester, () async => [harness.source('stream-source')]);
+      await tester.enterText(find.byType(EditableText), '测试');
+      await tester.pump();
+      await tester.tap(find.byType(ui.FilledButton));
+      await tester.pump();
+      expect(emit({
+        'kind': 'hit', 'provider': 'stream-source', 'providerName': '流式源',
+        'items': [{'id': 'stream-item', 'title': '流式首个结果', 'kind': 'movie'}],
+      }), isTrue);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(done.isCompleted, isFalse);
+      expect(find.text('流式首个结果'), findsOneWidget);
+      done.complete();
+      await tester.pumpAndSettle();
+      await harness.finish(tester);
+      await SourceHealthStore.instance.flush();
     });
 
     test('★ 搜索页必须能取消上一次搜索（防"幽灵结果"）', () {
@@ -130,17 +149,33 @@ void main() {
       );
     });
 
-    test('★ 回调返回 false 表示"用户已离开"（立刻中止剩余源）', () {
-      /*
-       * 原版注释：
-       * > 用户已经离开页面了，还在后台跑几十个网络请求是纯浪费。
-       * > 实测 0.66 秒返回，而不是等 30 秒。
-       */
-      expect(
-        RegExp(r'if \(!mounted\) return false;').hasMatch(searchPage),
-        isTrue,
-        reason: '★ 页面已卸载时要返回 false 让 Rust 提前终止循环',
-      );
+    testWidgets('离开页面后实际流回调返回 false 并释放票据', (tester) async {
+      final done = Completer<void>();
+      late bool Function(dynamic) emit;
+      SourinApi.debugSearchStreamTransport = (command, args, onEvent) {
+        expect(command, 'search_all_stream');
+        emit = onEvent;
+        return done.future;
+      };
+      addTearDown(() {
+        SourinApi.debugSearchStreamTransport = null;
+        SourinCore.debugCallAsyncTransport = null;
+        SearchPageState.debugAggChannelNamesFetcher = null;
+        if (!done.isCompleted) done.complete();
+      });
+      await harness.mount(tester, () async => [harness.source('leave-source')]);
+      await tester.enterText(find.byType(EditableText), '测试');
+      await tester.pump();
+      await tester.tap(find.byType(ui.FilledButton));
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(emit({'kind': 'miss', 'provider': 'leave-source', 'reason': 'HTTP 503'}), isFalse);
+      done.complete();
+      await tester.pumpAndSettle();
+      await SourceHealthStore.instance.flush();
+      expect(SourceHealthStore.instance.snapshot('leave-source').requests, isEmpty);
+      expect(SourceHealthStore.instance.debugActiveTicketCount, 0);
+      expect(tester.takeException(), isNull);
     });
 
     test('★ 改关键词时立刻清空旧结果（避免"看起来没生效"）', () {

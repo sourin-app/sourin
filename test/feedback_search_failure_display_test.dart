@@ -15,6 +15,47 @@ void main() {
   });
 
   for (final brightness in Brightness.values) {
+    testWidgets('declared unavailable source is distinct from a request failure in $brightness', (tester) async {
+      var working = false;
+      SearchPageState.debugSearchStreamRunner = (_, onEvent) async {
+        onEvent(const SearchStreamEvent(
+          kind: SearchEventKind.miss,
+          provider: 'declared-source',
+          reason: '站点停止服务 private-response Cookie: private-token',
+        ));
+      };
+      final key = await harness.mount(tester, () async => [
+        {
+          ...harness.source('declared-source', kind: 'http'),
+          'name': '上游状态源',
+          'working': working,
+          'broken_reason': '站点停止服务 private-response Cookie: private-token',
+        },
+      ], brightness: brightness);
+      await tester.enterText(find.byType(EditableText), '测试');
+      await tester.pump();
+      await tester.tap(find.byType(ui.FilledButton));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('1 个源未能返回结果'));
+      await tester.pumpAndSettle();
+      expect(find.text('上游状态源'), findsOneWidget);
+      expect(find.textContaining('源已声明不可用，可在设置中查看原因或更新配置'), findsOneWidget);
+      expect(find.textContaining('本次请求未完成，可重试或查看源配置'), findsNothing);
+      expect(find.textContaining('private-response'), findsNothing);
+      expect(find.textContaining('private-token'), findsNothing);
+      working = true;
+      await key.currentState!.providersChanged();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(ui.FilledButton));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('1 个源未能返回结果'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('源已声明不可用'), findsNothing,
+        reason: 'Raw failure wording must not override current manifest status');
+      expect(find.textContaining('本次请求未完成，可重试或查看源配置'), findsOneWidget);
+      await harness.finish(tester);
+    });
+
     testWidgets('search failure uses current name and safe reason in $brightness', (tester) async {
       var fail = true;
       SearchPageState.debugSearchStreamRunner = (_, onEvent) async {

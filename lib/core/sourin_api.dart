@@ -5198,6 +5198,9 @@ enum PlaybackFailureKind {
   /// 内置代理没起来，或代理起来了但转发失败
   proxy,
 
+  /// 媒体输入未能识别；可能尚未收到数据，不能据此归为本机解码失败。
+  unreadableMedia,
+
   /// 取到了流，但本机解不了（编码/封装）
   decode,
 
@@ -5283,6 +5286,7 @@ class PlaybackFailure {
      * ⚠️ 这里**不能**写具体端口 —— 那是内部地址，随进程退出就失效。
      */
     PlaybackFailureKind.proxy => '这一条流取不到',
+    PlaybackFailureKind.unreadableMedia => '未能读取有效媒体数据',
     PlaybackFailureKind.decode => '这个格式解不了',
     PlaybackFailureKind.permission => '这个内容需要源站会员，或不在当前地区',
     PlaybackFailureKind.network => '源站暂时连不上',
@@ -5308,6 +5312,7 @@ class PlaybackFailure {
      * 让用户去做一件无效的事，比不给建议更糟。
      */
     PlaybackFailureKind.proxy => '点「重试」，或者换一条线路。',
+    PlaybackFailureKind.unreadableMedia => '点「重试」；仍然失败时，可换一条线路。',
     PlaybackFailureKind.decode => '换一条线路试试（右上角的线路列表）。',
     PlaybackFailureKind.permission => '换一个源。这不是客户端能绕过的东西。',
     PlaybackFailureKind.network => '等一会儿再点「重试」。',
@@ -5412,6 +5417,7 @@ PlaybackFailureOwner ownerOf(PlaybackFailureKind kind) => switch (kind) {
   //     归 `plugin` 会把源站的限制说成插件缺陷（冤枉）。
   //   ⇒ 现落在 `unknown`（不冒认），并在下面的门禁里**逐档**钉住。
   PlaybackFailureKind.decode => PlaybackFailureOwner.player,
+  PlaybackFailureKind.unreadableMedia => PlaybackFailureOwner.unknown,
   PlaybackFailureKind.permission => PlaybackFailureOwner.unknown,
 
   // ── 源站网络侧 ──────────────────────────────────────────
@@ -5688,9 +5694,12 @@ class PlaybackErrorText {
   /// 源站限流（F 类）
   ///   · 5xx / 超时 / 429 / 「稍后」/「限流」
   ///
+  /// 媒体输入未识别
+  ///   · Failed to recognize file format / Invalid data found
+  ///   · 尚未收到媒体字节时也可能出现，不据此归责播放器或网络。
+  ///
   /// 解码（A 类）
-  ///   · mpv 的编解码错误原句（Could not open codec / Invalid data found /
-  ///     Failed to recognize file format / Unsupported / codec）
+  ///   · mpv 的编解码错误原句（Could not open codec / Unsupported / codec）
   ///
   /// 源解析（D 类）
   ///   · 「没有可播放的地址」「无法路由」/ 候选列表为空
@@ -6063,13 +6072,21 @@ class PlaybackErrorText {
       );
     }
 
+    // Native format probing can fail before any media bytes arrive. Preserve
+    // the observation without claiming an unsupported codec or a network cause.
+    if (lower.contains('failed to recognize file format') ||
+        lower.contains('invalid data found')) {
+      return PlaybackFailure(
+        kind: PlaybackFailureKind.unreadableMedia,
+        detail: display,
+      );
+    }
+
     // ── ④ 解码（A 类）────────────────────────────────────────────
     // 这几条是 libmpv 的原句，实测形态见本方法的文档
     const decodeWords = <String>[
       'could not open codec',
       'unsupported',
-      'invalid data found',
-      'failed to recognize file format',
       'no video',
       '解码',
       'codec',

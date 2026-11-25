@@ -44,6 +44,22 @@ Widget host(PlaybackFailure? failure) => MaterialApp(
 );
 
 void main() {
+  testWidgets('unread media keeps retry available without blaming the player',
+      (t) async {
+    await t.binding.setSurfaceSize(const Size(900, 600));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(host(PlaybackErrorText.classify(
+      'Failed to recognize file format.',
+    )));
+    await t.pump();
+
+    expect(find.text('未能读取有效媒体数据'), findsOneWidget);
+    expect(find.text('说不清是哪一侧'), findsOneWidget);
+    expect(find.text('播放器问题'), findsNothing);
+    expect(find.text('这个格式解不了'), findsNothing);
+    expect(find.text('重试'), findsOneWidget);
+  });
+
   testWidgets('★★★ 七档逐档：真树上渲染出的归属文案与 ownerOf(kind).label 逐档一致',
       (t) async {
     await t.binding.setSurfaceSize(const Size(900, 700));

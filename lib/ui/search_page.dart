@@ -405,6 +405,7 @@ class SearchPageState extends State<SearchPage> {
   int _searchEpoch = 0;
   Set<String>? _enabledProviderIds;
   Map<String, String> _providerNames = const {};
+  Set<String> _unavailableProviderIds = const {};
   Future<void>? _providerLoad;
 
   static Future<Map<String, String>> _fetchAggChannelNames() async {
@@ -469,6 +470,10 @@ class SearchPageState extends State<SearchPage> {
         // Membership must refresh even when the displayed count is unchanged.
         _enabledProviderIds = enabled.map((p) => p.id).toSet();
         _providerNames = {for (final p in enabled) p.id: p.name};
+        _unavailableProviderIds = {
+          for (final p in enabled)
+            if (!p.working) p.id,
+        };
         if (_totalProviders != searchableCount ||
             _enabledSourceCount != sources.length ||
             _providerLoading || _providerLoadFailed) {
@@ -519,6 +524,7 @@ class SearchPageState extends State<SearchPage> {
       _lastKeyword = '';
       _enabledProviderIds = const {};
       _providerNames = const {};
+      _unavailableProviderIds = const {};
       _totalProviders = 0;
       _enabledSourceCount = 0;
       _providerLoading = true;
@@ -750,9 +756,11 @@ class SearchPageState extends State<SearchPage> {
       (
         provider: event.provider,
         name: name,
-        reason: SourceFailure.fromError(
-          SourinCoreException(reason, 'other'),
-        ).safeSummary,
+        reason: _unavailableProviderIds.contains(event.provider)
+            ? '源已声明不可用，可在设置中查看原因或更新配置'
+            : SourceFailure.fromError(
+                SourinCoreException(reason, 'other'),
+              ).safeSummary,
       ),
     ];
   }

@@ -73,6 +73,7 @@ void main() {
           call.method == 'isFullScreen' ? false : null);
       final requests = <Map<String, dynamic>>[];
       final directories = <String>[];
+      var detailRequests = 0;
       List<Map<String, dynamic>> episodes(String source) => [
         for (final n in source == 'B' ? [3, 2, 1] : [1, 2])
           {'id': '${source.toLowerCase()}$n', 'title': '第一季第$n集', 'flag': source, 'index': n - 1},
@@ -80,6 +81,7 @@ void main() {
       SourinCore.debugCallAsyncTransport = (command, args) async {
         switch (command) {
           case 'get_detail':
+            detailRequests++;
             return {
               'id': '$_provider:$_work', 'title': _title,
               'episodes': [...episodes('A'), if (scenario == 'bundled-flags') ...episodes('B')],
@@ -162,10 +164,28 @@ void main() {
         expect(page.sourceCode, expectedSource);
         expect(page.episodes.map((e) => e.id), episodes(expectedSource).map((e) => e['id']));
         if (scenario != 'bundled-flags') expect(directories, contains(expectedSource));
+        expect(detailRequests, 1,
+            reason: 'The sidebar reuses the detail just fetched by the entry');
+        expect(directories, [scenario == 'bundled-flags' ? 'A' : expectedSource],
+            reason: 'Entry and sidebar must not fetch the same catalogue twice');
         expect(requests.single['episode_id'], expectedProgress.episodeId);
         expect(requests.single['source_code'], expectedSource);
         expect(debugPlayerPendingSeekForProbe(), Duration(seconds: expectedProgress.position));
         expect(tester.takeException(), isNull);
+        if (scenario == 'work') {
+          // A layout remount belongs to the current page, not the old entry.
+          // It must fetch current data instead of replaying the entry snapshot.
+          tester.view.physicalSize = const Size(760, 900);
+          await advance();
+          expect(detailRequests, 2);
+          expect(directories, ['B', 'B']);
+          tester.view.physicalSize = const Size(1440, 900);
+          await advance();
+          expect(detailRequests, 3);
+          expect(directories, ['B', 'B', 'B']);
+          expect(requests, hasLength(1), reason: 'Sidebar remount must not reopen the player');
+          expect(tester.takeException(), isNull);
+        }
       } finally {
         await tester.pumpWidget(const SizedBox());
         for (var i = 0; i < 60; i++) {

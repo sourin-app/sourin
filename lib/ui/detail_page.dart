@@ -75,6 +75,7 @@ import '../design/widgets/app_text_button.dart';
 import '../design/widgets/app_tooltip_slider.dart';
 import 'tokens.dart';
 import 'widgets/app_loading.dart';
+import '../core/playback_entry_snapshot.dart';
 // ★ 2026-10-18（Owner 第 12 条）：toast 统一走这里（`showAppToast`）
 import 'widgets/app_toast.dart';
 import 'widgets/app_menu.dart';
@@ -859,6 +860,7 @@ class DetailPage extends StatefulWidget {
     this.compactHeader = false,
     this.currentEpisodeId,
     this.playbackProgress,
+    this.entrySnapshot,
     /*
      * ★★★ task-12 ⑤：本地文件模式的参数（全部有默认值 ⇒ 在线路径一个字都不用改）
      */
@@ -874,6 +876,7 @@ class DetailPage extends StatefulWidget {
 
   final String provider;
   final String id;
+  final PlaybackEntrySnapshot? entrySnapshot;
 
   /// 点「播放」/ 选集 → 进播放器
   final void Function(PlayRequestData req)? onPlay;
@@ -1041,6 +1044,7 @@ class _DetailPageState extends State<DetailPage> {
   bool _loading = true;
   String? _error;
   bool _detailLoadInFlight = false;
+  PlaybackEntrySnapshot? _entrySnapshot;
 
   /// ★★★ task-64：测试口子 —— 直接注入详情与剧集，**跳过 FFI**
   ///
@@ -1604,6 +1608,10 @@ class _DetailPageState extends State<DetailPage> {
   @override
   void initState() {
     super.initState();
+    final entry = widget.entrySnapshot;
+    if (entry != null && entry.matches(widget.provider, widget.id)) {
+      _entrySnapshot = entry;
+    }
     widget.playbackProgress?.addListener(_observePlaybackProgress);
     _observePlaybackProgress();
     /*
@@ -2152,6 +2160,8 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _init() async {
     if (!mounted || _detailLoadInFlight) return;
     _detailLoadInFlight = true;
+    final entry = _entrySnapshot;
+    _entrySnapshot = null;
     setState(() {
       _loading = true;
       _error = null;
@@ -2170,7 +2180,8 @@ class _DetailPageState extends State<DetailPage> {
       final progressFuture = SourinApi.getProgress(widget.provider, widget.id);
       final progressEpoch = _progressEpoch;
       unawaited(progressFuture.catchError((Object _) => null));
-      final d = await SourinApi.getDetail(widget.provider, widget.id);
+      final d = entry?.detail ??
+          await SourinApi.getDetail(widget.provider, widget.id);
       if (!mounted) return;
       setState(() {
         _detail = d;
@@ -2199,7 +2210,8 @@ class _DetailPageState extends State<DetailPage> {
       final srcs = _sourceNodes;
       final remembered = UiPrefs.sourcePref(widget.provider, widget.id);
       final requestedSource =
-          _sourceForPlayerEpisode(widget.currentEpisodeId) ?? remembered;
+          _sourceForPlayerEpisode(widget.currentEpisodeId) ??
+          entry?.sourceCode ?? remembered;
       /*
        * ★ 偏好要能在**嵌套层**里命中
        *
@@ -2230,7 +2242,15 @@ class _DetailPageState extends State<DetailPage> {
           // 先用 detail 里已带的剧集占位，再按源拉一次权威列表
           _episodes = d.episodes;
         });
-        await _loadEpisodes(preferredCode);
+        if (entry?.catalogueSource == preferredCode && entry?.catalogue != null) {
+          setState(() {
+            _episodes = entry!.catalogue!;
+            _pruneEpisodeKeys();
+          });
+          _scheduleEpisodeScroll();
+        } else {
+          await _loadEpisodes(preferredCode);
+        }
       } else {
         setState(() => _episodes = d.episodes);
       }

@@ -6,7 +6,7 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
-11容量后继：[Windows容量拒绝与恢复](../../implemented/testing/2026-11-25-windows-cache-capacity-recovery.md)。实际当前v29核心在512 KiB数据容量下拒绝1 MiB块，仍完整交付媒体；提高容量后原隔离资料新进程保存42块完整SHA、reopen命中及自然退出/SQLite审计通过。工具第0字节门控和过宽的所有旧地址complete判定两份false保留，没有重复原拒绝或原缓存清理链。同一进程恢复、活动读保护、实际磁盘写入中断与长列表滚动待验，11保持开放。
+11容量后继：[Windows容量拒绝与恢复](../../implemented/testing/2026-11-25-windows-cache-capacity-recovery.md)。实际当前v29核心在512 KiB数据容量下拒绝1 MiB块，仍完整交付媒体；提高容量后原隔离资料新进程保存42块完整SHA、reopen命中及自然退出/SQLite审计通过。后继真实Range读取期间42块全部受保护，清理和降容量不删除、完整响应SHA正确；读取完成后回收、同一原PID提高容量并重新缓存、reopen和自然退出通过。第0字节门控、过宽complete和总量等于单资源三份工具false保留。实际磁盘写入中断与长列表滚动待验，11保持开放。
 
 18打包实际失败后继：[运行时安装目录修复](../../implemented/bug-fix/2026-11-25-windows-compiler-runtime-packaging.md)。v28真实Flutter安装失败与原回执保留；目标目录表达式被默认相对安装规则保留为文字。新规则先发现工具链DLL，再显式安装到目标目录；真实可执行目标工程原RED安装exit 1、后继exit 0及8个DLL字节/清单核对通过。产品后继包和guest冷启动仍待验，18保持开放。
 

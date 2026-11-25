@@ -3,6 +3,7 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/core/models.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/search_page.dart';
@@ -59,6 +60,79 @@ List<SemanticsNode> visibleNodes(WidgetTester t) {
 }
 
 void main() {
+  testWidgets(
+    'Windows: original editor tap enables the next search after results',
+    (t) async {
+      final semantics = t.ensureSemantics();
+      final queries = <String>[];
+      try {
+        await openSearch(t);
+        SearchPageState.debugSearchStreamRunner = (keyword, onEvent) async {
+          queries.add(keyword);
+          onEvent(
+            SearchStreamEvent(
+              kind: SearchEventKind.hit,
+              provider: 'isolated-search',
+              providerName: '隔离搜索源',
+              items: [
+                MediaItem(id: 'isolated-search:$keyword', title: keyword),
+              ],
+            ),
+          );
+        };
+        for (final keyword in ['潜伏：附身', '冻劫']) {
+          final editor = visibleNodes(t).singleWhere(
+            (n) => n.getSemanticsData().flagsCollection.isTextField,
+          );
+          expect(
+            editor.getSemanticsData().hasAction(SemanticsAction.tap),
+            isTrue,
+          );
+          editor.owner!.performAction(editor.id, SemanticsAction.tap);
+          await t.pump();
+          final readyEditor = visibleNodes(t).singleWhere(
+            (n) => n.getSemanticsData().flagsCollection.isTextField,
+          );
+          expect(
+            t
+                .widget<EditableText>(find.byType(EditableText))
+                .focusNode
+                .hasFocus,
+            isTrue,
+          );
+          expect(
+            readyEditor.getSemanticsData().hasAction(SemanticsAction.setText),
+            isTrue,
+          );
+          readyEditor.owner!.performAction(
+            readyEditor.id,
+            SemanticsAction.setText,
+            keyword,
+          );
+          await t.pump();
+          expect(
+            t.widget<EditableText>(find.byType(EditableText)).controller.text,
+            keyword,
+          );
+          final submit = t.getSemantics(find.byType(controls.FilledButton));
+          submit.owner!.performAction(submit.id, SemanticsAction.tap);
+          await t.pump();
+          await t.pump(const Duration(milliseconds: 100));
+          expect(
+            find.byWidgetPredicate((w) => w is Text && w.data == keyword),
+            findsOneWidget,
+          );
+        }
+        expect(queries, ['潜伏：附身', '冻劫']);
+        expect(t.takeException(), isNull);
+      } finally {
+        await t.pumpWidget(const SizedBox.shrink());
+        semantics.dispose();
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+
   testWidgets(
     'Windows: original search editor is named and accepts native setText',
     (t) async {

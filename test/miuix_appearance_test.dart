@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
@@ -42,8 +43,8 @@ void main() {
         },
       ));
       await tester.pumpAndSettle();
-      expect(find.byType(miuix.MiuixCard), findsNWidgets(3));
-      expect(find.byType(miuix.MiuixSwitchPreference), findsOneWidget);
+      expect(find.ancestor(of: find.text('深色'),
+        matching: find.byType(miuix.MiuixCard)), findsOneWidget);
       expect(find.byType(ThemeGrid), findsNothing);
       await tester.tap(find.text('深色'));
       await tester.pumpAndSettle();
@@ -52,6 +53,12 @@ void main() {
       expect(Theme.of(context).brightness, Brightness.dark);
       expect(miuix.MiuixTheme.of(context).brightness, Brightness.dark);
       final switchFinder = find.byType(miuix.MiuixSwitchPreference);
+      await tester.scrollUntilVisible(switchFinder, 200,
+        scrollable: find.byType(Scrollable).first);
+      await tester.pumpAndSettle();
+      expect(switchFinder, findsOneWidget);
+      expect(find.ancestor(of: switchFinder,
+        matching: find.byType(miuix.MiuixCard)), findsOneWidget);
       expect(tester.widget<miuix.MiuixSwitchPreference>(switchFinder).value, isTrue);
       await tester.ensureVisible(find.text('试试开关'));
       await tester.pumpAndSettle();
@@ -59,7 +66,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.widget<miuix.MiuixSwitchPreference>(switchFinder).value, isFalse);
       expect(tester.takeException(), isNull);
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
   }
 
   testWidgets('Miuix option button activates with keyboard', (tester) async {

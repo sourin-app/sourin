@@ -958,6 +958,7 @@ class SearchPageState extends State<SearchPage> {
                               Expanded(
                                 child: ui.TextField(
                                   controller: _controller,
+                                  semanticLabel: '搜索关键词',
                                   focusNode: _focusNode,
                                   // ★ TV / 键盘唯一的入口：没有它遥控器永远进不了输入框
                                   //  （`_searchBoxKey` 只用来 ensureVisible 滚动，不管焦点）
@@ -1005,6 +1006,8 @@ class SearchPageState extends State<SearchPage> {
                                   child: Center(
                                     child: Text(
                                       _searching ? '搜索中…' : '搜索',
+                                      semanticsLabel:
+                                          _searching ? '正在搜索' : '开始搜索',
                                       textAlign: TextAlign.center,
                                       maxLines: 1,
                                     ),

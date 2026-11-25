@@ -127,6 +127,7 @@ Future<void> _mount(WidgetTester tester) async {
     debugPlayerSetOpenForProbe(null);
     debugPlayerSetUserSeekForProbe(null);
     debugPlayerSetResumeSeekForProbe(null);
+    debugPlayerSetResumeReadForProbe(null);
     final handle = _createdHandles.single;
     await tester.pumpWidget(const SizedBox.shrink());
     await _waitFor(
@@ -779,6 +780,118 @@ void main() {
       },
     );
   }
+
+  for (final partial in [false, true]) {
+    testWidgets('unsupported resume preserves history beyond growing duration ($partial)', (tester) async {
+      await _mount(tester);
+      final seeks = <Duration>[];
+      final saves = <Map<String, dynamic>>[];
+      SourinCore.debugCallAsyncTransport = (command, args) async {
+        if (command == 'save_progress') saves.add(Map.of(args!));
+        return null;
+      };
+      expect(debugPlayerSetResumeReadForProbe((key) async => switch (key) {
+        'seekable' => partial ? 'yes' : 'no',
+        'partially-seekable' => partial ? 'yes' : 'no',
+        'demuxer-cache-state' => '{"seekable-ranges":[{"start":0,"end":22}],"bof-cached":true,"eof-cached":false}',
+        _ => throw StateError('Unexpected property $key'),
+      }), isTrue);
+      debugPlayerSetResumeSeekForProbe((target) async { seeks.add(target); });
+      debugPlayerSetOpenForProbe((_, {required bool play}) async {
+        debugPlayerPushDurationForProbe(const Duration(seconds: 23));
+      });
+      debugPlayerSetPendingSeekForProbe(const Duration(seconds: 300));
+      await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+      await tester.pump();
+      expect(seeks, isEmpty, reason: 'BUSINESS_RED_UNSEEKABLE: growing duration must not clamp300s to22s');
+      expect(find.textContaining('当前视频暂不支持恢复到上次位置'), findsOneWidget);
+      expect(find.text('正在恢复播放位置…'), findsNothing);
+      expect(debugPlayerPendingSeekForProbe(), const Duration(seconds: 300));
+      debugPlayerPushWidthForProbe(960);
+      debugPlayerPushPositionForProbe(const Duration(seconds: 8));
+      await tester.pump(const Duration(seconds: 6));
+      expect(saves, isEmpty, reason: 'Rejected resume must not replace old history with beginning of stream');
+      expect(find.textContaining('当前视频暂不支持恢复到上次位置'), findsOneWidget);
+      await _finishMounted[tester]!();
+      expect(saves, isEmpty, reason: 'Exit must also preserve original history');
+    });
+  }
+
+  testWidgets('partial cache resume uses original target without duration clamping', (tester) async {
+    await _mount(tester);
+    final seeks = <Duration>[];
+    debugPlayerSetResumeReadForProbe((key) async => switch (key) {
+      'seekable' || 'partially-seekable' => 'yes',
+      'demuxer-cache-state' => '{"seekable-ranges":[{"start":0,"end":300}]}',
+      _ => throw StateError(key),
+    });
+    debugPlayerSetResumeSeekForProbe((target) async { seeks.add(target); });
+    debugPlayerSetOpenForProbe((_, {required bool play}) async {
+      debugPlayerPushDurationForProbe(const Duration(seconds: 23));
+    });
+    debugPlayerSetPendingSeekForProbe(const Duration(seconds: 120));
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    await tester.pump();
+    expect(seeks, [const Duration(seconds: 120)]);
+    debugPlayerPushWidthForProbe(960);
+    debugPlayerPushPositionForProbe(const Duration(seconds: 120));
+    debugPlayerPushPositionForProbe(const Duration(milliseconds: 120500));
+    debugPlayerPushPositionForProbe(const Duration(seconds: 121));
+    await tester.pump();
+    expect(find.text('正在恢复播放位置…'), findsNothing);
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('late rejected capability cannot fail a replacement open', (tester) async {
+    await _mount(tester);
+    final capability = Completer<String>();
+    final seeks = <Duration>[];
+    debugPlayerSetResumeReadForProbe((key) => capability.future);
+    debugPlayerSetResumeSeekForProbe((target) async { seeks.add(target); });
+    debugPlayerSetOpenForProbe((_, {required bool play}) async {
+      debugPlayerPushDurationForProbe(const Duration(seconds: 600));
+    });
+    debugPlayerSetPendingSeekForProbe(const Duration(seconds: 300));
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    debugPlayerSetResumeReadForProbe((key) async => key=='seekable' ? 'yes' : 'no');
+    debugPlayerSetPendingSeekForProbe(const Duration(seconds: 42));
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    capability.complete('no');
+    await tester.pump();
+    expect(seeks, [const Duration(seconds: 42)]);
+    expect(find.textContaining('当前视频暂不支持恢复'), findsNothing);
+    expect(debugPlayerAttemptSnapshotForProbe()!.phase, isNot(PlaybackAttemptPhase.failed));
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('ordinary retry after rejected resume retains requested history', (tester) async {
+    await _mount(tester);
+    final seeks = <Duration>[];
+    var permitted = false;
+    debugPlayerSetResumeReadForProbe((key) async => switch (key) {
+      'seekable' => permitted ? 'yes' : 'no',
+      'partially-seekable' => 'no',
+      _ => '{}',
+    });
+    debugPlayerSetResumeSeekForProbe((target) async { seeks.add(target); });
+    debugPlayerSetOpenForProbe((_, {required bool play}) async {
+      debugPlayerPushDurationForProbe(Duration(seconds: permitted ? 600 : 23));
+    });
+    debugPlayerSetPendingSeekForProbe(const Duration(seconds: 300));
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    await tester.pump();
+    expect(seeks, isEmpty);
+    debugPlayerPushPositionForProbe(const Duration(seconds: 8));
+    permitted = true;
+    SourinApi.debugResolveStreamFetcher = (_, __, {PlayRequest? req}) async => [
+      const StreamCandidate(url: _url, kind: 'mp4'),
+    ];
+    await _Opening(debugPlayerLoadForProbe()).finish(tester);
+    await tester.pump();
+    expect(seeks, [const Duration(seconds: 300)]);
+    expect(find.textContaining('当前视频暂不支持恢复'), findsNothing);
+    await _finishMounted[tester]!();
+  });
 
   testWidgets('resume reads real data progress without drawing a false range', (
     tester,

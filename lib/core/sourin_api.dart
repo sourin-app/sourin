@@ -1309,7 +1309,10 @@ class SourinApi {
       }
       final accepted = onEvent(event);
       if (accepted && event.provider.isNotEmpty) {
-        // Core emits Hit for successful empty pages; Miss is a failed request.
+        // The native stream also reports successful empty pages as Miss with
+        // an empty reason. Only a Miss carrying a reason is a request failure.
+        final requestFailed = event.kind == SearchEventKind.miss &&
+            (event.reason?.isNotEmpty ?? false);
         final lease = ev is Map && ev['_sourin_health'] == 1
             ? HealthLease.fromJson(ev['health_lease'])
             : null;
@@ -1318,7 +1321,7 @@ class SourinApi {
               .observe(
                 event.provider,
                 SourceOperation.search,
-                failure: event.kind == SearchEventKind.miss
+                failure: requestFailed
                     ? SourceFailure.fromError(
                         SourinCoreException(event.reason ?? '搜索请求未完成', 'other'),
                       )

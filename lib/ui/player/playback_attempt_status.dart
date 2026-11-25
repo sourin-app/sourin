@@ -69,6 +69,13 @@ class PlaybackAttemptStatus {
   bool _resumeCommandCompleted = false;
   bool _resumeAwaitingBaseline = false;
   Duration _resumeProgress = Duration.zero;
+  // Cancelling a wait or reaching EOF is not proof that its position played.
+  // Keep the persistence guard after terminal cleanup until new playback or
+  // an explicit user seek establishes a new position owner.
+  bool _resumePositionUnconfirmed = false;
+  Duration? _unconfirmedResumePosition;
+  bool get resumePositionUnconfirmed => _resumePositionUnconfirmed;
+  Duration? get unconfirmedResumePosition => _unconfirmedResumePosition;
   int _nextUserSeek = 0;
   final Set<int> _userSeeksInFlight = <int>{};
   bool _awaitingUserSeekEcho = false;
@@ -103,6 +110,7 @@ class PlaybackAttemptStatus {
     _hasFrame = false;
     _buffering = false;
     _clearResumeSeek();
+    _confirmResumePosition();
     _userSeeksInFlight.clear();
     _awaitingUserSeekEcho = false;
     bufferPercent = null;
@@ -211,9 +219,11 @@ class PlaybackAttemptStatus {
       if (_resumeProgress < const Duration(seconds: 1)) return false;
       if (!_hasFrame) _hasFrame = true;
       _clearResumeSeek();
+      _confirmResumePosition();
     }
     // A seek jump, duplicate event or old timestamp cannot keep a stall alive.
     if (delta <= Duration.zero || delta > const Duration(seconds: 2)) {
+      if (delta != Duration.zero) _resumeProgress = Duration.zero;
       return false;
     }
     if (!_hasFrame && !audioOnly) return false;
@@ -223,6 +233,14 @@ class PlaybackAttemptStatus {
       if (_firstFrameProgress < const Duration(seconds: 1)) return false;
       _hasFrame =
           true; // Confirmed audio-only playback, not a video frame claim.
+    }
+    // EOF can end a clamped resume before a full second of confirmation.
+    // Replay retires that UI wait, but must actually advance before saving.
+    if (resumePositionUnconfirmed) {
+      _resumeProgress += delta;
+      if (_resumeProgress >= const Duration(seconds: 1)) {
+        _confirmResumePosition();
+      }
     }
     _lastProgress = now;
     return transition(
@@ -237,7 +255,7 @@ class PlaybackAttemptStatus {
   /// A resume wait belongs to this attempt and this dispatch, not to a frame
   /// at the beginning of the newly opened file. No new transport deadline is
   /// introduced: increasing real data keeps the existing idle budget alive.
-  int? beginResumeSeek(int token, Duration now) {
+  int? beginResumeSeek(int token, Duration now, {Duration? originalTarget}) {
     if (!accepts(token) ||
         phase == PlaybackAttemptPhase.details ||
         phase == PlaybackAttemptPhase.resolving ||
@@ -245,6 +263,8 @@ class PlaybackAttemptStatus {
       return null;
     }
     _resumeSeek = ++_nextResumeSeek;
+    _resumePositionUnconfirmed = true;
+    _unconfirmedResumePosition = originalTarget;
     _resumeTarget = null;
     _resumeCommandCompleted = false;
     _resumeAwaitingBaseline = true;
@@ -282,6 +302,11 @@ class PlaybackAttemptStatus {
     _resumeProgress = Duration.zero;
   }
 
+  void _confirmResumePosition() {
+    _resumePositionUnconfirmed = false;
+    _unconfirmedResumePosition = null;
+  }
+
   /// EOF retires the old wait without claiming that its resume target was
   /// confirmed. Replay can resume ordinary observations in the same open.
   bool endPlayback(int token, Duration now) {
@@ -302,6 +327,7 @@ class PlaybackAttemptStatus {
   int? beginUserSeek(int token) {
     if (!accepts(token)) return null;
     _clearResumeSeek();
+    _confirmResumePosition();
     final seek = ++_nextUserSeek;
     _userSeeksInFlight.add(seek);
     _firstFrameProgress = Duration.zero;

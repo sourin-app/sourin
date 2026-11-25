@@ -6860,9 +6860,9 @@ class _PlayerPageState extends State<PlayerPage>
 
   Future<void> _load() async {
     if (!mounted || _playClosed) return;
-    final rejectedResume = _resumeFailureAttempt == _attempt.token
-        ? _pendingSeek
-        : null;
+    final rejectedResume = _attempt.unconfirmedResumePosition ??
+        (_resumeFailureAttempt == _attempt.token ? _pendingSeek : null);
+    if (rejectedResume != null) _pendingSeek = rejectedResume;
     final networkRetry =
         _error != null &&
         _current != null &&
@@ -8296,7 +8296,11 @@ class _PlayerPageState extends State<PlayerPage>
     if (_resumeSeekDone) return;
     _resumeSeekDone = true;
     final attemptToken = _attempt.token;
-    final resumeWait = _attempt.beginResumeSeek(attemptToken, _attemptNow);
+    final resumeWait = _attempt.beginResumeSeek(
+      attemptToken,
+      _attemptNow,
+      originalTarget: target,
+    );
     if (resumeWait == null) return;
     _attemptView.value++;
     _syncAttemptWatchdog();
@@ -12294,7 +12298,7 @@ class _PlayerPageState extends State<PlayerPage>
     _publishPlaybackProgress();
     // A frame near the start is not the user's resumed position. This also
     // protects the original row on explicit failure, retry and final disposal.
-    if (_pendingSeek != null || _attempt.waitingForResume) return;
+    if (_pendingSeek != null || _attempt.resumePositionUnconfirmed) return;
     if (_isLive) return; // 直播没有进度概念
     if (_duration <= Duration.zero) return;
 

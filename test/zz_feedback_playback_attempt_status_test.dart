@@ -254,6 +254,7 @@ void main() {
     a.observePosition(token, sec(35), sec(6));
     expect(a.waitingForResume, isFalse);
     expect(a.phase, PlaybackAttemptPhase.playing);
+    expect(a.resumePositionUnconfirmed, isFalse);
   });
 
   test(
@@ -314,11 +315,13 @@ void main() {
     expect(a.waiting, isFalse);
     expect(a.waitingForResume, isFalse);
     expect(a.completeResumeSeek(token, resume), isFalse);
+    expect(a.resumePositionUnconfirmed, isTrue);
     expect(a.check(token, sec(500)), isNull);
 
     a.observePosition(token, zero, sec(501));
     a.observePosition(token, sec(1), sec(502));
     expect(a.phase, PlaybackAttemptPhase.playing);
+    expect(a.resumePositionUnconfirmed, isFalse);
     a.buffering(token, true, sec(503));
     expect(a.check(token, sec(562)), isNull);
     expect(a.check(token, sec(563))?.phase, PlaybackAttemptPhase.buffering);
@@ -346,6 +349,7 @@ void main() {
     a.prepareResumeSeek(token, resume, sec(42), sec(3));
     final user = a.beginUserSeek(token);
     expect(a.waitingForResume, isFalse);
+    expect(a.resumePositionUnconfirmed, isFalse);
     a.completeResumeSeek(token, resume);
     expect(a.waitingForResume, isFalse);
     a.observePosition(token, sec(15), sec(4));
@@ -378,6 +382,7 @@ void main() {
     expect(a.waitingForResume, isFalse);
     expect(a.token, newToken);
     expect(a.phase, PlaybackAttemptPhase.resolving);
+    expect(a.resumePositionUnconfirmed, isFalse);
   });
 
   test(

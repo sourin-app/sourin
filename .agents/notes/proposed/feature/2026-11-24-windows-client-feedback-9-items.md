@@ -6,6 +6,8 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+09 新后继：[连续切线与迟到解析](../../implemented/testing/2026-11-25-windows-rapid-line-late-response.md)在 v36 实际 Windows 通过。B→C 相隔约 0.216 秒，B 八秒迟到不替换 C 画面、集列表或历史；C 第 1 集暂停 223 秒并独立落盘。首轮小窗口后台滚动失败整体 false 保留；后继七步、自然 exit0、150 次 Job 零成员及 840 源码/67 成员/ZIP 核对通过。解析地址候选、完整18与真实资料普通启动继续开放。
+
 06 新后继：[浅色连接提示与连续点击](../../implemented/testing/2026-11-25-windows-webdav-light-toast-and-dedup.md)在 v36 独立 Windows 通过。四种 Toast、账号两行长提示和超时后原按钮重试实际可见；两次按下间隔约 0.303 秒，仅一次连接请求。首轮未捕捉成功 Toast 和误含阴影的像素断言失败保留，后继有界取图及明确区域比较通过。16 个 guest 动作、原 PID4964 自然 exit0、840 源码/67 成员/ZIP 核对通过；其他 Toast 入口、完整18和真实资料普通启动继续开放。
 
 05 新实际反例及修复：[云端备份列表失败状态](../../implemented/bug-fix/2026-11-25-windows-webdav-backup-list-state.md)。v35实际列表401却显示0份，原false保留；三项RED后72项Windows回归通过。v36新AOT、840源码/67成员/ZIP核对通过；非输入桌面正确显示失败，但重试因无障碍边界偏差被拒绝，整体false保留。独立Windows实际401提示→原按钮重试→207空态恢复通过，PID5040自然exit0。过渡截图仍为旧帧，不算加载态通过；其他初始化/Toast矩阵及完整18项保持开放。

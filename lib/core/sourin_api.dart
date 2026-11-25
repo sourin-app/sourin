@@ -4409,6 +4409,8 @@ class TvboxRemoteSite {
     this.api = '',
     this.persisted = true,
     this.kindTag = '',
+    this.reason,
+    this.probeFailed,
   });
 
   /// Applied update rows carry the actual local identity; remote-only rows do not.
@@ -4437,6 +4439,11 @@ class TvboxRemoteSite {
   ///    这里照样容错解析，将来补上时不用再改 Dart。
   final String kindTag;
 
+  /// Failed updates retain the old source; accepted configurations may still
+  /// fail their availability probe. Neither outcome means the source is ready.
+  final String? reason;
+  final String? probeFailed;
+
   factory TvboxRemoteSite.fromJson(Map<String, dynamic> j) => TvboxRemoteSite(
     id: j['id'] as String? ?? '',
     key: j['key'] as String? ?? '',
@@ -4445,6 +4452,8 @@ class TvboxRemoteSite {
     // ⚠️ 同 TvboxImportedSource：`is bool` 容错，非 bool 不当 true 处理会抛
     persisted: j['persisted'] is bool ? j['persisted'] as bool : true,
     kindTag: j['kindTag'] as String? ?? '',
+    reason: j['reason'] as String?,
+    probeFailed: j['probeFailed'] as String?,
   );
 }
 
@@ -4723,6 +4732,11 @@ class TvboxSourceUpdate {
 
   /// 探测失败的（{name,api,reason}）
   final List<TvboxRemoteSite> failed;
+
+  bool get hasFailures =>
+      failed.isNotEmpty ||
+      added.any((site) => site.probeFailed?.trim().isNotEmpty ?? false) ||
+      changed.any((site) => site.probeFailed?.trim().isNotEmpty ?? false);
 
   final List<TvboxLiveMembershipChange> liveAdded;
 

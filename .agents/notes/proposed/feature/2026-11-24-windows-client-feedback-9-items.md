@@ -6,6 +6,8 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+09 v41实际[失败源切回续播](../../implemented/bug-fix/2026-11-26-windows-source-failure-resume.md)通过：B116秒→C失败→B继续166秒并正确落盘，目录/选中集/错误归属一致；13步、自然exit0、147次Job零成员及840源码/67包成员/ZIP核对通过。整轮false保留，因为初次重开误选默认A并丢失B历史；[播放源历史入口](../../implemented/bug-fix/2026-11-26-windows-source-history-entry.md)已修正入口与晚到目录覆盖，六场景回归通过，新包实际重开继续。完整09/18保持开放。
+
 09 新真实反例及修复：[播放源失败后换回保留进度](../../implemented/bug-fix/2026-11-26-windows-source-failure-resume.md)。v40 原 PlaySource 入口实际重载/重排目录、A152秒→B221秒和C解析错误归属通过，但C失败后切回B从零开始，最终94秒覆盖旧记录，整体false保留。新增独立待恢复位置观察，真实页面接线RED后50项Windows回归通过。新包实际后继继续，09与18保持开放。
 
 03 v40 [配置更新但探测失败](../../implemented/testing/2026-11-25-windows-parent-config-probe-failure.md)实际后继通过：原入口显示“部分更新失败”和“1个源已保存配置，但可用性检查失败”；新进程确认配置revision 1→2、源身份/显示顺序/开关/123秒历史及独立JS字节保持。17步、自然exit0、146次Job零成员与840源码/67成员/ZIP核对通过。原seed文件名和存储顺序审计false保留。当前TVBox支持路径直接更新原生配置、不生成受管JS；不以不存在链路或未支持外部JS充当通过。03覆盖审计和完整18继续。

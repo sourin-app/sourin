@@ -242,7 +242,9 @@ void main() {
       _resolve = (_) async => _stream;
       final session = await _mount(t, episodeId: null);
       await _advance(t);
-      await session.applySession(
+      // This fixture verifies identity before native texture readiness. Let
+      // the production request run while pumping; disposal cancels its wait.
+      final applying = session.applySession(
         PlayRequestData(
           provider: 'tvbox_agg',
           id: 'csp-yinhai-fixture::other-share',
@@ -263,6 +265,7 @@ void main() {
       expect(session.currentEpisodeId, _files[1].id);
       expect(_requests, hasLength(2));
       await _dispose(t);
+      await applying;
       expect(t.takeException(), isNull);
     },
   );
@@ -284,7 +287,7 @@ void main() {
           duration: 1800,
           updatedAt: 1,
         ).toJson();
-        await session.applySession(
+        final applying = session.applySession(
           PlayRequestData(
             provider: 'tvbox_agg',
             id: 'csp-yinhai-fixture::other-share',
@@ -301,6 +304,7 @@ void main() {
           matches ? const Duration(seconds: 123) : isNull,
         );
         await _dispose(t);
+        await applying;
         expect(t.takeException(), isNull);
       },
     );
@@ -349,13 +353,14 @@ void main() {
     ]);
     await _advance(t);
     expect(debugPlayerEpisodeIndexForProbe(), 2);
-    expect(await debugPlayerLoadForProbe(), isTrue);
+    final loading = debugPlayerLoadForProbe();
     await _advance(t);
     expect(_requests.last['episode_id'], sharedId);
     expect(_requests.last['flag'], 'B');
     expect(_requests.last['episode_title'], 'Episode B');
     expect(debugPlayerErrorForProbe(), isNull);
     await _dispose(t);
+    expect(await loading, isTrue);
     expect(t.takeException(), isNull);
   });
 }

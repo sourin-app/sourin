@@ -7210,6 +7210,7 @@ class _PlayerPageState extends State<PlayerPage>
     final genAtEntry = _playSessionGen;
     final generation = _playGeneration;
     final epAtEntry = _epIndex;
+    final episodeIdAtEntry = currentEpisodeId;
     /*
      * ⓪ 重试路径：错误浮层的「重试」会再走一遍 `_load()`
      *
@@ -7244,7 +7245,19 @@ class _PlayerPageState extends State<PlayerPage>
        * ⚠️ 平局取**会话自己**那条：与「镜像只是补充」的定位一致，
        *    也让「镜像不存在」这条路径与今天**逐字同构**。
        */
-      final own = await SourinApi.getProgress(_provider, _contentId);
+      var own = await SourinApi.getProgress(_provider, _contentId);
+      // The work's latest row may belong to a different source or episode.
+      // Explicit history selection needs its own row, never that latest row's
+      // position. Keep the generation check below after this additional await.
+      if (!_isLocalSession && own != null &&
+          episodeIdAtEntry != null && episodeIdAtEntry.isNotEmpty &&
+          own.episodeId != episodeIdAtEntry) {
+        final rows = await SourinApi.listAllProgress();
+        final exact = rows.where((row) =>
+            row.provider == _provider && row.nativeId == _contentId &&
+            row.episodeId == episodeIdAtEntry).toList();
+        if (exact.length == 1) own = exact.single;
+      }
       final mirrorTarget = _mirrorOrigin;
       Progress? peer;
       if (mirrorTarget != null) {
@@ -13660,6 +13673,18 @@ class _PlayerPageState extends State<PlayerPage>
   ///   无害时刻白重启一次流（正是 `updateDisplayTitle` 那条注释记录的教训）。
   @override
   void updateEpisodes(List<Episode> episodes) {
+    final selectedSource = _sourceCode;
+    final selectedEpisode = currentEpisodeId;
+    if (_episodes.isNotEmpty &&
+        selectedSource != null && selectedSource.isNotEmpty &&
+        selectedEpisode != null &&
+        episodes.every((episode) =>
+            episode.id != selectedEpisode && episode.flag != selectedSource)) {
+      // A late work-detail response can contain only the default catalogue.
+      // Keep the already resolved source instead of relabelling its playing
+      // media as an episode at the same array index in another source.
+      return;
+    }
     _clearInitialCachedIdentity();
     if (episodes.isEmpty) return;
     final same =

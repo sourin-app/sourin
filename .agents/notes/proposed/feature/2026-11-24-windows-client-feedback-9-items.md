@@ -6,6 +6,8 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+05/18隔离环境后继：[后台完整Windows测试桌面](../../implemented/testing/2026-11-25-windows-background-guest-preparation.md)。官方镜像已完整下载，便携QEMU软件VM已实际后台启动，guest已显示Setup is starting；没有改宿主安全设置、输入、焦点或个人资料，测试资料使用独立namespace。安装和专用账号ready尚未完成，不算05/18产品验收。候选包外VC++运行时依赖已静态取证，待新系统冷启动确认；原v27未改写。完整18与真实数据普通启动继续推进。
+
 01最新实际后继：[原七张卡片实测](../../implemented/testing/2026-11-25-windows-original-seven-cover-cards.md)。原七部作品有效海报全部实际显示；v37四张、v38最后两张与首页返回/刷新通过，原等待超时及文件名冲突失败保留，未重复已完成卡片。两个新轮均正常退出0/Job排空，837源码/59包/ZIP核对。额外两张相关作品分别返回HTML和连接失败，证据保留，没有当作图片成功。完整01的滚动/切源/标题矩阵、其余18项与真实数据普通启动继续推进。
 
 01原卡片后继：[原搜索后的输入激活](../../implemented/testing/2026-11-25-windows-original-cover-search-refocus.md)。v36第一张“潜伏：附身”原封面实际显示；第二次原SetValue失败原件保留，正常退出与147次连续Job零成员核对。实际Dart编辑节点不聚焦、不提供setText但提供tap；原编辑tap后两次搜索的针对性后继通过，不改产品源码或重建相同AOT。另六张原卡片及完整01/18继续推进。

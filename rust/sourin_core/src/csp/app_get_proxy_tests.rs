@@ -276,3 +276,54 @@ async fn appget_successful_empty_search_is_a_normal_zero_result() {
     assert_eq!(page.page, 1);
     assert_eq!(origin.hits.lock().unwrap().len(), 1);
 }
+
+async fn assert_appget_failure_kind(status: StatusCode, body: String, kind: crate::model::ErrorKind) {
+    use crate::provider::MediaProvider;
+    let origin = serve(move |_| (status, body.clone()).into_response()).await;
+    let provider = result_provider(&origin.url);
+    let errors = [
+        provider.home().await.unwrap_err(),
+        provider.categories().await.unwrap_err(),
+        provider.list(ListRequest { category_id: "17".into(), page: 1, ..Default::default() }).await.unwrap_err(),
+        provider.search("fixture", 1).await.unwrap_err(),
+    ];
+    assert_eq!(origin.hits.lock().unwrap().len(), 4);
+    for error in errors { assert_eq!(error.kind, kind, "{}", error.message); }
+}
+
+#[tokio::test]
+async fn appget_failure_kind_preserves_invalid_payload_as_parse() {
+    for payload in [
+        serde_json::json!({"banner_list":[]}),
+        serde_json::json!({"type_list":{},"recommend_list":{},"search_list":{}}),
+        serde_json::json!({"type_list":[{}],"recommend_list":[{}],"search_list":[{}]}),
+    ] {
+        assert_appget_failure_kind(StatusCode::OK, encrypted(payload), crate::model::ErrorKind::Parse).await;
+    }
+}
+
+#[tokio::test]
+async fn appget_failure_kind_preserves_json_and_decryption_failures_as_parse() {
+    for body in ["not JSON".to_string(),
+        serde_json::json!({"code":1,"data":"invalid cipher"}).to_string(),
+        serde_json::json!({"code":1,"data":""}).to_string(),
+        serde_json::json!({"code":0,"msg":"fixture rejection"}).to_string()] {
+        assert_appget_failure_kind(StatusCode::OK, body, crate::model::ErrorKind::Parse).await;
+    }
+}
+
+#[tokio::test]
+async fn appget_failure_kind_preserves_http_status_as_network() {
+    assert_appget_failure_kind(StatusCode::SERVICE_UNAVAILABLE, "fixture unavailable".into(), crate::model::ErrorKind::Network).await;
+}
+
+#[tokio::test]
+async fn appget_failure_kind_preserves_connection_failure_as_network() {
+    use crate::provider::MediaProvider;
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = result_provider(&format!("http://{}", socket.local_addr().unwrap()));
+    drop(socket);
+    let error = tokio::time::timeout(Duration::from_secs(3), provider.categories())
+        .await.expect("closed loopback port must fail promptly").unwrap_err();
+    assert_eq!(error.kind, crate::model::ErrorKind::Network, "{}", error.message);
+}

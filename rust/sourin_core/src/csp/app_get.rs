@@ -636,30 +636,32 @@ impl AppGet {
 
     async fn get_decoded(&self, cfg: &Cfg, path_with_query: &str, what: &str) -> Result<Value, String> {
         let url = format!("{}{}", cfg.site.trim_end_matches('/'), path_with_query);
-        let mut req = self.client.client()?.get(&url);
+        // CspSite returns strings; preserve the existing bridge's explicit
+        // error-kind prefix instead of making it guess from translated text.
+        let mut req = self.client.client().map_err(|e| format!("network: {e}"))?.get(&url);
         for (k, v) in self.headers(cfg) {
             req = req.header(k, v);
         }
         let resp = req
             .send()
             .await
-            .map_err(|e| format!("请求上游失败（{url}）：{e}"))?;
+            .map_err(|e| format!("network: 请求上游失败（{url}）：{e}"))?;
         let status = resp.status();
         let body = resp
             .text()
             .await
-            .map_err(|e| format!("读取上游响应失败（{url}）：{e}"))?;
+            .map_err(|e| format!("network: 读取上游响应失败（{url}）：{e}"))?;
         if !status.is_success() {
             let head = body.chars().take(80).collect::<String>();
-            return Err(format!("上游返回 HTTP {status}（{url}）：{head}"));
+            return Err(format!("network: 上游返回 HTTP {status}（{url}）：{head}"));
         }
         let v: Value = serde_json::from_str(&body).map_err(|e| {
             format!(
-                "上游 {what} 响应不是合法 JSON（{e}）；前 100 字：{}",
+                "parse: 上游 {what} 响应不是合法 JSON（{e}）；前 100 字：{}",
                 body.chars().take(100).collect::<String>()
             )
         })?;
-        decode_body(&v, cfg, what)
+        decode_body(&v, cfg, what).map_err(|e| format!("parse: {e}"))
     }
 }
 
@@ -680,16 +682,16 @@ impl CspSite for AppGet {
     }
 
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
-        let cfg = Cfg::parse(ext)?;
+        let cfg = Cfg::parse(ext).map_err(|e| format!("parse: {e}"))?;
         let d = self.get_decoded(&cfg, P_INIT, "首页").await?;
-        let categories = cats_of(&d)?;
+        let categories = cats_of(&d).map_err(|e| format!("parse: {e}"))?;
         // 首页预取（`recommend_list`）；取不到 ⇒ 空（分类已可用，不是错）
         let items = items_of(&d, "recommend_list", "首页").unwrap_or_default();
         Ok(CspHome { categories, items })
     }
 
     async fn list(&self, tid: &str, page: u32, ext: &str) -> Result<CspList, String> {
-        let cfg = Cfg::parse(ext)?;
+        let cfg = Cfg::parse(ext).map_err(|e| format!("parse: {e}"))?;
         // ★ 实测键名：`page`（分类维度 `type_id` 作为路径参数）
         let path = if tid.trim().is_empty() {
             format!("{P_FILTER}?page={page}")
@@ -699,7 +701,8 @@ impl CspSite for AppGet {
         let d = self
             .get_decoded(&cfg, &path, &format!("分类 {tid} 第 {page} 页"))
             .await?;
-        let items = items_of(&d, "recommend_list", &format!("分类 {tid}"))?;
+        let items = items_of(&d, "recommend_list", &format!("分类 {tid}"))
+            .map_err(|e| format!("parse: {e}"))?;
         Ok(CspList {
             items,
             page,
@@ -709,13 +712,13 @@ impl CspSite for AppGet {
     }
 
     async fn search(&self, kw: &str, page: u32, ext: &str) -> Result<CspList, String> {
-        let cfg = Cfg::parse(ext)?;
+        let cfg = Cfg::parse(ext).map_err(|e| format!("parse: {e}"))?;
         let path = format!(
             "{P_SEARCH}?keywords={}&page={page}",
             urlencoding::encode(kw)
         );
         let d = self.get_decoded(&cfg, &path, "搜索").await?;
-        let items = items_of(&d, "search_list", "搜索")?;
+        let items = items_of(&d, "search_list", "搜索").map_err(|e| format!("parse: {e}"))?;
         Ok(CspList {
             items,
             page,

@@ -4,6 +4,10 @@ Status: implemented
 
 Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)05；汇总[本机初始化](../bug-fix/2026-11-26-windows-backup-initialization-state.md)、[云端列表](../bug-fix/2026-11-25-windows-webdav-backup-list-state.md)和[非空合并](2026-11-25-windows-backup-nonempty-merge.md)。
 
+## Problem
+
+第05项的实际证据分散在多个版本，本地导入通过不能替代初始化失败或WebDAV读取中过渡，需要逐项对应要求并保留原失败结论。
+
 ## Decision
 
 第05项按具体范围接受。较早实测保留其原运行包版本，不声称在v49全部重跑。原false与部分通过独立记录，组件覆盖不冒充原生文件选择器实测。

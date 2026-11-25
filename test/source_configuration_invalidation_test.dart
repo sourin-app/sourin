@@ -158,6 +158,7 @@ void main() {
         metadataReads++;
         return [
           {'id': 'tvbox_agg', 'name': 'TVBox 聚合', 'enabled': true},
+          {'id': 'child-b', 'name': '可搜索子源', 'enabled': true, 'kind': 'tvbox', 'capabilities': {'search': true}},
         ];
       };
       SearchPageState.debugAggChannelNamesFetcher = () async => {
@@ -225,6 +226,7 @@ void main() {
       if (++providerCalls == 1) return oldProviders.future;
       return [
         {'id': 'tvbox_agg', 'name': 'TVBox 聚合', 'enabled': true},
+        {'id': 'child-b', 'name': '可搜索子源', 'enabled': true, 'kind': 'tvbox', 'capabilities': {'search': true}},
       ];
     };
     SearchPageState.debugAggChannelNamesFetcher = () {

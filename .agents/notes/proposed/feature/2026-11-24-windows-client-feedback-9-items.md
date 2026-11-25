@@ -6,6 +6,8 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+13新增[搜索源状态与能力提示](../../implemented/bug-fix/2026-11-26-windows-search-source-state.md)：v50实际B停用后首页与搜索只余A、空首页/503/原重试恢复通过；全部关闭的搜索却写死电视台原因，整轮false保留。动态区分读取中/失败/未启用/不支持能力后66项Windows回归通过，新包实际后继继续。41步自然exit0、149次Job零成员、七表与插件不变；[源控件名称](../../implemented/bug-fix/2026-11-26-windows-source-control-labels.md)实际子项通过。
+
 12/13/15新增[源列表搜索与开关名称](../../implemented/bug-fix/2026-11-26-windows-source-control-labels.md)：v49实际首页切源加载、保留缓存并显示失败、原重试恢复通过，源页空名称控件遭工具拒绝，整轮false保留。产品补原搜索与带源名开关的独立语义，27项回归通过；新AOT与实际后继继续。
 
 06新增[播放页Toast与控件避让](../../implemented/testing/2026-11-26-windows-player-toast-controls.md)：v49实际原收藏/取消提示、第3至8帧显示与第9帧消失，底栏前中后逐像素不变；342秒暂停/历史一致，11步、自然exit0、149次Job零成员。真实片头片尾保存失败/超时弹窗与相邻37项回归通过。原陈旧测试、脱敏判据和采样容量失败保留；其他入口覆盖与完整18继续。

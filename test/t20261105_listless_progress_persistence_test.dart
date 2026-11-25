@@ -3,9 +3,11 @@ library;
 
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart' show Video;
 import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/ui/media_session.dart';
@@ -35,17 +37,65 @@ const _stream = [
 final _writes = <Map<String, dynamic>>[];
 final _stored = <String, Map<String, dynamic>>{};
 final _requests = <Map<String, dynamic>>[];
+const _videoChannel = MethodChannel('com.alexmercerind/media_kit_video');
+final _createdHandles = <String>[];
+final _pushedHandles = <String>{};
+final _nativePlayers = Expando<NativePlayer>();
+
+Future<void> _pushTextures() async {
+  for (final handle in _createdHandles.toList()) {
+    if (!_pushedHandles.add(handle)) continue;
+    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .handlePlatformMessage(
+          _videoChannel.name,
+          _videoChannel.codec.encodeMethodCall(
+            MethodCall('VideoOutput.Resize', {
+              'handle': int.parse(handle),
+              'id': 7,
+              'rect': {'left': 0.0, 'top': 0.0, 'width': 0.0, 'height': 0.0},
+            }),
+          ),
+          null,
+        );
+  }
+}
 
 Future<void> _dispose(WidgetTester t) async {
+  final native = _nativePlayers[t];
   await t.pumpWidget(const SizedBox.shrink());
-  for (var i = 0; i < 60; i++) {
-    await t.pump(const Duration(seconds: 3));
+  final wait = Stopwatch()..start();
+  var unlocked = native == null;
+  final barrier = native == null
+      ? Future<void>.value()
+      : NativePlayer.lock.synchronized(() async {
+          unlocked = true;
+        });
+  while ((native?.disposed == false || !unlocked) &&
+      wait.elapsed < const Duration(seconds: 10)) {
+    await t.pump();
+    await t.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    });
+  }
+  expect(native?.disposed ?? true, isTrue);
+  expect(unlocked, isTrue);
+  await barrier;
+  await t.pump(const Duration(seconds: 6));
+  for (var i = 0; i < 10; i++) {
+    await t.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    });
+    await t.pump(const Duration(seconds: 1));
   }
 }
 
 Future<void> _advance(WidgetTester t) async {
   for (var i = 0; i < 5; i++) {
     await t.pump(const Duration(milliseconds: 100));
+    await t.runAsync(() async {
+      await _pushTextures();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    });
   }
 }
 
@@ -71,6 +121,16 @@ Future<MediaSession> _mount(
     ),
   );
   await _advance(t);
+  final native =
+      t.widget<Video>(find.byType(Video)).controller.player.platform
+          as NativePlayer;
+  _nativePlayers[t] = native;
+  final wait = Stopwatch()..start();
+  while (!native.videoControllerCompleter.isCompleted &&
+      wait.elapsed < const Duration(seconds: 10)) {
+    await _advance(t);
+  }
+  expect(native.videoControllerCompleter.isCompleted, isTrue);
   return (t.state(find.byType(PlayerPage)) as dynamic) as MediaSession;
 }
 
@@ -107,6 +167,15 @@ void main() {
     if (dll.existsSync()) MediaKit.ensureInitialized(libmpv: dll.absolute.path);
   });
   setUp(() {
+    _createdHandles.clear();
+    _pushedHandles.clear();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_videoChannel, (call) async {
+          if (call.method == 'VideoOutputManager.Create') {
+            _createdHandles.add(call.arguments['handle'] as String);
+          }
+          return null;
+        });
     _writes.clear();
     _stored.clear();
     _requests.clear();
@@ -146,6 +215,8 @@ void main() {
     };
   });
   tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_videoChannel, null);
     RemoteBridge.instance.stop();
     debugPlayerSkipOpenForProbe = false;
     SourinApi.debugResolveStreamFetcher = null;

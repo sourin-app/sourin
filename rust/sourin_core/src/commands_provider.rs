@@ -215,6 +215,13 @@ pub fn remove_plugin(state: &AppState, file: &str) -> Result<(), String> {
     if !meta.id.is_empty() {
         state.registry.unregister(&meta.id);
         crate::source_catalog::remove_plugin_locked(state, &meta.id)?;
+        if let Some(path) = crate::plugins::plugin_source_meta_path(&plugins_dir(&state.data_dir), &meta.id) {
+            match std::fs::remove_file(path) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(format!("删除插件配置失败：{e}")),
+            }
+        }
     }
     log::info!("已删除插件 {file}");
     Ok(())
@@ -238,6 +245,14 @@ pub async fn save_plugin_source(
     source: &str,
 ) -> Result<usize, String> {
     check_plugin_name(file)?;
+    let id = crate::plugins::parse_meta(source).id;
+    let editor = crate::plugins::read_plugin_meta(&plugins_dir(&state.data_dir), &id).and_then(|m| m.editor);
+    if let Some(mut editor) = editor {
+        editor.kind = crate::plugin_editor::InputKind::Source;
+        editor.source = source.into();
+        crate::plugin_editor::save(state, editor, Some(&id), Some(file)).await?;
+        return Ok(state.registry.manifests().iter().filter(|m| m.kind == "js").count());
+    }
     let path = plugins_dir(&state.data_dir).join(file);
     let meta = crate::plugins::parse_meta(source);
     if meta.id.is_empty() { return Err("保存失败：插件缺少 @id".into()); }
@@ -732,8 +747,12 @@ impl PluginSnapshot {
         let dir = plugins_dir(&state.data_dir);
         let (file, source, version, meta) = plugin_state(&dir, id)?;
         let origin = crate::source_catalog::plugin_origin_locked(state, id);
-        let url = origin.as_ref().map(|o| o.primary_url.clone()).filter(|u| !u.trim().is_empty())
-            .or_else(|| meta.as_ref().and_then(|m| m.source_url.clone()));
+        let source_selected = meta.as_ref().and_then(|m| m.editor.as_ref())
+            .is_some_and(|editor| editor.kind == crate::plugin_editor::InputKind::Source);
+        let url = if source_selected { None } else {
+            origin.as_ref().map(|o| o.primary_url.clone()).filter(|u| !u.trim().is_empty())
+                .or_else(|| meta.as_ref().and_then(|m| m.source_url.clone()))
+        };
         let urls = url.as_ref().map(|url| crate::source_catalog::urls_for(&state.data_dir, "js", Some(id), url))
             .unwrap_or_default();
         let epoch = if mutation { state.advance_js_epoch_locked()? } else { state.js_epoch_locked() };
@@ -950,6 +969,7 @@ pub async fn update_plugin_from_source(
         std::fs::write(dir.join(&snapshot.file), &remote_src).map_err(|e| format!("写入失败: {e}"))?;
         let new_version = if rm.version.is_empty() { snapshot.version.clone() } else { rm.version };
         let meta = crate::plugins::PluginSourceMeta {
+            editor: snapshot.meta.as_ref().and_then(|m| m.editor.clone()),
             source_url: snapshot.url.clone(), installed_version: new_version.clone(),
             installed_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64).unwrap_or(0), file: snapshot.file.clone(),
@@ -1047,6 +1067,10 @@ pub async fn rollback_plugin(
         // ④ meta：版本改回旧的，但**来源链接保持**（回滚不该让插件失去来源，
         //    否则回滚一次就再也检测不了更新了）
         let new_meta = crate::plugins::PluginSourceMeta {
+            editor: meta.as_ref().and_then(|m| m.editor.clone()).map(|mut editor| {
+                if editor.kind == crate::plugin_editor::InputKind::Source { editor.source = restore.clone(); }
+                editor
+            }),
             source_url: meta.as_ref().and_then(|m| m.source_url.clone()),
             installed_version: version.to_string(),
             installed_at: std::time::SystemTime::now()
@@ -1100,6 +1124,7 @@ pub fn list_plugin_sources(state: &AppState) -> Result<serde_json::Value, String
     for p in plugins {
         let id = p.manifest().id.clone();
         if let Some(m) = crate::plugins::read_plugin_meta(&dir, &id) {
+            if m.editor.as_ref().is_some_and(|editor| editor.kind == crate::plugin_editor::InputKind::Source) { continue; }
             if let Some(url) = m.source_url {
                 if !url.is_empty() {
                     map.insert(id, serde_json::Value::String(url));
@@ -1145,6 +1170,7 @@ pub(crate) fn write_plugin_source_meta_locked(state: &AppState, id: &str, url: &
     let dir = plugins_dir(&state.data_dir);
     let (file, _, version, old) = plugin_state(&dir, id)?;
     let meta = crate::plugins::PluginSourceMeta {
+        editor: old.as_ref().and_then(|m| m.editor.clone()).map(|mut editor| { editor.link = url.into(); editor }),
         source_url: if url.is_empty() { None } else { Some(url.into()) },
         installed_version: old.as_ref().map(|m| m.installed_version.clone()).unwrap_or(version),
         installed_at: old.as_ref().map(|m| m.installed_at).unwrap_or(0), file,

@@ -1695,6 +1695,26 @@ async fn dispatch_inner(req: &str) -> String {
             };
             with_state(move |st| crate::commands_provider::read_plugin(st, &file))
         }
+        "read_plugin_editor" => {
+            let file = match a.str("file") { Ok(s) => s.to_owned(), Err(e) => return err_json(&e, "other") };
+            let id = match a.str("id") { Ok(s) => s.to_owned(), Err(e) => return err_json(&e, "other") };
+            with_state(move |st| crate::plugin_editor::read(st, &file, &id))
+        }
+        "save_plugin_editor" => {
+            let args = v.get("args").cloned().unwrap_or(serde_json::Value::Null);
+            let config: crate::plugin_editor::EditorConfig = match serde_json::from_value(args.clone()) {
+                Ok(config) => config, Err(_) => return err_json("插件编辑字段格式错误", "other"),
+            };
+            let id = match args.get("expectedId") {
+                None => None,
+                Some(value) => match value.as_str() { Some(s) if !s.is_empty() => Some(s.to_owned()), _ => return err_json("源标识格式错误", "other") },
+            };
+            let file = match args.get("expectedFile") {
+                None => None,
+                Some(value) => match value.as_str() { Some(s) if !s.is_empty() => Some(s.to_owned()), _ => return err_json("插件文件格式错误", "other") },
+            };
+            with_state_async(move |st| async move { crate::plugin_editor::save(st, config, id.as_deref(), file.as_deref()).await }).await
+        }
         "remove_plugin" => {
             let file = match a.str("file") {
                 Ok(s) => s.to_string(),

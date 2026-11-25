@@ -698,6 +698,11 @@ pub(crate) async fn install_plugin_with_optional_backups(
 
         // File, configured primary/meta and catalog ownership commit under the same gate.
         let src_meta = crate::plugins::PluginSourceMeta {
+            editor: crate::plugins::read_plugin_meta(&dir, &meta.id).and_then(|m| m.editor).map(|mut editor| {
+                editor.kind = crate::plugin_editor::InputKind::Link;
+                editor.link = resolved.clone();
+                editor
+            }),
             source_url: Some(resolved.clone()),
             installed_version: meta.version.clone(),
             installed_at: std::time::SystemTime::now()
@@ -743,6 +748,11 @@ pub async fn install_plugin_source(
     }
 
     let meta = crate::plugins::parse_meta(source);
+    if let Some(mut editor) = crate::plugins::read_plugin_meta(&plugins_dir(&state.data_dir), &meta.id).and_then(|m| m.editor) {
+        editor.kind = crate::plugin_editor::InputKind::Source;
+        editor.source = source.into();
+        return crate::plugin_editor::save(state, editor, None, None).await;
+    }
     if meta.id.is_empty() {
         return Err("这不是合法插件（缺少 @id 头部注释）".into());
     }

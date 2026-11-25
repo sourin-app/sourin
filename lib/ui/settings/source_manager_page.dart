@@ -15,6 +15,7 @@ import '../widgets/app_menu.dart';
 import '../widgets/miuix_controls.dart' as ui;
 import '../widgets/overlay_motion.dart';
 import '../widgets/plugin_speedtest.dart';
+import '../widgets/plugin_edit_dialog.dart';
 import '../widgets/settings_dropdown.dart';
 import '../widgets/settings_sub_page.dart';
 import '../widgets/reorderable_card_grid.dart' show ReorderableCardGrid;
@@ -384,22 +385,15 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
   }
 
   Future<void> _installJs() async {
-    final changed = await showAppDialog<bool>(
-      context: context,
-      builder: (_) => SourceAddressDialog(
-        origin: const SourceOrigin(id: '', kind: 'js'),
-        title: '安装 JS',
-        onSave: (name, primary, backups) async {
-          await SourinApi.installPlugin(
-            primary,
-            name: name,
-            backupUrls: backups,
-          );
-          widget.onSourcesChanged();
-        },
-      ),
-    );
-    if (changed == true && mounted) await _load();
+    final result = await showPluginEditDialog(context: context);
+    if (result == null || !mounted) return;
+    await _run(() async {
+      await SourinApi.savePluginEditor(
+        useLink: result.kind == PluginInputKind.link,
+        link: result.link, source: result.source,
+      );
+      widget.onSourcesChanged();
+    });
   }
 
   Future<void> _importLive() async {

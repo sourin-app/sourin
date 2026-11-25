@@ -4579,6 +4579,8 @@ pub async fn fetch_plugin_source(
 ///    见 `same_content()`。
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct PluginSourceMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor: Option<crate::plugin_editor::EditorConfig>,
     /// 安装来源链接（`None` = 没有来源，例如用户手动丢进目录的）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_url: Option<String>,
@@ -4606,7 +4608,7 @@ pub fn plugin_versions_dir(dir: &std::path::Path) -> std::path::PathBuf {
 ///
 /// ⚠️ `id` 直接进文件名 → 必须过滤字符集，否则 `../../x` 能写到插件目录外。
 ///    与 `save_plugin()` 用**同一套**规则（那里已经踩过一次，见其注释）。
-fn plugin_source_meta_path(dir: &std::path::Path, id: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn plugin_source_meta_path(dir: &std::path::Path, id: &str) -> Option<std::path::PathBuf> {
     if !id
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -5111,6 +5113,7 @@ mod tests {
         );
 
         let m = PluginSourceMeta {
+            editor: None,
             source_url: Some("https://example.com/x.js".into()),
             installed_version: "1.2.3".into(),
             installed_at: 1234567,

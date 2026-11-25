@@ -400,6 +400,51 @@ void main() {
     expect(store.snapshot('fixture-source').failures, isEmpty);
   });
 
+  for (final emptyReason in ['', null]) {
+    test('real search API records empty miss reason $emptyReason as success', () async {
+      final health = SourceHealthStore.instance;
+      const id = 'empty-search-source';
+      var failure = true;
+      SourinApi.debugSearchStreamTransport = (command, args, onEvent) async {
+        expect(command, 'search_all_stream');
+        onEvent({
+          'kind': 'miss', 'provider': id,
+          'reason': failure ? 'HTTP 503' : emptyReason,
+        });
+      };
+      try {
+        Future<void> search(bool accept) async {
+          await SourinApi.searchAllStream('private keyword', (_) => accept);
+          await Future<void>.delayed(Duration.zero);
+          await health.flush();
+        }
+        await search(true);
+        final failed = health.snapshot(id).latestFailure!;
+        expect(failed.failure!.httpStatus, 503);
+        failure = false;
+        await search(false);
+        expect(health.snapshot(id).latestFailure, same(failed),
+          reason: 'An abandoned empty response must not clear the failure');
+        await search(true);
+        final record = health.snapshot(id).requests.single;
+        expect(record.succeeded, isTrue);
+        expect(record.failure, isNull);
+        expect(health.snapshot(id).latestFailure, isNull);
+        expect(record.lastSuccessAt, isNotNull);
+        expect(health.debugActiveTicketCount, 0);
+        final reopened = SourceHealthStore();
+        try {
+          await reopened.load();
+          expect(reopened.snapshot(id).requests.single.succeeded, isTrue);
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        SourinApi.debugSearchStreamTransport = null;
+      }
+    });
+  }
+
   test(
     'snapshot merge prunes the combined live and persisted records',
     () async {

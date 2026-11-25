@@ -17,7 +17,9 @@ v54 实际首页中，源已启用但 manifest 声明 working=false，过滤后�
 - 原首页状态用例在修复前失败，修复后26项Windows回归通过，证据 home-declared-state-red-v60 与 home-declared-state-green-v60。
 - 新增普通刷新路径：目录503失败后声明不可用，以及不可用状态下列表读取失败再恢复。原实现保留旧错误导致业务RED，修正后连同首页缓存、切源、配置失效和空态共27项Windows回归通过，证据 home-declared-stale-error-red-v61 与 home-declared-state-green-v61。
 - 已启用不可用、恢复空结果、没有首页能力和禁用四种转换均使用真实HomePage；不可用时不发首页请求，也不展示原始诊断正文。
-- 新AOT与实际Windows首页后继继续；组件通过不代表完整13或18已关闭。
+- v55实际Windows三次启动确认不可用、恢复后正常空结果、启用但没有首页能力三种提示；只有恢复后的源发出一次首页请求。前两次原读树与截图、第三次退出前已取得的启动树与截图逐项核对，没有因中途清除持续目标重新启动相同场景。
+- 三次原Ask/Quit自然exit0、Job连续零成员至少8秒，七业务表、三个JS与源开关不变。842源码、67运行成员和ZIP逐SHA一致；外置 home-declared-actual-v61/result.json 通过。原v59业务false与一次证据读取误用GBK的前置失败保留，后者未发GUI动作。
+- 当前与HEAD静态分析均4条既有info，笔记门禁39条既有格式问题无新增。完整13的取消/迟到覆盖和18其余继续。
 
 ## Alternatives considered
 

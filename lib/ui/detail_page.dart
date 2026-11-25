@@ -1436,6 +1436,7 @@ class _DetailPageState extends State<DetailPage> {
   bool _isFav = false;
   bool _following = false;
   Progress? _resume;
+  Duration? _pendingResumePosition;
   int _playbackGeneration = -1;
   int _progressEpoch = 0;
 
@@ -1451,6 +1452,7 @@ class _DetailPageState extends State<DetailPage> {
     final newSession = progress.generation != _playbackGeneration;
     _playbackGeneration = progress.generation;
     _progressEpoch++;
+    _pendingResumePosition = progress.pendingResumePosition;
     setState(() {
       _resume = Progress(
         key: '',
@@ -2321,7 +2323,8 @@ class _DetailPageState extends State<DetailPage> {
     final current = _episodeById(currentId) ??
         (catalogueMatches.length == 1 ? catalogueMatches.single : null);
     final playerEpisode = widget.currentEpisodeId;
-    final resumePosition = _resume?.position ?? 0;
+    final resumePosition =
+        _pendingResumePosition?.inSeconds ?? _resume?.position ?? 0;
     setState(() {
       _activeSource = s.code;
       _browsedLineFlag = s.code;
@@ -2349,7 +2352,7 @@ class _DetailPageState extends State<DetailPage> {
         return;
       }
       final seconds = _resume?.episodeId == current?.id
-          ? _resume?.position ?? resumePosition
+          ? _pendingResumePosition?.inSeconds ?? _resume?.position ?? resumePosition
           : resumePosition;
       _requestPlay(target, resumeFrom: Duration(seconds: seconds));
     }

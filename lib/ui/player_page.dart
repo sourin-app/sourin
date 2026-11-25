@@ -8320,6 +8320,7 @@ class _PlayerPageState extends State<PlayerPage>
       // 旧会话的异步完成不得清掉新会话的续播意图。
       if (mounted && token == _seekToken && _attempt.accepts(attemptToken)) {
         _pendingSeek = null;
+        _publishPlaybackProgress();
       }
     }
   }
@@ -13305,6 +13306,7 @@ class _PlayerPageState extends State<PlayerPage>
         previous.episodeId == (episode?.id ?? _unlistedEpisodeId) &&
         previous.episodeTitle == (episode?.title ?? _unlistedEpisodeTitle) &&
         previous.sourceCode == (_selectedFlag ?? _sourceCode) &&
+        previous.pendingResumePosition == _pendingSeek &&
         previous.position.inSeconds == _position.inSeconds &&
         previous.duration.inSeconds == duration.inSeconds) {
       return;
@@ -13318,6 +13320,7 @@ class _PlayerPageState extends State<PlayerPage>
       sourceCode: _selectedFlag ?? _sourceCode,
       position: _position,
       duration: duration,
+      pendingResumePosition: _pendingSeek,
     );
   }
 

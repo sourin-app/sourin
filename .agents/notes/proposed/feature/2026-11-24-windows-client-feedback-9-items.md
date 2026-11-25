@@ -6,6 +6,10 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+11 长列表后继：[滚动时保留缓存区状态](../../implemented/bug-fix/2026-11-25-windows-cache-long-list-state.md)。v31原窗口两次百分比滚动停在同批条目，截图SHA相同，实际失败保留。真实页面组件复现滚离后销毁重建、重复读取和列表缩短，保留状态修复后7项Windows回归通过；966块及完整下载SHA不变、23条目和正常退出核对通过。新包实际后继待验，11保持开放。
+
+11 最新后继：[真实缓存暂存中断](../../implemented/testing/2026-11-25-windows-cache-actual-staging-interruption.md)通过。当前v31原核心写出的1 MiB `.part` 在进程中断后真实保留且未入索引；同一资料首次缓存初始化清理、离线残缺拒绝、42块完整修复及新进程断网整段SHA均通过。原检查时机过早的false保留，没有重做中断或伪造半写文件。长列表仍待实际验收。
+
 18 普通启动后继：[独立Windows外壳启动](../../implemented/testing/2026-11-25-windows-ordinary-guest-start.md)通过。v31从guest Explorer打开隔离启动器后由产品自行取得焦点，默认窗口按钮无蓝框，最大化/还原、首次Tab到页面、Alt+F4自然exit0与业务资料不变均有实际证据。TCG时间不计入07性能成绩，真实数据普通启动仍未交付。
 
 18 最新实际后继：[关闭选择同步](../../implemented/bug-fix/2026-11-25-windows-close-choice-live-state.md)在匹配源码的 v31 中通过。原 Ask→托盘→恢复后设置高亮正确，再选彻底退出并点击 X，自然 exit 0，SQLite 完整性与全部业务行摘要保持。原 v30 视觉失败和 v31 关机中断部署均保留。普通启动默认焦点与完整18矩阵继续。

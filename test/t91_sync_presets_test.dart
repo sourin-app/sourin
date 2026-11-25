@@ -49,6 +49,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/ui/widgets/settings_kit.dart';
 import 'package:sourin_spike/ui/widgets/sync_panel.dart';
+import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 import 'package:sourin_spike/design/widgets/app_glass_dialog.dart';
 
 import '_support/strip_comments.dart';
@@ -70,17 +71,17 @@ Widget _host(Widget child) {
   );
 }
 
-/// 对话框里的第 `i` 个 `TextField` 的**实际内容**
+/// 对话框里的第 `i` 个 `ui.TextField` 的**实际内容**
 ///
 /// ★ 直接读 controller —— 不信 `hintText`。
 ///   hint 是"框空着时显示的灰字"，恰恰是"其实没填"最容易伪装成的样子。
 String _fieldText(WidgetTester t, int i) {
-  final fields = t.widgetList<TextField>(find.byType(TextField)).toList();
+  final fields = t.widgetList<ui.TextField>(find.byType(ui.TextField)).toList();
   return fields[i].controller?.text ?? '';
 }
 
-TextField _field(WidgetTester t, int i) =>
-    t.widgetList<TextField>(find.byType(TextField)).elementAt(i);
+ui.TextField _field(WidgetTester t, int i) =>
+    t.widgetList<ui.TextField>(find.byType(ui.TextField)).elementAt(i);
 
 /// 打开对话框并等它落定（不用 `pumpAndSettle`：它超时会抛，且对无限动画会挂）
 Future<void> _openDialog(WidgetTester t) async {
@@ -282,7 +283,7 @@ void main() {
 
       expect(find.text('配置云盘（WebDAV）'), findsOneWidget, reason: '对话框没弹出来');
       expect(
-        find.byType(TextField).evaluate().length,
+        find.byType(ui.TextField).evaluate().length,
         4,
         reason: '★ 对话框应有 4 个输入框（地址/用户名/密码/远程目录）',
       );
@@ -420,7 +421,7 @@ void main() {
        * ★ 这条同时验证 `onChanged` 里那个 `setState` 没被删掉 ——
        *   删了的话点完预设再手改，坚果云会**一直**亮着。
        */
-      await t.enterText(find.byType(TextField).first, 'https://dav.example.com/dav/');
+      await t.enterText(find.byType(ui.TextField).first, 'https://dav.example.com/dav/');
       await t.pump();
       await t.pump(const Duration(milliseconds: 300));
 
@@ -441,7 +442,7 @@ void main() {
       await boot(t);
       await _openDialog(t);
 
-      final fields = find.byType(TextField);
+      final fields = find.byType(ui.TextField);
       await t.tap(find.widgetWithText(SettingsGesturePill, 'Nextcloud'));
       await t.pump();
       await t.pump(const Duration(milliseconds: 300));
@@ -479,7 +480,7 @@ void main() {
       await boot(t);
       await _openDialog(t);
 
-      final fields = find.byType(TextField);
+      final fields = find.byType(ui.TextField);
       await t.enterText(fields.at(0), 'https://dav.example.com/dav/');
       await t.enterText(fields.at(1), 'me@example.com');
       await t.enterText(fields.at(2), 'app-pass');

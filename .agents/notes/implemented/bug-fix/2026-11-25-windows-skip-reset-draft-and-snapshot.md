@@ -25,4 +25,4 @@ Status: implemented
 - `skip-reset-snapshot-adjacent-v31-r2`：改用实际关闭语义后 11 项通过。覆盖原取消/关闭、确认真实命令 payload、保存失败后的原重试、保存超时、忙碌状态与读取三态。组件未加载媒体库，预览失败日志不算真实视频首帧。
 - 旧即时重置的测试原件与哈希留在 `zz_t66_skip_write_path_before_snapshot_v31.dart` 和 `skip-write-test-expectation-change-v31.json`；对应过时期待由真实草稿取消/确认测试取代，保存超时与忙碌回归保留。
 
-新核心与新 AOT 的包和实际后继尚未验收。完整 17/18 项和真实数据普通启动继续开放。仅 Windows，不 push/发布、不派代理，不修改个人资料。
+新核心与新 AOT 的 v25 包已完成实际完整快照后继，结果见[矮窗口后继与 v32/v33 验收](2026-11-25-windows-skip-short-window-layout.md)。四点保存、重置后取消/关闭不写、单点清空、确认全空与主播放位置保持通过；新进程空读回通过，但 900×600 实际布局失败原件保留。完整 17/18 项和真实数据普通启动继续开放。仅 Windows，不 push/发布、不派代理，不修改个人资料。

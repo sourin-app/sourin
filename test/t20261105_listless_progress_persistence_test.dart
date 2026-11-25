@@ -52,7 +52,7 @@ Future<void> _pushTextures() async {
             MethodCall('VideoOutput.Resize', {
               'handle': int.parse(handle),
               'id': 7,
-              'rect': {'left': 0.0, 'top': 0.0, 'width': 0.0, 'height': 0.0},
+              'rect': const {'left': 0.0, 'top': 0.0, 'width': 0.0, 'height': 0.0},
             }),
           ),
           null,

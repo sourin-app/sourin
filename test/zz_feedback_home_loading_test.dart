@@ -25,8 +25,9 @@ Future<void> frames(WidgetTester tester) async {
 
 Future<void> home(
   WidgetTester tester,
-  Future<List<ProviderGroup>> Function() fetch,
-) async {
+  Future<List<ProviderGroup>> Function() fetch, {
+  List<Map<String, dynamic>> Function()? providers,
+}) async {
   UiPrefs.debugResetForTest({UiPrefs.homeSourceKey: 'fixture'});
   DiskCache.debugResetForTest();
   homeListCache.clear();
@@ -47,6 +48,7 @@ Future<void> home(
   SourinCore.debugCallAsyncTransport = (command, args) async {
     switch (command) {
       case 'list_providers':
+        if (providers != null) return providers();
         return [
           {
             'id': 'fixture',
@@ -101,6 +103,111 @@ Future<void> home(
 }
 
 void main() {
+  testWidgets(
+    'refreshed source availability replaces previous request errors',
+    (tester) async {
+      var working = true;
+      var listFails = false;
+      var calls = 0;
+      await home(
+        tester,
+        () async {
+          calls++;
+          throw SourinCoreException('HTTP 503', 'network');
+        },
+        providers: () {
+          if (listFails) throw SourinCoreException('HTTP 503', 'network');
+          return [
+            {
+              'id': 'fixture',
+              'name': '测试源',
+              'kind': 'http',
+              'enabled': true,
+              'working': working,
+              'capabilities': {'vod': true},
+            },
+          ];
+        },
+      );
+      expect(find.text('当前源请求未完成'), findsOneWidget);
+      final state = tester.state<HomePageState>(find.byType(HomePage));
+      working = false;
+      await state.loadAll(force: true, reason: 'tab-switch');
+      await frames(tester);
+      expect(find.text('当前源请求未完成'), findsNothing);
+      expect(find.text('已启用的首页内容源暂不可用'), findsOneWidget);
+      listFails = true;
+      await state.loadAll(force: true, reason: 'tab-switch');
+      await frames(tester);
+      expect(find.text('当前源请求未完成'), findsOneWidget);
+      listFails = false;
+      await state.loadAll(force: true, reason: 'tab-switch');
+      await frames(tester);
+      expect(find.text('当前源请求未完成'), findsNothing);
+      expect(find.text('已启用的首页内容源暂不可用'), findsOneWidget);
+      expect(calls, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'home distinguishes declared unavailable, unsupported, and disabled sources',
+    (tester) async {
+      var working = false;
+      var enabled = true;
+      var vod = true;
+      var calls = 0;
+      await home(
+        tester,
+        () async {
+          calls++;
+          return [
+            const ProviderGroup(
+              provider: 'fixture',
+              providerName: '测试源',
+              sections: [],
+            ),
+          ];
+        },
+        providers: () => [
+          {
+            'id': 'fixture',
+            'name': '测试源',
+            'kind': 'http',
+            'enabled': enabled,
+            'working': working,
+            'broken_reason': 'private upstream diagnostic',
+            'capabilities': {'vod': vod, 'live': true},
+          },
+        ],
+      );
+      expect(find.text('已启用的首页内容源暂不可用'), findsOneWidget);
+      expect(find.text('源已声明不可用，可在设置中查看原因或更新配置'), findsOneWidget);
+      expect(find.textContaining('在设置里启用或导入'), findsNothing);
+      expect(find.textContaining('private upstream'), findsNothing);
+      expect(calls, 0);
+      final state = tester.state<HomePageState>(find.byType(HomePage));
+      working = true;
+      await state.loadAll(force: true, reason: 'providers-changed');
+      await frames(tester);
+      expect(find.text('「测试源」暂时没有内容'), findsOneWidget);
+      expect(find.text('已启用的首页内容源暂不可用'), findsNothing);
+      expect(calls, 1);
+      vod = false;
+      await state.loadAll(force: true, reason: 'providers-changed');
+      await frames(tester);
+      expect(find.text('已启用的源不提供首页内容'), findsOneWidget);
+      expect(find.text('在设置中启用支持首页内容的源'), findsOneWidget);
+      expect(calls, 1);
+      enabled = false;
+      await state.loadAll(force: true, reason: 'providers-changed');
+      await frames(tester);
+      expect(find.text('在设置里启用或导入一个内容源即可开始'), findsOneWidget);
+      expect(find.text('已启用的源不提供首页内容'), findsNothing);
+      expect(calls, 1);
+    },
+  );
+
   testWidgets(
     'a successful empty provider group shows the source empty explanation',
     (tester) async {

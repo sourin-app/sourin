@@ -1812,6 +1812,40 @@ impl Db {
         Ok(())
     }
 
+    /// Commit a complete editor snapshot. Empty points really clear old values;
+    /// old remembered skips cannot fill the removed points back in. The memory
+    /// and declared marker changes share one transaction, including all-empty reset.
+    pub fn replace_skip_marker(&self, m: &SkipMarker) -> Result<(), String> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM skip_memory WHERE key=?1", params![m.key])
+            .map_err(|e| format!("写入跳过点失败: {e}"))?;
+        if m.intro_start.is_none() && m.intro_end.is_none()
+            && m.outro_start.is_none() && m.outro_end.is_none() && m.midrolls.is_empty()
+        {
+            tx.execute("DELETE FROM skip_markers WHERE key=?1", params![m.key])
+                .map_err(|e| format!("写入跳过点失败: {e}"))?;
+        } else {
+            tx.execute(
+                r#"INSERT INTO skip_markers
+                    (key,provider,native_id,title,intro_start,intro_end,outro_start,outro_end,auto_skip,updated_at,midrolls)
+                   VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                   ON CONFLICT(key) DO UPDATE SET
+                     title=excluded.title,
+                     intro_start=excluded.intro_start, intro_end=excluded.intro_end,
+                     outro_start=excluded.outro_start, outro_end=excluded.outro_end,
+                     auto_skip=excluded.auto_skip, midrolls=excluded.midrolls,
+                     updated_at=excluded.updated_at"#,
+                params![m.key, m.provider, m.native_id, m.title,
+                    m.intro_start.map(|v| v as i64), m.intro_end.map(|v| v as i64),
+                    m.outro_start.map(|v| v as i64), m.outro_end.map(|v| v as i64),
+                    m.auto_skip.map(|b| if b { 1i64 } else { 0i64 }), m.updated_at,
+                    serde_json::to_string(&m.midrolls).map_err(|e| e.to_string())?],
+            ).map_err(|e| format!("写入跳过点失败: {e}"))?;
+        }
+        tx.commit().map_err(|e| format!("写入跳过点失败: {e}"))
+    }
+
     /// 清除某作品的跳过设置（「取消跳过」用）
     ///
     /// ★ T7：**连记忆一起删**（对齐参考的清理语义：删 History 即清 opening/ending）。
@@ -3179,6 +3213,47 @@ mod tests {
             st.get_skip_memory("p:n").expect("读").is_none(),
             "★★ 清除必须连带记忆 —— 否则声明清掉后旧记忆复燃误跳"
         );
+    }
+
+    #[test]
+    fn skip_snapshot_commit_failure_keeps_declared_and_memory_rows() {
+        let (_path, st) = tmp_store("snapshot_rollback");
+        st.upsert_skip_memory(&memory("p:n", Some(45))).unwrap();
+        let mut original=marker("p:n","saved");
+        original.intro_start=Some(10); original.intro_end=Some(50);
+        st.upsert_skip_marker(&original).unwrap();
+        st.conn.lock().unwrap().execute_batch(
+            "CREATE TRIGGER reject_snapshot BEFORE INSERT ON skip_markers BEGIN SELECT RAISE(ABORT,'snapshot failure'); END;"
+        ).unwrap();
+        let mut replacement=original.clone(); replacement.intro_start=None;
+        assert!(st.replace_skip_marker(&replacement).is_err());
+        assert_eq!(st.get_skip_marker("p:n").unwrap().unwrap().intro_start,Some(10));
+        assert_eq!(st.get_skip_memory("p:n").unwrap().unwrap().intro_end,Some(45),"a failed snapshot must roll back its earlier memory deletion");
+        st.conn.lock().unwrap().execute_batch(
+            "DROP TRIGGER reject_snapshot; CREATE TRIGGER reject_reset BEFORE DELETE ON skip_markers BEGIN SELECT RAISE(ABORT,'reset failure'); END;"
+        ).unwrap();
+        assert!(st.replace_skip_marker(&marker("p:n","empty")).is_err());
+        assert_eq!(st.get_skip_marker("p:n").unwrap().unwrap().intro_end,Some(50));
+        assert_eq!(st.get_skip_memory("p:n").unwrap().unwrap().intro_end,Some(45));
+    }
+
+    #[test]
+    fn skip_snapshot_null_edges_and_reset_survive_database_reopen() {
+        let (path, st)=tmp_store("snapshot_reopen");
+        let mut original=marker("p:n","saved");
+        original.intro_start=Some(10);original.intro_end=Some(50);
+        original.outro_start=Some(500);original.outro_end=Some(550);
+        st.upsert_skip_marker(&original).unwrap();
+        original.intro_start=None;
+        st.replace_skip_marker(&original).unwrap();
+        drop(st);
+        let st=Db::open(&path).unwrap();
+        let got=st.get_skip_marker("p:n").unwrap().unwrap();
+        assert_eq!(got.intro_start,None); assert_eq!(got.intro_end,Some(50));
+        assert_eq!(got.outro_start,Some(500)); assert_eq!(got.outro_end,Some(550));
+        st.replace_skip_marker(&marker("p:n","empty")).unwrap();
+        drop(st);
+        let st=Db::open(&path).unwrap();assert!(st.get_skip_marker("p:n").unwrap().is_none());
     }
 
     /// merge：声明优先，字段级 fallback（含"声明只设了一个字段"）

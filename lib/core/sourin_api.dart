@@ -1990,6 +1990,10 @@ class SourinApi {
     int? outroEnd,
     bool? autoSkip,
 
+    /// Complete dialog snapshot: absent points are cleared atomically.
+    /// Other callers keep the existing partial-update behavior.
+    bool replaceExisting = false,
+
     /// 中插广告区间（秒，半开 `[startSec, endSec)`）
     ///
     /// 不传 ⇒ 后端保持旧行为（空数组）。传 `[]` ⇒ 明确清空。
@@ -2011,6 +2015,7 @@ class SourinApi {
     return SourinCore.callAsync('set_skip_marker', {
       'provider': provider,
       'id': id,
+      if (replaceExisting) 'replace': true,
       if (title != null) 'title': title,
       if (introStart != null) 'intro_start': introStart,
       if (introEnd != null) 'intro_end': introEnd,

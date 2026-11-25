@@ -669,13 +669,7 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
   bool _loading = true;
   bool _saving = false;
 
-  /// 正在重置（清空四个点）—— 与 [_saving] 分开
-  ///
-  /// ⚠️ 不复用 `_saving`：两者对应的按钮不同（重置 / 确认设置），
-  ///    混用会让"重置中"也把保存按钮禁掉，或反之。
-  bool _resetting = false;
-
-  /// 写操作（保存 / 重置）失败的原因 —— 显示在底栏，让用户知道没成功
+  /// 确认写入失败的原因 —— 显示在底栏，草稿保留以便重试。
   ///
   /// ★ 与读路径的 `_loadError` 分开：那个管"数据读不出来"，
   ///   这个管"写不进去"。两者可能同时发生，分开存才不会互相覆盖。
@@ -1485,6 +1479,7 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
         outroStart: _outroStart,
         outroEnd: _outroEnd,
         autoSkip: _autoSkip,
+        replaceExisting: true,
       ).timeout(_kLoadTimeout);
       if (!mounted) return;
       Navigator.of(context).pop(SkipMarkerResult(
@@ -1512,75 +1507,16 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
     }
   }
 
-  /// 重置（清空四个点）
-  ///
-  /// # ★★★ 破坏性操作：失败**必须**如实说，且要重读服务器真实状态
-  ///
-  /// ```text
-  /// 改前：
-  ///   try { await clearSkipMarker(...) } catch (e) { debugPrint(...) }   // 只记日志
-  ///   setState(四值全清)        ← ★ 失败也清
-  ///   _toast('已重置')          ← ★ 失败也报"已重置"
-  ///
-  /// ⇒ 用户以为清掉了，实际根本没删
-  /// ⇒ 下次打开发现跳过点还在 ⇒ 判定"这软件有 bug"
-  /// ```
-  ///
-  /// **「重置」是删数据的操作。静默失败不只是体验问题 ——
-  ///   用户以为删了、实际没删，是隐私风险**（比如他想清掉某个看过记录）。
-  ///
-  /// # 为什么失败后要**重读**而不是"保留本地值"
-  ///
-  /// ```text
-  /// 失败时的本地值本身也**未必可信**：
-  ///   · 可能上游刚被别处改过
-  ///   · 可能是上一次读取超时留下的陈旧值
-  /// ⇒ 唯一可靠的做法：**问服务器现在到底是什么**
-  /// ★ 判据：失败后 UI 显示的必须是**服务器的真实状态**，不是本地猜的。
-  /// ```
-  Future<void> _reset() async {
+  /// Clear the draft only. Cancel and the close button must remain reversible;
+  /// the original Confirm action persists this snapshot through _save.
+  void _reset() {
     setState(() {
-      _resetting = true;
+      _introStart = null;
+      _introEnd = null;
+      _outroStart = null;
+      _outroEnd = null;
       _saveError = null;
     });
-    try {
-      await SourinApi.clearSkipMarker(widget.provider, widget.id,
-      )
-          .timeout(_kLoadTimeout);
-      if (!mounted) return;
-      setState(() {
-        _introStart = null;
-        _introEnd = null;
-        _outroStart = null;
-        _outroEnd = null;
-        _resetting = false;
-      });
-      _toast('已重置');
-    } on TimeoutException {
-      if (!mounted) return;
-      setState(() {
-        _resetting = false;
-        _saveError = '重置失败：核心层 ${_kLoadTimeout.inSeconds} 秒无响应';
-      });
-      _toast('重置失败：超时');
-      /*
-       * ★★ 必须重读，让 UI 显示服务器的真实状态。
-       *    不清空本地值、也不保留它们 —— 而是**以服务器为准**。
-       */
-      _loadState = _LoadState.loading;
-      await _loadExisting();
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _resetting = false;
-        _saveError = '重置失败：${userErrorText(e, fallback: '请稍后重试')}';
-      });
-      debugPrint('[SKIPDLG] 清除失败: $e');
-      _toast('重置失败：${userErrorText(e, fallback: '请稍后重试')}');
-      // ★ 同上：以服务器真实状态为准
-      _loadState = _LoadState.loading;
-      await _loadExisting();
-    }
   }
 
   /// 输入本身合法吗（只看区间，**不含**「是否正在忙」）
@@ -1610,7 +1546,7 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
   /// ```
   ///
   /// ★ 为什么不用 `if (!_canSave && !_saving)` 这种补丁式修法：
-  ///   那样每加一种"忙"的状态（`_resetting` 已经出现了）都要在这行
+  ///   那样每加一种"忙"的状态都要在这行
   ///   多补一个 `&&` 条件，而漏补一次就会重新出现假报错。
   ///   拆成两个判据后，**语义就分开了**：`_busy` 再怎么增长，
   ///   提示文案只看 `_inputValid`，永远不受影响。
@@ -1630,10 +1566,10 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
     return true;
   }
 
-  /// 当前是否在忙（保存或重置进行中）——
+  /// 当前是否在忙（确认保存进行中）——
   ///
   /// 单独提出来是为了让「忙」的**种类增加时**只改这一处。
-  bool get _busy => _saving || _resetting;
+  bool get _busy => _saving;
 
   /// 能不能保存（区间合法性 —— 原版后端会抛错，这里提前拦）
   ///
@@ -3439,7 +3375,7 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
                 fit: BoxFit.scaleDown,
                 alignment: Alignment.centerRight,
                 child: Text(
-                  // 写失败必须如实说 —— 绝不静默（尤其是重置：它删数据）
+                  // 确认失败必须如实说，并保留可重试的草稿。
                   // 说清为什么不给保存（不给原因的话用户会以为按钮坏了）
                   _saveError ?? '区间不合法：需要 起点 < 终点，且片头在片尾之前',
                   maxLines: 1,
@@ -3451,9 +3387,9 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
             ),
           ),
         ui.TextButton(
-          // ★ 重置是破坏性操作：忙的时候不许并发操作
+          // 保存进行中不能再改动提交的草稿。
           onPressed: _busy ? null : _reset,
-          child: Text(_resetting ? '重置中…' : '重置'),
+          child: const Text('重置'),
         ),
         ui.TextButton(
           onPressed: _busy ? null : () => Navigator.of(context).pop(),

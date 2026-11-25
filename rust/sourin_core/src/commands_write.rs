@@ -249,6 +249,7 @@ pub fn set_skip_marker(
     outro_end: Option<u64>,
     auto_skip: Option<bool>,
     midrolls: Vec<crate::store::SkipSpan>,
+    replace: bool,
 ) -> Result<(), String> {
     if let (Some(s), Some(e)) = (intro_start, intro_end) {
         if s >= e {
@@ -284,7 +285,7 @@ pub fn set_skip_marker(
      */
     let midrolls = normalize_midrolls(midrolls)?;
 
-    state.db.upsert_skip_marker(&SkipMarker {
+    let marker = SkipMarker {
         key: item_key(provider, id),
         provider: provider.to_string(),
         native_id: id.to_string(),
@@ -296,7 +297,12 @@ pub fn set_skip_marker(
         auto_skip,
         midrolls,
         updated_at: chrono::Utc::now().timestamp_millis(),
-    })
+    };
+    if replace {
+        state.db.replace_skip_marker(&marker)
+    } else {
+        state.db.upsert_skip_marker(&marker)
+    }
 }
 
 /// 清除某作品的跳过点

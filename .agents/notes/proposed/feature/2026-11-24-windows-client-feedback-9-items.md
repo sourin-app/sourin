@@ -6,6 +6,8 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+18打包后继：[编译器运行时纳入安装清单](../../implemented/bug-fix/2026-11-25-windows-compiler-runtime-packaging.md)。原v27主程序/插件有包外CRT导入，三个必要DLL未在包内；CMake现在按工具链生产Release CRT并纳入install manifest，组装器拒绝缺失成员。6项Windows打包测试和实际源码模块安装8个微软签名AMD64 DLL通过。Dart/核心未变，后继包与新系统冷启动仍待验，不能以静态缺口或安装工程通过关闭18。
+
 05/18隔离环境后继：[后台完整Windows测试桌面](../../implemented/testing/2026-11-25-windows-background-guest-preparation.md)。官方镜像已完整下载，便携QEMU软件VM已实际后台启动，guest已显示Setup is starting；没有改宿主安全设置、输入、焦点或个人资料，测试资料使用独立namespace。安装和专用账号ready尚未完成，不算05/18产品验收。候选包外VC++运行时依赖已静态取证，待新系统冷启动确认；原v27未改写。完整18与真实数据普通启动继续推进。
 
 01最新实际后继：[原七张卡片实测](../../implemented/testing/2026-11-25-windows-original-seven-cover-cards.md)。原七部作品有效海报全部实际显示；v37四张、v38最后两张与首页返回/刷新通过，原等待超时及文件名冲突失败保留，未重复已完成卡片。两个新轮均正常退出0/Job排空，837源码/59包/ZIP核对。额外两张相关作品分别返回HTML和连接失败，证据保留，没有当作图片成功。完整01的滚动/切源/标题矩阵、其余18项与真实数据普通启动继续推进。

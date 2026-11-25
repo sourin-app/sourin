@@ -90,6 +90,9 @@ void main() {
     for (final name in [
       'sourin_core.dll',
       'flutter_windows.dll',
+      'msvcp140.dll',
+      'vcruntime140.dll',
+      'vcruntime140_1.dll',
       'data/icudtl.dat',
       'data/flutter_assets/AssetManifest.bin',
       'data/flutter_assets/NativeAssetsManifest.json',
@@ -135,7 +138,7 @@ void main() {
     () {
       final result = run('package_owner_windows.ps1');
       expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
-      expect(jsonDecode(result.stdout as String)['filesVerified'], 9);
+      expect(jsonDecode(result.stdout as String)['filesVerified'], 12);
       expect(File('${package.path}/native_assets.json').existsSync(), isFalse);
       expect(
         File('${package.path}/data/flutter_assets/NativeAssetsManifest.json')
@@ -212,6 +215,22 @@ void main() {
     expect(result.exitCode, isNot(0));
     expect(result.stderr, contains('NativeAssetsManifest.json'));
     expect(package.existsSync(), isFalse);
+  });
+  test('portable package requires installed compiler runtimes', () {
+    final original = manifest.readAsLinesSync();
+    for (final name in [
+      'msvcp140.dll',
+      'vcruntime140.dll',
+      'vcruntime140_1.dll',
+    ]) {
+      manifest.writeAsStringSync(
+        original.where((path) => !path.endsWith(name)).join('\n'),
+      );
+      final result = run('package_owner_windows.ps1');
+      expect(result.exitCode, isNot(0));
+      expect(result.stderr, contains(name));
+      expect(package.existsSync(), isFalse);
+    }
   });
   test(
     'Windows PowerShell reads UTF-8 manifest paths without a BOM',

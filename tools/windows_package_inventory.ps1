@@ -19,7 +19,7 @@ function Get-WindowsPackageInventory([string]$BuildProject) {
     foreach ($name in @('sourin_spike.exe', 'WebView2Loader.dll')) {
         [void]$paths.Add($name)
     }
-    foreach ($required in @('data/app.so', 'data/icudtl.dat', 'data/flutter_assets/AssetManifest.bin', 'data/flutter_assets/NativeAssetsManifest.json', 'flutter_windows.dll', 'sourin_core.dll')) {
+    foreach ($required in @('data/app.so', 'data/icudtl.dat', 'data/flutter_assets/AssetManifest.bin', 'data/flutter_assets/NativeAssetsManifest.json', 'flutter_windows.dll', 'sourin_core.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
         $native = $required.Replace('/', [IO.Path]::DirectorySeparatorChar)
         if (-not $paths.Contains($native)) { throw "Build install manifest lacks required runtime file: $required" }
     }

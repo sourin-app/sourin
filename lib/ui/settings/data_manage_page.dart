@@ -518,13 +518,20 @@ class PlaybackDiskCacheSection extends StatefulWidget {
       _PlaybackDiskCacheSectionState();
 }
 
-class _PlaybackDiskCacheSectionState extends State<PlaybackDiskCacheSection> {
+class _PlaybackDiskCacheSectionState extends State<PlaybackDiskCacheSection>
+    with AutomaticKeepAliveClientMixin<PlaybackDiskCacheSection> {
   PlaybackCacheSnapshot? _snapshot;
   String? _cacheError;
   String? _notice;
   bool _busy = false;
   int _generation = 0;
   int _visible = 20;
+
+  // Dropping this large sliver child discards its rows and shrinks the list
+  // during a scroll. Preserve the snapshot and expanded count until page exit.
+  @override
+  bool get wantKeepAlive => true;
+
   @override
   void initState() {
     super.initState();
@@ -650,6 +657,7 @@ class _PlaybackDiskCacheSectionState extends State<PlaybackDiskCacheSection> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final value = _snapshot;
     final colors = Theme.of(context).colorScheme;
     return SettingsBlock(

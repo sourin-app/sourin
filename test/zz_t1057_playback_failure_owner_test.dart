@@ -43,6 +43,7 @@ void main() {
         PlaybackFailureKind.proxy: PlaybackFailureOwner.service,
         PlaybackFailureKind.timeout: PlaybackFailureOwner.service,
         PlaybackFailureKind.decode: PlaybackFailureOwner.player,
+        PlaybackFailureKind.unreadableMedia: PlaybackFailureOwner.unknown,
         PlaybackFailureKind.permission: PlaybackFailureOwner.unknown,
         PlaybackFailureKind.network: PlaybackFailureOwner.remote,
         // N-23018：分享的文件已不存在 = 网盘/分享侧的内容现实（插件如实转述）

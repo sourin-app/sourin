@@ -249,13 +249,41 @@ void main() {
     test('⑤ 解码原句 ⇒ 归到 decode', () {
       for (final raw in <String>[
         'Could not open codec.',
-        'Failed to recognize file format.',
-        'Invalid data found when processing input',
       ]) {
         final f = PlaybackErrorText.classify(raw);
         expect(f.kind, PlaybackFailureKind.decode, reason: '原句: $raw');
         expect(f.headline, '这个格式解不了');
       }
+    });
+
+    test('media recognition failure does not prove unsupported decoding', () {
+      for (final raw in <String>[
+        'Failed to recognize file format.',
+        'Invalid data found when processing input',
+      ]) {
+        final f = PlaybackErrorText.classify(raw);
+        expect(f.headline, '未能读取有效媒体数据', reason: raw);
+        expect(f.owner, PlaybackFailureOwner.unknown, reason: raw);
+        expect(f.canRetry, isTrue);
+        expect(f.canSwitchSource, isTrue);
+        expect(f.nextStep, contains('重试'));
+        expect(f.detail, contains(raw));
+      }
+    });
+
+    test('specific network and permission evidence precedes recognition text', () {
+      expect(
+        PlaybackErrorText.classify(
+          'HTTP 503: Failed to recognize file format.',
+        ).kind,
+        PlaybackFailureKind.network,
+      );
+      expect(
+        PlaybackErrorText.classify(
+          '需要登录。Invalid data found when processing input',
+        ).kind,
+        PlaybackFailureKind.permission,
+      );
     });
 
     test('⑥ 5xx / 超时 ⇒ 归到 network', () {

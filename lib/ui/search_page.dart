@@ -55,6 +55,7 @@ import 'widgets/miuix_controls.dart' as ui;
 
 import '../core/ffi.dart';
 import '../core/sourin_api.dart';
+import '../core/source_health.dart';
 import '../core/title_match.dart';
 // 聚合源的 id 与「子站清单」FFI 契约的唯一所有者都在 home_page（不许在这里再写一遍字面量）
 import 'home_page.dart' show kTvboxAggregateId, TvboxAggChannelApi;
@@ -403,6 +404,7 @@ class SearchPageState extends State<SearchPage> {
   int _providerEpoch = 0;
   int _searchEpoch = 0;
   Set<String>? _enabledProviderIds;
+  Map<String, String> _providerNames = const {};
   Future<void>? _providerLoad;
 
   static Future<Map<String, String>> _fetchAggChannelNames() async {
@@ -466,6 +468,7 @@ class SearchPageState extends State<SearchPage> {
       if (mounted && epoch == _providerEpoch) {
         // Membership must refresh even when the displayed count is unchanged.
         _enabledProviderIds = enabled.map((p) => p.id).toSet();
+        _providerNames = {for (final p in enabled) p.id: p.name};
         if (_totalProviders != searchableCount ||
             _enabledSourceCount != sources.length ||
             _providerLoading || _providerLoadFailed) {
@@ -515,6 +518,7 @@ class SearchPageState extends State<SearchPage> {
       _settled = 0;
       _lastKeyword = '';
       _enabledProviderIds = const {};
+      _providerNames = const {};
       _totalProviders = 0;
       _enabledSourceCount = 0;
       _providerLoading = true;
@@ -588,16 +592,7 @@ class SearchPageState extends State<SearchPage> {
                * 原版：`if (r.reason) { ... }`
                * 把"没结果"也列进"未能返回结果"会让用户以为源坏了。
                */
-              if (ev.reason != null && ev.reason!.isNotEmpty) {
-                _skipped = [
-                  ..._skipped,
-                  (
-                    provider: ev.provider,
-                    name: ev.providerName,
-                    reason: ev.reason!,
-                  ),
-                ];
-              }
+              _addSkipped(ev);
               _settled++;
             });
 
@@ -739,12 +734,27 @@ class SearchPageState extends State<SearchPage> {
     final reason = ev.reason;
     if (reason == null || reason.isEmpty) return;
     setState(() {
-      _skipped = [
-        ..._skipped,
-        (provider: ev.provider, name: ev.providerName, reason: reason),
-      ];
+      _addSkipped(ev);
       _settled++;
     });
+  }
+
+  void _addSkipped(SearchStreamEvent event) {
+    final reason = event.reason;
+    if (reason == null || reason.isEmpty) return;
+    final name = event.providerName.trim().isNotEmpty
+        ? event.providerName
+        : _providerNames[event.provider] ?? '';
+    _skipped = [
+      ..._skipped,
+      (
+        provider: event.provider,
+        name: name,
+        reason: SourceFailure.fromError(
+          SourinCoreException(reason, 'other'),
+        ).safeSummary,
+      ),
+    ];
   }
 
   /// ★ 测试注入口：等于 `_loadProviderCount()` **成功**时的效果。
@@ -1586,25 +1596,26 @@ class _SkippedList extends StatelessWidget {
             for (final s in skipped)
               Padding(
                 padding: const EdgeInsets.only(bottom: 2),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       s.name.isEmpty ? s.provider : s.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: FontSizes.sm,
                         color: colors.onSurfaceVariant,
                       ),
                     ),
-                    const SizedBox(width: Sp.x2),
-                    Expanded(
-                      child: Text(
-                        '· ${s.reason}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: FontSizes.sm,
-                          color: colors.onSurfaceVariant.withValues(alpha: 0.7),
-                        ),
+                    const SizedBox(height: Sp.x1),
+                    Text(
+                      '· ${s.reason}',
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: FontSizes.sm,
+                        color: colors.onSurfaceVariant.withValues(alpha: 0.7),
                       ),
                     ),
                   ],

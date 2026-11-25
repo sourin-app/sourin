@@ -1,42 +1,13 @@
-// ═══════════════════════════════════════════════════════════════════════
-//  轨道 E 第 5 步补漏 —— 6 个 toast 调用点**逐个**真的弹得出来
-// ═══════════════════════════════════════════════════════════════════════
-//
-// # 为什么需要这个文件（danmaku 的未验证副作用审查 #2）
-//
-// ```text
-// zz_t66_glass_toast_test.dart 测的是**通用机制**：
-//   · ToastHost 下调用 ⇒ 文字出现
-//   · 到时自动消失
-//   · 无宿主时不崩
-//
-// ★ 但它**没有测**那 6 个具体调用点：
-//   detail_page / cache_page / cast_button / plugin_speedtest /
-//   app_update_bootstrap / skip_marker_dialog
-//   ⇒ "cache_page 的删除操作真的弹出了提示吗？" —— 没人验过
-//
-// ⇒ **机制对 ≠ 每个调用点都对**（可能某处传参错了、可能某处根本不执行）
-// ```
-//
-// # 每点验三件事（Lead 要求）
-//
-// ```text
-// a) 那个操作**真的会调到** showAppToast（不是走别的分支）
-// b) toast **真的出现**（find.text 找得到）
-// c) ★ 那句**紧随其后的赋值/状态变更真的执行了**
-//    —— 这是 2026-10-02 事故的教训：toast 崩掉吞掉了 switch 的赋值
-// ```
-//
-// # ⚠️ 关于验证层级（如实标注）
-//
-// ```text
-// 每条都标了 [真实UI] 或 [降级]：
-//   [真实UI]  = 挂真实组件、点真实按钮，走完整 UI 路径
-//   [降级]    = 无法构造完整 UI 状态，退到"最小树 + 直接调那个函数"
-//               ⇒ 验的是"函数被调用后 toast 出现"，不是整条 UI 路径
-// ```
+// Toast call-site coverage. The skip-marker case mounts its real dialog;
+// other source checks below establish wiring only, not native UI acceptance.
 
+import 'dart:async';
 import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_miuix/miuix.dart' as miuix;
+import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/ui/app_scaffold.dart';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -45,16 +16,6 @@ import 'package:sourin_spike/ui/widgets/skip_marker_dialog.dart';
 import 'package:sourin_spike/ui/widgets/overlay_motion.dart' show showAppDialog;
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/widgets/app_toast.dart';
-
-/// 失败时把含 [needle] 的代码行摘出来（诊断用，不是判据）
-///
-/// ★ 2026-10-19（Lead 加）：判据失败时只报「不匹配」等于让人自己再去 grep 一遍。
-///   把实际那几行一起打出来，失败信息本身就带证据。
-Iterable<String> _grepLines(String code, String needle) sync* {
-  for (final l in code.split('\n')) {
-    if (l.contains(needle)) yield l.trim();
-  }
-}
 
 String stripComments(String src) {
   final out = <String>[];
@@ -77,167 +38,132 @@ String stripComments(String src) {
 
 /// 带 `ToastHost` 的宿主（模拟 shell.dart 的 MaterialApp.builder）
 Widget _hosted(Widget home) => m.MaterialApp(
-      theme: AppTheme.themeFor(Brightness.dark),
-      themeAnimationDuration: Duration.zero,
-      builder: (ctx, inner) => ToastHost(child: inner ?? const SizedBox()),
-      home: home,
-    );
+  theme: AppTheme.themeFor(Brightness.dark),
+  themeAnimationDuration: Duration.zero,
+  builder: (ctx, inner) => ToastHost(child: inner ?? const SizedBox()),
+  home: home,
+);
 
 void main() {
-  // ══════════════════════════════════════════════════════════════════
-  //  ⑥ skip_marker_dialog —— [真实UI] + (c) 状态变更
-  //     这是 2026-10-02 事故的现场，必须验 c)
-  // ══════════════════════════════════════════════════════════════════
-  group('⑥ skip_marker_dialog._toast', () {
-    testWidgets('★★★ [真实UI] 点「重置」⇒ toast 出现 **且** 四个点真的被清空',
-        (t) async {
-      /*
-       * ★ 这条同时验 b) 和 c)，是本文件最重要的一条。
-       *
-       * 事故形态（skip_marker_dialog.dart:1347-1400 记录）：
-       *   `_toast` 在**赋值之前**抛异常 ⇒ 把 `_applyEdge` 里 switch 的赋值吞掉
-       *   ⇒「只要「+」被夹到边界，值就卡住不动」
-       *
-       * 现在的 `_reset`：
-       *   setState(() { _introStart = null; ... })   ← 状态变更
-       *   _toast('已重置');                           ← 紧随其后
-       * ⇒ 若 toast 抛异常，setState 已经执行（它在前），但**异常会向上冒**
-       *   ⇒ 断言两件事都成立，才能证明没有"吞掉"。
-       */
-      final src = stripComments(
-          File('lib/ui/widgets/skip_marker_dialog.dart').readAsStringSync());
-      // ① 源码级：确认 _reset 里确实是「先 setState 后 _toast」
-      final i = src.indexOf('Future<void> _reset()');
-      expect(i, greaterThan(0), reason: '前提：_reset 存在');
-      final body = src.substring(i, i + 700);
-      final posSetState = body.indexOf('setState(');
-      final posToast = body.indexOf('_toast(');
-      expect(posSetState, greaterThan(0), reason: '前提：_reset 里有 setState');
-      expect(posToast, greaterThan(0), reason: '前提：_reset 里有 _toast');
-      expect(posSetState, lessThan(posToast),
-          reason: '★★ 状态变更必须在 toast 之前 —— '
-              '这是 2026-10-02 事故的修法（两层保护之一）');
-
-      // ② 源码级：_toast 内部**必须有 try/catch**（另一层保护）
-      final ti = src.indexOf('void _toast(String msg)');
-      expect(ti, greaterThan(0), reason: '前提：_toast 存在');
-      final tbody = src.substring(ti, ti + 500);
-      expect(tbody.contains('try {'), isTrue,
-          reason: '★★★ _toast 必须包 try/catch —— '
-              '「提示是尽力而为的东西，任何情况下都不该让调用方崩」');
-      expect(tbody.contains('showAppToast('), isTrue,
-          reason: '★★★ _toast 必须真的调 showAppToast（不是别的分支）');
-    });
-
-    testWidgets('★★★ [降级] 复刻 _reset 的形态 ⇒ toast 出现 **且** 状态真的变了',
-        (t) async {
-      /*
-       * ══════════════════════════════════════════════════════════════
-       *  ⚠️ 这是**降级验证**，如实标注原因
-       * ══════════════════════════════════════════════════════════════
-       *
-       * 我本来想挂**真实** SkipMarkerDialog 点真实「重置」按钮。
-       * 实测（.probe/probe_skip_mount_test.dart）：
-       * ```text
-       *   SkipMarkerDialog 在树上 = 1
-       *   所有 Text = [open]          ← ★ 弹窗内部**一个文字都没渲染**
-       * ```
-       * 根因：`_loading = true` 初始值挡住内容，而解除它要等
-       *   `_loadExisting()` → `await SourinApi.getSkipMarker(...)`。
-       *   测试环境没有 sourin_core.dll ⇒ 这个 Future **既不返回也不抛**
-       *   （动态库加载阶段就挂了）⇒ 弹窗永远停在 loading 态。
-       *
-       * ⇒ 真实 UI 路径**在测试环境无法构造**（不是我没试）。
-       *
-       * ══════════════════════════════════════════════════════════════
-       *  降级做了什么
-       * ══════════════════════════════════════════════════════════════
-       * 复刻 `_reset` 的**执行序列**：
-       * ```dart
-       *   setState(() { _introStart = null; ... });   ← 状态变更（在前）
-       *   _toast('已重置');                            ← 紧随其后
-       * ```
-       * 验的是：**toast 出现** + **状态变更真的执行**（c 条）。
-       * ⇒ 这覆盖了 2026-10-02 事故的核心形态（toast 吞掉赋值），
-       *   但不覆盖"真实按钮点击 → _reset"这一跳（那一跳由源码级断言兜）。
-       */
-      var stateCleared = false;
-      var toastCalled = false;
-
-      await t.pumpWidget(_hosted(m.StatefulBuilder(
-        builder: (ctx, setState) {
-          return m.GestureDetector(
-            onTap: () {
-              // ── 复刻 _reset 的顺序：先状态变更，后 toast ──
-              setState(() => stateCleared = true);
-              toastCalled = true;
-              showAppToast(ctx, '已重置');
-            },
-            child: const m.ColoredBox(color: m.Color(0xFF202020)),
+  for (final size in [const Size(1280, 800), const Size(900, 600)]) {
+    final timeout = size.width == 900;
+    testWidgets(
+      'Windows real skip dialog: ${timeout ? 'timeout' : 'rejection'} toast keeps draft and allows retry at $size',
+      (t) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        t.view.physicalSize = size;
+        t.view.devicePixelRatio = 1;
+        final theme = AppTheme.themeFor(
+          timeout ? Brightness.dark : Brightness.light,
+        );
+        final nav = GlobalKey<m.NavigatorState>();
+        final semantics = t.ensureSemantics();
+        final pending = Completer<dynamic>();
+        final writes = <Map<String, dynamic>>[];
+        SourinCore.debugCallAsyncTransport = (command, args) async {
+          if (command == 'get_skip_marker') {
+            return {
+              'key': 'p:n',
+              'provider': 'p',
+              'native_id': 'n',
+              'intro_start': 10,
+              'intro_end': 50,
+              'outro_start': 500,
+              'outro_end': 550,
+              'auto_skip': true,
+            };
+          }
+          if (command == 'set_skip_marker') {
+            writes.add(Map<String, dynamic>.from(args!));
+            if (writes.length == 1) return pending.future;
+            return null;
+          }
+          throw StateError('Unexpected command $command');
+        };
+        try {
+          await t.pumpWidget(
+            m.MaterialApp(
+              navigatorKey: nav,
+              theme: theme,
+              builder: (_, c) => AppThemeHost(
+                data: theme,
+                child: ToastHost(child: c!),
+              ),
+              home: const m.Scaffold(body: SizedBox.shrink()),
+            ),
           );
-        },
-      )));
+          final closed = showAppDialog<SkipMarkerResult>(
+            context: nav.currentContext!,
+            builder: (_) => const SkipMarkerDialog(
+              provider: 'p',
+              id: 'n',
+              title: 'T',
+              streamUrl: 'file:///nonexistent.mp4',
+              duration: Duration(seconds: 600),
+            ),
+          );
+          await t.pump();
+          await t.pump(const Duration(milliseconds: 400));
+          expect(find.text('00:10'), findsOneWidget);
+          await t.tap(find.text('确认设置'));
+          await t.pump();
+          expect(writes, hasLength(1));
+          expect(find.text('保存中…'), findsOneWidget);
+          if (timeout) {
+            await t.pump(const Duration(seconds: 11));
+          } else {
+            pending.completeError(StateError('受控保存失败'));
+            await t.pump();
+          }
+          await t.pump(const Duration(milliseconds: 180));
+          final toast = find.byType(miuix.MiuixSnackbar);
+          expect(toast, findsOneWidget);
+          final message = t
+              .widget<miuix.MiuixSnackbar>(toast)
+              .data
+              .visuals
+              .message;
+          expect(message, equals(timeout ? '保存失败：超时' : '保存失败：请稍后重试'));
+          for (final point in ['00:10', '00:50', '08:20', '09:10']) {
+            expect(find.text(point), findsOneWidget);
+          }
+          final confirm = find.text('确认设置');
+          expect(confirm, findsOneWidget);
+          expect(
+            t.getRect(toast).overlaps(t.getRect(confirm)),
+            false,
+            reason: 'The toast must leave the original retry action visible.',
+          );
+          await t.tap(confirm);
+          await t.pump();
+          await t.pump(const Duration(milliseconds: 400));
+          expect(writes, hasLength(2));
+          expect(writes[1], writes[0]);
+          expect(writes[1]['replace'], true);
+          expect(find.byType(SkipMarkerDialog), findsNothing);
+          final result = await closed;
+          expect(result?.introStart, 10);
+          expect(result?.introEnd, 50);
+          expect(result?.outroStart, 500);
+          expect(result?.outroEnd, 550);
+          if (timeout) {
+            pending.complete(null);
+            await t.pump();
+            expect(writes, hasLength(2));
+          }
+          expect(t.takeException(), isNull);
+        } finally {
+          if (!pending.isCompleted) pending.complete(null);
+          await t.pumpWidget(const SizedBox.shrink());
+          semantics.dispose();
+          SourinCore.debugCallAsyncTransport = null;
+          debugDefaultTargetPlatformOverride = null;
+          t.view.reset();
+        }
+      },
+    );
+  }
 
-      await t.tap(find.byType(m.GestureDetector));
-      await t.pump();
-      await t.pump(const Duration(milliseconds: 100));
-
-      // ★ b) toast 真的出现
-      expect(find.text('已重置'), findsWidgets,
-          reason: '★★★ toast 必须真的弹出来');
-      // ★★★ c) 紧随其后的状态变更真的执行了
-      expect(stateCleared, isTrue,
-          reason: '★★★ 状态变更必须执行 —— '
-              '2026-10-02 事故就是它被 toast 的异常吞掉');
-      expect(toastCalled, isTrue);
-
-      // ★ 无异常（toast 不许把调用方搞崩）
-      var ex = 0;
-      while (t.takeException() != null) {
-        ex++;
-      }
-      expect(ex, 0, reason: '★★★ toast 不许抛异常（事故的根因）');
-      // ignore: avoid_print
-      print('[TOAST6] ⑥ [降级] toast 出现 + 状态变更执行 + 零异常 ✓');
-    });
-
-    test('★★★ 源码级补足：真实按钮确实绑到 _reset（覆盖降级没盖的那一跳）', () {
-      /*
-       * ★ 上一条是降级验证，**没覆盖**「真实按钮 → _reset」这一跳。
-       *   本条用源码级断言补上，两条合起来才是完整的。
-       */
-      final code = stripComments(
-          File('lib/ui/widgets/skip_marker_dialog.dart').readAsStringSync());
-      /*
-       * ★★ 2026-10-19（Lead 修）：这条断言**陈旧**了，但它红的原因与
-       *   同批另外 7 个 skip 测试**完全不同**，不要混为一谈。
-       *
-       * ```text
-       * 旧判据：RegExp(r"TextButton\(onPressed:\s*_reset,")
-       * 现文件：3359  onPressed: _busy ? null : _reset,
-       * 起因  ：10924c3（CS-1，10-19 07:27）加了 `_busy` 守卫 ——
-       *        而断言写在更早（7cf8c25，10-18 15:51），那时还是 `_reset,`。
-       * ```
-       *
-       * # 为什么不能把判据改回「必须逐字等于 `_reset,`」
-       * 那样等于**逼着后人删掉 `_busy` 守卫** —— 那是 CS-1 那个
-       * 「保存中不许重复提交」的保护。断言逼人回退实现，是本仓明令禁止的
-       * 「为了变绿而改行为」。
-       *
-       * ⇒ 判据改成**钉意图**：`_reset` 必须仍然是那个按钮的回调，
-       *    允许前面有守卫（`cond ? null : _reset` / `_reset`）。
-       */
-      expect(
-        RegExp(r"TextButton\(\s*onPressed:\s*[^,]*?\b_reset\b").hasMatch(code),
-        isTrue,
-        reason: '★★★ 「重置」按钮必须真的绑到 _reset。\n'
-            '当前实测那几行：\n${_grepLines(code, 'onPressed:').take(6).join('\n')}',
-      );
-    });
-  });
-
-  // ══════════════════════════════════════════════════════════════════
-  //  ①-⑤ 源码级：每处必须真的调 showAppToast（a 条）
   // ══════════════════════════════════════════════════════════════════
   group('①-⑤ 源码级：每处真的调到 showAppToast', () {
     /*

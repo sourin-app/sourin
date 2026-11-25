@@ -6,6 +6,10 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+18 普通启动后继：[独立Windows外壳启动](../../implemented/testing/2026-11-25-windows-ordinary-guest-start.md)通过。v31从guest Explorer打开隔离启动器后由产品自行取得焦点，默认窗口按钮无蓝框，最大化/还原、首次Tab到页面、Alt+F4自然exit0与业务资料不变均有实际证据。TCG时间不计入07性能成绩，真实数据普通启动仍未交付。
+
+18 最新实际后继：[关闭选择同步](../../implemented/bug-fix/2026-11-25-windows-close-choice-live-state.md)在匹配源码的 v31 中通过。原 Ask→托盘→恢复后设置高亮正确，再选彻底退出并点击 X，自然 exit 0，SQLite 完整性与全部业务行摘要保持。原 v30 视觉失败和 v31 关机中断部署均保留。普通启动默认焦点与完整18矩阵继续。
+
 05/18 最新实际后继：[非空备份合并](../../implemented/testing/2026-11-25-windows-backup-nonempty-merge.md)已在v30原入口完成，三类记录的完整行摘要、正常退出和重开保留通过；损坏包及非空取消不写也通过。18原Ask取消、托盘隐藏/恢复无残留、记忆和右键退出通过，但外观页仍高亮旧选择，保留总false；[关闭选择同步修复](../../implemented/bug-fix/2026-11-25-windows-close-choice-live-state.md)原组件RED后7项后继通过，新包实际后继继续。WebDAV剩余及完整18项仍开放。
 
 18 设置入口后继：[关闭行为可改回](../../implemented/bug-fix/2026-11-25-windows-close-behavior-settings.md)。原设置缺少弹窗承诺的关闭行为入口，Windows 组件 RED 后已补“询问并记住选择 / 最小化到托盘 / 彻底退出”，900×600 三项选择、落盘与重开读回通过。原两份夹具失败保留；新 AOT 与实际关闭矩阵待验。05/18 原取消资料不变及最小化、任务栏/托盘恢复、重复启动回执已汇总，详见下述实际冷启动记录。

@@ -162,7 +162,7 @@ void main() {
       expect(row('standalone'), findsNothing);
       expect(find.text('订阅甲 · 2 个源'), findsOneWidget);
       expect(
-        find.descendant(of: row('a-live'), matching: find.text('来自 订阅甲')),
+        find.descendant(of: row('a-live'), matching: find.text('来自 订阅甲 · 已启用')),
         findsOneWidget,
       );
       await tester.tap(find.byKey(const ValueKey('source-type-live')));
@@ -213,7 +213,7 @@ void main() {
       expect(writes.single['backupUrls'], ['https://backup.test/a.m3u']);
       expect(notifications, 1);
       expect(
-        find.descendant(of: row('a-live'), matching: find.text('来自 订阅甲')),
+        find.descendant(of: row('a-live'), matching: find.text('来自 订阅甲 · 已启用')),
         findsOneWidget,
       );
       await tester.tap(find.byKey(const ValueKey('source-origin-picker')));

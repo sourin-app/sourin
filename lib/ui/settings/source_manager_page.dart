@@ -715,6 +715,14 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
   Widget _sourceRow(ProviderManifest provider) {
     final origin = _originOf(provider.id);
     final group = _groupOf(provider.id);
+    final followsSubscription =
+        (origin != null && isTvboxSubscriptionOrigin(origin)) ||
+        (_catalog?.origins.any(
+              (parent) =>
+                  isTvboxSubscriptionOrigin(parent) &&
+                  parent.relatedProviderIds.contains(provider.id),
+            ) ??
+            false);
     return Padding(
       key: ValueKey('managed-source-row-${provider.id}'),
       padding: const EdgeInsets.only(bottom: Sp.x3),
@@ -774,6 +782,15 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
               ),
+              if (followsSubscription)
+                Text(
+                  '随聚合源更新',
+                  key: ValueKey('source-follows-subscription-${provider.id}'),
+                  style: TextStyle(
+                    fontSize: FontSizes.cap,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
               ValueListenableBuilder<DiscoverySnapshot?>(
                 valueListenable: SourceDiscoveryService.current,
                 builder: (context, snapshot, _) {
@@ -850,7 +867,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                   if (origin != null && isTvboxSubscriptionOrigin(origin))
                     ui.TextButton(
                       onPressed: _busy ? null : () => _updateOrigin(origin),
-                      child: const Text('更新订阅'),
+                      child: const Text('更新聚合源'),
                     ),
                   if (origin != null)
                     ui.TextButton(

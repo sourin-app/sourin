@@ -311,7 +311,7 @@ pub fn decode_body(v: &Value, cfg: &Cfg, what: &str) -> Result<Value, String> {
     })
 }
 
-/// `type_list[]` → 分类（`type_id` / `type_name`）；**0 条 ⇒ Err**
+/// `type_list[]` → 分类；显式空数组是当前空目录，非空但无法解析仍报错。
 pub fn cats_of(d: &Value) -> Result<Vec<CspCategory>, String> {
     let arr = d
         .get("type_list")
@@ -337,7 +337,7 @@ pub fn cats_of(d: &Value) -> Result<Vec<CspCategory>, String> {
             Some(CspCategory { id, name })
         })
         .collect();
-    if out.is_empty() {
+    if out.is_empty() && !arr.is_empty() {
         return Err(format!(
             "首页 type_list 解析出 0 个可用分类（type_list 有 {} 项）",
             arr.len()
@@ -346,7 +346,7 @@ pub fn cats_of(d: &Value) -> Result<Vec<CspCategory>, String> {
     Ok(out)
 }
 
-/// `recommend_list[]` / `search_list[]` → 条目；**0 条 ⇒ Err**
+/// `recommend_list[]` / `search_list[]` → 条目；显式空数组是正常的零结果。
 pub fn items_of(d: &Value, key: &str, what: &str) -> Result<Vec<CspItem>, String> {
     let arr = d.get(key).and_then(|x| x.as_array()).ok_or_else(|| {
         format!(
@@ -380,7 +380,7 @@ pub fn items_of(d: &Value, key: &str, what: &str) -> Result<Vec<CspItem>, String
             })
         })
         .collect();
-    if out.is_empty() {
+    if out.is_empty() && !arr.is_empty() {
         return Err(format!(
             "上游 {what} 的 {key} 解析出 0 条（{key} 有 {} 项）",
             arr.len()
@@ -991,19 +991,21 @@ mod tests {
         );
     }
 
+    /// 空目录/零结果与格式错误分开；无可播放剧集或地址仍是错误。
     #[test]
-    /// ★★ 反空真：分类 / 条目 / 剧集 / 取流 解析出 0 条 ⇒ **必须 Err**
-    ///
-    /// 注入：删掉任一处 `is_empty()`/`ok_or_else` 的 Err ⇒ 对应断言红。
-    #[test]
-    fn empty_parses_are_errors() {
-        // 分类：没有 type_list / 空 / 全是被剔掉的非视频分类
+    fn explicit_empty_results_and_invalid_responses_are_distinct() {
+        // 分类：缺少字段或条目无法解析仍报错，显式空数组清除旧分类。
         let no: Value = serde_json::from_str(r#"{"banner_list":[]}"#).unwrap();
         let e = cats_of(&no).expect_err("★ 没有 type_list 必须 Err");
         assert!(e.contains("type_list"), "{e}");
         assert!(e.contains("banner_list"), "要带回实际键便于定位：{e}");
         let empty: Value = serde_json::from_str(r#"{"type_list":[]}"#).unwrap();
-        assert!(cats_of(&empty).is_err(), "★ 0 分类必须 Err");
+        assert!(cats_of(&empty).unwrap().is_empty());
+        for value in [serde_json::json!(null), serde_json::json!({}),
+            serde_json::json!([{"type_name":"Missing ID"}]),
+            serde_json::json!([{"type_id":1}])] {
+            assert!(cats_of(&serde_json::json!({"type_list":value})).is_err());
+        }
         let allskip: Value = serde_json::from_str(
             r#"{"type_list":[{"type_id":9,"type_name":"福利"},{"type_id":8,"type_name":"伦理"}]}"#,
         )
@@ -1017,7 +1019,15 @@ mod tests {
         let no2: Value = serde_json::from_str(r#"{"type_id":1}"#).unwrap();
         assert!(items_of(&no2, "recommend_list", "分类 1").is_err());
         let empty2: Value = serde_json::from_str(r#"{"recommend_list":[]}"#).unwrap();
-        assert!(items_of(&empty2, "recommend_list", "分类 1").is_err());
+        assert!(items_of(&empty2, "recommend_list", "分类 1").unwrap().is_empty());
+        for key in ["recommend_list", "search_list"] {
+            assert!(items_of(&serde_json::json!({key:[]}), key, "结果").unwrap().is_empty());
+            for value in [serde_json::json!(null), serde_json::json!({}),
+                serde_json::json!([{"vod_name":"Missing ID"}]),
+                serde_json::json!([{"vod_id":1}])] {
+                assert!(items_of(&serde_json::json!({key:value}), key, "结果").is_err());
+            }
+        }
 
         // 剧集
         let det: Value = serde_json::from_str(r#"{"vod":{"vod_name":"x"},"vod_play_list":[]}"#).unwrap();

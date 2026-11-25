@@ -208,3 +208,71 @@ async fn catalog_proxy_appget_import_runtime_hot_change_and_restore() {
     assert_eq!(second.hits.lock().unwrap().len(), 2); assert!(origin.hits.lock().unwrap().is_empty());
     drop(restored); let _ = std::fs::remove_dir_all(root);
 }
+
+fn result_provider(base: &str) -> super::super::provider::CspProvider {
+    super::super::provider::CspProvider::new(
+        "appget-result", "AppGet result", "csp_AppGet",
+        &serde_json::json!({"url":base,"dataKey":KEY,"dataIv":IV}).to_string(),
+        vec![crate::model::TvboxCategoryEntry {
+            id: "old".into(), name: "Imported snapshot".into(), pid: None,
+        }], true, false,
+    ).unwrap()
+}
+
+#[tokio::test]
+async fn appget_successful_empty_categories_replace_current_and_imported_directory() {
+    use crate::provider::MediaProvider;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let count = Arc::new(AtomicUsize::new(0));
+    let requests = count.clone();
+    let origin = serve(move |r| {
+        assert_eq!(r.method, Method::GET);
+        assert_eq!(r.uri.path(), P_INIT);
+        let categories = match requests.fetch_add(1, Ordering::SeqCst) {
+            0 => serde_json::json!([{"type_id":17,"type_name":"Current"}]),
+            _ => serde_json::json!([]),
+        };
+        encrypted(serde_json::json!({"type_list":categories,"recommend_list":[]})).into_response()
+    }).await;
+    let provider = result_provider(&origin.url);
+    let first = provider.categories().await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!((&*first[0].id, &*first[0].name), ("17", "Current"));
+    assert!(provider.categories().await.expect("explicit empty directory is success").is_empty());
+    assert!(provider.home().await.expect("empty directory also clears home sections").is_empty());
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn appget_successful_empty_list_preserves_requested_page_and_total() {
+    use crate::provider::MediaProvider;
+    let origin = serve(|r| {
+        assert_eq!(r.method, Method::GET);
+        assert_eq!(r.uri.path(), P_FILTER);
+        assert_eq!(r.uri.query(), Some("page=3&type_id=17"));
+        encrypted(serde_json::json!({"recommend_list":[],"total":0})).into_response()
+    }).await;
+    let page = result_provider(&origin.url).list(ListRequest {
+        category_id: "17".into(), page: 3, ..Default::default()
+    }).await.expect("explicit empty content is success");
+    assert!(page.items.is_empty());
+    assert_eq!(page.page, 3);
+    assert_eq!(page.total, Some(0));
+    assert_eq!(origin.hits.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn appget_successful_empty_search_is_a_normal_zero_result() {
+    use crate::provider::MediaProvider;
+    let origin = serve(|r| {
+        assert_eq!(r.method, Method::GET);
+        assert_eq!(r.uri.path(), P_SEARCH);
+        assert_eq!(r.uri.query(), Some("keywords=no%20match&page=1"));
+        encrypted(serde_json::json!({"search_list":[]})).into_response()
+    }).await;
+    let page = result_provider(&origin.url).search("no match", 1).await
+        .expect("explicit empty search must not mark the source failed");
+    assert!(page.items.is_empty());
+    assert_eq!(page.page, 1);
+    assert_eq!(origin.hits.lock().unwrap().len(), 1);
+}

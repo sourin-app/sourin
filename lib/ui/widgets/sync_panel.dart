@@ -148,6 +148,9 @@ class _SyncPanelState extends State<SyncPanel> {
   SyncStatus? _sync;
   SyncSettings? _settings;
   List<SyncBackupEntry> _backups = const [];
+  bool _backupsLoading = false;
+  bool _backupsLoaded = false;
+  String? _backupsError;
   bool _syncBusy = false;
 
   /*
@@ -198,8 +201,8 @@ class _SyncPanelState extends State<SyncPanel> {
   /// 拉一次同步状态 + 设置 + 云端备份列表
   ///
   /// ⚠️ `syncStatus()` 失败**不是**故障：没配云盘时后端可能直接报错（见文件头 ①）。
-  /// 而 `syncSettings()` / `syncBackupList()` 按契约「永不失败」
-  /// （没配云盘时前者回默认值、后者回空列表，见 `.probe/t91_sync_iface.md` §3.1）。
+  /// 未配置时设置返回默认值、备份返回空列表；已配置后的远端列表可能失败，
+  /// 必须区分读取中、失败和成功空列表。
   Future<void> _reload() async {
     try {
       final s = await SourinApi.syncStatus();
@@ -248,12 +251,34 @@ class _SyncPanelState extends State<SyncPanel> {
   }
 
   Future<void> _reloadBackups() async {
+    if (!mounted || _backupsLoading) return;
+    setState(() {
+      _backupsLoading = true;
+      _backupsError = null;
+    });
     try {
       final list = await SourinApi.syncBackupList();
       if (!mounted) return;
-      setState(() => _backups = list);
+      setState(() {
+        _backups = list;
+        _backupsLoaded = true;
+      });
     } catch (e) {
-      debugPrint('[SYNC] 云端备份列表读取失败（未配置时属正常）: $e');
+      debugPrint('[SYNC] 云端备份列表读取失败: $e');
+      if (!mounted) return;
+      final reason = userErrorText(e);
+      final message = RegExp(r'HTTP\s+401\b').hasMatch(reason)
+          ? '账号验证失败，请检查云盘账号和密码后重试。'
+          : RegExp(r'HTTP\s+403\b').hasMatch(reason)
+          ? '没有读取备份的权限，请检查云盘目录权限后重试。'
+          : '暂时无法读取备份，请测试连接或检查云盘配置后重试。';
+      setState(() {
+        _backups = const [];
+        _backupsLoaded = false;
+        _backupsError = message;
+      });
+    } finally {
+      if (mounted) setState(() => _backupsLoading = false);
     }
   }
 
@@ -933,10 +958,16 @@ class _SyncPanelState extends State<SyncPanel> {
 
   /// 云端已有备份的列表（可逐份删除）
   Widget _backupSection(ColorScheme colors) {
+    final waiting =
+        _backupsLoading || (!_backupsLoaded && _backupsError == null);
+    final failed = _backupsError != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _subTitle(colors, '云端备份（${_backups.length} 份）'),
+        _subTitle(
+          colors,
+          waiting || failed ? '云端备份' : '云端备份（${_backups.length} 份）',
+        ),
         const SizedBox(height: Sp.x1),
         _note(
           colors,
@@ -944,7 +975,18 @@ class _SyncPanelState extends State<SyncPanel> {
           '按「设备 + 日期时间」命名。',
         ),
         const SizedBox(height: Sp.x3),
-        if (_backups.isEmpty)
+        if (waiting)
+          _note(colors, '正在读取云端备份…')
+        else if (failed) ...[
+          _msg('云端备份加载失败', colors.error),
+          const SizedBox(height: Sp.x1),
+          _note(colors, _backupsError!),
+          const SizedBox(height: Sp.x2),
+          ui.OutlinedButton(
+            onPressed: _syncBusy ? null : _reloadBackups,
+            child: const Text('重新加载备份'),
+          ),
+        ] else if (_backups.isEmpty)
           Text(
             '云端还没有备份。点上面的「立即备份」传一份。',
             style: TextStyle(

@@ -204,7 +204,8 @@ class BackupPanel extends StatefulWidget {
 class _BackupPanelState extends State<BackupPanel> {
   /// 本机将要导出的内容（预览）
   BackupPreview? _preview;
-  bool _loading = true;
+  bool _loading = false;
+  String? _previewError;
 
   /// 用户选中的待导入包（**尚不导入** —— 要先给他看内容）
   ({String path, BackupPreview info})? _picked;
@@ -311,9 +312,11 @@ class _BackupPanelState extends State<BackupPanel> {
 
   /// 拉"本机将导出什么"
   Future<void> _loadPreview() async {
+    if (!mounted || _loading) return;
     setState(() {
       _loading = true;
-      _err = '';
+      _preview = null;
+      _previewError = null;
     });
     try {
       final p = await SourinApi.backupPreview();
@@ -323,9 +326,10 @@ class _BackupPanelState extends State<BackupPanel> {
         _loading = false;
       });
     } catch (e) {
+      AppLog.write('BACKUP_INIT', '本机备份预览读取失败：$e');
       if (!mounted) return;
       setState(() {
-        _err = userErrorText(e, fallback: '读取备份信息失败，请稍后重试');
+        _previewError = '暂时无法读取本机备份信息，请重新读取后再导出。';
         _loading = false;
       });
     }
@@ -438,6 +442,7 @@ class _BackupPanelState extends State<BackupPanel> {
   /// const r = await backupApi.export(String(path));
   /// ```
   Future<void> _doExport() async {
+    if (_loading || _preview == null || _busy.isNotEmpty) return;
     setState(() {
       _busy = 'export';
       _err = '';
@@ -861,7 +866,9 @@ class _BackupPanelState extends State<BackupPanel> {
           title: '导出备份',
           subtitle: '打包成 .zip —— 解压开就能看到插件源码，能自己改完再打回去',
           action: ui.FilledButton(
-            onPressed: (_busy.isNotEmpty || _loading) ? null : _doExport,
+            onPressed: (_busy.isNotEmpty || _loading || _preview == null)
+                ? null
+                : _doExport,
             child: Text(_busy == 'export' ? '导出中…' : '导出'),
           ),
           children: [
@@ -884,7 +891,15 @@ class _BackupPanelState extends State<BackupPanel> {
                   fontSize: FontSizes.cap,
                   color: colors.onSurfaceVariant,
                 ),
+              )
+            else if (_previewError != null) ...[
+              _msg(_previewError!, colors.error),
+              const SizedBox(height: Sp.x2),
+              ui.OutlinedButton(
+                onPressed: _busy.isNotEmpty ? null : _loadPreview,
+                child: const Text('重新读取备份信息'),
               ),
+            ],
             // 插件清单（让用户知道哪些会被打包）
             if (_preview != null && _preview!.plugins.isNotEmpty)
               _pluginList(_preview!.plugins, colors),

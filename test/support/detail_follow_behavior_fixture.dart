@@ -88,7 +88,7 @@ Future<void> checkDetailSourceRequests(WidgetTester tester) async {
   try {
     await _mountDetail(tester, 'source-request');
     expect(reads.episodeRequests, [
-      {'provider': 'fixture-detail-follow', 'id': 'work', 'source_code': 'line-a'},
+      {'provider': 'fixture-detail-follow', 'id': 'work', 'source_code': 'line-a', 'with_health_lease': true},
     ]);
     expect(find.text('line-a 剧集').hitTestable(), findsOneWidget);
     final secondSource = find.descendant(
@@ -99,8 +99,8 @@ Future<void> checkDetailSourceRequests(WidgetTester tester) async {
     await tester.tap(secondSource);
     await pumpLibrary(tester);
     expect(reads.episodeRequests, [
-      {'provider': 'fixture-detail-follow', 'id': 'work', 'source_code': 'line-a'},
-      {'provider': 'fixture-detail-follow', 'id': 'work', 'source_code': 'line-b'},
+      {'provider': 'fixture-detail-follow', 'id': 'work', 'source_code': 'line-a', 'with_health_lease': true},
+      {'provider': 'fixture-detail-follow', 'id': 'work', 'source_code': 'line-b', 'with_health_lease': true},
     ]);
     expect(tester.widget<DetailSourcePicker>(find.byType(DetailSourcePicker)).active,
         'line-b');

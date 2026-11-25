@@ -80,6 +80,7 @@ import 'ui/app_update_bootstrap.dart';
 import 'core/device.dart';
 import 'core/disk_cache.dart';
 import 'core/playback_disk_cache.dart';
+import 'core/playback_entry_snapshot.dart';
 import 'core/playback_resume.dart' show CachedPlaybackIdentity;
 import 'core/ffi.dart';
 import 'core/ui_prefs.dart';
@@ -5723,6 +5724,7 @@ class _ShellPageState extends State<ShellPage>
       final d = await SourinApi.getDetail(provider, id);
       var eps = d.episodes;
       String? sourceCode;
+      String? fetchedCatalogueSource;
       final selectedInDetail = selectedEpisodeId != null &&
           eps.any((episode) => episode.id == selectedEpisodeId);
       final remembered = UiPrefs.sourcePref(provider, id);
@@ -5737,6 +5739,7 @@ class _ShellPageState extends State<ShellPage>
         sourceCode = rememberedSource.code;
         try {
           eps = await SourinApi.getEpisodes(provider, id, sourceCode);
+          fetchedCatalogueSource = sourceCode;
         } catch (e) {
           debugPrint('[NAV] 记住的播放源目录加载失败：$e');
           stopSelected('上次播放线路的剧集加载失败，请稍后重试。');
@@ -5751,6 +5754,7 @@ class _ShellPageState extends State<ShellPage>
         if (code != null && code.isNotEmpty) {
           sourceCode = code;
           eps = await SourinApi.getEpisodes(provider, id, code);
+          fetchedCatalogueSource = code;
         }
       }
 
@@ -5797,6 +5801,14 @@ class _ShellPageState extends State<ShellPage>
           sourceCode: sourceCode ?? ep.flag,
           episodeIndex: best,
           episodes: eps,
+          entrySnapshot: PlaybackEntrySnapshot(
+            provider: provider,
+            id: id,
+            detail: d,
+            sourceCode: sourceCode ?? ep.flag,
+            catalogueSource: fetchedCatalogueSource,
+            catalogue: fetchedCatalogueSource == null ? null : eps,
+          ),
         ),
       );
     } catch (e) {
@@ -5849,6 +5861,7 @@ class _ShellPageState extends State<ShellPage>
     String? sourceCode,
     int? episodeIndex,
     CachedPlaybackIdentity? initialCachedIdentity,
+    PlaybackEntrySnapshot? entrySnapshot,
     List<Episode> episodes = const <Episode>[],
   }) {
     return MaterialPageRoute<void>(
@@ -5860,6 +5873,7 @@ class _ShellPageState extends State<ShellPage>
         title: title,
         cover: cover,
         initialCachedIdentity: initialCachedIdentity,
+        entrySnapshot: entrySnapshot,
         // ★ T9：把"从哪一集开始"透传给播放器（三者同传，理由见上）。
         episodeId: episodeId,
         episodeTitle: episodeTitle,

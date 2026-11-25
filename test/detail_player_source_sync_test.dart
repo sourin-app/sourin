@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/core/models.dart';
+import 'package:sourin_spike/core/playback_entry_snapshot.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
@@ -47,6 +49,8 @@ void main() {
   var nestedSources = false;
   var flatEpisodeLines = false;
   var expectedPreference = '';
+  var detailRequests = 0;
+  var failFavoritesOnce = false;
 
   setUp(() {
     _numberedEpisodes = false;
@@ -59,11 +63,14 @@ void main() {
     nestedSources = false;
     flatEpisodeLines = false;
     expectedPreference = '';
+    detailRequests = 0;
+    failFavoritesOnce = false;
     UiPrefs.debugResetForTest({});
     SourinCore.debugCallAsyncTransport = (command, args) async {
       final work = (args?['id'] ?? 'work').toString();
       switch (command) {
         case 'get_detail':
+          detailRequests++;
           return {
             'id': '$_provider:$work',
             'title': 'Owned $work',
@@ -99,6 +106,11 @@ void main() {
         case 'get_progress':
           return null;
         case 'list_favorites':
+          if (failFavoritesOnce) {
+            failFavoritesOnce = false;
+            throw SourinCoreException('Controlled initialization failure', 'network');
+          }
+          return <Object>[];
         case 'list_providers':
           return <Object>[];
         default:
@@ -122,6 +134,7 @@ void main() {
     String? episode, {
     String work = 'work',
     ValueListenable<MediaPlaybackProgress?>? progress,
+    PlaybackEntrySnapshot? entry,
   }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(860, 904);
@@ -140,6 +153,7 @@ void main() {
             compactHeader: true,
             currentEpisodeId: episode,
             playbackProgress: progress,
+            entrySnapshot: entry,
             onPlay: played.add,
             onPickLine: pickedLines.add,
           ),
@@ -173,6 +187,77 @@ void main() {
     await _advance(tester);
     tester.view.reset();
   }
+
+  PlaybackEntrySnapshot snapshot({String provider = _provider, String work = 'work'}) =>
+      PlaybackEntrySnapshot(
+        provider: provider,
+        id: work,
+        detail: MediaDetail.fromJson({
+          'id': '$provider:$work', 'title': 'Entry $work',
+          'episodes': _episodes(work), 'sources': _sources,
+        }),
+        sourceCode: 'line-b',
+        catalogueSource: 'line-b',
+        catalogue: _episodes(work).where((e) => e['flag'] == 'line-b')
+            .map(Episode.fromJson).toList(),
+      );
+
+  testWidgets('entry catalogue is reused once, later source changes fetch fresh data', (tester) async {
+    try {
+      await mount(tester, 'work:line-b:2', entry: snapshot());
+      expect(detailRequests, 0);
+      expect(calls, isEmpty);
+      expect(find.text('Entry work'), findsOneWidget);
+      expect(episodeActive(tester, 'work line-b 中字'), isTrue);
+      for (final code in ['line-a', 'line-b']) {
+        final option = find.descendant(of: find.byType(DetailSourcePicker), matching: find.text(code));
+        await tester.ensureVisible(option);
+        await tester.tap(option);
+        await _advance(tester);
+      }
+      expect(calls, ['work:line-a', 'work:line-b']);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await finish(tester);
+    }
+  });
+
+  for (final wrongProvider in [false, true]) {
+    testWidgets('entry snapshot rejects another ${wrongProvider ? 'provider' : 'work'}', (tester) async {
+      try {
+        await mount(tester, 'work:line-b:2', entry: snapshot(
+          provider: wrongProvider ? 'other-provider' : _provider,
+          work: wrongProvider ? 'work' : 'other-work',
+        ));
+        expect(detailRequests, 1);
+        expect(calls, ['work:line-b']);
+        expect(find.text('Owned work'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await finish(tester);
+      }
+    });
+  }
+
+  testWidgets('retry consumes fresh detail after the entry snapshot was used', (tester) async {
+    failFavoritesOnce = true;
+    try {
+      await mount(tester, 'work:line-b:2', entry: snapshot());
+      expect(detailRequests, 0);
+      expect(calls, isEmpty);
+      final retry = find.text('重试');
+      expect(retry, findsOneWidget);
+      await tester.ensureVisible(retry);
+      await tester.tap(retry);
+      await _advance(tester);
+      expect(detailRequests, 1);
+      expect(calls, ['work:line-b']);
+      expect(find.text('Owned work'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await finish(tester);
+    }
+  });
 
   testWidgets('initial player episode chooses its declared source before preferences', (tester) async {
     expectedPreference = 'line-a';

@@ -94,6 +94,7 @@ import '../core/download_queue.dart' show DownloadQueue, DownloadTask;
 import '../core/models.dart' show Episode, MediaDetail;
 import '../core/sourin_api.dart' show Progress, SourinApi;
 import '../core/playback_resume.dart' show CachedPlaybackIdentity;
+import '../core/playback_entry_snapshot.dart';
 // ★ task-12 缺陷 A：右侧按**磁盘状态**判（扫盘结果 + 本地会话组织）
 import 'cache_page.dart'
     show
@@ -160,6 +161,7 @@ class MediaPage extends StatefulWidget {
     this.episodeId,
     this.episodeTitle,
     this.initialCachedIdentity,
+    this.entrySnapshot,
     this.sourceCode,
     this.episodes = const [],
     this.episodeIndex,
@@ -206,6 +208,7 @@ class MediaPage extends StatefulWidget {
   final String? episodeId;
   final String? episodeTitle;
   final CachedPlaybackIdentity? initialCachedIdentity;
+  final PlaybackEntrySnapshot? entrySnapshot;
   final String? sourceCode;
   final List<Episode> episodes;
   final int? episodeIndex;
@@ -320,6 +323,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
   ///   （它们是 final）。与 `player_page` 的 `_provider`/`_contentId` 同一理由。
   late String _provider = widget.provider;
   late String _contentId = widget.id;
+  late PlaybackEntrySnapshot? _entrySnapshot = widget.entrySnapshot;
 
   /*
    * ★★★ T27-04（首页收藏点本地条目播放失败）：本页的**本地会话裁决值**
@@ -828,6 +832,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
     setState(() {
       _provider = provider;
       _contentId = id;
+      _entrySnapshot = null;
     });
     /*
      * ★ 换源后**播放器也要跟着换**（否则上面播的还是旧源）。
@@ -892,6 +897,8 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
   ///   ⇒ `PlayerPage.applySession` 的"同一会话"分支**只更新标题、不重启流**
   ///   （那条分支的存在理由就是这件事，见它的注释）。
   Future<void> _onDetailLoaded(MediaDetail d) async {
+    // The initial sidebar has consumed it. A later remount must load afresh.
+    _entrySnapshot = null;
     debugPrint('[MEDIA] 详情已加载: 「${d.title}」⇒ 转给播放器顶栏');
     /*
      * ★ 用 `updateDisplayTitle`（**不是** `applySession`）——
@@ -1685,6 +1692,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
       provider: _provider,
       id: _contentId,
       isTv: widget.isTv,
+      entrySnapshot: _entrySnapshot,
       // ★ 详情区不再自己 push 播放器 ⇒ 请求交回本页转发
       onPlay: _onDetailPlay,
       onPickLine: (flag) {

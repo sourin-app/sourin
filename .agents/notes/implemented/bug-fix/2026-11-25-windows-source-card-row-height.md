@@ -24,3 +24,5 @@ Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-clie
 ## Verification
 
 现有卡片回归补充同行底边相等断言，实际异步健康状态失败与后续其他请求成功后仍相等。连同窄窗、长标题、120项按需构建、精确源开关与入口回归共9项Windows测试通过，记录为外置 `windows-feedback-20261124-v1/source-card-heights-v40/`。新包实际截图验收继续。
+
+v40实际1200×900浅色源页中，示例、正常父订阅与失败子源同行等高、操作区靠底，第二行同样对齐；错误文字完整可见。截图三列右侧纯色带分别相同：首行333–587、次行608–837。脚本首次PowerShell数组减法语法失败没有产生图像结论；加括号后的原图读像素后继通过，`source-card-image-bands-v40.json`保留尺寸与SHA。主窗口21业务步、自然exit0、147次Job连续零成员8.003秒通过，没有宿主输入。840源码、67包成员和ZIP逐SHA匹配当前产品提交`ad8ee88`，汇总为`source-cards-parent-actual-v40/result.json`。完整12/15及18保持开放。

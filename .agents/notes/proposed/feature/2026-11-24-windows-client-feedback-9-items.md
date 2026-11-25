@@ -6,6 +6,8 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+03/12/15 v40实际后继通过：[源卡片同行等高](../../implemented/bug-fix/2026-11-25-windows-source-card-row-height.md)两行三列底边对齐、按钮靠底；[失败与部分失败结果](../../implemented/bug-fix/2026-11-25-windows-subscription-update-failure-result.md)原更新入口正确显示失败源/HTTP404与新增1，关闭后第三个Beta子源出现，Alpha不变且Beta禁用保持。21步、自然exit0、147次Job零成员和840源码/67成员/ZIP核对通过。原v38 false保留，受管脚本与完整18继续。
+
 12/15 用户补充源卡片高度不齐：[同行等高布局](../../implemented/bug-fix/2026-11-25-windows-source-card-row-height.md)使多列同行按最高内容撑齐、操作区靠底；9项Windows回归通过。新包实际排版与03失败结果后继一并继续，完整18保持开放。
 
 03 新反例及修复：[聚合订阅失败结果](../../implemented/bug-fix/2026-11-25-windows-subscription-update-failure-result.md)。v38 同名同址父订阅核心隔离、部分失败持久与重开通过；实际父筛选正确，但原应用更新把旧源 HTTP404 显示成“没有改动”，整体false保留。3项组件RED后34项Windows回归通过；新包实际后继继续，完整03/18保持开放。

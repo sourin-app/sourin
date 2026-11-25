@@ -32,4 +32,6 @@ MSVC配置若找不到上述三个必要运行时即失败；`tools/windows_pack
 
 ## Consequences
 
-当前源码新增了打包输入，需要后继完整安装清单、67个预期包成员与ZIP字节核对，再进入新Windows guest冷启动、任务栏/托盘和备份选择器验收。实际文件数量以本次成功构建清单为准。新包尚未交付，完整18项与真实数据普通启动仍开放。
+修正后的v29实际Flutter构建exit 0，没有源码漂移；Dart/核心输入未变，实际AOT摘要与v27逐字节相同。67个成员已按当前工具的安装清单组装并验证；前59个成员均与原v27相同，新增8个CRT与已核对签名输入一致。首轮组装因构建清单记录已核对的编译junction别名、参数使用规范目录而被越界守卫拒绝，false和原日志保留；后继核对junction精确指向本次冻结目录，再用实际编译路径通过原守卫，未放松路径检查。
+
+`Sourin-Windows-v29-candidate-20261125.zip` 为49,203,042字节，SHA256 `EA5CB64F516F30D47924F25F7D18817E01AFB1673ACB2D0CB30801BA5CFD7B4F`。ZIP逐成员解压摘要与已验证清单一致，原v27仍完整。产品目录为 `D:/WishProject/daidai_scripts/sourin-w24-build-v1/runtime-v29`，核对回执为同级 `package-verification-v29.json` 和 `runtime-staging-v29.json`。只读guest介质已准备，尚未挂载；后台Windows首次启动仍在Just a moment阶段，尚无guest-ready回执。新包尚未作为最终交付，guest冷启动、完整18项与真实数据普通启动仍开放。

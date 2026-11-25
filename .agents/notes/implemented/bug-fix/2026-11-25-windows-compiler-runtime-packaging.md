@@ -10,7 +10,7 @@ v27候选ZIP的原生PE导入表显示：主程序和多个必加载插件依赖
 
 ## Decision
 
-`windows/CMakeLists.txt` 在应用安装阶段包含新的 `windows/cmake/system_runtime.cmake`。沿用CMake的 `InstallRequiredSystemLibraries` 从当前MSVC工具链选择对应架构、版本的Release可分发DLL，安装到应用根目录并纳入正常install manifest。没有拷贝宿主System32，没有运行VC++安装器，不向包内加入Debug CRT。
+`windows/CMakeLists.txt` 在应用安装阶段包含新的 `windows/cmake/system_runtime.cmake`。沿用CMake的 `InstallRequiredSystemLibraries` 从当前MSVC工具链选择对应架构、版本的Release可分发DLL；关闭该模块的默认安装规则，再显式安装到 `INSTALL_BUNDLE_LIB_DIR` 并纳入正常install manifest。Flutter的安装前缀包含目标目录表达式，必须使用显式目标才能在生成时正确展开。没有拷贝宿主System32，没有运行VC++安装器，不向包内加入Debug CRT。
 
 MSVC配置若找不到上述三个必要运行时即失败；`tools/windows_package_inventory.ps1` 同样要求它们在构建安装清单中。包组装和验证继续使用同一份清单，不追加未登记文件，也不靠用户系统已有DLL使不完整包通过。
 
@@ -25,6 +25,8 @@ MSVC配置若找不到上述三个必要运行时即失败；`tools/windows_pack
 `test/windows_package_test.dart` 的6项Windows验证通过，新增三种必要CRT未进入安装清单时的实际PowerShell组装拒绝；即使DLL还在Release目录也不能通过。原配置、核心、清单路径越界、隐藏额外文件、原生资源清单和Windows PowerShell UTF-8路径检查继续通过。
 
 实际MSVC CMake工程调用新源码模块，Release/Runtime安装得到8个AMD64 DLL并全部位于安装根目录。字节与已核对微软有效签名的工具链可分发文件逐一相同。该结果证明新模块的生产和安装行为，不证明产品新包或guest冷启动已通过。
+
+后续实际Flutter v28构建在install阶段失败，原日志和false回执保留于 `sourin-w24-build-v1/app-build-v28/`。普通固定prefix的前项工程没有覆盖Flutter的表达式prefix：内置相对 `.` 规则把 `$<TARGET_FILE_DIR:sourin_spike>` 当作目录文字。修正后，`windows-crt-generator-install-v2/` 用真正可执行目标及同样表达式prefix逐项复现原安装exit 1，再验证新规则安装exit 0；8个DLL的字节、安装根目录和清单登记均通过。此后继不覆盖原失败、不修改原v27包；继续实际产品后继构建。
 
 外置证据根 `D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/`：`windows-runtime-dependencies-v40.json`、`windows-crt-inputs-v1/audit-v2.json`、`windows-crt-source-install-v1/result.json` 与 `package-compiler-runtime-v41/result.json`。首次经典PowerShell签名查询因模块载入失败，原false/log保留；后继使用匹配的PowerShell7模块检查已有8个文件，没有重新获取DLL或重做CMake安装。
 

@@ -4,8 +4,10 @@
 if(MSVC)
   set(CMAKE_INSTALL_DEBUG_LIBRARIES OFF)
   set(CMAKE_INSTALL_DEBUG_LIBRARIES_ONLY OFF)
-  set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION ".")
-  set(CMAKE_INSTALL_SYSTEM_RUNTIME_COMPONENT Runtime)
+  # Flutter's install prefix contains a target generator expression. The
+  # built-in relative destination would preserve it literally at install time.
+  # Discover the redistributables here, then use Flutter's explicit bundle path.
+  set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
   include(InstallRequiredSystemLibraries)
 
   foreach(required_runtime msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
@@ -24,4 +26,7 @@ if(MSVC)
         "from the selected MSVC redistributables.")
     endif()
   endforeach()
+
+  install(PROGRAMS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 endif()

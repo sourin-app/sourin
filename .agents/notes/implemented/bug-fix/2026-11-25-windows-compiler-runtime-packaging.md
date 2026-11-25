@@ -1,0 +1,33 @@
+# Agent Note: Windows 包带齐编译器运行时
+
+Status: implemented
+
+Relations: 延伸[运行包清单](2026-11-08-windows-package-runtime-inventory.md)和[原生依赖生产者](2026-11-14-windows-native-dependency-producers.md)，补齐[Windows合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)18的冷启动依赖。保留原清单、源目录绑定和核心摘要验证；[后台guest准备](../testing/2026-11-25-windows-background-guest-preparation.md)继续完成实际新系统验收。
+
+## Problem
+
+v27候选ZIP的原生PE导入表显示：主程序和多个必加载插件依赖 `msvcp140.dll`、`vcruntime140.dll`、`vcruntime140_1.dll`，但59个包成员没有这些文件。以前在已安装VC++运行时的宿主上启动，不能证明新Windows系统能启动。此处依据是包内容与实际导入，不把尚未完成的guest启动写为实际失败。
+
+## Decision
+
+`windows/CMakeLists.txt` 在应用安装阶段包含新的 `windows/cmake/system_runtime.cmake`。沿用CMake的 `InstallRequiredSystemLibraries` 从当前MSVC工具链选择对应架构、版本的Release可分发DLL，安装到应用根目录并纳入正常install manifest。没有拷贝宿主System32，没有运行VC++安装器，不向包内加入Debug CRT。
+
+MSVC配置若找不到上述三个必要运行时即失败；`tools/windows_package_inventory.ps1` 同样要求它们在构建安装清单中。包组装和验证继续使用同一份清单，不追加未登记文件，也不靠用户系统已有DLL使不完整包通过。
+
+本改动涉及打包，Dart、Rust核心、引擎和产品交互代码未变化。后继构建须核对这些未变输入和实际AOT/核心摘要；无变化的AOT无需仅为安装DLL强制重新生成。原v27ZIP与此前通过/失败记录保留，仍可作为原包冷启动对照。
+
+## Alternatives considered
+
+把已安装宿主的System32文件手工补入候选包不能保证工具链版本、架构和安装清单一致；由CMake生产并登记。仅提醒用户另装VC++运行时会给便携包增加额外步骤，且不修复本次包内容缺口。
+
+## Verification
+
+`test/windows_package_test.dart` 的6项Windows验证通过，新增三种必要CRT未进入安装清单时的实际PowerShell组装拒绝；即使DLL还在Release目录也不能通过。原配置、核心、清单路径越界、隐藏额外文件、原生资源清单和Windows PowerShell UTF-8路径检查继续通过。
+
+实际MSVC CMake工程调用新源码模块，Release/Runtime安装得到8个AMD64 DLL并全部位于安装根目录。字节与已核对微软有效签名的工具链可分发文件逐一相同。该结果证明新模块的生产和安装行为，不证明产品新包或guest冷启动已通过。
+
+外置证据根 `D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/`：`windows-runtime-dependencies-v40.json`、`windows-crt-inputs-v1/audit-v2.json`、`windows-crt-source-install-v1/result.json` 与 `package-compiler-runtime-v41/result.json`。首次经典PowerShell签名查询因模块载入失败，原false/log保留；后继使用匹配的PowerShell7模块检查已有8个文件，没有重新获取DLL或重做CMake安装。
+
+## Consequences
+
+当前源码新增了打包输入，需要后继完整安装清单、67个预期包成员与ZIP字节核对，再进入新Windows guest冷启动、任务栏/托盘和备份选择器验收。实际文件数量以本次成功构建清单为准。新包尚未交付，完整18项与真实数据普通启动仍开放。

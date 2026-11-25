@@ -6,6 +6,8 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+09 v42[播放源历史入口](../../implemented/bug-fix/2026-11-26-windows-source-history-entry.md)实际后继通过：同资料新进程作品卡B166→231秒，历史卡再入B231→314秒；B目录3/2/1、选中第2集、实际B媒体与SQLite一致，A59秒完整行和原JS不变。13步、自然exit0、139次Job零成员和840源码/67成员/ZIP核对通过。原v41产品false及本次目录审计工具false保留。每次入口两次目录读取留给07；09覆盖审计、完整18与真实资料普通启动继续。
+
 09 v41实际[失败源切回续播](../../implemented/bug-fix/2026-11-26-windows-source-failure-resume.md)通过：B116秒→C失败→B继续166秒并正确落盘，目录/选中集/错误归属一致；13步、自然exit0、147次Job零成员及840源码/67包成员/ZIP核对通过。整轮false保留，因为初次重开误选默认A并丢失B历史；[播放源历史入口](../../implemented/bug-fix/2026-11-26-windows-source-history-entry.md)已修正入口与晚到目录覆盖，六场景回归通过，新包实际重开继续。完整09/18保持开放。
 
 09 新真实反例及修复：[播放源失败后换回保留进度](../../implemented/bug-fix/2026-11-26-windows-source-failure-resume.md)。v40 原 PlaySource 入口实际重载/重排目录、A152秒→B221秒和C解析错误归属通过，但C失败后切回B从零开始，最终94秒覆盖旧记录，整体false保留。新增独立待恢复位置观察，真实页面接线RED后50项Windows回归通过。新包实际后继继续，09与18保持开放。

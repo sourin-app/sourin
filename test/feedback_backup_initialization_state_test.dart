@@ -1,5 +1,9 @@
 import 'dart:async';
 
+// Replace only the native picker through file_selector's existing test interface.
+// ignore: depend_on_referenced_packages
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart'
+    as fsi;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/ffi.dart';
@@ -7,6 +11,15 @@ import 'package:sourin_spike/ui/widgets/backup_panel.dart';
 import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 
 const previewError = '暂时无法读取本机备份信息，请重新读取后再导出。';
+
+class OwnedFileSelector extends fsi.FileSelectorPlatform {
+  @override
+  Future<fsi.XFile?> openFile({
+    List<fsi.XTypeGroup>? acceptedTypeGroups,
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) async => fsi.XFile('owned-import.zip');
+}
 
 Map<String, dynamic> previewReply() => {
   'version': 1,
@@ -31,6 +44,60 @@ Future<void> mountPanel(WidgetTester tester) async {
 
 void main() {
   tearDown(() => SourinCore.debugCallAsyncTransport = null);
+
+  for (final lateFailure in [false, true]) {
+    testWidgets(
+      'import refresh wins over pending initial preview ${lateFailure ? 'failure' : 'success'}',
+      (tester) async {
+        final oldSelector = fsi.FileSelectorPlatform.instance;
+        addTearDown(() => fsi.FileSelectorPlatform.instance = oldSelector);
+        fsi.FileSelectorPlatform.instance = OwnedFileSelector();
+        final initial = Completer<dynamic>();
+        var reads = 0;
+        SourinCore.debugCallAsyncTransport = (cmd, args) async {
+          if (cmd == 'backup_default_name') return 'owned.zip';
+          if (cmd == 'backup_preview') {
+            if (++reads == 1) return initial.future;
+            return previewReply();
+          }
+          if (cmd == 'backup_inspect') return previewReply();
+          if (cmd == 'backup_import') return {'favorites_added': 2};
+          throw StateError('Unexpected operation: $cmd');
+        };
+        await mountPanel(tester);
+        expect(find.text('读取中…'), findsOneWidget);
+        await tester.tap(find.text('选择文件'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(find.text('确认导入'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.text('导入完成'), findsWidgets);
+        if (lateFailure) {
+          initial.completeError(StateError('old initial failure'));
+        } else {
+          initial.complete({
+            ...previewReply(),
+            'counts': {'favorites': 0},
+          });
+        }
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final row = find.ancestor(
+          of: find.text('收藏'),
+          matching: find.byType(Row),
+        );
+        expect(
+          find.descendant(of: row, matching: find.text('2')),
+          findsOneWidget,
+        );
+        expect(find.text(previewError), findsNothing);
+        expect(reads, 2);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
 
   for (final malformedReply in [false, true]) {
     testWidgets(

@@ -682,6 +682,48 @@ void main() {
     },
   );
 
+  testWidgets('replay after clamped resume retires the old resume wait', (
+    tester,
+  ) async {
+    await _mount(tester);
+    final native = tester.widget<Video>(find.byType(Video)).controller.player.platform
+        as NativePlayer;
+    final requests = <Duration>[];
+    expect(debugPlayerSetOpenForProbe((_, {required bool play}) async {
+      debugPlayerPushDurationForProbe(const Duration(seconds: 600));
+    }), isTrue);
+    expect(debugPlayerSetResumeSeekForProbe((target) async {
+      requests.add(target);
+      debugPlayerPushPositionForProbe(target);
+    }), isTrue);
+    expect(debugPlayerSetPendingSeekForProbe(const Duration(seconds: 800)), isTrue);
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    debugPlayerPushWidthForProbe(1920);
+    debugPlayerPushBufferingForProbe(false);
+    debugPlayerPushPositionForProbe(const Duration(seconds: 599));
+    await tester.pump();
+    expect(requests, [const Duration(seconds: 599)]);
+    expect(find.text('正在恢复播放位置…'), findsOneWidget);
+
+    // Drive the actual subscribed completion/playing streams. At EOF there
+    // cannot be a full second of post-seek progress before the file ends.
+    native.playingController.add(false);
+    native.completedController.add(true);
+    await tester.pump();
+    native.completedController.add(false);
+    native.playingController.add(true);
+    await tester.pump();
+    debugPlayerPushPositionForProbe(Duration.zero);
+    debugPlayerPushPositionForProbe(const Duration(milliseconds: 500));
+    debugPlayerPushPositionForProbe(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.text('正在恢复播放位置…'), findsNothing,
+        reason: 'BUSINESS_RED_EOF_RESUME: replay must not wait for the previous 599s target');
+    expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.playing);
+    expect(tester.takeException(), isNull);
+    await _finishMounted[tester]!();
+  });
+
   for (final frameBeforeFailure in [false, true]) {
     testWidgets(
       'failed resume stays terminal after late native events ($frameBeforeFailure)',

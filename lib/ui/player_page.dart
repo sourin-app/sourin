@@ -12634,6 +12634,16 @@ class _PlayerPageState extends State<PlayerPage>
     // 直播没有"播完"这回事（原版 `onEnded` 第一行就是 `if (isLive.value) return;`）
     if (_isLive) return;
 
+    // Note: .agents/notes/implemented/bug-fix/2026-11-25-windows-resume-eof-replay.md
+    // A clamped resume may reach EOF before one second of confirmation. Retire
+    // that request so replay cannot keep waiting for the previous end position.
+    if (_attempt.endPlayback(_attempt.token, _attemptNow)) {
+      _seekToken++;
+      _pendingSeek = null;
+      _attemptView.value++;
+      _syncAttemptWatchdog();
+    }
+
     switch (_endAction) {
       case PlayEndAction.singleLoop:
         // 单集循环：回到 0 接着播（原版 flashTip("单集循环")）

@@ -7,6 +7,7 @@ enum PlaybackAttemptPhase {
   firstFrame,
   buffering,
   playing,
+  ended,
   failed,
   cancelled,
 }
@@ -19,6 +20,7 @@ extension PlaybackAttemptPhaseText on PlaybackAttemptPhase {
     PlaybackAttemptPhase.firstFrame => '正在等待首帧…',
     PlaybackAttemptPhase.buffering => '正在缓冲…',
     PlaybackAttemptPhase.playing => '正在播放',
+    PlaybackAttemptPhase.ended => '已播放完毕',
     PlaybackAttemptPhase.failed => '本次播放未能完成',
     PlaybackAttemptPhase.cancelled => '已取消本次播放',
   };
@@ -78,7 +80,10 @@ class PlaybackAttemptStatus {
       phase == PlaybackAttemptPhase.cancelled;
   bool get waitingForResume => _resumeSeek != null;
   bool get waiting =>
-      !terminal && (waitingForResume || phase != PlaybackAttemptPhase.playing);
+      !terminal &&
+      (waitingForResume ||
+          (phase != PlaybackAttemptPhase.playing &&
+              phase != PlaybackAttemptPhase.ended));
   bool accepts(int token) => token == _token && !terminal;
   bool get hasFrame => _hasFrame;
 
@@ -275,6 +280,22 @@ class PlaybackAttemptStatus {
     _resumeCommandCompleted = false;
     _resumeAwaitingBaseline = false;
     _resumeProgress = Duration.zero;
+  }
+
+  /// EOF retires the old wait without claiming that its resume target was
+  /// confirmed. Replay can resume ordinary observations in the same open.
+  bool endPlayback(int token, Duration now) {
+    if (!accepts(token) ||
+        (phase != PlaybackAttemptPhase.firstFrame &&
+            phase != PlaybackAttemptPhase.buffering &&
+            phase != PlaybackAttemptPhase.playing)) {
+      return false;
+    }
+    _clearResumeSeek();
+    _buffering = false;
+    _userSeeksInFlight.clear();
+    _awaitingUserSeekEcho = false;
+    return transition(token, PlaybackAttemptPhase.ended, now);
   }
 
   /// Mark before dispatch: a native seek may publish position synchronously.

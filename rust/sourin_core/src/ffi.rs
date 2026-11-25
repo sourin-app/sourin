@@ -1385,6 +1385,24 @@ async fn dispatch_inner(req: &str) -> String {
             let outro_start = a.u64_opt("outro_start");
             let outro_end = a.u64_opt("outro_end");
             let auto_skip = a.bool("auto_skip").ok();
+            let replace = if a.value_opt("replace").is_some() {
+                match a.bool("replace") {
+                    Ok(value) => value,
+                    Err(e) => return err_json(&e, "other"),
+                }
+            } else { false };
+            if replace {
+                // A malformed full snapshot must not turn bad numbers into
+                // missing points and silently clear the saved settings.
+                for field in ["intro_start", "intro_end", "outro_start", "outro_end"] {
+                    if a.value_opt(field).is_some() {
+                        if let Err(e) = a.u64(field) { return err_json(&e, "other"); }
+                    }
+                }
+                if a.value_opt("auto_skip").is_some() {
+                    if let Err(e) = a.bool("auto_skip") { return err_json(&e, "other"); }
+                }
+            }
             /*
              * ★ midrolls：形如 `[{start,end},…]`，**允许缺省**（缺省 ⇒ 空数组 = 旧行为）。
              * 解析放在这里（不放进 args.rs）：错误文案要能说清"第 N 段缺 start"，
@@ -1406,6 +1424,7 @@ async fn dispatch_inner(req: &str) -> String {
                     outro_end,
                     auto_skip,
                     midrolls,
+                    replace,
                 )
             })
         }
@@ -3187,6 +3206,10 @@ fn split_login_kind_marker(msg: &str) -> (&str, Option<&str>) {
 // ═══════════════════════════════════════════════════════════════════════
 //  测试
 // ═══════════════════════════════════════════════════════════════════════
+
+#[cfg(test)]
+#[path = "windows_skip_snapshot_ffi_tests.rs"]
+mod windows_skip_snapshot_ffi_tests;
 
 #[cfg(test)]
 mod windows_catalogue_error_boundary_tests {

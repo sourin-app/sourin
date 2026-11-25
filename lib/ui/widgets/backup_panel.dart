@@ -206,6 +206,7 @@ class _BackupPanelState extends State<BackupPanel> {
   BackupPreview? _preview;
   bool _loading = false;
   String? _previewError;
+  int _previewRequest = 0;
 
   /// 用户选中的待导入包（**尚不导入** —— 要先给他看内容）
   ({String path, BackupPreview info})? _picked;
@@ -311,8 +312,9 @@ class _BackupPanelState extends State<BackupPanel> {
   }
 
   /// 拉"本机将导出什么"
-  Future<void> _loadPreview() async {
-    if (!mounted || _loading) return;
+  Future<void> _loadPreview({bool afterImport = false}) async {
+    if (!mounted || (_loading && !afterImport)) return;
+    final request = ++_previewRequest;
     setState(() {
       _loading = true;
       _preview = null;
@@ -320,14 +322,14 @@ class _BackupPanelState extends State<BackupPanel> {
     });
     try {
       final p = await SourinApi.backupPreview();
-      if (!mounted) return;
+      if (!mounted || request != _previewRequest) return;
       setState(() {
         _preview = p;
         _loading = false;
       });
     } catch (e) {
+      if (!mounted || request != _previewRequest) return;
       AppLog.write('BACKUP_INIT', '本机备份预览读取失败：$e');
-      if (!mounted) return;
       setState(() {
         _previewError = '暂时无法读取本机备份信息，请重新读取后再导出。';
         _loading = false;
@@ -814,7 +816,7 @@ class _BackupPanelState extends State<BackupPanel> {
         _busy = '';
       });
       // 刷新本机预览（条数变了）
-      await _loadPreview();
+      await _loadPreview(afterImport: true);
     } catch (e) {
       _log('导入：失败（${sw.elapsedMilliseconds} ms）$e');
       if (!mounted) return;

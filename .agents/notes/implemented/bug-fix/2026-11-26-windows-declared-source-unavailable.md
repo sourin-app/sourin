@@ -16,7 +16,10 @@ HTTP 源的现有 manifest 契约支持 working=false 与 brokenReason。核心�
 
 - 明暗两个真实搜索页用例在原实现失败；修复后确认源名称、声明提示、正文不泄漏。同一源更新成 working=true 后，即使错误仍含“停止服务”，也只按本次请求失败显示。
 - 首轮相关回归36过2失败：旧 search_all_test 仅匹配直接函数调用和单独 mounted 判断，现有函数引用与代次联合判断已不满足字符串写法。原失败保留。将这两项改为真实 SearchPage 经实际 SourinApi 流入口验证：流完成前首个结果可见；页面卸载后的事件返回 false、不写失败、释放票据。后继38项全部通过。
-- 外置证据：search-unavailable-red-v58、search-unavailable-green-v58、search-unavailable-green-v58-r2。当前与 HEAD 临时副本分析通过，无新增诊断；匹配新包实际声明状态及恢复仍待后继。完整13与18继续开放。
+- 外置证据：search-unavailable-red-v58、search-unavailable-green-v58、search-unavailable-green-v58-r2。当前与 HEAD 临时副本均4条既有info，无新增诊断。
+- v54实际两轮搜索验收通过：独立HTTP源manifest声明working=false，原搜索显示明确声明，服务端搜索请求为零；服务恢复声明后，同资料新进程原搜索收到503，再次200空结果正常恢复。20步、两次原Ask/Quit自然exit0及Job零成员核对，七业务表/三个JS/开关不变；842源码/67成员/ZIP逐SHA一致。
+- 首轮工具在ready.json产生前读树，被就绪前置拒绝且没有发动作；原日志保留，后继待就绪后读取成功，不改守卫。
+- 同时实际发现首页把已启用但声明不可用的源隐藏后，仍提示“在设置里启用或导入”。原启动截图及树保留，declared-source-actual-v59/result.json整体false，搜索通过与首页失败分别记录。首页文案修复继续，完整13与18保持开放。
 
 ## Alternatives considered
 

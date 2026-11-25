@@ -26,4 +26,4 @@ Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-clie
 
 ## Consequences
 
-两方向草稿保留取得当前Windows包实际通过。后继 `w24-js-link-save-v32` 与 `w24-js-link-reopen-v32` 已完成旧交互的链接保存和新进程默认链接模式读回；两次自然 exit0，Job 分别连续 8.032 / 8.031 秒无成员，汇总 `windows-js-link-legacy-v32.json`。用户随后要求独立字段和持久化选择，这些历史通过不代表新需求完成；新需求见 [独立字段计划](../../proposed/feature/2026-11-25-plugin-separate-fields.md)。10和18项整体保持开放。
+两方向草稿保留取得当前Windows包实际通过。后继 `w24-js-link-save-v32` 与 `w24-js-link-reopen-v32` 已完成旧交互的链接保存和新进程默认链接模式读回；两次自然 exit0，Job 分别连续 8.032 / 8.031 秒无成员，汇总 `windows-js-link-legacy-v32.json`。用户随后要求独立字段和持久化选择，这些历史通过不代表新需求完成；后继实现与验收见 [独立字段](../feature/2026-11-25-plugin-separate-fields.md)。18项整体保持开放。

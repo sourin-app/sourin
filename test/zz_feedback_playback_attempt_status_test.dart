@@ -300,6 +300,44 @@ void main() {
     expect(a.check(token, sec(560))?.phase, PlaybackAttemptPhase.buffering);
   });
 
+  test('EOF retires resume wait; replay still detects a later real stall', () {
+    final a = begin(PlaybackAttemptPhase.firstFrame);
+    final token = a.token;
+    a.firstFrame(token, sec(1));
+    final resume = a.beginResumeSeek(token, sec(2));
+    a.prepareResumeSeek(token, resume, sec(599), sec(3));
+    a.completeResumeSeek(token, resume);
+    a.observePosition(token, sec(599), sec(4));
+    expect(a.waitingForResume, isTrue);
+    expect(a.endPlayback(token, sec(5)), isTrue);
+    expect(a.phase, PlaybackAttemptPhase.ended);
+    expect(a.waiting, isFalse);
+    expect(a.waitingForResume, isFalse);
+    expect(a.completeResumeSeek(token, resume), isFalse);
+    expect(a.check(token, sec(500)), isNull);
+
+    a.observePosition(token, zero, sec(501));
+    a.observePosition(token, sec(1), sec(502));
+    expect(a.phase, PlaybackAttemptPhase.playing);
+    a.buffering(token, true, sec(503));
+    expect(a.check(token, sec(562)), isNull);
+    expect(a.check(token, sec(563))?.phase, PlaybackAttemptPhase.buffering);
+  });
+
+  test('EOF cannot finish metadata, a failed attempt, or a newer token', () {
+    final a = begin(PlaybackAttemptPhase.resolving);
+    final old = a.token;
+    expect(a.endPlayback(old, sec(1)), isFalse);
+    expect(a.phase, PlaybackAttemptPhase.resolving);
+    final current = a.begin(phase: PlaybackAttemptPhase.firstFrame,
+        now: sec(2), contextLabel: '下一集');
+    expect(a.endPlayback(old, sec(3)), isFalse);
+    expect(a.phase, PlaybackAttemptPhase.firstFrame);
+    a.fail(current);
+    expect(a.endPlayback(current, sec(4)), isFalse);
+    expect(a.phase, PlaybackAttemptPhase.failed);
+  });
+
   test('user seek retires the old resume and its late completion', () {
     final a = begin(PlaybackAttemptPhase.firstFrame);
     final token = a.token;

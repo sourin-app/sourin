@@ -146,6 +146,7 @@ import 'player/episode_panel.dart';
 import 'player/player_bottom_bar.dart';
 import 'player/player_buffer_poller.dart';
 import 'player/playback_attempt_status.dart';
+import 'player/resume_seek_support.dart';
 import 'player/player_more_menu.dart';
 import 'player/player_popover.dart';
 import 'player/player_settings_portal.dart';
@@ -6859,6 +6860,9 @@ class _PlayerPageState extends State<PlayerPage>
 
   Future<void> _load() async {
     if (!mounted || _playClosed) return;
+    final rejectedResume = _resumeFailureAttempt == _attempt.token
+        ? _pendingSeek
+        : null;
     final networkRetry =
         _error != null &&
         _current != null &&
@@ -7122,7 +7126,10 @@ class _PlayerPageState extends State<PlayerPage>
        * ⚠️ 必须在 `_startPlayback` **之前** —— 它会消费 `_pendingSeek`
        *    并 seek。放到后面就等于"先从头播，再跳"，用户会看到画面闪回去。
        */
-      await _awaitAttempt(_prepareResume(), attemptToken);
+      await _awaitAttempt(
+        _prepareResume(retryResume: rejectedResume),
+        attemptToken,
+      );
 
       /*
        * ★★★ task-26：**续播准备期间**也可能换集（`_prepareResume` 里 `await
@@ -7176,7 +7183,12 @@ class _PlayerPageState extends State<PlayerPage>
   /// ④ **不照抄** —— 原因见下面 `pos <= 0` 那段的注释
   /// （我们的 PlayerPage 没有「继续观看」传参，照抄会让"看 3 秒就退"
   /// 永远回 0，表现得像功能坏了）。这是**唯一的偏差**，报告里单列。
-  Future<void> _prepareResume() async {
+  Future<void> _prepareResume({Duration? retryResume}) async {
+    if (retryResume != null) {
+      _pendingSeek = retryResume;
+      _resumedThisSession = true;
+      return;
+    }
     // ① 直播没有进度概念
     if (_isLive) return;
     /*
@@ -8245,6 +8257,40 @@ class _PlayerPageState extends State<PlayerPage>
   /// ```
   // Test-only native seek boundary. Null preserves the real player call.
   Future<void> Function(Duration)? _resumeSeekForProbe;
+  Future<String> Function(String)? _resumeReadForProbe;
+
+  Future<ResumeSeekSupport> _readResumeSeekSupport() async {
+    // A replaced open has no native file. Its tests must supply capability
+    // observations explicitly; ordinary runs always query the current player.
+    if (debugPlayerSkipOpenForProbe && _resumeReadForProbe == null) {
+      return const ResumeSeekSupport();
+    }
+    final native = _player.platform;
+    final probe = _resumeReadForProbe;
+    if (probe == null && native is! NativePlayer) {
+      return const ResumeSeekSupport();
+    }
+    Future<String?> read(String key) async {
+      try {
+        return await (probe != null
+                ? probe(key)
+                : (native as NativePlayer).getProperty(key))
+            .timeout(const Duration(seconds: 2));
+      } catch (_) {
+        return null;
+      }
+    }
+    final values = await Future.wait([
+      read('seekable'),
+      read('partially-seekable'),
+      read('demuxer-cache-state'),
+    ]);
+    return ResumeSeekSupport(
+      seekable: values[0],
+      partial: values[1],
+      cacheState: values[2],
+    );
+  }
 
   Future<void> _seekAfterReady(Duration target, int token) async {
     if (_resumeSeekDone) return;
@@ -8279,6 +8325,8 @@ class _PlayerPageState extends State<PlayerPage>
       return;
     }
 
+    final support = await _readResumeSeekSupport();
+    if (!mounted || token != _seekToken || !_attempt.accepts(attemptToken)) return;
     final dur = _realDuration > Duration.zero ? _realDuration : _duration;
     /*
      * 夹取到真实时长内。
@@ -8287,14 +8335,18 @@ class _PlayerPageState extends State<PlayerPage>
      *    立刻触发 `completed`（用户一进来就"播放结束 + 连播倒计时"）。
      */
     var t = target;
-    if (dur > Duration.zero && t > dur) t = dur;
+    if (!support.limited && dur > Duration.zero && t > dur) t = dur;
     // 留 1 秒余量，避免正好落在结尾
-    if (dur > Duration.zero && t >= dur) {
+    if (!support.limited && dur > Duration.zero && t >= dur) {
       t = dur - const Duration(seconds: 1);
     }
     if (t < Duration.zero) t = Duration.zero;
 
     try {
+      if (!support.allows(target)) {
+        AppLog.write('PLAY', '续播未提交：当前媒体跳转受限，保留原历史位置');
+        throw const UnsupportedResumeSeek();
+      }
       if (!_attempt.prepareResumeSeek(attemptToken, resumeWait, t, _attemptNow)) {
         return;
       }
@@ -12240,6 +12292,9 @@ class _PlayerPageState extends State<PlayerPage>
     // after a cache-tuple cancellation. The next guarded open re-enables saving.
     if (_cacheTupleCancelled) return;
     _publishPlaybackProgress();
+    // A frame near the start is not the user's resumed position. This also
+    // protects the original row on explicit failure, retry and final disposal.
+    if (_pendingSeek != null || _attempt.waitingForResume) return;
     if (_isLive) return; // 直播没有进度概念
     if (_duration <= Duration.zero) return;
 
@@ -23806,6 +23861,15 @@ bool debugPlayerSetResumeSeekForProbe(Future<void> Function(Duration)? seek) {
   final s = _livePlayerState;
   if (s == null) return false;
   s._resumeSeekForProbe = seek;
+  return true;
+}
+
+/// Replace only native capability reads for the real resume path.
+@visibleForTesting
+bool debugPlayerSetResumeReadForProbe(Future<String> Function(String)? read) {
+  final s = _livePlayerState;
+  if (s == null || !debugPlayerSkipOpenForProbe) return false;
+  s._resumeReadForProbe = read;
   return true;
 }
 

@@ -547,6 +547,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
       ui.TextField(
         key: const ValueKey('source-manager-search'),
         controller: _searchController,
+        semanticLabel: '搜索源名称',
         onChanged: (value) => setState(() => _query = value),
         decoration: const InputDecoration(
           hintText: '搜索源名称',
@@ -752,18 +753,22 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                     ),
                   ),
                   const SizedBox(width: Sp.x2),
-                  ui.Switch(
-                    key: ValueKey('source-enabled-${provider.id}'),
-                    value: provider.enabled,
-                    onChanged: _busy
-                        ? null
-                        : (value) => _change(() async {
-                            final saved = await SourinApi.setProviderEnabled(
-                              provider.id,
-                              value,
-                            );
-                            if (!saved) throw StateError('源已不存在，请重新加载列表');
-                          }),
+                  Semantics(
+                    container: true,
+                    label: '启用 ${sourceDisplayLabel(provider.name)}',
+                    child: ui.Switch(
+                      key: ValueKey('source-enabled-${provider.id}'),
+                      value: provider.enabled,
+                      onChanged: _busy
+                          ? null
+                          : (value) => _change(() async {
+                              final saved = await SourinApi.setProviderEnabled(
+                                provider.id,
+                                value,
+                              );
+                              if (!saved) throw StateError('源已不存在，请重新加载列表');
+                            }),
+                    ),
                   ),
                   AppMenuButton<String>(
                     tooltip: '源操作',

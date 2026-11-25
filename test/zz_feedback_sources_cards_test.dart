@@ -1,3 +1,4 @@
+import 'dart:ui' as semantics_ui;
 import 'package:flutter/services.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:flutter_test/flutter_test.dart';
@@ -155,6 +156,37 @@ Future<void> _finish(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('source filter and switches expose named original semantic actions', (tester) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      final b = await _mount(tester);
+      final input = tester.getSemantics(find.bySemanticsLabel('搜索源名称'));
+      expect(input.getSemanticsData().hasAction(semantics_ui.SemanticsAction.tap), isTrue);
+      input.owner!.performAction(input.id, semantics_ui.SemanticsAction.tap);
+      await tester.pumpAndSettle();
+      final focusedInput = tester.getSemantics(find.bySemanticsLabel('搜索源名称'));
+      expect(focusedInput.getSemanticsData().hasAction(semantics_ui.SemanticsAction.setText), isTrue);
+      focusedInput.owner!.performAction(focusedInput.id, semantics_ui.SemanticsAction.setText, '来源 1');
+      await tester.pumpAndSettle();
+      expect(_card(0), findsNothing);
+      expect(_card(1), findsOneWidget);
+      final toggle = tester.getSemantics(find.bySemanticsLabel('启用 来源 1'));
+      expect(toggle.getSemanticsData().flagsCollection.isToggled, semantics_ui.Tristate.isFalse);
+      expect(toggle.getSemanticsData().hasAction(semantics_ui.SemanticsAction.tap), isTrue);
+      toggle.owner!.performAction(toggle.id, semantics_ui.SemanticsAction.tap);
+      await tester.pumpAndSettle();
+      expect(b.writes, hasLength(1));
+      expect(b.writes.single['command'], 'set_provider_enabled');
+      expect(b.writes.single['id'], 'feedback-card-1');
+      expect(b.writes.single['enabled'], true);
+      expect(tester.getSemantics(find.bySemanticsLabel('启用 来源 1')).getSemanticsData().flagsCollection.isToggled, semantics_ui.Tristate.isTrue);
+      expect(b.notifications, 1);
+      await _finish(tester);
+    } finally {
+      semantics.dispose();
+    }
+  });
+
   testWidgets(
     'wide cards use actual available width in source order without writes',
     (tester) async {

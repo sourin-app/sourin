@@ -74,6 +74,8 @@ import 'package:window_manager/window_manager.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'core/app_tray.dart';
+import 'core/app_log.dart';
+import 'core/keyboard_diagnostics.dart';
 import 'core/app_logo.dart';
 import 'ui/widgets/app_logo.dart';
 import 'ui/app_update_bootstrap.dart';
@@ -342,6 +344,11 @@ class ShellScope extends InheritedNotifier<ValueNotifier<AppTab>> {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  if (Platform.isWindows &&
+      Platform.environment['SOURIN_KEYBOARD_DIAGNOSTICS'] == '1') {
+    KeyboardDiagnostics(write: (line) => AppLog.write('KEYBOARD', line)).start();
+  }
 
   /*
    * ══════════════════════════════════════════════════════════════════════

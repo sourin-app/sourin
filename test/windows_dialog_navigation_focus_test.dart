@@ -56,6 +56,40 @@ bool _focusInsideDialog() {
 }
 
 void main() {
+  testWidgets(
+    'Windows repeated close dialogs retain keyboard after theme changes',
+    (tester) async {
+      await _mount(tester);
+      final navigator = AppTray.navigatorKey.currentState!;
+      navigator.push(
+        MaterialPageRoute<void>(builder: (_) => const ThemeSettingsPage()),
+      );
+      await tester.pumpAndSettle();
+      final closedStates = <bool>[];
+      for (final label in ['跟随系统', '深色', '跟随系统']) {
+        await tester.tap(find.text(label).first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('shell-window-close')));
+        AppTray.instance.onWindowClose();
+        await tester.pumpAndSettle();
+        expect(find.text('要关闭还是彻底退出？'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        final closed = find.text('要关闭还是彻底退出？').evaluate().isEmpty;
+        closedStates.add(closed);
+        if (!closed) {
+          await tester.tap(find.text('取消'));
+          await tester.pumpAndSettle();
+        }
+      }
+      expect(closedStates, [true, true, true]);
+      expect(AppTray.instance.action, CloseAction.ask);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   for (final mode in [AppThemeMode.light, AppThemeMode.dark]) {
     testWidgets('Windows $mode close dialog Esc cancels without remembering', (
       tester,

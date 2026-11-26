@@ -327,3 +327,52 @@ async fn appget_failure_kind_preserves_connection_failure_as_network() {
         .await.expect("closed loopback port must fail promptly").unwrap_err();
     assert_eq!(error.kind, crate::model::ErrorKind::Network, "{}", error.message);
 }
+
+async fn assert_appget_stream_kind(status: StatusCode, body: String, expected: Option<&str>) {
+    let origin = serve(move |r| {
+        assert_eq!(r.uri.path(), P_SEARCH);
+        (status, body.clone()).into_response()
+    }).await;
+    let root = scratch("appget-stream-kind");
+    let state = AppState::bootstrap(root.clone()).await.unwrap();
+    for manifest in state.registry.manifests() { state.registry.set_enabled(&manifest.id, false); }
+    let tag = format!("tvbox-vod-v1:{}", "a".repeat(64));
+    state.registry.register_with_default_enabled_and_health(
+        Arc::new(result_provider(&origin.url)), true, Some(tag.clone()),
+    );
+    let mut events = Vec::new();
+    crate::commands::search_all_stream_with_health(&state, "fixture", 1, |event, lease| {
+        events.push((serde_json::to_value(event).unwrap(), lease));
+        true
+    }).await.unwrap();
+    assert_eq!(events.len(), 1);
+    let (event, lease) = &events[0];
+    assert_eq!(event["provider"], "appget-result");
+    assert_eq!(event["kind"], "miss");
+    assert_eq!(lease.as_ref().unwrap().config_tag, tag);
+    assert_eq!(lease.as_ref().unwrap().provider_id, "appget-result");
+    assert_eq!(event["error_kind"].as_str(), expected, "{event}");
+    assert_eq!(event["reason"].as_str().unwrap().is_empty(), expected.is_none());
+    assert_eq!(origin.hits.lock().unwrap().len(), 1);
+    // Legacy callers retain the reason-only shape and normal empty semantics.
+    let legacy = state.registry.search_all("fixture", 1).await;
+    assert!(legacy.results.is_empty());
+    assert_eq!(legacy.skipped, vec![("appget-result".into(), event["reason"].as_str().unwrap().into())]);
+    drop(state);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn appget_stream_kind_preserves_parse_and_lease() {
+    assert_appget_stream_kind(StatusCode::OK, encrypted(serde_json::json!({"search_list":{}})), Some("parse")).await;
+}
+
+#[tokio::test]
+async fn appget_stream_kind_preserves_network_and_lease() {
+    assert_appget_stream_kind(StatusCode::SERVICE_UNAVAILABLE, "fixture unavailable".into(), Some("network")).await;
+}
+
+#[tokio::test]
+async fn appget_stream_kind_does_not_mark_empty_success_as_error() {
+    assert_appget_stream_kind(StatusCode::OK, encrypted(serde_json::json!({"search_list":[]})), None).await;
+}

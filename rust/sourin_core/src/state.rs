@@ -1483,7 +1483,7 @@ mod tests {
                     true
                 }).await.unwrap();
                 assert_eq!(events.len(), 1);
-                assert!(matches!(&events[0], crate::commands::SearchStreamEvent::Miss { provider, reason }
+                assert!(matches!(&events[0], crate::commands::SearchStreamEvent::Miss { provider, reason, .. }
                     if provider == "tp-on" && reason.is_empty()),
                     "only enabled JS must receive a streaming search");
             }

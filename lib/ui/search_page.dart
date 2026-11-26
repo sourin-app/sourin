@@ -759,7 +759,7 @@ class SearchPageState extends State<SearchPage> {
         reason: _unavailableProviderIds.contains(event.provider)
             ? '源已声明不可用，可在设置中查看原因或更新配置'
             : SourceFailure.fromError(
-                SourinCoreException(reason, 'other'),
+                SourinCoreException(reason, event.errorKind ?? 'other'),
               ).safeSummary,
       ),
     ];

@@ -10,6 +10,17 @@ use crate::model::*;
 use crate::provider::*;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
+
+// None is a successful empty page; a failure retains the provider's known kind.
+pub(crate) type SearchOutcome = std::result::Result<
+    (String, String, Page<MediaItem>), (String, Option<ProviderError>),
+>;
+
+fn reason_only(outcome: SearchOutcome) -> std::result::Result<
+    (String, String, Page<MediaItem>), (String, String),
+> {
+    outcome.map_err(|(id, error)| (id, error.map(|e| e.message).unwrap_or_default()))
+}
 /// Provider 注册表
 #[derive(Default)]
 pub struct Registry {
@@ -243,7 +254,7 @@ impl Registry {
         let mut skipped = Vec::new();
 
         self.for_each_search(keyword, page, |outcome, _| {
-            match outcome {
+            match reason_only(outcome) {
                 Ok(r) => results.push(r),
                 Err(s) => skipped.push(s),
             }
@@ -301,10 +312,7 @@ impl Registry {
     ///（要求 <5s；实测 0.38s）。
     async fn for_each_search<F>(&self, keyword: &str, page: u32, mut on_result: F)
     where
-        F: FnMut(
-            std::result::Result<(String, String, Page<MediaItem>), (String, String)>,
-            Option<HealthLease>,
-        ) -> bool,
+        F: FnMut(SearchOutcome, Option<HealthLease>) -> bool,
     {
         /// ★ 并发上限 = 12（依据见上表：6→12 快 28%，12→26 只快 15% 但资源翻倍）
         const MAX_CONCURRENT: usize = 12;
@@ -314,25 +322,26 @@ impl Registry {
             p: Arc<dyn MediaProvider>,
             keyword: String,
             page: u32,
-        ) -> std::result::Result<(String, String, Page<MediaItem>), (String, String)> {
+        ) -> SearchOutcome {
             let m = p.manifest();
             if !m.working {
                 return Err((
                     m.id.clone(),
-                    m.broken_reason.clone().unwrap_or_else(|| "该源已失效".into()),
+                    Some(ProviderError::new(ErrorKind::Broken,
+                        m.broken_reason.clone().unwrap_or_else(|| "该源已失效".into()))),
                 ));
             }
             match p.search(&keyword, page).await {
                 Ok(page_data) => {
                     if page_data.items.is_empty() {
                         // 搜到了但没结果 —— 也回调一次，让 UI 能统计"已搜 N 个源"
-                        Err((m.id.clone(), String::new()))
+                        Err((m.id.clone(), None))
                     } else {
                         Ok((m.id.clone(), m.name.clone(), page_data))
                     }
                 }
                 // ★ 错误隔离：记下原因，继续下一个
-                Err(e) => Err((m.id.clone(), e.message)),
+                Err(e) => Err((m.id.clone(), Some(e))),
             }
         }
 
@@ -390,7 +399,7 @@ impl Registry {
         let kw = keyword.to_string();
         let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT));
         let mut set: tokio::task::JoinSet<
-            HealthOutcome<(String, String, Page<MediaItem>), (String, String)>,
+            HealthOutcome<(String, String, Page<MediaItem>), (String, Option<ProviderError>)>,
         > = tokio::task::JoinSet::new();
 
         for p in targets {
@@ -504,15 +513,21 @@ impl Registry {
          * 首批里只要有一个 2s 的源，0.3s 就到的结果也要压到 2s ——
          * 恰好毁掉流式的核心价值。详见 `for_each_search` 的说明。
          */
-        self.for_each_search(keyword, page, |outcome, _| on_result(outcome)).await;
+        self.for_each_search(keyword, page, |outcome, _| on_result(reason_only(outcome))).await;
     }
 
-    pub async fn search_all_stream_with_health<F>(&self, keyword: &str, page: u32, on_result: F)
+    pub async fn search_all_stream_with_health<F>(&self, keyword: &str, page: u32, mut on_result: F)
     where
         F: FnMut(
             std::result::Result<(String, String, Page<MediaItem>), (String, String)>,
             Option<HealthLease>,
         ) -> bool,
+    {
+        self.for_each_search(keyword, page, |outcome, health| on_result(reason_only(outcome), health)).await;
+    }
+
+    pub(crate) async fn search_all_stream_typed<F>(&self, keyword: &str, page: u32, on_result: F)
+    where F: FnMut(SearchOutcome, Option<HealthLease>) -> bool,
     {
         self.for_each_search(keyword, page, on_result).await;
     }

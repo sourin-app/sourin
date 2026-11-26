@@ -1512,6 +1512,7 @@ class SearchStreamEvent {
     this.pageCount,
     this.total,
     this.reason,
+    this.errorKind,
     this.error,
   });
 
@@ -1525,6 +1526,9 @@ class SearchStreamEvent {
 
   /// `miss` 时的失败原因
   final String? reason;
+
+  /// Provider error type, absent for successful empty results and older cores.
+  final String? errorKind;
 
   /// `error` 时的错误消息
   final String? error;
@@ -1546,6 +1550,7 @@ class SearchStreamEvent {
       pageCount: (j['page_count'] as num?)?.toInt(),
       total: (j['total'] as num?)?.toInt(),
       reason: j['reason'] as String?,
+      errorKind: j['error_kind'] as String?,
       error: j['error'] as String?,
     );
   }

@@ -6,7 +6,7 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
-08新增[源定义分类筛选](../../implemented/feature/2026-11-26-windows-category-filters.md)：HTTP/JS分类、FFI请求和页面选项已贯通，空值、默认、换类、分页和重试按源定义。JS/FFI与HTTP空值业务RED原件保留；42项核心、30项页面回归通过，完整lib静态对照531条既有诊断无新增。真实AppGet首页另确认有filter_type_list而原CSP丢失，需继续适配。新核心/新AOT与实际Windows后继继续，完整08/13/18仍开放。
+08新增[源定义分类筛选](../../implemented/feature/2026-11-26-windows-category-filters.md)：HTTP/JS分类、FFI请求和页面选项贯通，42项核心/30项页面回归通过，完整lib531条既有诊断无新增。v60实际空值/转义值、换类默认、第二页503原筛选重试与目录新维度通过；51步、自然exit0、148次Job零成员，七表/JS/原开关恢复及843源码/67成员/ZIP核对。真实AppGet首页有filter_type_list而原CSP丢失，适配继续；原RED保留，完整08/13/18仍开放。
 
 08/13新增[分类列表失败与重试](../../implemented/bug-fix/2026-11-26-windows-browse-failure-retry.md)：v58列表503假空态原false保留。五项业务RED与追加竞态RED后24项Windows回归通过，静态对照零诊断。v59实际503/坏格式/换分类清旧、下一页原页重试、目录刷新采用新69与成功空停止旧请求通过；23步、自然exit0、150次Job零成员、七表/插件/开关及842源码/67成员/ZIP核对。动态筛选及完整08/13/18仍开放。
 

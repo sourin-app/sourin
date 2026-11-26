@@ -32,6 +32,9 @@ class _AppMiuixDialogHostState extends State<AppMiuixDialogHost> {
   @override
   Widget build(BuildContext context) => FocusScope(
     node: _focusScope,
+    // Information-only dialogs have no autofocus editor. Give their scope
+    // initial focus so Esc reaches the shell and Tab stays inside the modal.
+    autofocus: true,
     child: miuix.MiuixPopupScope(
       establishRoot: true,
       child: miuix.MiuixPopupHost(

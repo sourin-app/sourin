@@ -6,6 +6,8 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+08新增[AppGet动态筛选](../../implemented/feature/2026-11-26-windows-appget-dynamic-filters.md)：真实源确认filter_type_list及1997年筛选的两部详情；三个业务RED后接通CSP当前分类/筛选请求，修复ID编码和坏格式假成功。AppGet、分类桥及HTTP/JS/FFI受影响回归通过；新核心包与实际Windows原界面后继继续，完整08/13/18保持开放。
+
 08新增[源定义分类筛选](../../implemented/feature/2026-11-26-windows-category-filters.md)：HTTP/JS分类、FFI请求和页面选项贯通，42项核心/30项页面回归通过，完整lib531条既有诊断无新增。v60实际空值/转义值、换类默认、第二页503原筛选重试与目录新维度通过；51步、自然exit0、148次Job零成员，七表/JS/原开关恢复及843源码/67成员/ZIP核对。真实AppGet首页有filter_type_list而原CSP丢失，适配继续；原RED保留，完整08/13/18仍开放。
 
 08/13新增[分类列表失败与重试](../../implemented/bug-fix/2026-11-26-windows-browse-failure-retry.md)：v58列表503假空态原false保留。五项业务RED与追加竞态RED后24项Windows回归通过，静态对照零诊断。v59实际503/坏格式/换分类清旧、下一页原页重试、目录刷新采用新69与成功空停止旧请求通过；23步、自然exit0、150次Job零成员、七表/插件/开关及842源码/67成员/ZIP核对。动态筛选及完整08/13/18仍开放。

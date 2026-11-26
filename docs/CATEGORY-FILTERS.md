@@ -23,4 +23,4 @@ HTTP `/categories` 和 JS `plugin.categories()` 的每个分类可附带 `filter
 
 切换筛选后重新请求第1页并清理旧结果。翻页、失败重试沿用该次选择，旧响应不能覆盖新筛选结果。换分类仅采用新分类的默认值，目录重新加载时只保留仍在当前源选项中的值。
 
-内置 CSP 适配器需依据各自上游协议读取筛选定义并构造请求；目前不为缺少协议证据的适配器填入年份、地区等假选项。该适配工作与 HTTP/JS 通道的宿主支持分别验收。
+内置 CSP 适配器通过 `categories` 和 `list_filtered` 可选方法接入。AppGet 从当次 `initV119.type_list[].filter_type_list` 读取维度和选项，支持其协议中的 class/area/lang/year/sort，并将选项值 URL 编码传入列表请求。不填固定年份或地区；源返回“全部”就传该真实值。不支持的非空筛选明确报错。其他 CSP 未声明筛选时沿用原 home/list 行为，缺少协议证据的适配器不填假选项。各适配器与 HTTP/JS 宿主通道分别验收。

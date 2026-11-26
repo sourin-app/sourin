@@ -244,23 +244,15 @@ impl CspProvider {
 
     /// Every refresh uses the current source directory, including an empty result.
     /// A request error remains an error; persisted classes cannot mask it as success.
-    async fn categories_or_probe(&self) -> Result<Vec<TvboxCategoryEntry>> {
-        let home = self
+    async fn categories_or_probe(&self) -> Result<Vec<Category>> {
+        let categories = self
             .site
-            .home(&self.ext)
+            .categories(&self.ext)
             .await
             .map_err(|e| classify_err(self.site.class(), e))?;
         log::debug!("CSP {} current categories: {}, imported snapshot: {}",
-            self.manifest.id, home.categories.len(), self.classes.len());
-        Ok(home
-            .categories
-            .into_iter()
-            .map(|c| TvboxCategoryEntry {
-                id: c.id,
-                name: c.name,
-                pid: None,
-            })
-            .collect())
+            self.manifest.id, categories.len(), self.classes.len());
+        Ok(categories)
     }
 }
 
@@ -440,24 +432,14 @@ impl MediaProvider for CspProvider {
     }
 
     async fn categories(&self) -> Result<Vec<Category>> {
-        Ok(self
-            .categories_or_probe()
-            .await?
-            .into_iter()
-            .map(|c| Category {
-                id: c.id,
-                name: c.name,
-                children: Vec::new(),
-                filters: Vec::new(),
-            })
-            .collect())
+        self.categories_or_probe().await
     }
 
     async fn list(&self, req: ListRequest) -> Result<Page<MediaItem>> {
         let page = if req.page == 0 { 1 } else { req.page };
         let out = self
             .site
-            .list(&req.category_id, page, &self.ext)
+            .list_filtered(&req.category_id, page, &req.filters, &self.ext)
             .await
             .map_err(|e| classify_err(self.site.class(), e))?;
         Ok(self.page_of(out))

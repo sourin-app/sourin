@@ -344,8 +344,23 @@ pub trait CspSite: Send + Sync {
     /// 首页：分类表 + 可选的预取条目
     async fn home(&self, ext: &str) -> Result<CspHome, String>;
 
+    /// Current source categories; adapters with filters override this without a second fetch.
+    async fn categories(&self, ext: &str) -> Result<Vec<crate::model::Category>, String> {
+        Ok(self.home(ext).await?.categories.into_iter().map(|category| crate::model::Category {
+            id: category.id, name: category.name, children: Vec::new(), filters: Vec::new(),
+        }).collect())
+    }
+
     /// 分类列表（`tid` 为 home 里给出的分类 id）
     async fn list(&self, tid: &str, page: u32, ext: &str) -> Result<CspList, String>;
+
+    /// Optional filtering must never silently return an unfiltered list.
+    async fn list_filtered(&self, tid: &str, page: u32, filters: &std::collections::HashMap<String, String>, ext: &str) -> Result<CspList, String> {
+        if !filters.is_empty() {
+            return Err("unsupported: 当前源尚不支持这些筛选条件".into());
+        }
+        self.list(tid, page, ext).await
+    }
 
     /// 搜索（`kw` 为关键词，`page` 从 1 起）
     ///

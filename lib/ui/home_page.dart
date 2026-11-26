@@ -1144,6 +1144,7 @@ class HomePageState extends State<HomePage> {
 
   bool _loading = true;
   String? _error;
+  bool _providerListError = false;
 
   // ══════════════════════════════════════════════════════════════════════
   //  ★★★ N9（2026-10-27）：聚合源**二级渠道**的 UI 状态
@@ -1550,7 +1551,12 @@ class HomePageState extends State<HomePage> {
 
   Future<void> _refreshCurrentSource() async {
     final provider = _currentSource;
-    if (provider.isEmpty || _manualRefreshes.contains(provider)) return;
+    // The registry can fail before any source is selected. Its retry must
+    // reload local metadata instead of silently returning for an empty id.
+    if ((provider.isEmpty && !_providerListError) ||
+        _manualRefreshes.contains(provider)) {
+      return;
+    }
     setState(() => _manualRefreshes.add(provider));
     try {
       await loadAll(force: true, reason: 'user-refresh');
@@ -1623,10 +1629,18 @@ class HomePageState extends State<HomePage> {
     if (reason != 'source-switch') {
       unawaited(_shelfKey.currentState?.load() ?? Future.value());
     }
+    var providersLoaded = false;
     try {
       // ① 无条件刷新源列表（见文件头注释 —— 这是修过的真 bug）
       final providers = await SourinApi.listProviders();
       if (!mounted || epoch != _homeLoadEpoch) return;
+      providersLoaded = true;
+      if (_providerListError) {
+        setState(() {
+          _providerListError = false;
+          _error = null;
+        });
+      }
       debugPrint('[HOME] listProviders → ${providers.length} 个');
       final enabled = providers.where((p) => p.enabled).toList();
       /*
@@ -2022,13 +2036,16 @@ class HomePageState extends State<HomePage> {
        */
       _maybeProbeLiveStrip();
     } catch (e) {
-      final message = SourceFailure.fromError(e).safeSummary;
+      final message = providersLoaded
+          ? SourceFailure.fromError(e).safeSummary
+          : '暂时无法读取本机的内容源列表，请重试。';
       debugPrint('[HOME] loadAll 失败：$message');
       if (mounted &&
           epoch == _homeLoadEpoch &&
           (_error != message || _loading)) {
         setState(() {
           _error = message;
+          _providerListError = !providersLoaded;
           _loading = false;
         });
       }
@@ -2655,7 +2672,11 @@ class HomePageState extends State<HomePage> {
                     SliverToBoxAdapter(
                       child: _SourceFailureCard(
                         count: 0,
-                        title: hasVisibleSections
+                        title: _providerListError
+                            ? hasVisibleSections
+                                  ? '正在显示上次内容，内容源列表读取失败'
+                                  : '内容源列表读取失败'
+                            : hasVisibleSections
                             ? '正在显示上次缓存，本次刷新失败'
                             : '当前源请求未完成',
                         message: _error!,

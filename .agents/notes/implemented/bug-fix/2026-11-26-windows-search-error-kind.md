@@ -21,6 +21,7 @@ Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-clie
 - `search-kind-dart-red-v70` 明暗页面和两种健康持久化四项失败。修复后 `search-kind-dart-green-v70-r2` 58项通过，含未知类型安全摘要、失败→空成功、拒收不改状态、健康租约与源参与；另原Windows输入/提交入口三项通过。
 - 首轮后继 `search-kind-dart-green-v70` 57通过1失败原件保留：旧空结果测试假定一次零时等待足以完成冷读。测试现先完成健康加载，专门的冷读不阻塞/读取失败用例仍保留并通过；未改变产品异步行为。
 - 当前与HEAD完整lib副本使用同一依赖分析，均95条既有诊断，代码/文本计数新增0。新核心、新AOT及实际Windows后继继续，完整13/18未关闭。
+- v58新核心与新AOT实际搜索通过：原输入框/搜索按钮依次收到坏格式、503、空成功，页面与磁盘分别为parse、network/503、succeeded=true，恢复后旧错误消失。17业务步、18命令，原Ask/Quit自然exit0、150次Job零成员8.016秒，七表/三个JS/开关及842源码/67成员/ZIP一致。`search-kind-actual-v70/result.json`整体false保留：随后“查看全部”分类列表503被误显示“这个分类暂无内容”，缺原重试。工具过早读取ready的未执行失败也保留，未改守卫。该分类列表缺口继续修复，搜索类型子链已通过，不关闭完整08/13/18。
 
 ## Alternatives considered
 

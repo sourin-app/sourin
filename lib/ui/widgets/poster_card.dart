@@ -45,6 +45,24 @@ import 'motion_prefs.dart';
 import 'press_feedback.dart';
 import '../../design/icons/app_icons.dart';
 
+/// Explicit refresh retries failed posters without discarding decoded images.
+class PosterRetryScope extends InheritedWidget {
+  const PosterRetryScope({
+    super.key,
+    required this.token,
+    required super.child,
+  });
+
+  final Object token;
+
+  static Object? tokenOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<PosterRetryScope>()
+      ?.token;
+
+  @override
+  bool updateShouldNotify(PosterRetryScope oldWidget) => token != oldWidget.token;
+}
+
 /// 海报卡片
 ///
 /// ```dart
@@ -209,6 +227,24 @@ class _PosterCardState extends State<PosterCard> {
   bool _failed = false;
   Timer? _retryTimer;
   int _retryCount = 0;
+  Object? _retryToken;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final token = PosterRetryScope.tokenOf(context);
+    if (token != _retryToken) {
+      _retryToken = token;
+      if (token != null && _failed) {
+        _retryTimer?.cancel();
+        _retryCount = 0;
+        // Reject callbacks still queued by the previous failed image.
+        _coverRevision++;
+        _loaded = false;
+        _failed = false;
+      }
+    }
+  }
 
   void _imageFailed(String? cover, int revision) {
     WidgetsBinding.instance.addPostFrameCallback((_) {

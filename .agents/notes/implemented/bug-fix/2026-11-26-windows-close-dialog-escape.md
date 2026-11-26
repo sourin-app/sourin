@@ -24,4 +24,6 @@ v62 实际关闭选择弹窗已经取得焦点，Tab、Shift+Tab 和 Enter 可�
 
 ## Consequences
 
-关闭选择 Esc 的源码修复与组件回归通过，新 Windows 包实际验收继续。v62 深色请求记录 Esc/Tab 无响应在真实源页组件测试中未复现，根因未定，不能声称本修复已经解决；完整 15、18 继续开放。
+v63 实际首次浅色关闭弹窗 Esc 取消通过；切深色后 Esc/Tab 失败，切回 system 浅色仍失败，因此问题不能归为深色专属。`dialog-actual-v80/result.json` 与全部截图/守卫拒绝原件保留。只读原生诊断确认前台属于产品、焦点为 FLUTTERVIEW、原生子窗口收到按键，但尚未证明 Dart 的焦点链收到。鼠标取消、恢复 system/quit、原 X 正常退出码 0，七张业务表及本轮 ui-prefs.json 字节不变。
+
+`dialog-repeat-sequence-v80` 首轮未模拟原生 window_manager 关闭回调，是夹具失败；补齐后 `dialog-repeat-sequence-v80-r2` 四项通过，仍未复现实际失败。后继增加默认关闭的 Windows 控制键诊断开关 `SOURIN_KEYBOARD_DIAGNOSTICS=1`，只记录控制键阶段、匿名焦点节点和 widget 类型，不记录字母、文本值或标签，不修改焦点，最多 400 行。完整 15、18 继续开放。

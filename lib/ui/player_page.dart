@@ -2942,14 +2942,15 @@ class _PlayerPageState extends State<PlayerPage>
   /// 最近一次搜索用的关键词（回填面板输入框）
   String _danmakuSearchKeyword = '';
 
-  /// 搜索**发起时**的取弹幕令牌 —— 结果回来时若令牌变了，说明这一集已经
-  /// 换过（或重取过）⇒ 结果**对不上画面**，只提示、不自动载入。
-  ///
-  /// ★ 判据与 `_loadDanmaku` 里的 `token != _danmakuFetchToken` 是**同一个**
-  ///   `_danmakuFetchToken`（换集/重取都会 ++）—— 不另造一枚令牌，
-  ///   否则两套判断会漂移（这正是"两份判据"的经典坑）。
-  int _danmakuSearchToken = -1;
+  /// Pending requests use the fetch token as well. Completed candidates belong
+  /// to the playback session, so binding one does not invalidate the others.
   int _danmakuSearchRequest = 0;
+  int _danmakuSearchGeneration = -1;
+
+  bool get _danmakuSearchIsStale =>
+      _danmakuSettings.searchStale ||
+      (_danmakuSearchGeneration >= 0 &&
+          _danmakuSearchGeneration != _playSessionGen);
 
   /// 最近一次选路结果（客户端是本地模式还是官方模式）。
   /// appId/appSecret 与 baseUrl 都是 ExternalDanmakuClient 的**构造快照**
@@ -10295,12 +10296,8 @@ class _PlayerPageState extends State<PlayerPage>
         searchKeyword: _danmakuSearchKeyword.isNotEmpty
             ? _danmakuSearchKeyword
             : _liveTitle.trim(),
-        // ★ 打开面板时**重算**"这批结果还对不对得上"：
-        //   用户可能在上次搜索之后换过集、再打开面板 —— 那时 stale 必须为真。
-        //   这是 `_danmakuSearchToken` 的**第二个**消费点（另一个在结果回来时）。
-        searchStale:
-            _danmakuSearchToken >= 0 &&
-            _danmakuSearchToken != _danmakuFetchToken,
+        // Reopening uses the same ownership check as the visible search page.
+        searchStale: _danmakuSearchIsStale,
       );
     });
   }
@@ -10377,7 +10374,7 @@ class _PlayerPageState extends State<PlayerPage>
       _danmakuSearchError = null;
       _danmakuSearchSearched = true;
       _danmakuSearchKeyword = kw;
-      _danmakuSearchToken = searchToken;
+      _danmakuSearchGeneration = generation;
       // 结果清空：上一次的关键词结果留着会被误读成"这次搜到的"
       _danmakuSearchResults = const <DanmakuMatch>[];
       _danmakuSettings = _danmakuSettings.copyWith(
@@ -18578,6 +18575,33 @@ class _PlayerPageState extends State<PlayerPage>
       isLive: _isLive,
     );
 
+    // Completed results need the same session ownership as pending requests.
+    // Keep the draft visible, but an old menu/confirmation cannot bind a new
+    // episode, source or query after an in-place playback change.
+    final searchGeneration = _playSessionGen;
+    final searchRequest = _danmakuSearchRequest;
+    final searchSettings = _danmakuSettings.copyWith(
+      searchStale: _danmakuSearchIsStale,
+      searchKeyword: _danmakuSearchKeyword.isNotEmpty
+          ? _danmakuSearchKeyword
+          : _liveTitle.trim(),
+    );
+    bool ownsSearchAction() =>
+        mounted &&
+        searchGeneration == _playSessionGen &&
+        searchRequest == _danmakuSearchRequest &&
+        !_danmakuSearchIsStale &&
+        !_danmakuSearchLoading;
+    void pickSearchMatch(DanmakuMatch match) {
+      if (ownsSearchAction()) _pickDanmakuMatch(match);
+    }
+    void bindSearchMatches(List<DanmakuMatch> matches) {
+      if (ownsSearchAction()) unawaited(_batchBindDanmaku(matches));
+    }
+    void bindSearchPlan(List<BatchBindPlanItem> items, String title) {
+      if (ownsSearchAction()) unawaited(_batchBindDanmakuPlan(items, title));
+    }
+
     final page = AppScaffold(
       backgroundColor: Colors.black,
       child: Focus(
@@ -19935,7 +19959,7 @@ class _PlayerPageState extends State<PlayerPage>
                           searchResults: _danmakuSettings.searchResults,
                           searchLoading: _danmakuSettings.searchLoading,
                           searchSearched: _danmakuSettings.searchSearched,
-                          searchStale: _danmakuSettings.searchStale,
+                          searchStale: searchSettings.searchStale,
                           searchFailed: _danmakuSettings.searchError != null,
                           loadNotice:
                               _danmakuComments.isEmpty &&
@@ -19944,8 +19968,9 @@ class _PlayerPageState extends State<PlayerPage>
                               ? _danmakuStatus
                               : '',
                           onPickMatch: (match) {
+                            if (!ownsSearchAction()) return;
                             _popover.close();
-                            _pickDanmakuMatch(match);
+                            pickSearchMatch(match);
                           },
                           searchKeyword: _danmakuSearchDraft.keyword.isNotEmpty
                               ? _danmakuSearchDraft.keyword
@@ -20326,7 +20351,7 @@ class _PlayerPageState extends State<PlayerPage>
                           valueListenable: _danmakuQuickLive,
                           builder: (context, qv, _) => DanmakuSettingsDialog(
                             fill: false,
-                            state: _danmakuSettings.copyWith(
+                            state: searchSettings.copyWith(
                               fontScale: qv.fontScale,
                               opacity: qv.opacity,
                               speed: qv.speed,
@@ -20378,9 +20403,8 @@ class _PlayerPageState extends State<PlayerPage>
                             // ★★★ 2026-10-14（Owner）：「搜索番剧」区的两个回调
                             //   面板只把关键词 / 选中的一条递过来，网络与状态全在宿主。
                             onSearch: (kw) => unawaited(_searchDanmaku(kw)),
-                            onPickMatch: _pickDanmakuMatch,
-                            onBatchBind: (rs) =>
-                                unawaited(_batchBindDanmaku(rs)),
+                            onPickMatch: pickSearchMatch,
+                            onBatchBind: bindSearchMatches,
                             onHintAction: _runDanmakuHintAction,
                             // ★★★ 2026-10-14（Owner）：凭证节的保存 / 清除
                             //   面板只递值，写盘与状态更新全在宿主（同 onSearch 分工）。
@@ -20413,7 +20437,7 @@ class _PlayerPageState extends State<PlayerPage>
                     if (_danmakuSearchOpen)
                       Positioned.fill(
                         child: DanmakuSearchPage(
-                          state: _danmakuSettings,
+                          state: searchSettings,
                           biliState: _biliState,
                           bindingEditor: _bindingEditor(),
                           draft: _danmakuSearchDraft,
@@ -20430,12 +20454,10 @@ class _PlayerPageState extends State<PlayerPage>
                           onSearch: (keyword) =>
                               unawaited(_searchDanmaku(keyword)),
                           onBiliSearch: _biliSearch,
-                          onPickMatch: _pickDanmakuMatch,
-                          onBatchBind: (matches) =>
-                              unawaited(_batchBindDanmaku(matches)),
+                          onPickMatch: pickSearchMatch,
+                          onBatchBind: bindSearchMatches,
                           // 第 11 项：搜索页交上来的**用户确认映射**（含改号与拖动后的顺序）
-                          onBatchBindPlan: (items, title) =>
-                              unawaited(_batchBindDanmakuPlan(items, title)),
+                          onBatchBindPlan: bindSearchPlan,
                           onBiliImport: (input) =>
                               unawaited(_biliImport(input, 0)),
                           onBiliSelectPage: _biliSelectPage,

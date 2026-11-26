@@ -258,7 +258,7 @@ void main() {
     UiPrefs.debugResetForTest(<String, String>{});
   });
 
-  testWidgets('single match closes search and loads the selected episode', (
+  testWidgets('single match keeps search open and loads the selected episode', (
     tester,
   ) async {
     final transport = _CommentTransport();
@@ -272,7 +272,7 @@ void main() {
       ),
     );
     await _drainRequest(tester);
-    expect(find.byType(DanmakuSearchPage), findsNothing);
+    expect(find.byType(DanmakuSearchPage), findsOneWidget);
     expect(transport.fetched, [12]);
     expect(debugPlayerDanmakuCount(), 1);
     expect(debugPlayerDanmakuEnabled(), isTrue);
@@ -301,12 +301,124 @@ void main() {
       ], 'Work');
       await _drainRequest(tester);
       expect(loadDanmakuBind('fixture', 'work')!.episodes, {0: 11, 1: 12});
-      expect(find.byType(DanmakuSearchPage), findsNothing);
+      expect(find.byType(DanmakuSearchPage), findsOneWidget);
       expect(transport.fetched, [11]);
       expect(debugPlayerDanmakuCount(), 1);
       await tester.pump(const Duration(seconds: 2));
     },
   );
+
+  testWidgets('Windows completed search prefills the quick-panel entry', (
+    tester,
+  ) async {
+    await _mountSearch(tester);
+    final editor = find.descendant(
+      of: find.byType(DanmakuSearchPage),
+      matching: find.byType(EditableText),
+    );
+    expect(tester.widget<EditableText>(editor).controller.text, 'Work');
+  });
+
+  for (final episodeOnly in [false, true]) {
+    testWidgets(
+      'Windows completed search becomes stale immediately after ${episodeOnly ? "episode" : "content"} switch',
+      (tester) async {
+        final search = await _mountSearch(tester);
+        final transport = _RaceTransport();
+        debugPlayerDanmakuLocalProbeTransportForTest = transport;
+        debugSetDanmakuTransportForTest(transport);
+        search.onSearch('Old');
+        await tester.pump();
+        transport.probes.single.complete(_RaceTransport.probeResponse);
+        await _drainRequest(tester);
+        expect(debugPlayerDanmakuSettingsState()!.searchResults.single.episodeId, 88);
+        if (episodeOnly) {
+          await debugPlayerGotoEpisodeForProbe(_episodes[1]);
+          await tester.pump();
+        } else {
+          await _switchContent(tester);
+        }
+        final current = tester.widget<DanmakuSearchPage>(find.byType(DanmakuSearchPage));
+        expect(current.state.searchStale, isTrue);
+        final candidate = find.byKey(const ValueKey<int>(88));
+        expect(tester.widget<ui.CheckboxListTile>(candidate).onChanged, isNull);
+        expect(transport.searches, ['Old']);
+      },
+    );
+  }
+
+  testWidgets('Windows completed search stays usable after binding and reopen', (
+    tester,
+  ) async {
+    final search = await _mountSearch(tester);
+    final transport = _RaceTransport();
+    debugPlayerDanmakuLocalProbeTransportForTest = transport;
+    debugSetDanmakuTransportForTest(transport);
+    search.onSearch('Old');
+    await tester.pump();
+    transport.probes.single.complete(_RaceTransport.probeResponse);
+    await _drainRequest(tester);
+    var page = tester.widget<DanmakuSearchPage>(find.byType(DanmakuSearchPage));
+    page.onPickMatch(page.state.searchResults.single);
+    await _drainRequest(tester);
+    page = tester.widget<DanmakuSearchPage>(find.byType(DanmakuSearchPage));
+    expect(page.state.searchStale, isFalse);
+    expect(transport.comments.fetched, [88]);
+    final query = find.descendant(
+      of: find.byKey(const ValueKey('danmaku-search-group')),
+      matching: find.byType(EditableText),
+    );
+    await tester.enterText(query, '');
+    page.onClose();
+    await tester.pump();
+    final bar = tester.widget<PlayerBottomBar>(find.byType(PlayerBottomBar));
+    bar.danmakuQuick!.onOpenSearch!();
+    await tester.pump();
+    await tester.pump(Motion.medium);
+    await tester.pump(const Duration(milliseconds: 16));
+    page = tester.widget<DanmakuSearchPage>(find.byType(DanmakuSearchPage));
+    expect(page.state.searchStale, isFalse);
+    expect(page.state.searchResults.single.episodeId, 88);
+    expect(tester.widget<EditableText>(query).controller.text, isEmpty);
+    expect(transport.searches, ['Old']);
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  for (final batch in [false, true]) {
+    testWidgets(
+      'Windows completed search rejects a retained ${batch ? "batch" : "single"} action after switching',
+      (tester) async {
+        final search = await _mountSearch(tester);
+        final transport = _RaceTransport();
+        debugPlayerDanmakuLocalProbeTransportForTest = transport;
+        debugSetDanmakuTransportForTest(transport);
+        search.onSearch('Old');
+        await tester.pump();
+        transport.probes.single.complete(_RaceTransport.probeResponse);
+        await _drainRequest(tester);
+        final old = tester.widget<DanmakuSearchPage>(find.byType(DanmakuSearchPage));
+        final match = old.state.searchResults.single;
+        await _switchContent(tester);
+        if (batch) {
+          old.onBatchBindPlan!([
+            BatchBindPlanItem(
+              episodeIndex: 0,
+              episodeId: match.episodeId,
+              episodeTitle: match.episodeTitle,
+              workTitle: match.animeTitle,
+            ),
+          ], match.animeTitle);
+        } else {
+          old.onPickMatch(match);
+        }
+        await _drainRequest(tester);
+        expect(loadDanmakuBind('next', 'next-work'), isNull);
+        expect(transport.comments.fetched, isEmpty);
+        expect(debugPlayerDanmakuCount(), 0);
+        expect(debugPlayerDanmakuEnabled(), isFalse);
+      },
+    );
+  }
 
   testWidgets('conflicting batch stays editable without overwriting a target', (
     tester,

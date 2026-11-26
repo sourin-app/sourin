@@ -494,7 +494,12 @@ pub enum SearchStreamEvent {
         total: Option<u64>,
     },
     /// 该源失败 / 无结果 / 已失效
-    Miss { provider: String, reason: String },
+    Miss {
+        provider: String,
+        reason: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error_kind: Option<crate::model::ErrorKind>,
+    },
 }
 
 /// 流式搜索 —— 每完成一个源就回调一次
@@ -579,12 +584,10 @@ where F: FnMut(SearchStreamEvent, Option<crate::health_config::HealthLease>) -> 
     /*
      * channel 里传「整个 Page」而不是拆开的字段 ——
      * 这样 `items` / `page_count` / `total` 不会各自漂移。
-     * 没结果的源用 `None`。
+     * 正常空页与类型化失败一同穿过通道，保持原请求的健康归属。
      */
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(
-        String,
-        String,
-        Option<crate::model::Page<crate::model::MediaItem>>,
+        crate::registry::SearchOutcome,
         Option<crate::health_config::HealthLease>,
     )>();
 
@@ -598,13 +601,9 @@ where F: FnMut(SearchStreamEvent, Option<crate::health_config::HealthLease>) -> 
     let keyword_owned = keyword.to_string();
     let producer = tokio::spawn(async move {
         registry
-            .search_all_stream_with_health(&keyword_owned, page, |outcome, health| {
-                let msg = match outcome {
-                    Ok((pid, pname, pg)) => (pid, pname, Some(pg), health),
-                    Err((pid, reason)) => (pid, reason, None, health),
-                };
+            .search_all_stream_typed(&keyword_owned, page, |outcome, health| {
                 // send 失败 = 消费者不听了（已 break）→ 提前停止
-                tx.send(msg).is_ok()
+                tx.send((outcome, health)).is_ok()
             })
             .await;
     });
@@ -619,9 +618,9 @@ where F: FnMut(SearchStreamEvent, Option<crate::health_config::HealthLease>) -> 
      * ```
      */
     let mut cancelled = false;
-    while let Some((pid, pname, pg, health)) = rx.recv().await {
-        let ev = match pg {
-            Some(pg) => {
+    while let Some((outcome, health)) = rx.recv().await {
+        let ev = match outcome {
+            Ok((pid, pname, pg)) => {
                 let mut items = pg.items;
                 /*
                  * ★ 搜索结果的封面也要代取
@@ -640,9 +639,10 @@ where F: FnMut(SearchStreamEvent, Option<crate::health_config::HealthLease>) -> 
                     total: pg.total,
                 }
             }
-            None => SearchStreamEvent::Miss {
+            Err((pid, error)) => SearchStreamEvent::Miss {
                 provider: pid,
-                reason: pname,
+                error_kind: error.as_ref().map(|e| e.kind),
+                reason: error.map(|e| e.message).unwrap_or_default(),
             },
         };
 

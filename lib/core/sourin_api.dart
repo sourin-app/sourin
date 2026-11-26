@@ -1323,7 +1323,7 @@ class SourinApi {
                 SourceOperation.search,
                 failure: requestFailed
                     ? SourceFailure.fromError(
-                        SourinCoreException(event.reason ?? '搜索请求未完成', 'other'),
+                        SourinCoreException(event.reason ?? '搜索请求未完成', event.errorKind ?? 'other'),
                       )
                     : null,
                 healthLease: lease,

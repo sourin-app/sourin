@@ -15,6 +15,38 @@ void main() {
   });
 
   for (final brightness in Brightness.values) {
+    testWidgets('typed search failure reaches safe display in $brightness', (tester) async {
+      var kind = 'parse';
+      SearchPageState.debugSearchStreamRunner = (_, onEvent) async {
+        onEvent(SearchStreamEvent.fromJson({
+          'kind': 'miss', 'provider': 'typed-source', 'error_kind': kind,
+          'reason': '上游返回了错误结构 private-response Cookie: private-token',
+        }));
+      };
+      await harness.mount(tester, () async => [
+        {...harness.source('typed-source'), 'name': '类型验收源'},
+      ], brightness: brightness);
+      await tester.enterText(find.byType(EditableText), '测试');
+      await tester.pump();
+      for (final expected in {
+        'parse': '源返回的数据格式无法解析，可重试或更新源配置',
+        'network': '本次网络请求未完成',
+        'unknown-private-kind': '本次请求未完成，可重试或查看源配置',
+      }.entries) {
+        kind = expected.key;
+        await tester.tap(find.byType(ui.FilledButton));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('1 个源未能返回结果'));
+        await tester.pumpAndSettle();
+        expect(find.text('类型验收源'), findsOneWidget);
+        expect(find.text('· ${expected.value}'), findsOneWidget);
+        expect(find.textContaining('private-response'), findsNothing);
+        expect(find.textContaining('private-token'), findsNothing);
+        expect(find.textContaining('unknown-private-kind'), findsNothing);
+      }
+      await harness.finish(tester);
+    });
+
     testWidgets('declared unavailable source is distinct from a request failure in $brightness', (tester) async {
       var working = false;
       SearchPageState.debugSearchStreamRunner = (_, onEvent) async {

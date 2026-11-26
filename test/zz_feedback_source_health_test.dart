@@ -400,9 +400,50 @@ void main() {
     expect(store.snapshot('fixture-source').failures, isEmpty);
   });
 
+  for (final errorKind in ['parse', 'network']) {
+    test('typed search failure $errorKind survives health persistence and recovery', () async {
+      final health = SourceHealthStore.instance;
+      await health.load();
+      const id = 'typed-search-source';
+      var reason = '上游响应错误 private-response Cookie: private-token';
+      SourinApi.debugSearchStreamTransport = (_, __, onEvent) async {
+        onEvent({'kind': 'miss', 'provider': id, 'reason': reason, 'error_kind': errorKind});
+      };
+      try {
+        Future<void> search(bool accept) async {
+          await SourinApi.searchAllStream('private keyword', (_) => accept);
+          await Future<void>.delayed(Duration.zero);
+          await health.flush();
+        }
+        await search(true);
+        final failed = health.snapshot(id).latestFailure!;
+        expect(failed.failure!.kind, errorKind);
+        final reopened = SourceHealthStore();
+        try {
+          await reopened.load();
+          expect(reopened.snapshot(id).latestFailure!.failure!.kind, errorKind);
+        } finally { reopened.dispose(); }
+        final disk = await File('${directory.path}/${SourceHealthStore.fileName}').readAsString();
+        expect(disk, isNot(contains('private-response')));
+        expect(disk, isNot(contains('private-token')));
+        expect(disk, isNot(contains('private keyword')));
+        reason = '';
+        await search(false);
+        expect(health.snapshot(id).latestFailure, same(failed));
+        await search(true);
+        expect(health.snapshot(id).failures, isEmpty);
+        expect(health.snapshot(id).requests.single.succeeded, isTrue);
+        expect(health.debugActiveTicketCount, 0);
+      } finally { SourinApi.debugSearchStreamTransport = null; }
+    });
+  }
+
   for (final emptyReason in ['', null]) {
     test('real search API records empty miss reason $emptyReason as success', () async {
       final health = SourceHealthStore.instance;
+      // Search intentionally finishes before diagnostic IO. Establish the
+      // snapshot before asserting immediate records; cold IO has separate tests.
+      await health.load();
       const id = 'empty-search-source';
       var failure = true;
       SourinApi.debugSearchStreamTransport = (command, args, onEvent) async {

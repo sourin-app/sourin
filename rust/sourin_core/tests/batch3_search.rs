@@ -174,7 +174,7 @@ async fn search_all_stream_emits_events_then_done() {
                 );
                 ev2.lock().unwrap().push(format!("hit:{provider_name}"));
             }
-            SearchStreamEvent::Miss { provider, reason } => {
+            SearchStreamEvent::Miss { provider, reason, .. } => {
                 m.fetch_add(1, Ordering::SeqCst);
                 println!("  [miss] {provider}: {reason}");
                 ev2.lock().unwrap().push(format!("miss:{provider}"));

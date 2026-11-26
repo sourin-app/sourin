@@ -6,6 +6,8 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+08新增[源定义分类筛选](../../implemented/feature/2026-11-26-windows-category-filters.md)：HTTP/JS分类、FFI请求和页面选项已贯通，空值、默认、换类、分页和重试按源定义。JS/FFI与HTTP空值业务RED原件保留；42项核心、30项页面回归通过，完整lib静态对照531条既有诊断无新增。真实AppGet首页另确认有filter_type_list而原CSP丢失，需继续适配。新核心/新AOT与实际Windows后继继续，完整08/13/18仍开放。
+
 08/13新增[分类列表失败与重试](../../implemented/bug-fix/2026-11-26-windows-browse-failure-retry.md)：v58列表503假空态原false保留。五项业务RED与追加竞态RED后24项Windows回归通过，静态对照零诊断。v59实际503/坏格式/换分类清旧、下一页原页重试、目录刷新采用新69与成功空停止旧请求通过；23步、自然exit0、150次Job零成员、七表/插件/开关及842源码/67成员/ZIP核对。动态筛选及完整08/13/18仍开放。
 
 13新增[搜索错误类型保留](../../implemented/bug-fix/2026-11-26-windows-search-error-kind.md)：生产Provider之后的字符串压缩丢失类型，2项核心/4项Dart业务RED保留。核心3项＋并发取消7项、Dart58项＋Windows原输入3项通过，95条既有静态诊断无新增。v58实际parse→503→空成功的页面和磁盘一致；17步、自然exit0、150次Job零成员与842源码/67成员/ZIP核对。整轮false保留：“查看全部”分类列表503仍假显示空内容且无重试，后继继续；完整08/13/18开放。

@@ -313,18 +313,19 @@ impl HttpProvider {
 
     /// GET 一个 JSON 端点
     async fn get_json(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
+        let nonempty: Vec<_> = query.iter().filter(|(_, value)| !value.is_empty()).cloned().collect();
+        self.get_json_exact_query(path, &nonempty).await
+    }
+
+    /// Explicit source filter values include the empty string; do not omit them.
+    async fn get_json_exact_query(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
         let url = format!("{}{}", self.spec.base, path);
         let mut req = self.http().get(&url);
         for (k, v) in &self.spec.headers {
             req = req.header(k.as_str(), v.as_str());
         }
-        let q: Vec<(&str, &str)> = query
-            .iter()
-            .filter(|(_, v)| !v.is_empty())
-            .map(|(k, v)| (*k, v.as_str()))
-            .collect();
-        if !q.is_empty() {
-            req = req.query(&q);
+        if !query.is_empty() {
+            req = req.query(query);
         }
 
         let resp = req.send().await.map_err(|e| {
@@ -389,11 +390,12 @@ impl MediaProvider for HttpProvider {
             ("category", req.category_id.clone()),
             ("page", req.page.to_string()),
         ];
+        q.retain(|(_, value)| !value.is_empty());
         for (k, v) in &req.filters {
             // filters 透传：契约不限定筛选键名，由第三方自定义
             q.push((k.as_str(), v.clone()));
         }
-        let v = self.get_json("/list", &q).await?;
+        let v = self.get_json_exact_query("/list", &q).await?;
         de(v, "Page<MediaItem>")
     }
 

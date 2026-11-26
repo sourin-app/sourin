@@ -448,6 +448,7 @@ impl MediaProvider for CspProvider {
                 id: c.id,
                 name: c.name,
                 children: Vec::new(),
+                filters: Vec::new(),
             })
             .collect())
     }

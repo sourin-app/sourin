@@ -712,6 +712,7 @@ impl MediaProvider for TvboxAggregate {
                             id: format!("{cid}{SEP}{}", c.id),
                             name: c.name,
                             children: Vec::new(),
+                            filters: c.filters,
                         });
                     }
                 }

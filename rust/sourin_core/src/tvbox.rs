@@ -1611,6 +1611,7 @@ impl MediaProvider for TvboxAppleCmsProvider {
                 id: c.id.clone(),
                 name: c.name.clone(),
                 children: Vec::new(),
+                filters: Vec::new(),
             })
             .collect())
     }

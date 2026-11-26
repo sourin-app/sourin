@@ -130,6 +130,27 @@ pub struct Category {
     /// 嵌套子分类（部分站点有二级分类）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Category>,
+    /// Optional source-provided dimensions. Values and order belong to the source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<CategoryFilter>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CategoryFilter {
+    pub key: String,
+    pub name: String,
+    #[serde(default, alias = "value")]
+    pub options: Vec<CategoryFilterOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CategoryFilterOption {
+    #[serde(alias = "n")]
+    pub label: String,
+    #[serde(alias = "v")]
+    pub value: String,
 }
 
 /// 首页分区（一个横向滚动的区块）

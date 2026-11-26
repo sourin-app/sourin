@@ -12,7 +12,6 @@ import 'package:sourin_spike/ui/widgets/app_dialog_shell.dart';
 import 'package:sourin_spike/ui/widgets/bili_import_dialog.dart';
 import 'package:sourin_spike/ui/widgets/danmaku_info_panel.dart';
 import 'package:sourin_spike/ui/widgets/danmaku_settings_dialog.dart';
-import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 import 'package:sourin_spike/ui/widgets/overlay_motion.dart';
 import 'package:sourin_spike/ui/widgets/page_transition.dart';
 import 'package:sourin_spike/ui/widgets/skip_marker_dialog.dart';
@@ -44,6 +43,110 @@ Finder inputWithin(Finder f) =>
 void main() {
   setUp(() => UiPrefs.debugResetForTest());
   tearDown(() => UiPrefs.debugResetForTest());
+
+  testWidgets(
+    'Windows long search brings the actual mapping preview into view',
+    (t) async {
+      await pumpMiuixDialog(
+        t,
+        DanmakuSearchPage(
+          state: searchState(count: 30),
+          biliState: const BiliImportState(),
+          localTitles: const ['第1集', '第2集'],
+          onSearch: (_) {},
+          onBiliSearch: (_) {},
+          onPickMatch: (_) {},
+          onBatchBind: (_) {},
+          onBiliImport: (_) {},
+          onBiliSelectPage: (_) {},
+          onClose: () {},
+        ),
+      );
+      for (final id in [1, 2]) {
+        final row = find.byKey(ValueKey<int>(id));
+        await t.ensureVisible(row);
+        await t.tap(row);
+        await t.pump();
+      }
+      await t.tap(find.text('预览批量绑定'));
+      await t.pumpAndSettle();
+      final viewport = t.getRect(find.byKey(const ValueKey('danmaku-search-results-scroll')));
+      final summary = t.getRect(find.text('将匹配 2 / 2 集；未匹配 0 集'));
+      expect(summary.top, greaterThanOrEqualTo(viewport.top));
+      expect(summary.bottom, lessThanOrEqualTo(viewport.bottom));
+      expect(find.text('确认并交由播放器绑定').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets('Windows binding editors have route-specific actionable names', (t) async {
+    final semantics = t.ensureSemantics();
+    try {
+    await pumpMiuixDialog(
+      t,
+      AppDialogShell(
+        title: '绑定',
+        fill: false,
+        child: DanmakuBindingsEditor(
+          bindings: const [
+            DanmakuBindRouteView(
+              route: DanmakuBindRoute.danApi,
+              label: 'dan-api',
+              workTitle: '作品',
+              bindId: 8802,
+              episodeNo: 2,
+              bound: true,
+              enabled: true,
+              offsetSeconds: 0,
+              unbindable: true,
+            ),
+          ],
+          onSetRouteEnabled: (_, __) {},
+          onSetRouteOffset: (_, __) {},
+          onUnbindRoute: (_) {},
+        ),
+      ),
+    );
+    expect(find.bySemanticsLabel('dan-api 偏移秒数'), findsOneWidget);
+    expect(find.bySemanticsLabel('启用 dan-api 绑定'), findsOneWidget);
+    } finally {
+      semantics.dispose();
+    }
+  });
+
+  testWidgets('Windows stale search explanation stays above long binding content', (t) async {
+    await pumpMiuixDialog(
+      t,
+      DanmakuSearchPage(
+        state: searchState(count: 30).copyWith(searchStale: true),
+        biliState: const BiliImportState(),
+        localTitles: const ['第1集', '第2集'],
+        bindingEditor: DanmakuBindingsEditor(
+          bindings: [
+            for (final route in DanmakuBindRoute.values)
+              DanmakuBindRouteView(
+                route: route,
+                label: route.name,
+                workTitle: '作品',
+                bindId: 8802,
+                episodeNo: 2,
+                bound: true,
+                enabled: true,
+                offsetSeconds: 0,
+              ),
+          ],
+          onSetRouteEnabled: (_, __) {},
+          onSetRouteOffset: (_, __) {},
+        ),
+        onSearch: (_) {}, onBiliSearch: (_) {}, onPickMatch: (_) {},
+        onBatchBind: (_) {}, onBiliImport: (_) {}, onBiliSelectPage: (_) {}, onClose: () {},
+      ),
+    );
+    final explanation = find.text('结果已过期：播放会话已变化，请重新搜索。');
+    final query = t.getRect(find.byKey(const ValueKey('danmaku-search-group')));
+    final viewport = t.getRect(find.byKey(const ValueKey('danmaku-search-results-scroll')));
+    expect(t.getRect(explanation).top, greaterThanOrEqualTo(query.bottom));
+    expect(t.getRect(explanation).bottom, lessThanOrEqualTo(viewport.top));
+  });
 
   testWidgets(
     'search remains mounted, trims both channels and blocks empty/repeated Enter',

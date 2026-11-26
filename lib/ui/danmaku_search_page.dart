@@ -106,6 +106,7 @@ enum _SearchChannel { all, danApi, video }
 class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
   final _keyword = TextEditingController();
   late final ScrollController _resultsScroll;
+  final _previewAnchor = GlobalKey();
   final _selected = <int>{};
   bool _preview = false;
   bool _dispatching = false;
@@ -343,6 +344,7 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
           children: [
             Expanded(
               child: ui.TextField(
+                semanticLabel: '弹幕搜索关键词',
                 controller: _keyword,
                 textInputAction: TextInputAction.search,
                 onSubmitted: (_) => _search(),
@@ -485,12 +487,20 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
             ui.OutlinedButton(
               onPressed: selected.isEmpty || s.searchLoading || s.searchStale
                   ? null
-                  : () => setState(() {
-                      _seedAssign();
-                      _preview = true;
-                      _channel = _SearchChannel.danApi;
-                      _saveDraft();
-                    }),
+                  : () {
+                      setState(() {
+                        _seedAssign();
+                        _preview = true;
+                        _channel = _SearchChannel.danApi;
+                        _saveDraft();
+                      });
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        final target = _previewAnchor.currentContext;
+                        if (!mounted || !_preview || target == null) return;
+                        // A preview must be visible before the user confirms it.
+                        Scrollable.ensureVisible(target);
+                      });
+                    },
               child: const Text('预览批量绑定'),
             ),
             if (_preview)
@@ -512,6 +522,35 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
         mainAxisSize: MainAxisSize.min,
         children: [
           _queryBar(),
+          // Stale-result guidance remains visible above the scrolling content.
+          if (!s.searchLoading &&
+              !b.loading &&
+              s.searchStale &&
+              s.searchResults.isNotEmpty)
+            Container(
+              margin: const EdgeInsets.only(top: 8, bottom: 4),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 10,
+              ),
+              decoration: BoxDecoration(
+                border: Border.all(color: const Color(0x55808080)),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.info_outline, size: 18),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '结果已过期：播放会话已变化，请重新搜索。',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Expanded(
             child: SingleChildScrollView(
               key: const ValueKey('danmaku-search-results-scroll'),
@@ -547,56 +586,6 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
                   ],
                   if (s.searchLoading || b.loading)
                     const ui.LinearProgressIndicator(),
-                  /*
-               * ★★★ 2026-10-28（N4-3 #11）：**过期态必须说出原因**
-               *
-               * # 改前是什么样（真机截图 `.probe/n4-3-layout/n4-3-wide-stale.png`）
-               * ```text
-               * `searchStale` 为真时，复选框 / 「绑定当前集」/ 批量按钮全部
-               * `onPressed: null` ⇒ **整列变灰**，而页面上**没有一个字**说明为什么点不动。
-               * 用户只能猜：没搜到？搜索中？还是坏了？
-               * ```
-               * # 为什么算缺陷而不算"观感"
-               * ```text
-               * 一个"点不动且不说原因"的界面把排障成本转嫁给用户；
-               * 与"失败必须可读"那一族判据同源（见 `.agents/notes/implemented/bug-fix/`）。
-               * ```
-               * # 为什么放在加载条**下面**
-               * ```text
-               * 它解释的是"下面那份结果列表"的状态 ⇒ 必须紧邻那份列表；
-               * 且与"搜索中"互斥（搜索中不显示过期）⇒ 不会抢同一个位置。
-               * ```
-               * # "换了集或换了源"是对 `searchStale` 语义的如实转述
-               * （宿主在换集 / 换源 / 重新搜索时把旧结果置为过期）。
-               */
-                  if (!s.searchLoading &&
-                      !b.loading &&
-                      s.searchStale &&
-                      s.searchResults.isNotEmpty)
-                    Container(
-                      margin: const EdgeInsets.only(top: 8, bottom: 4),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        border: Border.all(color: const Color(0x55808080)),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: const Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(Icons.info_outline, size: 18),
-                          SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              '结果已过期：播放会话已变化，请重新搜索。',
-                              style: TextStyle(fontSize: 12),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
                   /*
                * ★★★ 2026-10-28（N4-3 #8）：**分组标题要有层级差 + 分隔线**
                *
@@ -884,6 +873,7 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
                     if (_preview) ...[
                       Text(
                         '将匹配 ${items.length} / ${widget.localTitles.length} 集；未匹配 ${widget.localTitles.length - items.length} 集',
+                        key: _previewAnchor,
                       ),
                       for (final conflict in assignments.entries)
                         Text(

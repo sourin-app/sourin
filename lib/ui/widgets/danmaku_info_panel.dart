@@ -1601,13 +1601,17 @@ class _DanmakuBindingsEditorState extends State<DanmakuBindingsEditor> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         const Text('本绑定启用'),
-                        ui.Switch(
-                          key: ValueKey(
-                            'danmaku-binding-enabled-${row.route.name}',
+                        Semantics(
+                          container: true,
+                          label: '启用 ${row.label} 绑定',
+                          child: ui.Switch(
+                            key: ValueKey(
+                              'danmaku-binding-enabled-${row.route.name}',
+                            ),
+                            value: row.enabled!,
+                            onChanged: (v) =>
+                                widget.onSetRouteEnabled!(row.route, v),
                           ),
-                          value: row.enabled!,
-                          onChanged: (v) =>
-                              widget.onSetRouteEnabled!(row.route, v),
                         ),
                       ],
                     ),
@@ -1631,6 +1635,7 @@ class _DanmakuBindingsEditorState extends State<DanmakuBindingsEditor> {
                   children: [
                     Expanded(
                       child: ui.TextField(
+                        semanticLabel: '${row.label} 偏移秒数',
                         key: ValueKey(
                           'danmaku-binding-offset-${row.route.name}',
                         ),

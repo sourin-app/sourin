@@ -6,7 +6,9 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
-15新增[信息弹窗初始焦点](../../implemented/bug-fix/2026-11-26-windows-dialog-initial-focus.md)：实际Esc/Tab失败及三项业务RED保留；闭环作用域补初始焦点后15项相关回归通过，静态无诊断。新包实际后继与完整15/18继续。
+15/18新增[关闭弹窗 Esc 取消](../../implemented/bug-fix/2026-11-26-windows-close-dialog-escape.md)：v62 浅色请求记录键盘通过，但关闭选择 Esc、连续导航后的深色请求记录键盘失败，原证据保留。关闭选择局部修复后13项回归通过、静态无新增诊断；新包实际后继与深色问题继续。
+
+15新增[信息弹窗初始焦点](../../implemented/bug-fix/2026-11-26-windows-dialog-initial-focus.md)：实际Esc/Tab失败及三项业务RED保留；闭环作用域补初始焦点后15项相关回归通过，静态无诊断。v62实际浅色通过、深色失败，完整15/18继续。
 
 13新增[首页迟到目录](../../implemented/testing/2026-11-26-windows-home-late-directory.md)：v61实际6秒延迟200/503均在B已加载后返回，B页面不被覆盖，UI健康归属正确。自然exit0、七表及原偏好/示例JS不变，844源码/67成员/ZIP核对通过；新增A/B已原开关停用。15实际Esc未关闭请求记录、Tab跑到标题栏，整体false保留并继续修复。源列表失败原生路径、完整13/15/18和真实资料普通启动继续。
 

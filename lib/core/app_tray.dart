@@ -39,6 +39,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
@@ -173,11 +174,13 @@ class AppTray with TrayListener, WindowListener {
       await _refreshIcon();
       await trayManager.setToolTip('源影 —— 跨端视频客户端');
       await trayManager.setContextMenu(
-        Menu(items: [
-          MenuItem(key: 'show', label: '打开主界面'),
-          MenuItem.separator(),
-          MenuItem(key: 'quit', label: '退出'),
-        ]),
+        Menu(
+          items: [
+            MenuItem(key: 'show', label: '打开主界面'),
+            MenuItem.separator(),
+            MenuItem(key: 'quit', label: '退出'),
+          ],
+        ),
       );
       debugPrint('[TRAY] 托盘图标已注册（关闭行为=${action.name}）');
     } catch (e) {
@@ -276,16 +279,22 @@ class AppTray with TrayListener, WindowListener {
     final choice = await showAppDialog<CloseAction>(
       context: ctx,
       barrierDismissible: false,
-      builder: (dctx) => AppGlassDialog(
-        title: '要关闭还是彻底退出？',
-        content: const Text(
-          '最小化到托盘：窗口收起来，程序继续在后台运行，'
-          '点托盘图标可以随时打开。\n\n'
-          '彻底退出：结束程序，后台下载等任务会一起停止。\n\n'
-          '选择后会被记住，下次点 X 直接按这次的选择执行'
-          '（在设置页里可以改回来）。',
-        ),
-        /*
+      builder: (dctx) => CallbackShortcuts(
+        bindings: {
+          // Keep backdrop clicks blocked; Escape is the existing cancel action.
+          const SingleActivator(LogicalKeyboardKey.escape): () =>
+              Navigator.of(dctx).pop(),
+        },
+        child: AppGlassDialog(
+          title: '要关闭还是彻底退出？',
+          content: const Text(
+            '最小化到托盘：窗口收起来，程序继续在后台运行，'
+            '点托盘图标可以随时打开。\n\n'
+            '彻底退出：结束程序，后台下载等任务会一起停止。\n\n'
+            '选择后会被记住，下次点 X 直接按这次的选择执行'
+            '（在设置页里可以改回来）。',
+          ),
+          /*
          * ★ 2026-10-19（R4 第二步）：**三键**，不用 AppGlassDialogActions。
          * ```text
          * `AppGlassDialogActions` 是固定的「取消 + 确认」两键形态，返回
@@ -304,24 +313,25 @@ class AppTray with TrayListener, WindowListener {
          * ⚠️ 三键在 380 宽里会不会换行/溢出 ⇒ 已实测（见本轮交付读数）：
          *   actions 行 RenderFlex 单行、未溢出。
          */
-        actions: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AppTextButton(
-              onPressed: () => Navigator.of(dctx).pop(CloseAction.tray),
-              child: const Text('最小化到托盘'),
-            ),
-            const SizedBox(width: 4),
-            AppTextButton(
-              onPressed: () => Navigator.of(dctx).pop(CloseAction.quit),
-              child: const Text('彻底退出'),
-            ),
-            const SizedBox(width: 4),
-            AppTextButton(
-              onPressed: () => Navigator.of(dctx).pop(),
-              child: const Text('取消'),
-            ),
-          ],
+          actions: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AppTextButton(
+                onPressed: () => Navigator.of(dctx).pop(CloseAction.tray),
+                child: const Text('最小化到托盘'),
+              ),
+              const SizedBox(width: 4),
+              AppTextButton(
+                onPressed: () => Navigator.of(dctx).pop(CloseAction.quit),
+                child: const Text('彻底退出'),
+              ),
+              const SizedBox(width: 4),
+              AppTextButton(
+                onPressed: () => Navigator.of(dctx).pop(),
+                child: const Text('取消'),
+              ),
+            ],
+          ),
         ),
       ),
     );

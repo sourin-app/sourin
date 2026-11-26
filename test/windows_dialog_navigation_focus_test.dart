@@ -1,0 +1,173 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sourin_spike/core/app_tray.dart';
+import 'package:sourin_spike/core/device.dart';
+import 'package:sourin_spike/core/disk_cache.dart';
+import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/core/source_discovery.dart';
+import 'package:sourin_spike/core/source_health.dart';
+import 'package:sourin_spike/core/ui_prefs.dart';
+import 'package:sourin_spike/shell.dart' show SourinApp;
+import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/remote_bridge.dart';
+import 'package:sourin_spike/ui/settings/source_manager_page.dart';
+import 'package:sourin_spike/ui/settings/theme_page.dart';
+import 'package:sourin_spike/ui/titlebar_visibility.dart';
+import 'package:sourin_spike/ui/widgets/app_dialog_shell.dart';
+
+import 'support/follow_fixture.dart';
+
+Future<List<String>> _mount(WidgetTester tester) async {
+  UiPrefs.debugResetForTest();
+  Device.overrideKind(DeviceKind.desktop);
+  SourinCore.debugCallAsyncTransport = followFixtureTransport;
+  titleBarVisible.value = true;
+  final calls = <String>[];
+  const channel = MethodChannel('window_manager');
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(channel, (call) async {
+    calls.add(call.method);
+    return call.method == 'isMaximized' ? false : null;
+  });
+  addTearDown(() {
+    messenger.setMockMethodCallHandler(channel, null);
+    Device.overrideKind(null);
+    SourinCore.debugCallAsyncTransport = null;
+    UiPrefs.debugResetForTest();
+  });
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = const Size(1280, 800);
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(const SourinApp(coreError: '隔离键盘验收'));
+  await tester.pumpAndSettle();
+  // The application singleton outlives widget disposal; stop its test polling.
+  RemoteBridge.instance.stop();
+  return calls;
+}
+
+bool _focusInsideDialog() {
+  var inside = false;
+  FocusManager.instance.primaryFocus?.context?.visitAncestorElements((e) {
+    if (e.widget is AppDialogShell) inside = true;
+    return !inside;
+  });
+  return inside;
+}
+
+void main() {
+  for (final mode in [AppThemeMode.light, AppThemeMode.dark]) {
+    testWidgets('Windows $mode close dialog Esc cancels without remembering', (
+      tester,
+    ) async {
+      final calls = await _mount(tester);
+      AppTheme.setMode(mode);
+      notifyThemeChanged();
+      await tester.pumpAndSettle();
+      AppTray.instance.onWindowClose();
+      await tester.pumpAndSettle();
+      expect(find.text('要关闭还是彻底退出？'), findsOneWidget);
+      await tester.tapAt(const Offset(300, 120));
+      await tester.pumpAndSettle();
+      expect(find.text('要关闭还是彻底退出？'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      final closed = find.text('要关闭还是彻底退出？').evaluate().isEmpty;
+      // Always release AppTray's pending close operation, including RED runs.
+      if (!closed) {
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+      }
+      expect(AppTray.instance.action, CloseAction.ask);
+      expect(calls, isNot(contains('hide')));
+      expect(calls, isNot(contains('destroy')));
+      expect(calls, isNot(contains('close')));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+      expect(closed, isTrue, reason: 'Esc must use the existing cancel action');
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+  }
+
+  testWidgets(
+    'Windows dialog receives keys after theme and nested navigation',
+    (tester) async {
+      await _mount(tester);
+      final navigator = AppTray.navigatorKey.currentState!;
+      navigator.push(
+        MaterialPageRoute<void>(builder: (_) => const ThemeSettingsPage()),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('深色').first);
+      await tester.pumpAndSettle();
+      AppTray.instance.onWindowClose();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('要关闭还是彻底退出？'), findsNothing);
+      expect(AppTray.instance.action, CloseAction.ask);
+      navigator.pop();
+      await tester.pumpAndSettle();
+      DiskCache.debugResetForTest();
+      SourceDiscoveryService.current.value = null;
+      addTearDown(() => SourceDiscoveryService.current.value = null);
+      await SourceHealthStore.instance.load();
+      await SourceHealthStore.instance.track<void>(
+        'navigation-sample',
+        SourceOperation.home,
+        () async {},
+      );
+      await SourceHealthStore.instance.flush();
+      SourinCore.debugCallAsyncTransport = (command, args) async =>
+          switch (command) {
+            'list_providers' => [
+              {
+                'id': 'navigation-sample',
+                'name': '样本源',
+                'kind': 'js',
+                'enabled': false,
+                'capabilities': {'vod': true, 'search': true},
+              },
+            ],
+            'source_catalog_get' => {
+              'origins': <Object>[],
+              'groups': <Object>[],
+            },
+            'source_discovery_status' => <String, Object?>{},
+            _ => followFixtureTransport(command, args),
+          };
+      navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => SourceManagerPage(
+            onSourcesChanged: () {},
+            onImportTvbox: () async {},
+            onPasteJs: () async {},
+            onEditProvider: (_) async {},
+            onConfigureProvider: (_) async {},
+            onRemoveProvider: (_) async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (var attempt = 0; attempt < 2; attempt++) {
+        await tester.tap(find.text('请求详情'));
+        await tester.pumpAndSettle();
+        expect(_focusInsideDialog(), isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(_focusInsideDialog(), isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.text('样本源 · 请求记录'), findsNothing);
+        expect(find.text('请求详情'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+}

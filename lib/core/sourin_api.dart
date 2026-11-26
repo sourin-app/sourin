@@ -1060,6 +1060,7 @@ class SourinApi {
     String provider,
     String categoryId, {
     int page = 1,
+    Map<String, String> filters = const {},
     void Function(HealthLease?)? onHealthLease,
   }) async {
     // ★ 探针注入点（默认 null ⇒ 生产路径逐字不变）
@@ -1068,8 +1069,10 @@ class SourinApi {
       SourceOperation.list,
       () async {
         final hook = debugListFetcher;
-        if (hook != null) return hook(provider, categoryId, page: page);
-        return getListReal(provider, categoryId, page: page);
+        if (hook != null && filters.isEmpty) {
+          return hook(provider, categoryId, page: page);
+        }
+        return getListReal(provider, categoryId, page: page, filters: filters);
       },
       resource: categoryId,
       onHealthLease: onHealthLease,
@@ -1082,11 +1085,13 @@ class SourinApi {
     String provider,
     String categoryId, {
     int page = 1,
+    Map<String, String> filters = const {},
   }) async {
     final r = await SourinCore.callAsync('get_list', {
       'provider': provider,
       'category_id': categoryId,
       'page': page,
+      if (filters.isNotEmpty) 'filters': filters,
     });
     return Page.fromJson(jmap(r) ?? {}, MediaItem.fromJson);
   }

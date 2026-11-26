@@ -161,6 +161,16 @@ pub async fn get_list_with_health(
     category_id: &str,
     page: u32,
 ) -> crate::health_config::HealthOutcome<crate::model::Page<crate::model::MediaItem>> {
+    get_filtered_list_with_health(state, provider, category_id, page, Default::default()).await
+}
+
+pub async fn get_filtered_list_with_health(
+    state: &AppState,
+    provider: &str,
+    category_id: &str,
+    page: u32,
+    filters: std::collections::HashMap<String, String>,
+) -> crate::health_config::HealthOutcome<crate::model::Page<crate::model::MediaItem>> {
     let lease = state.registry.get_lease(provider);
     let health = lease.as_ref().and_then(|lease| lease.health.clone());
     let result = async {
@@ -169,7 +179,7 @@ pub async fn get_list_with_health(
             .list(crate::provider::ListRequest {
                 category_id: category_id.to_string(),
                 page,
-                filters: Default::default(),
+                filters,
             })
             .await
             .map_err(|e| e.message)?;

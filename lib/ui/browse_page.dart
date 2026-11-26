@@ -101,6 +101,28 @@ class BrowsePageState extends State<BrowsePage> {
   int? _failedPage;
   bool _loadingCategories = false;
   bool _directoryEmpty = false;
+  Map<String, String> _selectedFilters = {};
+
+  List<models.CategoryFilter> get _filterGroups =>
+      _categories
+          .where((category) => category.id == _categoryId)
+          .firstOrNull
+          ?.filterGroups ??
+      const [];
+
+  Map<String, String> _filtersFor(Category? category, {bool preserve = false}) {
+    final selected = <String, String>{};
+    for (final filter in category?.filterGroups ?? <models.CategoryFilter>[]) {
+      final previous = preserve ? _selectedFilters[filter.key] : null;
+      if (previous != null &&
+          filter.options.any((option) => option.value == previous)) {
+        selected[filter.key] = previous;
+      } else if (filter.defaultValue != null) {
+        selected[filter.key] = filter.defaultValue!;
+      }
+    }
+    return selected;
+  }
 
   /// 当前分类 id（可被分类切换改变）
   late String _categoryId = widget.categoryId;
@@ -275,7 +297,14 @@ class BrowsePageState extends State<BrowsePage> {
         final selected =
             categories.where((c) => c.id == _categoryId).firstOrNull ??
             categories.firstOrNull;
-        if (selected == null || selected.id != _categoryId) {
+        final nextFilters = _filtersFor(
+          selected,
+          preserve: selected?.id == _categoryId,
+        );
+        final filtersChanged = nextFilters.length != _selectedFilters.length ||
+            nextFilters.entries.any((entry) => _selectedFilters[entry.key] != entry.value);
+        _selectedFilters = nextFilters;
+        if (selected == null || selected.id != _categoryId || filtersChanged) {
           _gen++;
           _items = [];
           _page = 1;
@@ -345,7 +374,12 @@ class BrowsePageState extends State<BrowsePage> {
           ? await _pageLoaderOverride!(p)
           : _isRankMode
           ? await SourinApi.getRank(widget.provider, widget.rankId, page: p)
-          : await SourinApi.getList(widget.provider, _categoryId, page: p);
+          : await SourinApi.getList(
+              widget.provider,
+              _categoryId,
+              page: p,
+              filters: Map.unmodifiable(_selectedFilters),
+            );
 
       if (!mounted) return;
       /*
@@ -386,6 +420,7 @@ class BrowsePageState extends State<BrowsePage> {
 
   Future<void> _switchCategory(Category c) async {
     setState(() {
+      _selectedFilters = _filtersFor(c, preserve: c.id == _categoryId);
       _categoryId = c.id;
       _title = c.name;
       _items = [];
@@ -421,6 +456,22 @@ class BrowsePageState extends State<BrowsePage> {
       _viewportFillBudget = _viewportFillBudgetMax;
     });
     // 换分类后回到顶部 —— 不跳的话用户停在第 5 页的高度上看新分类的第 1 页
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+    await _load(1);
+  }
+
+  Future<void> _selectFilter(models.CategoryFilter filter, String value) async {
+    if (_selectedFilters[filter.key] == value) return;
+    setState(() {
+      _selectedFilters = {..._selectedFilters, filter.key: value};
+      _items = [];
+      _page = 1;
+      _pageCount = null;
+      _listError = null;
+      _failedPage = null;
+      _loading = true;
+      _loadingMore = false;
+    });
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
     await _load(1);
   }
@@ -654,6 +705,39 @@ class BrowsePageState extends State<BrowsePage> {
                 ),
 
               const SliverToBoxAdapter(child: SizedBox(height: Sp.x5)),
+
+              if (!_isRankMode && _filterGroups.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: Layout.contentInsetOf(context),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final filter in _filterGroups)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: Sp.x3),
+                            child: Wrap(
+                              spacing: Sp.x2,
+                              runSpacing: Sp.x2,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(filter.name),
+                                for (final option in filter.options)
+                                  ui.FilterChip(
+                                    label: Text(option.label),
+                                    selected:
+                                        _selectedFilters[filter.key] ==
+                                        option.value,
+                                    onSelected: (_) =>
+                                        _selectFilter(filter, option.value),
+                                  ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
 
               if (_categoryError != null)
                 SliverToBoxAdapter(

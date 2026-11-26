@@ -684,6 +684,7 @@ impl MediaProvider for DeclarativeProvider {
                     id,
                     name,
                     children: vec![],
+                    filters: vec![],
                 })
             })
             .collect::<Vec<Category>>())?)

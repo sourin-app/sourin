@@ -642,6 +642,52 @@ class Category {
         ext: j['ext'] is Map ? jmap(j['ext']) : null,
         filters: jlist(j['filters'], (m) => m),
       );
+
+  List<CategoryFilter> get filterGroups {
+    final keys = <String>{};
+    return filters.map(CategoryFilter.tryParse).whereType<CategoryFilter>()
+        .where((filter) => keys.add(filter.key)).toList(growable: false);
+  }
+}
+
+class CategoryFilter {
+  const CategoryFilter(this.key, this.name, this.options, this.defaultValue);
+
+  final String key;
+  final String name;
+  final List<CategoryFilterOption> options;
+  final String? defaultValue;
+
+  static CategoryFilter? tryParse(Map<String, dynamic> value) {
+    final key = value['key'];
+    final name = value['name'];
+    final raw = value['options'] ?? value['value'];
+    if (key is! String || key.trim().isEmpty || name is! String ||
+        name.trim().isEmpty || raw is! List) {
+      return null;
+    }
+    final options = <CategoryFilterOption>[];
+    final values = <String>{};
+    for (final item in raw) {
+      if (item is! Map) continue;
+      final label = item['label'] ?? item['n'];
+      final optionValue = item['value'] ?? item['v'];
+      if (label is String && label.trim().isNotEmpty && optionValue is String &&
+          values.add(optionValue)) {
+        options.add(CategoryFilterOption(label, optionValue));
+      }
+    }
+    if (options.isEmpty) return null;
+    final selected = value['default'];
+    return CategoryFilter(key, name, options,
+        selected is String && values.contains(selected) ? selected : null);
+  }
+}
+
+class CategoryFilterOption {
+  const CategoryFilterOption(this.label, this.value);
+  final String label;
+  final String value;
 }
 
 /// 首页的一个源分组

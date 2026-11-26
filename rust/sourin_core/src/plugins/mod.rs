@@ -3764,6 +3764,7 @@ impl MediaProvider for JsPluginProvider {
             serde_json::json!({
                 "categoryId": req.category_id,
                 "page": req.page,
+                "filters": req.filters,
             })
         );
         let json = self.call_js(&expr).await?;

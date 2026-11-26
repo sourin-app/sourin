@@ -1086,9 +1086,16 @@ async fn dispatch_inner(req: &str) -> String {
                 Err(e) => return health_parameter_error(&e),
             };
             let page = a.u32_or("page", 1);
+            let filters = match a.value_opt("filters") {
+                None => Default::default(),
+                Some(value) => match serde_json::from_value::<std::collections::HashMap<String, String>>(value.clone()) {
+                    Ok(filters) => filters,
+                    Err(_) => return health_parameter_error("filters 必须为字符串键值对象"),
+                },
+            };
             let with_health = a.bool_or("with_health_lease", false);
             with_state_health_async(with_health, move |st| async move {
-                crate::home::get_list_with_health(st, &provider, &category_id, page).await
+                crate::home::get_filtered_list_with_health(st, &provider, &category_id, page, filters).await
             }).await
         }
 
@@ -3230,6 +3237,10 @@ fn split_login_kind_marker(msg: &str) -> (&str, Option<&str>) {
 #[cfg(test)]
 #[path = "windows_skip_snapshot_ffi_tests.rs"]
 mod windows_skip_snapshot_ffi_tests;
+
+#[cfg(test)]
+#[path = "windows_category_filters_tests.rs"]
+mod windows_category_filters_tests;
 
 #[cfg(test)]
 mod windows_catalogue_error_boundary_tests {

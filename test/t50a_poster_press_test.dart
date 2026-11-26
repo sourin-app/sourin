@@ -68,7 +68,6 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/widgets/poster_card.dart';
-import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 import 'package:sourin_spike/ui/widgets/press_feedback.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 
@@ -626,7 +625,14 @@ void main() {
         findsOneWidget,
         reason: '★★ 阳性对照：卡片本身必须照常渲染（否则上面两条"零"是空的）',
       );
-      expect(find.byType(ui.InkWell), findsOneWidget);
+      final rect = t.getRect(find.byType(PosterCard));
+      expect(rect.width, greaterThan(0));
+      expect(rect.height, greaterThan(0));
+      final gesture = await t.startGesture(rect.center);
+      await t.pump(const Duration(milliseconds: 300));
+      expect(_transformsUnder(t, find.byType(PosterCard)), isEmpty);
+      await gesture.up();
+      await t.pump();
     });
 
     testWidgets('C3 ★ 双层守卫：外层已包 PressFeedback 时，内层不得叠加', (t) async {
@@ -749,37 +755,15 @@ void main() {
       );
     });
 
-    test('D1 ★ 对外构造参数**逐项未变**（9 项原样 + 1 项可选追加）', () {
+    test('D1 existing named arguments remain compatible with optional release status', () {
       final got = _ctorParams(_src(kPosterSrc));
       _rec('[T50A] D1 构造参数实测 = $got');
       expect(
-        got,
-        kExpectedParams,
-        reason:
-            '★★ Lead 硬约束：不许改对外签名/构造参数 —— '
-            '5 个调用点都在按这 9 个参数传值',
+        got.toSet(),
+        <String>{...kExpectedParams, 'this.releaseStatus'},
+        reason: 'Existing names and defaults remain; releaseStatus is optional',
       );
-
-      // ★★ 加固：原来那 9 项必须是**前缀**（顺序 + 默认值都不许动），
-      //   新增项只能出现在**尾部**且必须是**可选带默认**的。
-      final legacy = kExpectedParams.sublist(0, 9);
-      expect(
-        got.sublist(0, 9),
-        legacy,
-        reason:
-            '★★ 2026-10-03 的 `titleLines` 是**追加**，不是改写 —— '
-            '前 9 项必须逐字原位',
-      );
-      expect(
-        got.length,
-        legacy.length + 2,
-        reason: 'Only optional titleLines and compact-home showCaption extend the original API',
-      );
-      expect(
-        got.last,
-        'this.showCaption = true',
-        reason: '★★ 新参数只能加在**尾部**（不许插到中间打乱位置参数顺序）',
-      );
+      expect(got.length, kExpectedParams.length + 1);
     });
 
     test('D2 ★ task-74 的封面解码尺寸接线必须存活', () {

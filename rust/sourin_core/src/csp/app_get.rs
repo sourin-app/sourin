@@ -346,6 +346,54 @@ pub fn cats_of(d: &Value) -> Result<Vec<CspCategory>, String> {
     Ok(out)
 }
 
+fn filter_label(key: &str) -> Option<&'static str> {
+    match key {
+        "class" => Some("类型"), "area" => Some("地区"), "lang" => Some("语言"),
+        "year" => Some("年份"), "sort" => Some("排序"), _ => None,
+    }
+}
+
+/// Names, dimension order and choices come from initV119, not a local year/region list.
+fn source_filters(category: &Value) -> Result<Vec<crate::model::CategoryFilter>, String> {
+    use crate::model::{CategoryFilter, CategoryFilterOption};
+    let groups = match category.get("filter_type_list") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(value) => value.as_array().ok_or("filter_type_list 必须为数组")?,
+    };
+    let mut result = Vec::new();
+    let mut keys = std::collections::HashSet::new();
+    for group in groups {
+        let key = group.get("name").and_then(Value::as_str).ok_or("筛选维度缺少 name")?;
+        let Some(label) = filter_label(key) else { continue; };
+        let values = group.get("list").and_then(Value::as_array).ok_or("筛选维度 list 必须为数组")?;
+        if !keys.insert(key) { continue; }
+        let mut seen = std::collections::HashSet::new();
+        let mut options = Vec::new();
+        for value in values {
+            let value = value.as_str().ok_or("筛选选项必须为字符串")?;
+            if !value.trim().is_empty() && seen.insert(value) {
+                options.push(CategoryFilterOption { label: value.into(), value: value.into() });
+            }
+        }
+        if !options.is_empty() {
+            result.push(CategoryFilter { key: key.into(), name: label.into(), options, default: None });
+        }
+    }
+    Ok(result)
+}
+
+fn categories_with_filters(d: &Value) -> Result<Vec<crate::model::Category>, String> {
+    let categories = cats_of(d)?;
+    let rows = d["type_list"].as_array().expect("cats_of validated the directory");
+    categories.into_iter().map(|category| {
+        let row = rows.iter().find(|row| row.get("type_id").is_some_and(|id|
+            id.to_string().trim_matches('"') == category.id)).expect("category came from this directory");
+        Ok(crate::model::Category {
+            id: category.id, name: category.name, children: Vec::new(), filters: source_filters(row)?,
+        })
+    }).collect()
+}
+
 /// `recommend_list[]` / `search_list[]` → 条目；显式空数组是正常的零结果。
 pub fn items_of(d: &Value, key: &str, what: &str) -> Result<Vec<CspItem>, String> {
     let arr = d.get(key).and_then(|x| x.as_array()).ok_or_else(|| {
@@ -690,14 +738,32 @@ impl CspSite for AppGet {
         Ok(CspHome { categories, items })
     }
 
+    async fn categories(&self, ext: &str) -> Result<Vec<crate::model::Category>, String> {
+        let cfg = Cfg::parse(ext).map_err(|e| format!("parse: {e}"))?;
+        let data = self.get_decoded(&cfg, P_INIT, "分类").await?;
+        categories_with_filters(&data).map_err(|e| format!("parse: {e}"))
+    }
+
     async fn list(&self, tid: &str, page: u32, ext: &str) -> Result<CspList, String> {
+        self.list_filtered(tid, page, &Default::default(), ext).await
+    }
+
+    async fn list_filtered(&self, tid: &str, page: u32, filters: &std::collections::HashMap<String, String>, ext: &str) -> Result<CspList, String> {
+        if filters.keys().any(|key| filter_label(key).is_none()) {
+            return Err("unsupported: AppGet 不支持该筛选维度".into());
+        }
         let cfg = Cfg::parse(ext).map_err(|e| format!("parse: {e}"))?;
         // ★ 实测键名：`page`（分类维度 `type_id` 作为路径参数）
-        let path = if tid.trim().is_empty() {
+        let mut path = if tid.trim().is_empty() {
             format!("{P_FILTER}?page={page}")
         } else {
-            format!("{P_FILTER}?page={page}&type_id={}", tid.trim())
+            format!("{P_FILTER}?page={page}&type_id={}", urlencoding::encode(tid.trim()))
         };
+        let mut ordered: Vec<_> = filters.iter().collect();
+        ordered.sort_by(|a, b| a.0.cmp(b.0));
+        for (key, value) in ordered {
+            path.push_str(&format!("&{}={}", urlencoding::encode(key), urlencoding::encode(value)));
+        }
         let d = self
             .get_decoded(&cfg, &path, &format!("分类 {tid} 第 {page} 页"))
             .await?;
@@ -822,6 +888,10 @@ crate::csp::register_site!(AppGet);
 #[cfg(test)]
 #[path = "app_get_proxy_tests.rs"]
 mod proxy_tests;
+
+#[cfg(test)]
+#[path = "app_get_filters_tests.rs"]
+mod filters_tests;
 
 #[cfg(test)]
 mod tests {

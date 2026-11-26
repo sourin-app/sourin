@@ -1547,6 +1547,7 @@ class HomePageState extends State<HomePage> {
   /// ⚠️ 它**只影响 debugPrint**，零行为影响。
   int _aggregateRevision = 0;
   int _homeLoadEpoch = 0;
+  int _coverRefreshEpoch = 0;
   final Map<String, DateTime> _catalogFetchedAt = {};
 
   Future<void> _refreshCurrentSource() async {
@@ -1557,7 +1558,10 @@ class HomePageState extends State<HomePage> {
         _manualRefreshes.contains(provider)) {
       return;
     }
-    setState(() => _manualRefreshes.add(provider));
+    setState(() {
+      _manualRefreshes.add(provider);
+      _coverRefreshEpoch++;
+    });
     try {
       await loadAll(force: true, reason: 'user-refresh');
     } finally {
@@ -2715,7 +2719,9 @@ class HomePageState extends State<HomePage> {
                   // ── 内容分区（只渲染当前源；★ 淡入）──
                   if (!_loading)
                     FadeInSliver(
-                      sliver: SliverList(
+                      sliver: PosterRetryScope(
+                        token: (_currentSource, _coverRefreshEpoch),
+                        child: SliverList(
                         delegate: SliverChildListDelegate([
                           for (final g in visible)
                             for (final s in g.sections)
@@ -2775,6 +2781,7 @@ class HomePageState extends State<HomePage> {
                                   ),
                                 ),
                         ]),
+                        ),
                       ),
                     ),
 

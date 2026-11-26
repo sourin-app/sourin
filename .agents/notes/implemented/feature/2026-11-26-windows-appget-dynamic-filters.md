@@ -22,7 +22,10 @@ CspSite增加兼容的categories/list_filtered方法：旧适配器用原home/li
 - `appget-filter-protocol-v73-r3`：真实year=1997请求返回30项，抽查前两项详情均明确vod_year=1997。仅保留脱敏字段、SHA与时间，不保存请求凭据、不改源配置。
 - 已有`.probe/r3-batchA-AppGet.disasm.txt`只读协议说明与真实字段相符；未运行Android/TV，不将原协议查看作为跨端验收。
 - `appget-filters-core-red-v73`三项业务RED保留：动态筛选丢失；坏格式伪装成功；分类ID未编码且请求筛选丢失。`appget-filters-core-green-v73`三项后继通过；`appget-filters-adjacent-v73`原AppGet回归32次通过/1个显式网络用例忽略（包含既有重复test属性）；动态分类桥3项、宿主HTTP/JS/FFI筛选3项通过。真实网络另用上述脱敏只读协议证据，不把忽略用例算通过。
-- 新核心包、受影响回归、实际Windows原界面与真实源结果继续；不提前关闭完整计划。
+- 上述套件去重后共32个不同核心场景通过；Dart未改，沿用v60已通过的30项页面回归。
+- v61新核心构建成功，复用经源码核对的v60 AOT；844个源码、67个运行成员与ZIP逐SHA核对，唯一变化为核心DLL。`appget-filters-actual-v73/result.json` 实际23步通过：不默认选第一项、年份与含中文/空格/&的类型组合、换类清旧、第二页503保留第一页与原页原筛选重试、目录503后采用新ID/名称/语言维度，以及源定义的“全部”真实传值。原Ask/Quit自然exit0，150次Job零成员持续8.031秒；七业务表、三个JS和源开关不变，未重置资料。
+- `real-appget-filters-v73`及`-r2`真实核心分类成功，但组合列表20秒超时；独立只读请求两种参数顺序也各25秒超时，原失败全部保留。页面验收结束后的`real-appget-filters-v73-r3`使用同一v61核心/原隔离资料，不筛选、年份、排序及组合四请求均返回30项，用时1.416/2.484/1.334/0.266秒。组合前两部与此前详情年份1997的作品相同，源配置SHA不变。没有将暂时超时判为整源失效，也未把网络恢复说成产品改动。
+- [08覆盖验收](../testing/2026-11-26-windows-category-coverage.md)汇总当前与历史后继；整份18项及真实资料普通启动仍开放。
 
 ## Alternatives considered
 

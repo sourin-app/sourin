@@ -27,6 +27,7 @@ import 'app_scaffold.dart';
 
 import '../core/models.dart' as models;
 import '../core/sourin_api.dart';
+import '../core/source_health.dart';
 import 'tokens.dart';
 import 'widgets/app_page_header.dart';
 import 'widgets/fade_in_sliver.dart';
@@ -95,6 +96,11 @@ class BrowsePageState extends State<BrowsePage> {
   int? _pageCount;
   bool _loading = true;
   bool _loadingMore = false;
+  String? _categoryError;
+  String? _listError;
+  int? _failedPage;
+  bool _loadingCategories = false;
+  bool _directoryEmpty = false;
 
   /// 当前分类 id（可被分类切换改变）
   late String _categoryId = widget.categoryId;
@@ -195,7 +201,15 @@ class BrowsePageState extends State<BrowsePage> {
   /// !_hasMore    已经到底了      ⇒ 再取是白跑一趟网络
   /// ```
   void _maybeLoadMore() {
-    if (!mounted || _loading || _loadingMore || !_hasMore) return;
+    if (!mounted ||
+        _loading ||
+        _loadingMore ||
+        !_hasMore ||
+        _directoryEmpty ||
+        _listError != null ||
+        _items.isEmpty) {
+      return;
+    }
     unawaited(_load(_page + 1));
   }
 
@@ -234,55 +248,7 @@ class BrowsePageState extends State<BrowsePage> {
     });
   }
 
-  /// 首次进入时的初始化：取分类 + 取第 1 页
-  ///
-  /// # ⚠️ 这里**没有** try/finally —— `_loading` 的复位由 [`_load`] 自己负责
-  ///
-  /// ```text
-  /// 代码实际是这样（自 b289bb6 首次开源起未变）：
-  ///
-  ///   if (!_isRankMode) {
-  ///     try { await SourinApi.getCategories(...) } catch (_) { … }   ← 只包住取分类
-  ///   }
-  ///   await _load(1);                                  ← **裸** await，无 try/finally
-  ///   if (mounted) setState(() => _loading = false);   ← 这一句只在 _load 正常返回时执行
-  /// ```
-  ///
-  /// ★ 所以「`_loading` 一定会被复位」**不是**靠这里的 finally，而是靠
-  ///   [`_load`] 内部那个 `try { … } catch { … } finally { _loading = false }`。
-  ///   正常路径上 `_load` 自己就会复位 `_loading`，本函数末尾那句是**冗余的兜底**。
-  ///
-  /// # 曾经有过一条注释声称这里有 finally —— 那是错的（2026-10-21 更正）
-  ///
-  /// ```text
-  /// `test/t80a_skeleton_fade_test.dart` 的文件头原文写的是：
-  ///   「await FFI(必抛) → **finally** setState」
-  /// 而本函数从来没有 try/finally。那条注释让读者以为有兜底，
-  /// 实际后果是：`getCategories` 的真实 Future 在 `flutter test` 里不返回
-  ///   ⇒ `_init()` 卡在第一个 await ⇒ `_load(1)` 一次都没被调用
-  ///   ⇒ `_loading` 恒 true ⇒ 页面永远停在骨架分支。
-  /// 那条注释已于同期改正（见该测试文件头「两处夹具前提」）。
-  /// ```
-  ///
-  /// # 已知的防御性缺口（**不是**当前缺陷，实测结论）
-  ///
-  /// ```text
-  /// 若将来有人在 `await _load(1)` **之前**插入一句可能抛的代码
-  /// （或 `_load` 在进入自己的 try 之前抛），那么：
-  ///   ① 异常从本函数逃逸 ⇒ 成为未捕获异步错误
-  ///   ② `_load` 的 finally 执行不到 ⇒ `_loading` **永久 true** ⇒ 页面永久骨架
-  ///
-  /// 2026-10-21 实证（注入 `throw` 到 `_load` 的 try 之前）：
-  ///   fade=0 / empty=0（永久骨架），异常逃逸，测试直接红。
-  ///
-  /// ★ 但**当前**代码里 `_load` 的 try 之前没有任何可能抛的语句
-  ///   （只有 `if (p == 1) setState(...)`、`final gen = _gen`、`var grew = false`），
-  ///   而 `mounted` 为 false 时 setState 也被 `if (mounted)` 挡住
-  ///   ⇒ 今天**跑不出**这个后果。所以判为「防御性缺失」，暂不修。
-  ///
-  /// ⇒ 若要加固，做法是在 `await _load(1)` 外面包 try/finally 并置 `_loading = false`。
-  ///    代价：多一层缩进 + 与 `_load` 内部的 finally 职责重叠，需先确认不会双写。
-  /// ```
+  /// Directory and content failures have separate recovery paths.
   Future<void> _init() async {
     if (widget.provider.isEmpty) {
       // 原版：`router.replace("/")` —— 没有源就回首页
@@ -291,22 +257,80 @@ class BrowsePageState extends State<BrowsePage> {
     }
 
     // 榜单模式下不拉分类（它没有分类概念）
-    if (!_isRankMode) {
-      try {
-        final c = await SourinApi.getCategories(widget.provider);
-        if (mounted) setState(() => _categories = c);
-      } catch (_) {
-        // 原版：`catch {}` —— 无分类不影响列表
-        debugPrint('[BROWSE] 取分类失败（不影响列表）');
-      }
-    }
+    if (!_isRankMode) await _loadCategories();
+    if (!mounted || _directoryEmpty) return;
     await _load(1);
-    if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _loadCategories() async {
+    if (_loadingCategories) return;
+    setState(() => _loadingCategories = true);
+    try {
+      final categories = await SourinApi.getCategories(widget.provider);
+      if (!mounted) return;
+      setState(() {
+        _categories = categories;
+        _categoryError = null;
+        _directoryEmpty = categories.isEmpty;
+        final selected =
+            categories.where((c) => c.id == _categoryId).firstOrNull ??
+            categories.firstOrNull;
+        if (selected == null || selected.id != _categoryId) {
+          _gen++;
+          _items = [];
+          _page = 1;
+          _pageCount = null;
+          _loadingMore = false;
+          _listError = null;
+          _failedPage = null;
+          _viewportFillBudget = _viewportFillBudgetMax;
+        }
+        if (selected != null) {
+          _categoryId = selected.id;
+          _title = selected.name;
+        } else {
+          _categoryId = '';
+          _title = '浏览';
+          _loading = false;
+        }
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _categoryError = SourceFailure.fromError(error).safeSummary,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loadingCategories = false);
+    }
+  }
+
+  Future<void> _retryCategories() async {
+    if (_loadingCategories) return;
+    await _loadCategories();
+    if (!mounted || _directoryEmpty || _categoryError != null) return;
+    await _load(1);
+  }
+
+  Future<void> _retryList() async {
+    if (_loading || _loadingMore || _failedPage == null) return;
+    await _load(_failedPage!);
   }
 
   Future<void> _load(int p) async {
+    if (!mounted) return;
+    setState(() {
+      _listError = null;
+      _failedPage = null;
+    });
     if (p == 1) {
-      if (mounted) setState(() => _loading = true);
+      // A fresh first page supersedes pending pages even when the category is unchanged.
+      _gen++;
+      setState(() {
+        _loading = true;
+        _loadingMore = false;
+        _viewportFillBudget = _viewportFillBudgetMax;
+      });
     } else {
       if (mounted) setState(() => _loadingMore = true);
     }
@@ -344,7 +368,12 @@ class BrowsePageState extends State<BrowsePage> {
       });
       _fillViewportIfNeeded(grew);
     } catch (e) {
-      debugPrint('[BROWSE] 加载列表失败: $e');
+      if (mounted && gen == _gen) {
+        setState(() {
+          _listError = SourceFailure.fromError(e).safeSummary;
+          _failedPage = p;
+        });
+      }
     } finally {
       if (mounted && gen == _gen) {
         setState(() {
@@ -359,6 +388,9 @@ class BrowsePageState extends State<BrowsePage> {
     setState(() {
       _categoryId = c.id;
       _title = c.name;
+      _items = [];
+      _listError = null;
+      _failedPage = null;
       /*
        * ★ 换分类 = 换一代（见 [`_gen`] 的注释）。
        *
@@ -623,6 +655,31 @@ class BrowsePageState extends State<BrowsePage> {
 
               const SliverToBoxAdapter(child: SizedBox(height: Sp.x5)),
 
+              if (_categoryError != null)
+                SliverToBoxAdapter(
+                  child: _BrowseFailure(
+                    title: '分类目录加载失败',
+                    message: _categoryError!,
+                    retryLabel: _loadingCategories ? '正在重试' : '重试分类',
+                    onRetry: _loadingCategories ? null : _retryCategories,
+                  ),
+                ),
+              if (_listError != null)
+                SliverToBoxAdapter(
+                  child: _BrowseFailure(
+                    title: _failedPage != null && _failedPage! > 1
+                        ? '下一页加载失败'
+                        : _items.isNotEmpty
+                        ? '刷新失败，正在显示上次内容'
+                        : _isRankMode
+                        ? '榜单内容加载失败'
+                        : '分类内容加载失败',
+                    message: _listError!,
+                    retryLabel: '重试',
+                    onRetry: _retryList,
+                  ),
+                ),
+
               // ── 骨架 ──
               if (_loading)
                 SliverPadding(
@@ -635,18 +692,18 @@ class BrowsePageState extends State<BrowsePage> {
               //
               // ★ task-80：骨架 → 内容 的淡入（完整理由见 `search_page.dart`
               //   结果分支上方那段同款注释）
-              else if (_items.isEmpty)
-                const FadeInSliver(
+              else if (_items.isEmpty && _listError == null)
+                FadeInSliver(
                   sliver: SliverFillRemaining(
                     hasScrollBody: false,
                     child: _EmptyBlock(
                       icon: AppIcons.movie_outlined,
-                      title: '这个分类暂无内容',
+                      title: _directoryEmpty ? '当前源暂时没有分类' : '这个分类暂无内容',
                     ),
                   ),
                 )
               // ── 网格 ──
-              else ...[
+              else if (_items.isNotEmpty) ...[
                 FadeInSliver(
                   sliver: SliverPadding(
                     padding: Layout.contentInsetOf(context),
@@ -910,6 +967,59 @@ class _SkeletonGrid extends StatelessWidget {
       ),
     );
   }
+}
+
+class _BrowseFailure extends StatelessWidget {
+  const _BrowseFailure({
+    required this.title,
+    required this.message,
+    required this.retryLabel,
+    required this.onRetry,
+  });
+
+  final String title;
+  final String message;
+  final String retryLabel;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: Layout.contentInsetOf(context)
+        .add(const EdgeInsets.only(bottom: Sp.x4)),
+    child: miuix.MiuixCard(
+      child: Padding(
+        padding: const EdgeInsets.all(Sp.x4),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: FontSizes.base,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: Sp.x1),
+                  Text(
+                    message,
+                    style: TextStyle(
+                      fontSize: FontSizes.sm,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: Sp.x3),
+            ui.TextButton(onPressed: onRetry, child: Text(retryLabel)),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 /// 空态

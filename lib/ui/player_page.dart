@@ -3328,6 +3328,7 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   int? _danmakuServiceRequestToken;
+  int? _danmakuServiceStateToken;
 
   void _onDanmakuConnectionChanged() {
     if (!mounted) return;
@@ -3335,7 +3336,10 @@ class _PlayerPageState extends State<PlayerPage>
     _danmakuLocalStatus = null;
     _danmakuSearchRequest++;
     final cancelService = _danmakuServiceRequestToken == _danmakuFetchToken;
+    final clearServiceFailure =
+        _danmakuServiceStateToken == _danmakuFetchToken && _danmakuError != null;
     _danmakuServiceRequestToken = null;
+    _danmakuServiceStateToken = null;
     setState(() {
       _danmakuSearchLoading = false;
       _danmakuSearchError = null;
@@ -3348,10 +3352,10 @@ class _PlayerPageState extends State<PlayerPage>
         searchStale: _danmakuSearchSearched,
         sourceLine: _danmakuSourceLine,
       );
-      if (cancelService) {
+      if (cancelService || clearServiceFailure) {
         // Do not cancel independent external-video imports or clear feeds
         // already loaded into the current playback session.
-        _danmakuFetchToken++;
+        if (cancelService) _danmakuFetchToken++;
         _pinnedEpisodeId = null;
         _pinnedEpisodeGeneration = -1;
         _biliCid = 0;
@@ -9823,6 +9827,7 @@ class _PlayerPageState extends State<PlayerPage>
      *   本地服务就是 danmaku-service 协议 ⇒ 成功状态仍用「danmaku-service · 」前缀。
      */
     _danmakuServiceRequestToken = token;
+    _danmakuServiceStateToken = token;
     final localStatus = await _ensureDanmakuLocalStatus();
     if (!mounted ||
         generation != _playSessionGen ||

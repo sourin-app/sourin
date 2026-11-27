@@ -53,7 +53,13 @@ abstract final class AppUpdateBootstrap {
     if (!wantDownload) return;
 
     final file = await c.downloadRelease(rel);
-    if (file == null) return;
+    if (file == null) {
+      // The download action already closed its dialog. Report the controller's
+      // short failure reason through the still-mounted shell's ToastHost.
+      final message = c.download.error;
+      if (message != null && ctx.mounted) showAppToast(ctx, message);
+      return;
+    }
     if (!InstallLaunch.canInstallDirectly) {
       await InstallLaunch.openInBrowser(
           selectAsset(rel, platform)?.browserUrl ?? rel.htmlUrl);

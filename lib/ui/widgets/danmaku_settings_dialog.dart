@@ -1782,6 +1782,10 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog>
     for (final tab in DanmakuPanelTab.values) tab: ScrollController(),
   };
   late final _tabMotion = AnimationController(vsync: this, value: 1);
+  late final _tabPosition = Tween<Offset>(
+    begin: const Offset(0, 0.015),
+    end: Offset.zero,
+  ).animate(_tabMotion);
 
   bool get _reduceTabMotion =>
       MotionPrefs.reduce(context) ||
@@ -1895,11 +1899,12 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog>
             child: ValueListenableBuilder<PageTransitionStyle>(
               key: const ValueKey('danmaku-settings-scroll'),
               valueListenable: PageTransitionStyleStore.current,
-              builder: (context, style, _) => FadeTransition(
+              // Keep the selected content painted throughout the transition.
+              builder: (context, style, _) => SlideTransition(
                 key: const ValueKey('danmaku-tab-content-motion'),
-                opacity: _reduceTabMotion
-                    ? const AlwaysStoppedAnimation<double>(1)
-                    : _tabMotion,
+                position: _reduceTabMotion
+                    ? const AlwaysStoppedAnimation<Offset>(Offset.zero)
+                    : _tabPosition,
                 child: IndexedStack(
                   index: _tab.index,
                   sizing: StackFit.expand,

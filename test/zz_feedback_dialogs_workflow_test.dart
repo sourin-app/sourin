@@ -417,19 +417,19 @@ void main() {
       expect(offset, greaterThan(0));
       await t.tap(find.text('高级'));
       await t.pump();
-      final fade = t.widget<FadeTransition>(
+      final slide = t.widget<SlideTransition>(
         find.byKey(const ValueKey('danmaku-tab-content-motion')),
       );
-      expect(fade.opacity.value, lessThan(1));
+      expect(slide.position.value.dy, greaterThan(0));
       final indicator = t.widget<AnimatedAlign>(
         find.byKey(const ValueKey('danmaku-settings-tab-indicator')),
       );
       expect(indicator.duration, Motion.medium);
       expect(indicator.alignment, Alignment.centerRight);
       await t.pumpAndSettle();
-      expect(t.widget<FadeTransition>(find.byKey(
-        const ValueKey('danmaku-tab-content-motion'))).opacity.value, 1,
-        reason: 'The transition must finish instead of leaving content transparent');
+      expect(t.widget<SlideTransition>(find.byKey(
+        const ValueKey('danmaku-tab-content-motion'))).position.value, Offset.zero,
+        reason: 'The transition must finish at the normal content position');
       await t.pumpAndSettle();
       await t.tap(find.text('显示'));
       await t.pumpAndSettle();
@@ -451,12 +451,12 @@ void main() {
       );
       expect(
         t
-            .widget<FadeTransition>(
+            .widget<SlideTransition>(
               find.byKey(const ValueKey('danmaku-tab-content-motion')),
             )
-            .opacity
+            .position
             .value,
-        1,
+        Offset.zero,
       );
       expect(queries, 0);
       expect(t.takeException(), isNull);

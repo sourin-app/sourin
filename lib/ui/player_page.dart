@@ -3484,6 +3484,8 @@ class _PlayerPageState extends State<PlayerPage>
     switch (route) {
       case DanmakuBindRoute.danApi:
         clearDanmakuBind(p, id);
+        _pinnedEpisodeId = null;
+        _pinnedEpisodeGeneration = -1;
         debugPrint('[DMK] 信息面板解绑：dan-api 路（$p:$id）');
       case DanmakuBindRoute.bili:
         clearBinding(p, id);
@@ -3495,10 +3497,41 @@ class _PlayerPageState extends State<PlayerPage>
         debugPrint('[DMK] 信息面板解绑：$route 不可解绑 —— 调用点应当已挡住');
         return;
     }
-    // 解绑后重新取一次弹幕（复用既有 `_reloadDanmaku`：语义与解绑完全一致
-    // —— 别按旧绑定来，重新找一遍），并重建明细行。
-    _reloadDanmaku();
-    if (mounted) setState(() {});
+    // Discard the removed route immediately, including any pending response.
+    // Retain other loaded feeds instead of starting a new automatic match.
+    final channel = route == DanmakuBindRoute.danApi
+        ? DanmakuBindChannel.danApi
+        : DanmakuBindChannel.bili;
+    _danmakuFetchToken++;
+    final removedPrimary = _danmakuControlIdentity?.channel == channel;
+    if (removedPrimary) _danmakuControlIdentity = null;
+    _danmakuControlInputs = [
+      if (_danmakuControlGeneration == _playSessionGen)
+        for (final input in _danmakuControlInputs)
+          if (_bindingChannelOfInput(input) != channel) input,
+    ];
+    _danmakuControlGeneration = _playSessionGen;
+    _reapplyDanmakuControls();
+    setState(() {
+      _danmakuLoading = false;
+      _danmakuError = null;
+      _danmakuErrorAt = null;
+      _danmakuStatus = _danmakuComments.isEmpty ? '已移除绑定，可手动搜索' : '已移除绑定，保留其他来源弹幕';
+      if (removedPrimary) {
+        _biliCid = 0;
+        _setDanmakuInfo(
+          source: DanmakuInfoSource.none,
+          match: DanmakuInfoMatch.none,
+          clearTitle: true,
+          clearDetail: true,
+        );
+      }
+      _danmakuSettings = _danmakuSettings.copyWith(
+        loading: false,
+        clearError: true,
+        status: _danmakuStatus,
+      );
+    });
   }
 
   /// 面板要显示的「**具体哪个源**」（null = 宿主也不知道 ⇒ 面板走自己的降级路径）

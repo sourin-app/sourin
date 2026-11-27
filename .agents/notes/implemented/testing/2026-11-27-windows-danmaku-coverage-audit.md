@@ -33,8 +33,10 @@ The older failures have successors in the linked implementation notes.
   original settings/search operations keep a2 advancing from 57 to 532 seconds,
   with 90 continuous progress samples and no media reload.
 - Consecutive tabs and the app no-animation preference pass in
-  [v119/v122](2026-11-27-windows-danmaku-tab-runtime.md). Interrupting the
-  unfinished 180 ms animation and Windows system reduced motion remain open.
+  [v119/v122](2026-11-27-windows-danmaku-tab-runtime.md). [v89/v184](2026-11-28-windows-danmaku-animation-interruption.md)
+  adds twelve original tab actions 57.702–110.138 ms apart, fresh selected
+  states, 24 nonblank sampled frames and unchanged pause/network activity.
+  Windows system reduced motion remains open; sampling is not every-frame proof.
 - In-flight search success/failure across line changes and current-line retry
   pass in [v123](2026-11-27-windows-danmaku-inflight-line.md). v124 binding
   success/failure is rejected across lines, but old match/cid metadata remains:

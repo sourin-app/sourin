@@ -20,10 +20,11 @@ HTTP卡片明确显示“HTTP 源”，两个原输入框分别暴露“HTTP 服
 - v155/v156原失败保留；首次关闭控件定位和语义句柄收尾问题分别属于测试夹具，不作为产品反证。干净的前提交worktree在v158确认10个业务RED，并复现原窄屏JS测试仍期待旧SourceAddressDialog的既有失败，该旧断言未改。
 - v160新12项全部通过，覆盖输入名称、四条关闭路径、只改请求头、无改动直接取消、重复提交、在途返回、失败后同参数重试与已完成结果。v160明暗HTTP/TVBox加载状态6项通过。v157其余地址和来源关系等相邻通过保留，不重复JS全文/排序实际验收。
 - 已完成导入的测试最初漏了输入后的绘制帧，未触发导入；v158/v159原件保留。补足实际按钮启用帧后，当前及干净基线的同一完成结果正对照通过。
-- 新包实际后继尚待完成，不能将组件通过计为完整12或18项通过。
+- v85/v161实际两次启动54步：HTTP类型和两个名称、取消不落盘、继续编辑保留草稿、明确放弃后旧值重开、原保存落盘、同进程及新进程读回、无改动直接取消均通过。两次自然exit0、Job零各8.003秒、七表不变、全部隔离配置恢复、JS不变，845产品输入/67成员/ZIP一致。
+- v161整体false保留：服务端4次manifest请求均未收到已配置请求头，包含原保存后的新地址和重启连接；原保存仅发出1次请求，没有重复提交。请求头持久化正确，根因是Rust初次连接分支没有应用spec.headers。该独立缺陷继续修复，不能将页面保存通过计为完整12或18项通过。
 - 受影响文件静态分析无error/warning；与干净基线相比没有新增产品诊断，新增测试的单行大括号提示也已补齐。
 
-证据在外置工作记录的`source-config-actual-v154`、`source-config-red-v155`、`source-config-red-v156`、`source-config-green-v157`、`source-config-baseline-v158`、`source-config-green-v159`、`source-config-green-v160`、`source-config-busy-green-v160`和`source-config-completed-baseline-v160`。
+证据在外置工作记录的`source-config-actual-v154`、`source-config-red-v155`、`source-config-red-v156`、`source-config-green-v157`、`source-config-baseline-v158`、`source-config-green-v159`、`source-config-green-v160`、`source-config-busy-green-v160`、`source-config-completed-baseline-v160`与`source-config-actual-v161`（含product-failure.json和双进程审计）。
 
 ## Alternatives considered
 

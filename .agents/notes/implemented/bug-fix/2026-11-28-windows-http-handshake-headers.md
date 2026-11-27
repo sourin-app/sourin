@@ -1,0 +1,26 @@
+# HTTP源首次连接携带配置的请求头
+
+Status: implemented; Windows package successor pending
+
+Date: 2026-11-28
+
+Relations: [Windows合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)12；接续[源配置草稿与保存边界](2026-11-28-windows-source-import-drafts.md)。
+
+## Problem
+
+v85/v161实际编辑HTTP源后，地址和自定义请求头已落盘，同进程及重启编辑页准确读回，但服务端四次manifest握手都没有收到配置的请求头。初次安装、保存时重新握手和启动时重连都走HttpProvider::connect；它直接发送请求，漏用了spec.headers。后续home等请求与健康检查已有请求头，导致需要身份头的服务连第一步都过不了。
+
+## Decision
+
+在connect发出manifest请求前，按与后续内容请求相同的方式应用spec.headers。保持现有服务器拒绝、契约检查与超时处理，公开源的空头配置仍可用。存储格式、地址和源身份不变。
+
+## Verification
+
+- v161两次Windows实际启动54步的原业务false保留，页面草稿/保存/重开有限通过单独记录；四条原HTTP请求观测到的自定义头均为null，保存只触发一次新握手。隔离配置恢复，七表与JS不变。
+- 干净前提交worktree的HTTP生产文件与修复前当前文件SHA相同。新增实际loopback服务检查在该副本中2失败、2通过：带头握手与更换地址/头后重连失败；公开服务空头成功、受保护服务空头401正对照通过。保留`http-headers-baseline-v162`。
+- 修复版同一组实际loopback请求4项全部通过；首次连接、home和健康请求都携带initial，更换地址后的握手携带edited；公开源与401拒绝正对照保持。当前与基线各12条既有编译warning，未新增。
+- 既有HTTP单元检查7项通过，覆盖地址拒绝、契约解析及错误提示；新Windows包验收继续，尚未据此关闭完整12或18项。
+
+## Consequences
+
+填在HTTP编辑框里的自定义头从第一步连接开始生效；需要身份头的源可以进入原有契约校验。服务端是否接受具体值仍由服务端决定，不将401改成成功。

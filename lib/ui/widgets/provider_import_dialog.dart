@@ -8,6 +8,8 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/sourin_api.dart';
+import '../../core/ffi.dart' show SourinCoreException;
+import '../../core/source_health.dart' show SourceFailure;
 import 'app_dialog_shell.dart';
 import 'source_address_fields.dart';
 import 'overlay_motion.dart';
@@ -342,7 +344,7 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _error = _humanError(e);
+          _error = _humanError(e, http: true);
           _busy = false;
         });
       }
@@ -1069,16 +1071,25 @@ Map<String, String>? parseHeaders(String text) {
 String _formatHeaders(Map<String, String> headers) =>
     headers.isEmpty ? '' : const JsonEncoder.withIndent('  ').convert(headers);
 
-/// 把异常转成用户能看懂的一行字
-///
-/// 后端的错误信息是 `"{:?}: {}"` 格式（`SourinCoreException` 的消息里
-/// 常带 `InvalidJson: ...` 这样的前缀）。这里**不**做花哨的翻译 ——
-/// 原版直接把 `String(e)` 塞进 `importError`，我们保持一致：
-/// 用户需要看到后端的**原始**报错才能判断是不是自己 JSON 写错了。
-String _humanError(Object e) {
-  final s = e.toString();
-  // `SourinCoreException` 的 toString 会带类型名，剥掉一层让文案短些
-  final m = RegExp(r'^(SourinCoreException|FormatException|Exception):\s*')
-      .firstMatch(s);
-  return m == null ? s : s.substring(m.end);
+/// Local validation stays actionable; remote bodies and internal wrappers stay in logs.
+String _humanError(Object e, {bool http = false}) {
+  if (e is FormatException) return e.message;
+  debugPrint('[source-import] $e');
+  final failure = SourceFailure.fromError(e);
+  if (failure.httpStatus == 401 || failure.httpStatus == 403) {
+    return '源服务拒绝访问（HTTP ${failure.httpStatus}），请检查'
+        '${http ? '自定义请求头' : '源地址和访问权限'}';
+  }
+  if (failure.httpStatus != null ||
+      (e is SourinCoreException &&
+          const {
+            'network',
+            'timeout',
+            'parse',
+            'unauthorized',
+          }.contains(e.kind))) {
+    return failure.safeSummary;
+  }
+  if (e is SourinCoreException) return e.displayMessage;
+  return '操作没有完成，请检查源配置后重试';
 }

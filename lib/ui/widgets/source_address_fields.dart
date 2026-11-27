@@ -38,6 +38,7 @@ class SourceAddressFields extends StatelessWidget {
     children: [
       ui.TextField(
         key: const ValueKey('source-address-name'),
+        semanticLabel: '来源名称',
         controller: name,
         enabled: enabled,
         onChanged: (_) => onChanged?.call(),
@@ -49,6 +50,7 @@ class SourceAddressFields extends StatelessWidget {
       const SizedBox(height: Sp.x3),
       ui.TextField(
         key: const ValueKey('source-address-primary'),
+        semanticLabel: acceptConfiguration ? '主地址或配置 JSON' : '主地址',
         controller: primary,
         enabled: enabled,
         minLines: acceptConfiguration ? 3 : 1,
@@ -62,6 +64,7 @@ class SourceAddressFields extends StatelessWidget {
       const SizedBox(height: Sp.x3),
       ui.TextField(
         key: const ValueKey('source-address-backups'),
+        semanticLabel: '备用地址',
         controller: backups,
         enabled: enabled,
         minLines: 3,

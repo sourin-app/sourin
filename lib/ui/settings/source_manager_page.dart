@@ -112,6 +112,7 @@ String sourceOriginDescription(
   final remote = origin != null && _hasRemoteSourceAddress(origin);
   return switch (provider.kind) {
     'js' => remote ? 'JS 源' : '本地 JS',
+    'http' => 'HTTP 源',
     'tvbox' => '本地 TVBox',
     'm3u_live' => remote ? '直播订阅' : '本地直播',
     _ => provider.capabilities.live ? (remote ? '直播订阅' : '本地直播') : '内置源',

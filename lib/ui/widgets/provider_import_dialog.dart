@@ -244,6 +244,29 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
   /// 不禁用会被连点两次（第二次是覆盖，用户看到两次 toast）
   bool _busy = false;
 
+  late final String _initialBase;
+  late final String _initialHeaders;
+  bool _confirmingClose = false;
+
+  bool get _dirty => switch (_mode) {
+    ImportMode.http =>
+      _baseCtl.text != _initialBase || _headersCtl.text != _initialHeaders,
+    ImportMode.tvbox =>
+      (_tvboxResult == null || _tvboxResult!.multiRepo) &&
+          (_tvboxCtl.text.isNotEmpty ||
+              _tvboxNameCtl.text.isNotEmpty ||
+              _tvboxBackupsCtl.text.isNotEmpty),
+    null => false,
+  };
+
+  Future<void> _requestClose() async {
+    if (_busy || _confirmingClose) return;
+    _confirmingClose = true;
+    final discard = !_dirty || await confirmSourceDraftDiscard(context);
+    _confirmingClose = false;
+    if (discard && mounted && !_busy) Navigator.pop(context, _closeResult());
+  }
+
   bool get _isEditing => widget.seed != null;
 
   @override
@@ -262,6 +285,8 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
       _baseCtl = TextEditingController();
       _headersCtl = TextEditingController();
     }
+    _initialBase = _baseCtl.text;
+    _initialHeaders = _headersCtl.text;
   }
 
   @override
@@ -280,6 +305,7 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
 
   /// 连接并安装 / 保存 HTTP Provider（原版 `doInstallHttp` :1470）
   Future<void> _doInstallHttp() async {
+    if (_busy) return;
     setState(() {
       _error = '';
       _busy = true;
@@ -335,6 +361,7 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
   /// 用户点「完成」才关。否则「导入 5 个、跳过 40 个」的结果
   /// 只会变成一句 toast，用户永远不知道另外 40 个去哪了。
   Future<void> _doImportTvbox() async {
+    if (_busy) return;
     setState(() {
       _error = '';
       _busy = true;
@@ -435,15 +462,20 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
      * ⚠️ 标题栏、`width`、`maxHeight` 一律**不传** —— 外壳的 `_Header`
      *    与默认 560 接管（本弹窗没有需要显式改宽/改高的理由）。
      */
-    return AppDialogShell(
-      title: _titleText,
-      // ★ 2026-10-10：统一外壳，顺手把「这个对话框在干嘛」说清楚
-      subtitle: _mode == null
-          ? null
-          : _isEditing
-          ? '保存后立即生效'
-          : '粘贴 TVBox 配置，自动展开成多个内容源',
-      /*
+    return PopScope<ProviderImportResult>(
+      canPop: !_busy && !_dirty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _requestClose();
+      },
+      child: AppDialogShell(
+        title: _titleText,
+        // ★ 2026-10-10：统一外壳，顺手把「这个对话框在干嘛」说清楚
+        subtitle: _mode == null
+            ? null
+            : _isEditing
+            ? '保存后立即生效'
+            : '粘贴 TVBox 配置，自动展开成多个内容源',
+        /*
        * ★ 关闭 = 取消（与底部那枚「取消 / 完成」按钮**同一个出口**）
        *
        * 两条路都必须走 [_closeResult]：TVBox 已经探测完、源**已经落库**时，
@@ -451,10 +483,11 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
        * `ProviderImportCancelled()`（不带 done）会让设置页当成"用户什么都没做"
        * 而不刷新列表（理由见 [ProviderImportCancelled.done] 的文档）。
        */
-      onClose: _busy ? null : () => Navigator.pop(context, _closeResult()),
-      // ★ 原样透传（见 [ProviderImportDialog.fill]）—— 不许写死 true
-      fill: widget.fill,
-      /*
+        onClose: _requestClose,
+        closeEnabled: !_busy,
+        // ★ 原样透传（见 [ProviderImportDialog.fill]）—— 不许写死 true
+        fill: widget.fill,
+        /*
        * ★ 外壳的 `actions` 是**单个 Widget**（它自己套
        *   `Row(mainAxisAlignment: end)` + 分隔线），不是列表 ——
        *   所以这里用一枚 `Row` 装操作按钮。
@@ -462,10 +495,10 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
        * ⚠️ 内层 Row **必须** `mainAxisSize.min`：默认的 `.max` 会吃掉
        *    外壳那一行的整宽，按钮就会靠左而不是靠右（外壳的对齐失效）。
        */
-      actions: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          /*
+        actions: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            /*
            * ★ TVBox 出结果后，「取消」会变成「完成」
            *
            * 为什么不能保留「取消」：用户看到「导入 5 个」的面板后
@@ -473,97 +506,94 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
            * 那是最坏的一种误导。所以出结果后这个按钮改名「完成」，
            * 且**照样把结果带回去**（设置页据此刷新列表 + 弹 toast）。
            */
-          ui.TextButton(
-            onPressed: _busy
-                ? null
-                : () => Navigator.pop(context, _closeResult()),
-            // 多仓时**仍然是「取消」**：一个源都没导入，叫「完成」是骗人。
-            child: Text(
-              _mode == null
-                  ? '关闭'
-                  : _tvboxResult == null || _tvboxResult!.multiRepo
-                  ? '取消'
-                  : '完成',
-            ),
-          ),
-          if (_mode != null)
-            ui.FilledButton(
-              onPressed: _busy || !_canSubmit ? null : _submit,
-              child: _busy
-                  ? SizedBox(
-                      width: 16,
-                      height: 16,
-                      // T27-07：FilledButton 内的指示器用 onPrimary（按钮自身前景），
-                      // 禁用态下 Material 自动降透明仍 ≥ 灰弧。
-                      child: ui.CircularProgressIndicator(
-                        color: colors.onPrimary,
-                        strokeWidth: 2,
-                      ),
-                    )
-                  : Text(_submitLabel),
-            ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (_mode == null)
-            Text(
-              widget.seed?.isDeclarative == true
-                  ? '声明式源已停止支持'
-                  : '该源没有可编辑的配置',
-              style: TextStyle(
-                fontSize: FontSizes.sm,
-                color: colors.onSurfaceVariant,
-              ),
-            )
-          else if (!_isEditing) ...[
-            _modeTabs(colors),
-            const SizedBox(height: Sp.x3),
-          ] else
-            Padding(
-              padding: const EdgeInsets.only(bottom: Sp.x3),
+            ui.TextButton(
+              onPressed: _busy ? null : _requestClose,
+              // 多仓时**仍然是「取消」**：一个源都没导入，叫「完成」是骗人。
               child: Text(
-                '正在编辑 HTTP 插件，保存后立即生效',
+                _mode == null
+                    ? '关闭'
+                    : _tvboxResult == null || _tvboxResult!.multiRepo
+                    ? '取消'
+                    : '完成',
+              ),
+            ),
+            if (_mode != null)
+              ui.FilledButton(
+                onPressed: _busy || !_canSubmit ? null : _submit,
+                child: _busy
+                    ? SizedBox(
+                        width: 16,
+                        height: 16,
+                        // T27-07：FilledButton 内的指示器用 onPrimary（按钮自身前景），
+                        // 禁用态下 Material 自动降透明仍 ≥ 灰弧。
+                        child: ui.CircularProgressIndicator(
+                          color: colors.onPrimary,
+                          strokeWidth: 2,
+                        ),
+                      )
+                    : Text(_submitLabel),
+              ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_mode == null)
+              Text(
+                widget.seed?.isDeclarative == true ? '声明式源已停止支持' : '该源没有可编辑的配置',
                 style: TextStyle(
-                  fontSize: FontSizes.cap,
+                  fontSize: FontSizes.sm,
                   color: colors.onSurfaceVariant,
                 ),
+              )
+            else if (!_isEditing) ...[
+              _modeTabs(colors),
+              const SizedBox(height: Sp.x3),
+            ] else
+              Padding(
+                padding: const EdgeInsets.only(bottom: Sp.x3),
+                child: Text(
+                  '正在编辑 HTTP 插件，保存后立即生效',
+                  style: TextStyle(
+                    fontSize: FontSizes.cap,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
               ),
-            ),
 
-          if (_mode == ImportMode.http)
-            ..._httpForm(colors)
-          else if (_mode == ImportMode.tvbox)
-            ..._tvboxForm(colors),
+            if (_mode == ImportMode.http)
+              ..._httpForm(colors)
+            else if (_mode == ImportMode.tvbox)
+              ..._tvboxForm(colors),
 
-          // ── TVBox 导入结果（导入成功后留在弹窗里给用户看明细）──
-          //
-          // 多仓是**另一种结局**：后端一个源都没产出，所以必须用
-          // 另一块面板（列出子仓供选择），不能显示"成功 0 个"了事。
-          if (_tvboxResult != null) ...[
-            const SizedBox(height: Sp.x3),
-            if (_tvboxResult!.multiRepo)
-              _tvboxMultiRepoPanel(colors, _tvboxResult!)
-            else
-              /*
+            // ── TVBox 导入结果（导入成功后留在弹窗里给用户看明细）──
+            //
+            // 多仓是**另一种结局**：后端一个源都没产出，所以必须用
+            // 另一块面板（列出子仓供选择），不能显示"成功 0 个"了事。
+            if (_tvboxResult != null) ...[
+              const SizedBox(height: Sp.x3),
+              if (_tvboxResult!.multiRepo)
+                _tvboxMultiRepoPanel(colors, _tvboxResult!)
+              else
+                /*
                * ★ 第 19 项 P2：面板抽成**公开 widget**（`TvboxImportResultView`），
                *   这样"警示真的画出来"可以用 widget test 直接验 ——
                *   留在 State 的私有方法里就只能靠"源码里有这个字符串"这种
                *   伪判据（那正是本次缺陷溜过去的原因）。
                */
-              TvboxImportResultView(result: _tvboxResult!),
-          ],
+                TvboxImportResultView(result: _tvboxResult!),
+            ],
 
-          if (_error.isNotEmpty) ...[
-            const SizedBox(height: Sp.x3),
-            Text(
-              _error,
-              style: TextStyle(fontSize: FontSizes.sm, color: colors.error),
-            ),
+            if (_error.isNotEmpty) ...[
+              const SizedBox(height: Sp.x3),
+              Text(
+                _error,
+                style: TextStyle(fontSize: FontSizes.sm, color: colors.error),
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -665,6 +695,7 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
     const SizedBox(height: Sp.x3),
     ui.TextField(
       controller: _baseCtl,
+      semanticLabel: 'HTTP 服务地址',
       enabled: !_busy,
       onChanged: (_) => setState(() {}),
       style: const TextStyle(fontFamily: 'monospace', fontSize: FontSizes.sm),
@@ -681,9 +712,11 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
     const SizedBox(height: Sp.x1),
     ui.TextField(
       controller: _headersCtl,
+      semanticLabel: '自定义请求头',
       maxLines: 3,
       minLines: 2,
       enabled: !_busy,
+      onChanged: (_) => setState(() {}),
       style: const TextStyle(fontFamily: 'monospace', fontSize: FontSizes.cap),
       decoration: const InputDecoration(
         hintText: '{ "Authorization": "Bearer xxx" }',

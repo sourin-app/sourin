@@ -1441,13 +1441,24 @@ void main() {
             tester.widget<ui.TextButton>(find.widgetWithText(ui.TextButton, '取消')).onPressed,
             isNull,
           );
-          expect(tester.widget<AppDialogShell>(find.descendant(of: dialog, matching: find.byType(AppDialogShell))).onClose, isNull);
+          final shell = tester.widget<AppDialogShell>(find.descendant(of: dialog, matching: find.byType(AppDialogShell)));
+          expect(shell.closeEnabled, isFalse);
+          shell.onClose!();
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.byType(ProviderImportDialog), findsOneWidget);
+          expect(commands, [expectedCommand]);
           pending.completeError(StateError('结束模拟请求'));
           await tester.pumpAndSettle();
           expect(spinner, findsNothing);
           expect(tester.widget<ui.FilledButton>(submit).onPressed, isNotNull);
           await tester.tap(find.text('取消'));
           await tester.pumpAndSettle();
+          if (!isHttp) {
+            expect(find.text('放弃未保存的修改？'), findsOneWidget);
+            await tester.tap(find.text('放弃修改'));
+            await tester.pumpAndSettle();
+          }
           expect(find.byType(ProviderImportDialog), findsNothing);
           expect(tester.takeException(), isNull);
         });

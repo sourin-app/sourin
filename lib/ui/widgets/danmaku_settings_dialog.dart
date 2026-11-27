@@ -1213,8 +1213,8 @@ class DanmakuSettingsState {
   ///
   /// ⚠️ 只看 `searchResults.isEmpty` 判断空态会**一打开面板就显示
   ///   「没搜到」**（那时用户还没搜）—— 那是假空态，比空白更糊涂。
-  ///   所以空态文案挂在 `searchLoading == false && searchSearched &&
-  ///   searchResults.isEmpty` 三条同时成立时。
+  ///   空态还需本次搜索成功且未过期：加载中、失败和换集后的旧结果
+  ///   都不能显示成当前剧集没有匹配结果。
   final bool searchSearched;
 
   /// 上一次搜索命中的剧集列表（`loadFor` 那条路返回的同一份 [DanmakuMatch]）。

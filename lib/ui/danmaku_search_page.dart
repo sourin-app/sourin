@@ -523,10 +523,7 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
         children: [
           _queryBar(),
           // Stale-result guidance remains visible above the scrolling content.
-          if (!s.searchLoading &&
-              !b.loading &&
-              s.searchStale &&
-              s.searchResults.isNotEmpty)
+          if (!s.searchLoading && !b.loading && s.searchStale)
             Container(
               margin: const EdgeInsets.only(top: 8, bottom: 4),
               padding: const EdgeInsets.symmetric(
@@ -644,10 +641,14 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
                */
                     if (!s.searchSearched &&
                         !s.searchLoading &&
+                        !s.searchStale &&
+                        s.searchError == null &&
                         s.searchResults.isEmpty)
                       const Text('尚未搜索', style: TextStyle(fontSize: 12)),
                     if (s.searchSearched &&
                         !s.searchLoading &&
+                        !s.searchStale &&
+                        s.searchError == null &&
                         s.searchResults.isEmpty)
                       const Text('dan-api 未找到匹配剧集'),
                     for (final match in s.searchResults)
@@ -1043,6 +1044,10 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
                       Text(
                         '搜索状态：${s.searchLoading
                             ? "正在搜索"
+                            : s.searchStale
+                            ? "结果已过期"
+                            : s.searchError != null
+                            ? "搜索失败"
                             : s.searchSearched
                             ? "搜索完成"
                             : "尚未搜索"}',

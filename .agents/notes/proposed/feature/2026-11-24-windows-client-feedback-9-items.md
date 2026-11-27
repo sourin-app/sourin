@@ -6,7 +6,9 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
-12新增[源配置草稿与保存边界](../../implemented/bug-fix/2026-11-28-windows-source-import-drafts.md)：v84/v154原HTTP卡片误标内置、两个输入框无名称的业务false保留，正常退出、七表不变和隔离配置恢复通过。补HTTP类型/独立名称、未保存关闭确认、保存期间返回守卫及重复提交拒收；干净前提交确认10项业务RED，修复后12项与明暗加载6项通过，已完成导入正对照保持。新AOT和实际后继继续，完整12开放。
+12新增[HTTP首次连接请求头](../../implemented/bug-fix/2026-11-28-windows-http-handshake-headers.md)：v161服务端真实观测漏头的false保留；首次manifest请求补齐用户配置。干净前提交2项业务RED、2项正对照通过，修复后4项真实loopback请求和既有7项单元检查通过，新Windows包实际后继继续。
+
+12新增[源配置草稿与保存边界](../../implemented/bug-fix/2026-11-28-windows-source-import-drafts.md)：v154原HTTP卡片误标内置、两个输入框无名称的业务false保留；10项业务RED后12项与明暗加载6项通过。v85/v161两次实际启动54步确认取消不写/继续编辑/明确放弃/保存及重启读回；正常退出、Job零各8.003秒、七表不变/配置恢复、845源码/67成员/ZIP一致。整体false保留：manifest初次连接漏发配置请求头，服务端4次观测均为空，独立修复继续。完整12开放。
 
 06/17完成[本地保存占用提示](../../implemented/bug-fix/2026-11-28-windows-database-busy-toast.md)实际后继：v149原生写锁实测Toast暴露database is locked，业务false保留。显示入口改为中文原因、原诊断留日志；v150两项RED、v152共29项回归通过，分析无新增。v84/v153原入口中文Toast/行内原因、失败不写/草稿保留、原确认重试及60秒暂停保持通过；确认按钮/底栏逐像素不变。21步自然exit0、Job零8.034秒、七表/偏好恢复、845源码/67成员/ZIP核对通过，完整06/17继续。
 

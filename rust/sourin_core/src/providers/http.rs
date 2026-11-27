@@ -185,8 +185,12 @@ impl HttpProvider {
             .map_err(|e| ProviderError::new(ErrorKind::Other, format!("构建客户端失败: {e}")))?;
 
         let url = format!("{base}/manifest");
-        let resp = client
-            .get(&url)
+        // The handshake can require the same credentials as the content endpoints.
+        let mut req = client.get(&url);
+        for (k, v) in &spec.headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        let resp = req
             .send()
             .await
             .map_err(|e| {

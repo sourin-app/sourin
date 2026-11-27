@@ -1,6 +1,7 @@
 @Tags(['native-media'])
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -13,6 +14,7 @@ import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/network_status.dart';
 import 'package:sourin_spike/core/playback_disk_cache.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
+import 'package:sourin_spike/core/source_health.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/shell.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
@@ -45,7 +47,11 @@ void main() {
         'build/windows/x64/libmpv/libmpv-2.dll').absolute.path,
   ));
 
-  for (final scenario in ['work', 'history', 'nested', 'catalogue-failure', 'selected-other-source', 'bundled-flags']) {
+  for (final scenario in ['work', 'history', 'nested', 'catalogue-failure', 'selected-other-source', 'bundled-flags',
+    'detail-config-success', 'detail-config-failure', 'episodes-config-success', 'episodes-config-failure']) {
+    final configScenario = scenario.contains('-config-');
+    final tagA = 'tvbox-vod-v1:${'a' * 64}';
+    final tagB = 'tvbox-vod-v1:${'b' * 64}';
     final history = scenario == 'history' || scenario == 'selected-other-source';
     final selectedA = scenario == 'selected-other-source';
     final expectedProgress = selectedA ? _progressA : _progressB;
@@ -73,6 +79,8 @@ void main() {
           call.method == 'isFullScreen' ? false : null);
       final requests = <Map<String, dynamic>>[];
       final directories = <String>[];
+      final heldContent = Completer<dynamic>();
+      Object? heldPayload;
       var detailRequests = 0;
       List<Map<String, dynamic>> episodes(String source) => [
         for (final n in source == 'B' ? [3, 2, 1] : [1, 2])
@@ -82,7 +90,7 @@ void main() {
         switch (command) {
           case 'get_detail':
             detailRequests++;
-            return {
+            final detail = {
               'id': '$_provider:$_work', 'title': _title,
               'episodes': [...episodes('A'), if (scenario == 'bundled-flags') ...episodes('B')],
               'sources': [
@@ -93,13 +101,23 @@ void main() {
                   {'code': 'B', 'title': 'Source B', 'count': 3},
               ],
             };
+            if (scenario.startsWith('detail-config-') && heldPayload == null) {
+              heldPayload = detail;
+              return heldContent.future;
+            }
+            return detail;
           case 'get_episodes':
             final code = (args?['sourceCode'] ?? args?['source_code']).toString();
             directories.add(code);
             if (scenario == 'catalogue-failure' && code == 'B') {
               throw SourinCoreException('Controlled B catalogue failure', 'network');
             }
-            return episodes(code);
+            final catalogue = episodes(code);
+            if (scenario.startsWith('episodes-config-') && heldPayload == null) {
+              heldPayload = catalogue;
+              return heldContent.future;
+            }
+            return catalogue;
           case 'list_all_progress': return [_progressA.toJson(), _progressB.toJson()];
           case 'get_progress': return _progressB.toJson();
           case 'resolve_stream':
@@ -149,8 +167,45 @@ void main() {
         await tester.pump();
         final cards = tester.widgetList<CompactShelfCard>(find.byType(CompactShelfCard)).where((c) => c.title == _title);
         expect(cards, hasLength(1));
+        final health = SourceHealthStore.instance;
+        void accept(String tag) => health.setCurrentConfigurations(
+          [(id: _provider, managed: true, tag: tag)],
+          retryAllowed: {_provider: true},
+        );
+        if (configScenario) accept(tagA);
         cards.single.onTap();
         await advance();
+        if (configScenario) {
+          expect(heldPayload, isNotNull);
+          expect(find.byType(MediaPage), findsNothing);
+          health.invalidateProvider(_provider);
+          accept(tagB);
+          health.invalidateProvider(_provider);
+          accept(tagA);
+          heldContent.complete({
+            '_sourin_health': 1,
+            'health_lease': {'provider_id': _provider, 'config_tag': tagA},
+            if (scenario.endsWith('failure')) 'error': 'old HTTP 503',
+            if (scenario.endsWith('failure')) 'kind': 'network',
+            if (!scenario.endsWith('failure')) 'data': heldPayload,
+          });
+          await advance();
+          expect(find.byType(MediaPage), findsNothing,
+              reason: 'A stale entry may neither push old detail nor fall back to a new media route.');
+          expect(requests, isEmpty);
+          expect(find.text('内容源配置已更新，请重新打开作品。'), findsOneWidget);
+          cards.single.onTap();
+          await advance();
+          expect(find.byType(MediaPage), findsOneWidget,
+              reason: 'The old entry releases its dedupe key for an explicit retry.');
+          final page = tester.widget<MediaPage>(find.byType(MediaPage));
+          expect(page.episodeId, _progressB.episodeId);
+          expect(page.sourceCode, 'B');
+          expect(requests.single['episode_id'], _progressB.episodeId);
+          expect(debugPlayerPendingSeekForProbe(), const Duration(seconds: 166));
+          expect(tester.takeException(), isNull);
+          return;
+        }
         if (scenario == 'catalogue-failure') {
           expect(find.byType(MediaPage), findsNothing);
           expect(find.text('上次播放线路的剧集加载失败，请稍后重试。'), findsOneWidget);

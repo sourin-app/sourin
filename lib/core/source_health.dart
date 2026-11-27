@@ -49,6 +49,7 @@ class SourceFailure {
       'not_found' => '本次请求的内容未找到',
       'unsupported' => '当前操作暂不受支持',
       'no_playable' => '本次未返回可播放地址',
+      'source_changed' => '内容源配置已更新，请重试',
       _ => '本次请求未完成，可重试或查看源配置',
     };
   }
@@ -61,6 +62,7 @@ class SourceFailure {
     'not_found',
     'unsupported',
     'no_playable',
+    'source_changed',
     'other',
   };
 
@@ -445,6 +447,7 @@ class SourceHealthStore extends ChangeNotifier {
     String resource = '',
     SourceFailure? Function(T result)? failureOf,
     void Function(HealthLease?)? onHealthLease,
+    bool rejectReplacedConfiguration = false,
   }) async {
     // Diagnostic history must never hold up the actual source request.
     unawaited(load());
@@ -471,6 +474,22 @@ class SourceHealthStore extends ChangeNotifier {
       seen = true;
       lease = next;
       onHealthLease?.call(next);
+    }
+
+    void requireCurrentContent() {
+      if (!rejectReplacedConfiguration) return;
+      final actual = lease;
+      final configuration = configurations[actual?.providerId ?? providerId];
+      final replaced = actual == null
+          ? (_providerEpoch[providerId] ?? 0) != providerEpoch ||
+              (configuration != null && !isConfigurationCurrent(configuration))
+          : _leaseBelongsToReplacedConfiguration(configuration, actual);
+      if (conflict || _directory != directory ||
+          directory != DiskCache.dataDir || replaced) {
+        // A diagnostic may remain in history, but its old content must never
+        // navigate, replace a catalogue, or open media under the new config.
+        throw SourinCoreException('内容源配置已更新，请重试', 'source_changed');
+      }
     }
 
     void record(SourceFailure? failure) {
@@ -505,9 +524,11 @@ class SourceHealthStore extends ChangeNotifier {
 
     try {
       final result = await withHealthLeaseObserver(request, capture);
+      requireCurrentContent();
       record(failureOf?.call(result));
       return result;
     } catch (error) {
+      requireCurrentContent();
       final cancelled =
           error is SourinCoreException &&
           (error.kind == 'cancelled' || error.kind == 'canceled');

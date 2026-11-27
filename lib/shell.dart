@@ -90,6 +90,7 @@ import 'core/window_bounds.dart';
 import 'core/windows_acceptance_capture.dart';
 import 'delivery_test.dart';
 import 'core/sourin_api.dart' show SectionSource, SourinApi;
+import 'core/source_health.dart';
 import 'core/home_failure_retry.dart';
 /*
  * ⚠️ 只 `show Episode`（集成任务 M2）
@@ -5661,14 +5662,28 @@ class _ShellPageState extends State<ShellPage>
     }
     if (!debugResumeDedupeOff) _resumeResolveInFlight.add(inFlightKey);
 
+    final health = SourceHealthStore.instance;
+    final configuration = health.captureConfiguration(provider);
+    bool configurationChanged() => configuration != null &&
+        !health.isConfigurationCurrent(configuration);
     var pushed = false;
     void stopSelected(String message) {
       if (pushed || !mounted) return;
       pushed = true;
-      showAppToast(context, message);
+      if (ModalRoute.of(context)?.isCurrent ?? true) {
+        showAppToast(context, configurationChanged()
+            ? '内容源配置已更新，请重新打开作品。' : message);
+      }
+    }
+
+    bool stopChangedConfiguration() {
+      if (!configurationChanged()) return false;
+      stopSelected('内容源配置已更新，请重新打开作品。');
+      return true;
     }
 
     void pushDefault() {
+      if (stopChangedConfiguration()) return;
       if (selectedEpisodeId != null) {
         stopSelected('暂时无法确认这条观看记录对应的剧集，请稍后重试。');
         return;
@@ -5709,6 +5724,7 @@ class _ShellPageState extends State<ShellPage>
         selectedEpisodeId: selectedEpisodeId,
       );
       if (pushed || !mounted) return;
+      if (stopChangedConfiguration()) return;
       if (cachedIdentity != null &&
           cachedIdentity.isCurrent &&
           cachedIdentity.matches(sourceId: provider, contentId: id) &&
@@ -5798,6 +5814,7 @@ class _ShellPageState extends State<ShellPage>
         '[NAV] 续播定位：$provider:$id ⇒ 第 ${best + 1}/${eps.length} 集 (${ep.id})',
       );
       if (pushed || !mounted) return;
+      if (stopChangedConfiguration()) return;
       pushed = true;
       Navigator.of(context).push(
         _mediaRoute(
@@ -5819,6 +5836,10 @@ class _ShellPageState extends State<ShellPage>
         ),
       );
     } catch (e) {
+      if (e is SourinCoreException && e.kind == 'source_changed') {
+        stopSelected('内容源配置已更新，请重新打开作品。');
+        return;
+      }
       debugPrint('[NAV] 续播定位失败（$e）⇒ '
           '${selectedEpisodeId == null ? "按原路径打开" : "停止未确认的历史选集"}');
       pushDefault();

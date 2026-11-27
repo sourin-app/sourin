@@ -23,8 +23,10 @@ import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/media_session.dart';
 import 'package:sourin_spike/ui/player_page.dart';
 import 'package:sourin_spike/ui/remote_bridge.dart';
+import 'package:sourin_spike/ui/widgets/danmaku_info_panel.dart';
 
 const _videoChannelName = 'com.alexmercerind/media_kit_video';
 const _videoChannel = MethodChannel(_videoChannelName);
@@ -72,6 +74,7 @@ class _PinnedFailureTransport implements DanmakuTransport {
   final entered = Completer<void>();
   final pending = Completer<DanmakuHttpResponse>();
   bool recovered = false;
+  int matchStatus = 200;
 
   void fail() {
     if (!pending.isCompleted) {
@@ -112,7 +115,7 @@ class _PinnedFailureTransport implements DanmakuTransport {
       );
     }
     return DanmakuHttpResponse(
-      statusCode: 200,
+      statusCode: matchStatus,
       body: jsonEncode({'isMatched': false, 'matches': [], 'animes': []}),
     );
   }
@@ -424,4 +427,86 @@ void main() {
     expect(debugPlayerDanmakuSettingsState()!.loading, isFalse);
     await _finish(tester);
   });
+
+  for (final change in ['line', 'content']) {
+    for (final oldStatus in [200, 503]) {
+      testWidgets(
+        'Windows $change clears pending binding metadata before late $oldStatus',
+        (tester) async {
+          final transport = _PinnedFailureTransport()..matchStatus = 501;
+          debugSetDanmakuTransportForTest(transport);
+          debugPlayerDanmakuLocalProbeTransportForTest = transport;
+          await _mount(tester);
+          debugPlayerPickDanmakuMatchForProbe(
+            const DanmakuMatch(
+              episodeId: 41,
+              animeTitle: 'Old Work',
+              episodeTitle: 'Episode One',
+            ),
+          );
+          await _waitFor(tester, () => transport.entered.isCompleted);
+          expect(
+            debugPlayerDanmakuInfoForTest()!.match,
+            DanmakuInfoMatch.manual,
+          );
+          expect(debugPlayerDanmakuBoundId(), 41);
+          final session = tester.state(find.byType(PlayerPage)) as MediaSession;
+          await session.applySession(
+            PlayRequestData(
+              provider: change == 'content' ? 'next' : 'fixture',
+              id: change == 'content' ? 'next-work' : 'work',
+              title: 'Current Work',
+              sourceCode: 'B',
+              episodeId: 'b1',
+              episodeTitle: 'Episode One',
+              episodes: const [
+                Episode(id: 'b1', title: 'Episode One', flag: 'B'),
+              ],
+            ),
+          );
+          await tester.pump();
+          final current = debugPlayerLoadDanmakuForProbe('Current Work');
+          expect(await _completeLoad(tester, current), -1);
+          final before = debugPlayerDanmakuInfoForTest()!;
+          expect(before.error, contains('501'));
+          transport.pending.complete(
+            DanmakuHttpResponse(
+              statusCode: oldStatus,
+              body: oldStatus == 200
+                  ? '{"comments":[{"cid":41,"p":"1,1,25,16777215","m":"Old comment"}]}'
+                  : '{}',
+            ),
+          );
+          await tester.runAsync(
+            () async => Future<void>.delayed(const Duration(milliseconds: 100)),
+          );
+          await tester.pump();
+          final after = debugPlayerDanmakuInfoForTest()!;
+          expect(
+            after.error,
+            before.error,
+            reason: 'The old response cannot replace the new match error',
+          );
+          expect(debugPlayerDanmakuCount(), 0);
+          expect(
+            transport.calls.where((p) => p.endsWith('/comment/41')),
+            hasLength(1),
+          );
+          expect(
+            before.cid,
+            0,
+            reason: 'The new line/work has no selected comment id',
+          );
+          expect(before.match, DanmakuInfoMatch.none);
+          expect(after.cid, 0);
+          expect(after.match, DanmakuInfoMatch.none);
+          expect(after.source, DanmakuInfoSource.none);
+          expect(after.title, isNull);
+          expect(after.detail, isNull);
+          expect(after.aggregate, isEmpty);
+          await _finish(tester);
+        },
+      );
+    }
+  }
 }

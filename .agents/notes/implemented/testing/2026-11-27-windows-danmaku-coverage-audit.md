@@ -35,8 +35,11 @@ The older failures have successors in the linked implementation notes.
 - Consecutive tabs and the app no-animation preference pass in
   [v119/v122](2026-11-27-windows-danmaku-tab-runtime.md). Interrupting the
   unfinished 180 ms animation and Windows system reduced motion remain open.
-- In-flight search/binding followed by line/config changes; completed-result
-  invalidation after switching episodes has already passed.
+- In-flight search success/failure across line changes and current-line retry
+  pass in [v123](2026-11-27-windows-danmaku-inflight-line.md). v124 binding
+  success/failure is rejected across lines, but old match/cid metadata remains:
+  its overall false is preserved. The correction passes 57 adjacent component
+  cases; new-package actual follow-up and configuration changes remain.
 
 These gaps keep item 16 open. Entry frame timing belongs to item 07. Existing
 paused-position, single/multi-bind, selected retry and JS checks need not be

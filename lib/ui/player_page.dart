@@ -2354,6 +2354,22 @@ class _PlayerPageState extends State<PlayerPage>
    */
   int _playSessionGen = 0;
 
+  void _advancePlaySession() {
+    _playSessionGen++;
+    // An unsaved selection and its displayed identity belong to one playback
+    // session. Saved bindings are read again by the new session's loader.
+    _biliCid = 0;
+    _pinnedEpisodeId = null;
+    _pinnedEpisodeGeneration = -1;
+    _setDanmakuInfo(
+      source: DanmakuInfoSource.none,
+      match: DanmakuInfoMatch.none,
+      clearTitle: true,
+      clearDetail: true,
+      clearAggregate: true,
+    );
+  }
+
   static int _globalPlayGeneration = 0;
   static int _globalPlayConsumer = 0;
   static final String _playConsumerPrefix =
@@ -2388,7 +2404,7 @@ class _PlayerPageState extends State<PlayerPage>
     _playClosed = true;
     _cancelAttempt();
     _playGeneration = ++_globalPlayGeneration;
-    _playSessionGen++;
+    _advancePlaySession();
     _hwdecToken++;
     _videoOutputToken++;
     _danmakuSearchRequest++;
@@ -2581,7 +2597,7 @@ class _PlayerPageState extends State<PlayerPage>
     setState(() {
       _selectedFlag = flag;
       _sourceCode = flag;
-      _playSessionGen++;
+      _advancePlaySession();
       _cancelAttempt();
       _skipMarker = null;
       _memoryIntroEnd = null;
@@ -3702,8 +3718,8 @@ class _PlayerPageState extends State<PlayerPage>
   /// ⇒ 本字段表达的是**另一件事**：「用户刚刚点了一条，就取**这一条**」。
   ///    消费一次即清（`_loadDanmakuNamed` 里）。
   /// ```
-  /// ⚠️ 与 `_biliCid` **不合并**：那个是"当前这一集的弹幕身份"（跨集保留），
-  ///    这个是"刚刚点的那一下"（一次性）。两者生命周期不同。
+  /// 与 `_biliCid` 分开：它记录当前集已选择的身份；这里还记录失败重试
+  /// 所需的临时选择。成功后消费，切换播放会话时两者一起清除。
   int? _pinnedEpisodeId;
   int _pinnedEpisodeGeneration = -1;
 
@@ -6852,7 +6868,7 @@ class _PlayerPageState extends State<PlayerPage>
     }
     // Retire only the still-pending cache request; a completed open is excluded.
     _playGeneration = ++_globalPlayGeneration;
-    _playSessionGen++;
+    _advancePlaySession();
     _candidateOpenGeneration++;
     _rewatchToken++;
     _seekToken++;
@@ -13250,7 +13266,7 @@ class _PlayerPageState extends State<PlayerPage>
         _streams = [];
         _skipMarker = null;
         _memoryIntroEnd = null; // ★ T7：上一集的记忆缓存不适用于本集（去重判据换键了）
-        _playSessionGen++; // ★ 换源 = 会话变了 ⇒ 丢弃在途的旧标记响应
+        _advancePlaySession(); // 换源时一并作废旧请求和弹幕身份。
         _cancelAttempt();
         _position = Duration.zero; // ★ 同步复位 —— 否则补判会读到**上一集**的位置
         _positionNotifier.value = Duration.zero;
@@ -13550,7 +13566,7 @@ class _PlayerPageState extends State<PlayerPage>
       _current = null;
       _skipMarker = null;
       _memoryIntroEnd = null; // ★ T7：换会话同理（去重判据换键了）
-      _playSessionGen++; // ★ 换会话 = 会话变了 ⇒ 丢弃在途的旧标记响应
+      _advancePlaySession();
       _cancelAttempt();
       /*
        * ★★★ CR #22 ⑥（PRRT_kwDOVAfO4s6rtKkC）：会话被换掉时**同时**作废
@@ -13765,7 +13781,7 @@ class _PlayerPageState extends State<PlayerPage>
   void _restartExpandedPanEpisode() {
     if (!mounted || _playClosed || _isLive) return;
     setState(() {
-      _playSessionGen++;
+      _advancePlaySession();
       _cancelAttempt();
       _rewatchToken++;
       _skipMarker = null;
@@ -14050,7 +14066,7 @@ class _PlayerPageState extends State<PlayerPage>
       _outroSkipped = false;
       _skipMarker = null;
       _memoryIntroEnd = null; // ★ T7：切集同理（去重判据换键了）
-      _playSessionGen++; // ★ 切集 = 会话变了 ⇒ 丢弃在途的旧标记响应
+      _advancePlaySession();
       _cancelAttempt();
       _position = Duration.zero; // ★ 同步复位 —— 否则补判会读到**上一集**的位置
       _positionNotifier.value = Duration.zero;
@@ -22387,7 +22403,7 @@ SkipMarker? debugPlayerSkipMarkerForProbe() => _livePlayerState?._skipMarker;
 bool debugPlayerBumpSessionForProbe() {
   final s = _livePlayerState;
   if (s == null) return false;
-  s._playSessionGen++;
+  s._advancePlaySession();
   s._cancelAttempt();
   s._skipMarker = null;
   s._memoryIntroEnd = null; // ★ T7：与三条生产清理路同口径
@@ -24133,6 +24149,11 @@ void debugPlayerPickDanmakuMatchForProbe(DanmakuMatch m) {
 /// 当前这一集"挂哪份弹幕"的身份（`_biliCid`）——
 /// 点中一条结果后就该 = 那条的 episodeId。
 int? debugPlayerDanmakuBoundId() => _livePlayerState?._biliCid;
+
+/// Read the same snapshot used by the visible player information panel.
+@visibleForTesting
+DanmakuInfoData? debugPlayerDanmakuInfoForTest() =>
+    _livePlayerState?._danmakuInfo;
 
 /// 开关弹幕（探针用；会真的走 _toggleDanmaku 那条路）
 Future<bool> debugPlayerToggleDanmakuForProbe() async {

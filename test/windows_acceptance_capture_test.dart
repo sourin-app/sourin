@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sourin_spike/core/windows_acceptance_capture.dart';
 
@@ -79,7 +80,7 @@ void main() {
         child: Directionality(
           textDirection: TextDirection.ltr,
           child: ColoredBox(
-            color: Color(0xff172133),
+            color: const Color(0xff172133),
             child: Column(
               children: [
                 const Text(
@@ -117,6 +118,19 @@ void main() {
       expect(receipt['passed'], isTrue);
       expect(receipt['pid'], pid);
       expect(receipt['origin'], 'Flutter-root-RepaintBoundary');
+      final diagnostics = receipt['captureDiagnostics'];
+      expect(diagnostics['stage'], 'complete');
+      expect(
+        (diagnostics['completedStages'] as List).map((s) => s['stage']),
+        containsAllInOrder([
+          'waitForFrame',
+          'rasterize',
+          'encodePng',
+          'readSemantics',
+          'writePng',
+        ]),
+      );
+      expect(diagnostics.toString(), isNot(contains('private-editor-content')));
       expect(receipt['editableSemantics']['available'], isTrue);
       expect(receipt['editableSemantics']['truncated'], isFalse);
       final editors = receipt['editableSemantics']['editors'] as List;
@@ -165,6 +179,48 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('a stalled frame reports its phase and cannot rasterize later', (
+    tester,
+  ) async {
+    late WindowsAcceptanceCapture capture;
+    await tester.runAsync(() async {
+      capture = (await WindowsAcceptanceCapture.open(
+        environment: environment(),
+        windows: true,
+        boundaryKey: key,
+      ))!;
+    });
+    await tester.pumpWidget(_ObservedBoundary(key: key));
+    final boundary = key.currentContext!.findRenderObject()! as _ObservedRender;
+    late String receiptText;
+    await tester.runAsync(() async {
+      await File('${directory.path}/stalled.request').writeAsBytes([]);
+      // No pump: a real pending frame must hit the production five-second cap.
+      await capture.pollOnce();
+      receiptText = await File('${directory.path}/stalled.done.json')
+          .readAsString();
+      final receipt = jsonDecode(receiptText);
+      expect(receipt['passed'], isFalse);
+      expect(receipt['error'], 'CAPTURE_FRAME_TIMEOUT');
+      expect(receipt['captureDiagnostics']['stage'], 'waitForFrame');
+      expect(
+        receipt['captureDiagnostics']['stageElapsedMs'],
+        greaterThan(4900),
+      );
+      expect(await File('${directory.path}/stalled.png').exists(), isFalse);
+    });
+    await tester.pump();
+    await tester.runAsync(() async {
+      expect(boundary.rasterCalls, 0);
+      expect(
+        await File('${directory.path}/stalled.done.json').readAsString(),
+        receiptText,
+      );
+      expect(await File('${directory.path}/stalled.png').exists(), isFalse);
+    });
+    capture.stop();
+  });
+
   test(
     'commands cannot navigate, overwrite output or escape the directory',
     () async {
@@ -205,4 +261,22 @@ void main() {
       capture.stop();
     },
   );
+}
+
+class _ObservedBoundary extends SingleChildRenderObjectWidget {
+  const _ObservedBoundary({super.key})
+    : super(child: const ColoredBox(color: Color(0xff172133)));
+
+  @override
+  _ObservedRender createRenderObject(BuildContext context) => _ObservedRender();
+}
+
+class _ObservedRender extends RenderRepaintBoundary {
+  int rasterCalls = 0;
+
+  @override
+  Future<ui.Image> toImage({double pixelRatio = 1.0}) {
+    rasterCalls++;
+    return super.toImage(pixelRatio: pixelRatio);
+  }
 }

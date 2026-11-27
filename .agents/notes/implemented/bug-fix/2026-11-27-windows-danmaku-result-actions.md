@@ -1,6 +1,6 @@
 # Windows danmaku result actions
 
-Status: implemented; rebuilt Windows acceptance pending
+Status: implemented; partial Windows observations, full acceptance pending
 
 Relations: extends [selected loading and retry](2026-11-27-windows-danmaku-selected-load.md).
 
@@ -50,4 +50,20 @@ Evidence root:
   the successor disposes it in `finally`. A later failure showed the dropdown
   lacked its candidate name, now corrected with a local label/action merge.
 
-Actual Windows menu/dropdown operation and complete item 16/18 remain open.
+Windows v77 `w24-actions-v108` observed the separate dropdown and menu through
+their original native actions: mapping changed to episode 1 with zero selected,
+then the original menu bound current episode 2 to 8802 and loaded 120 comments.
+The following tab action timed out in the helper. The full run remains false
+with forced cleanup; 19 earlier successful steps do not establish natural exit.
+`danmaku-actions-actual-v108/result.json` records all owned processes absent,
+database integrity, history/progress-only changes and restored preferences.
+
+The successor `w24-actions-v109` accepted the original pause action, but its
+next screenshot failed with `CAPTURE_FRAME_TIMEOUT` after 5002 ms. It is also
+false with forced cleanup; paused position and normal exit are not accepted.
+`danmaku-actions-actual-v109/result.json` preserves the original capture receipt,
+process absence, database integrity, restored preferences and 845 source/67
+package-member/ZIP checks. Both fixture processes exited naturally. Screenshot
+phase diagnostics are tracked in
+[isolated capture timing](../testing/2026-11-27-windows-capture-phase-diagnostics.md).
+Complete checkbox follow-through and items 16/18 remain open.

@@ -1,6 +1,6 @@
 # Windows isolated capture phase diagnostics
 
-Status: implemented; packaged Windows follow-up pending
+Status: implemented; startup capture observed, later helper timeout retained
 
 ## Problem
 
@@ -23,8 +23,23 @@ eventually arrives. Ordinary startup keeps this diagnostic path disabled.
 tests: isolation rejection, actual nonblank PNG with phase timings, production
 timeout without a frame followed by zero late raster calls, and rejection of
 commands/overwrite/invalid names. The stalled receipt stays byte-identical after
-the late frame. Actual v78 acceptance remains pending; this instrumentation
-does not count as fixing or passing the original playback or window cases.
+the late frame. This instrumentation does not count as fixing or passing the
+original playback or window cases.
+
+Windows v78 `w24-actions-v110` produced a real startup PNG in 100 ms: frame
+wait 4 ms, rasterization 13 ms, encoding 77 ms, semantics 1 ms and writing 5 ms.
+The next read-only helper exceeded its 15-second natural-exit guard; no product
+action ran. Its eventual tree output is retained without accepting the step.
+The complete run remains false with forced cleanup. The owned app, driver,
+helper and fixture are absent; all seven database tables and JS bytes stayed
+unchanged, integrity is OK and original preferences were restored. Source and
+package verification covered 845 source files, 67 members and the ZIP.
+
+Evidence: `windows-feedback-20261124-v1/danmaku-actions-actual-v110/result.json`,
+`smoke-runs/w24-actions-v110`, and
+`windows-feedback-20261124-v1/danmaku-player-fixture-v110/result.json`.
+High machine load coincided with the helper delay, but its cause is unproven.
+Neither the helper deadline nor its desktop/process guards were relaxed.
 
 Evidence root:
 `D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current`.

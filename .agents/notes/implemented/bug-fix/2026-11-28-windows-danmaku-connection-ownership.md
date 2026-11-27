@@ -79,3 +79,27 @@ incorrectly expects an empty string rather than null for a cleared info error.
 That failed receipt remains; `danmaku-connection-state-green-v139` corrects the
 assertion and passes the targeted case. The product bytes are unchanged
 between those two green runs. Actual successor acceptance remains required.
+
+## Search cancellation ownership
+
+`danmaku-connection-actual-v140` still retains the obsolete completed failure
+after original Search -> Back -> Advanced -> Clear. All tool actions pass;
+step 11 is a business failure. Original Quit exits 0, the Job stays empty for
+8.020 seconds, all seven tables and preferences are restored, and the fixture
+exits naturally. This failed acceptance remains unchanged.
+
+Returning from search used the shared panel `loading` flag to cancel the global
+comment fetch. A pending video search therefore invalidated an unrelated
+service load and its failure ownership. Import/update now track their own
+pending fetch token, including the aggregation phase. Closing the panel only
+retires a mutation that still owns the current fetch; search cancellation uses
+its own serial.
+
+`danmaku-search-ownership-red-v141` reproduces three business failures through
+production gear/search/back callbacks: retained completed HTTP 500, lost
+pending success, and loading stuck after a saved connection change.
+`danmaku-search-ownership-green-v142` passes all 80 cases across the pinned
+service, external aggregation and binding/session suites, including closing an
+unfinished import aggregate. Static baseline/current comparison has no new
+diagnostics (0 errors, 16 existing warnings and 13 infos). Actual new-package
+acceptance remains pending.

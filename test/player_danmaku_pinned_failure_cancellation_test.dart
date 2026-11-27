@@ -15,6 +15,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:sourin_spike/core/batch_bind.dart';
+import 'package:sourin_spike/core/bili/bili_api.dart';
 import 'package:sourin_spike/core/clip_download.dart';
 import 'package:sourin_spike/core/danmaku.dart';
 import 'package:sourin_spike/core/device.dart';
@@ -23,10 +24,14 @@ import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/danmaku_search_page.dart';
 import 'package:sourin_spike/ui/media_session.dart';
+import 'package:sourin_spike/ui/player/player_bottom_bar.dart';
 import 'package:sourin_spike/ui/player_page.dart';
 import 'package:sourin_spike/ui/remote_bridge.dart';
+import 'package:sourin_spike/ui/tokens.dart';
 import 'package:sourin_spike/ui/widgets/danmaku_info_panel.dart';
+import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 
 const _videoChannelName = 'com.alexmercerind/media_kit_video';
 const _videoChannel = MethodChannel(_videoChannelName);
@@ -122,6 +127,50 @@ class _PinnedFailureTransport implements DanmakuTransport {
 
   @override
   void close() {}
+}
+
+class _NoSearchNetwork implements HttpClient {
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('No external HTTP: ${invocation.memberName}');
+}
+
+class _PendingVideoSearch extends BiliApi {
+  _PendingVideoSearch() : super(client: _NoSearchNetwork());
+  final pending = Completer<List<BiliSearchItem>>();
+  bool entered = false;
+
+  @override
+  Future<List<BiliSearchItem>> searchVideos(String keyword, {int page = 1}) {
+    entered = true;
+    return pending.future;
+  }
+
+  void release() {
+    if (!pending.isCompleted) pending.complete(const []);
+  }
+}
+
+Future<DanmakuSearchPage> _openSearch(WidgetTester tester) async {
+  expect(debugPlayerForceBarsForShot(), isTrue);
+  await tester.pump();
+  final gear = find.descendant(
+    of: find.byKey(PlayerBottomBar.danmakuSettingsKey),
+    matching: find.byType(ui.TextButton),
+  );
+  tester.widget<ui.TextButton>(gear).onPressed!();
+  await tester.pump();
+  await tester.pump(Motion.fast);
+  final details = find.descendant(
+    of: find.byKey(PlayerBottomBar.danmakuQuickSearchKey),
+    matching: find.byType(ui.TextButton),
+  );
+  tester.widget<ui.TextButton>(details).onPressed!();
+  await tester.pump();
+  return tester.widget<DanmakuSearchPage>(find.byType(DanmakuSearchPage));
 }
 
 void _bind(int id) => saveDanmakuBind(
@@ -515,6 +564,59 @@ void main() {
       await _finish(tester);
     }
   });
+
+  for (final scenario in ['completed failure', 'pending success', 'pending config']) {
+    testWidgets('video search back preserves service ownership: $scenario', (
+      tester,
+    ) async {
+      final transport = _PinnedFailureTransport();
+      final videoSearch = _PendingVideoSearch();
+      debugSetDanmakuTransportForTest(transport);
+      debugPlayerDanmakuLocalProbeTransportForTest = transport;
+      await _mount(tester);
+      debugPlayerSetBiliApiForProbe(videoSearch);
+      _bind(41);
+      final load = debugPlayerLoadDanmakuForProbe('Service request');
+      try {
+        await _waitFor(tester, () => transport.entered.isCompleted);
+        if (scenario == 'completed failure') {
+          transport.fail();
+          expect(await _completeLoad(tester, load), -1);
+        }
+        final search = await _openSearch(tester);
+        search.onBiliSearch('Fixture');
+        await tester.pump();
+        expect(videoSearch.entered, isTrue);
+        expect(
+          tester.widget<DanmakuSearchPage>(find.byType(DanmakuSearchPage))
+              .biliState.loading,
+          isTrue,
+        );
+        search.onBack!();
+        await tester.pump();
+        if (scenario == 'pending success') {
+          transport.pending.complete(_ConfigurationTransport.response('/comment/41'));
+          expect(await _completeLoad(tester, load), 1);
+          expect(debugPlayerDanmakuCount(), 1);
+          expect(debugPlayerDanmakuSettingsState()!.loading, isFalse);
+        } else {
+          UiPrefs.setDanmakuEndpoint('http://127.0.0.1:38882');
+          expect(debugPlayerDanmakuSettingsState()!.error, isNull);
+          expect(debugPlayerDanmakuSettingsState()!.loading, isFalse);
+          expect(debugPlayerDanmakuSettingsState()!.status, contains('配置已更新'));
+          transport.fail();
+          await _completeLoad(tester, load);
+          expect(debugPlayerDanmakuSettingsState()!.error, isNull);
+        }
+      } finally {
+        videoSearch.release();
+        transport.fail();
+        await _completeLoad(tester, load);
+        await tester.pump();
+        await _finish(tester);
+      }
+    });
+  }
 
   testWidgets('connection change clears a completed service failure', (
     tester,

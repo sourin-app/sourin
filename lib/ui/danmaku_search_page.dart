@@ -156,7 +156,8 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
     final draft = widget.draft;
     final restored = draft?.keyword ?? '';
     _keyword.text = restored.isNotEmpty || (draft?.keywordEdited ?? false)
-        ? restored : widget.state.searchKeyword;
+        ? restored
+        : widget.state.searchKeyword;
     _resultsScroll = ScrollController(
       initialScrollOffset: draft?.scrollOffset ?? 0,
     )..addListener(_saveDraft);
@@ -376,8 +377,7 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
             '视频 ${widget.biliState.searchResults.length}',
           ],
           selected: _channel.index,
-          onSelected: (index) =>
-              setState(() {
+          onSelected: (index) => setState(() {
             _channel = _SearchChannel.values[index];
             _saveDraft();
           }),
@@ -526,10 +526,7 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
           if (!s.searchLoading && !b.loading && s.searchStale)
             Container(
               margin: const EdgeInsets.only(top: 8, bottom: 4),
-              padding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 10,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               decoration: BoxDecoration(
                 border: Border.all(color: const Color(0x55808080)),
                 borderRadius: BorderRadius.circular(8),
@@ -561,7 +558,9 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
              * 现在：整页统一 16 的水平内边距，条目行 `contentPadding: zero` 吃到边，
              * 于是"标题 / 输入组 / 条目行"三条边界对齐。
              */
-              padding: const EdgeInsets.symmetric(horizontal: Sp.x4, vertical: Sp.x3,
+              padding: const EdgeInsets.symmetric(
+                horizontal: Sp.x4,
+                vertical: Sp.x3,
               ),
               /*
              * ★ 为什么是 `SingleChildScrollView + Column`，不是 `ListView`
@@ -682,6 +681,7 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
                  */
                       ui.CheckboxListTile(
                         key: ValueKey<int>(match.episodeId),
+                        mergeSemantics: false,
                         controlAffinity: ListTileControlAffinity.leading,
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 4,
@@ -746,6 +746,7 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
                        * 但它现在**在带子里**：中间那段不再是"空白"，而是同一条底纹。
                        */
                               _LocalPick(
+                                candidateTitle: _candidateTitle(match),
                                 value: _assign[match.episodeId] ?? -1,
                                 titles: widget.localTitles,
                                 onChanged: s.searchLoading || s.searchStale
@@ -812,7 +813,7 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
                                 key: ValueKey<String>(
                                   'danmaku-match-menu-${match.episodeId}',
                                 ),
-                                tooltip: '这条的更多操作',
+                                tooltip: '这条的更多操作：${_candidateTitle(match)}',
                                 icon: const Icon(Icons.more_vert),
                                 onPressed: () async {
                                   final box =
@@ -1123,24 +1124,31 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
 /// Explicit local-episode selection; -1 remains the unbound sentinel.
 class _LocalPick extends StatelessWidget {
   const _LocalPick({
+    required this.candidateTitle,
     required this.value,
     required this.titles,
     required this.onChanged,
   });
+  final String candidateTitle;
   final int value;
   final List<String> titles;
   final ValueChanged<int?>? onChanged;
 
   @override
-  Widget build(BuildContext context) => SettingsDropdown<int>(
-    key: const ValueKey<String>('danmaku-local-pick'),
-    value: value < -1 || value >= titles.length ? -1 : value,
-    options: [
-      const SettingsDropdownOption(-1, '不绑定'),
-      for (var i = 0; i < titles.length; i++)
-        SettingsDropdownOption(i, '第${i + 1}集'),
-    ],
-    onChanged: onChanged,
+  Widget build(BuildContext context) => MergeSemantics(
+    child: Semantics(
+      label: '$candidateTitle，对应本地剧集',
+      child: SettingsDropdown<int>(
+        key: const ValueKey<String>('danmaku-local-pick'),
+        value: value < -1 || value >= titles.length ? -1 : value,
+        options: [
+          const SettingsDropdownOption(-1, '不绑定'),
+          for (var i = 0; i < titles.length; i++)
+            SettingsDropdownOption(i, '第${i + 1}集'),
+        ],
+        onChanged: onChanged,
+      ),
+    ),
   );
 }
 

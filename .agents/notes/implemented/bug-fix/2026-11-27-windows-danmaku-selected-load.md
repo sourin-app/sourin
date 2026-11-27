@@ -1,6 +1,6 @@
 # Windows selected danmaku loading and retry
 
-Status: implemented; matching Windows acceptance pending
+Status: implemented; selected failure and retry accepted on Windows v76
 
 Relations: extends [search states](2026-11-27-windows-danmaku-search-states.md)
 and the cancellation tests accompanying [binding ownership](2026-11-27-windows-bili-binding-ownership.md).
@@ -50,4 +50,29 @@ Evidence root:
 The earlier current-request fallback test was deliberately changed to require
 the selected-id error and exact-id retry. A separate unbound positive control
 protects automatic matching where no explicit selection exists. No existing
-cancellation assertion was removed. Actual rebuilt Windows acceptance remains.
+cancellation assertion was removed.
+
+## Actual Windows follow-up
+
+`danmaku-selected-actual-v107/result.json` passes the scoped v76 acceptance.
+The original search, selection, preview and confirmation bound episode 8802.
+Its HTTP 503 remains visible as a failed fetch, with no automatic match request
+after selection. The original reload action then fetched the same 8802 with
+HTTP 200 and 120 comments. The panel says loaded, clears the error and enables
+reload. Closing preserves the 302-second pause. Failure and recovery PNGs were
+visually inspected.
+
+All 29 native steps and original Ask/Quit completed; app/driver exit 0, no
+forced cleanup, and Job membership stayed zero for 8.041 seconds. Only test
+history/progress changed among the seven audited tables; both JS files were
+unchanged and original preferences/disabled providers restored byte-for-byte.
+845 source inputs and 67 runtime/ZIP members match the v76 build.
+
+`danmaku-selected-actual-v106/result.json` keeps the preceding transport false:
+a literal backtick-n failed to match the observed newline and no action was
+invoked. The existing guard refused further actions, and original Ask/Quit
+exited 0 before restoration. It is not a product failure or a passing run.
+
+The result-row dropdown and more menu still merge into the checkbox's native
+accessible node; they were not claimed as independently tested. Their follow-up
+and the full item 16/18 coverage remain open.

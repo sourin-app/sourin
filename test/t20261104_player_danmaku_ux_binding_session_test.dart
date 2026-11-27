@@ -29,7 +29,7 @@ const _episodes = [
 
 class _CommentTransport implements DanmakuTransport {
   _CommentTransport({this.pending});
-  final Completer<DanmakuHttpResponse>? pending;
+  Completer<DanmakuHttpResponse>? pending;
   final fetched = <int>[];
   @override
   Future<DanmakuHttpResponse> send({
@@ -295,6 +295,84 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
     });
   }
+
+  for (final nativeComments in [false, true]) {
+  testWidgets('Windows removed binding drops cached controls and preserves other feeds native=$nativeComments', (tester) async {
+    final original = SourinCore.debugCallAsyncTransport!;
+    SourinCore.debugCallAsyncTransport = (command, args) async {
+      if (command == 'provider_danmaku_list') {
+        return {'source': 'fixture-native', 'items': [
+          if (nativeComments)
+            {'cid': 2, 'p': '2,1,25,16777215,1700000000,0,fixture,1', 'm': 'Native'},
+        ]};
+      }
+      return original(command, args);
+    };
+    debugSetDanmakuTransportForTest(_CommentTransport());
+    final search = await _mountSearch(tester);
+    search.onBatchBindPlan!(const [
+      BatchBindPlanItem(episodeIndex: 0, episodeId: 11, episodeTitle: 'Episode One', workTitle: 'Work'),
+    ], 'Work');
+    await _drainRequest(tester);
+    DanmakuBindingsEditor editor() => tester.widget<DanmakuBindingsEditor>(find.byType(DanmakuBindingsEditor));
+    final oldEditor = editor();
+    expect(oldEditor.bindings.singleWhere((row) => row.route == DanmakuBindRoute.danApi).bound, isTrue);
+    expect(debugPlayerDanmakuCount(), nativeComments ? 2 : 1);
+    oldEditor.onUnbindRoute!(DanmakuBindRoute.danApi);
+    await tester.pump();
+    expect(loadDanmakuBind('fixture', 'work'), isNull);
+    expect(editor().bindings.singleWhere((row) => row.route == DanmakuBindRoute.danApi).bound, isFalse);
+    oldEditor.onSetRouteEnabled!(DanmakuBindRoute.danApi, true);
+    await tester.pump();
+    expect(debugPlayerDanmakuCount(), nativeComments ? 1 : 0, reason: 'A detached control must not reapply the removed feed');
+    await _drainRequest(tester);
+    expect(editor().bindings.singleWhere((row) => row.route == DanmakuBindRoute.danApi).bound, isFalse);
+    tester.widget<DanmakuSearchPage>(find.byType(DanmakuSearchPage)).onClose();
+    await tester.pump(Motion.fast);
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.byType(DanmakuSearchPage), findsNothing);
+    tester.widget<PlayerBottomBar>(find.byType(PlayerBottomBar)).danmakuQuick!.onOpenSearch!();
+    await tester.pump();
+    await tester.pump(Motion.medium);
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(editor().bindings.singleWhere((row) => row.route == DanmakuBindRoute.danApi).bound, isFalse);
+    expect(debugPlayerDanmakuCount(), nativeComments ? 1 : 0);
+    await tester.pump(const Duration(seconds: 2));
+  });
+  }
+
+  testWidgets('Windows removed binding rejects an in-flight reload', (tester) async {
+    final transport = _CommentTransport();
+    debugSetDanmakuTransportForTest(transport);
+    final search = await _mountSearch(tester);
+    search.onBatchBindPlan!(const [
+      BatchBindPlanItem(episodeIndex: 0, episodeId: 11, episodeTitle: 'Episode One', workTitle: 'Work'),
+    ], 'Work');
+    await _drainRequest(tester);
+    expect(debugPlayerDanmakuCount(), 1);
+    final pending = Completer<DanmakuHttpResponse>();
+    transport.pending = pending;
+    transport.fetched.clear();
+    tester.widget<DanmakuSearchPage>(find.byType(DanmakuSearchPage)).onReload!();
+    await _drainRequest(tester);
+    expect(transport.fetched, [11]);
+    tester.widget<DanmakuBindingsEditor>(find.byType(DanmakuBindingsEditor))
+        .onUnbindRoute!(DanmakuBindRoute.danApi);
+    await tester.pump();
+    expect(loadDanmakuBind('fixture', 'work'), isNull);
+    pending.complete(const DanmakuHttpResponse(
+      statusCode: 200,
+      body: '{"count":1,"comments":[{"cid":9,"p":"1,1,25,16777215,1700000000,0,fixture,1","m":"Late"}]}',
+    ));
+    await _drainRequest(tester);
+    final row = tester.widget<DanmakuBindingsEditor>(find.byType(DanmakuBindingsEditor))
+        .bindings.singleWhere((row) => row.route == DanmakuBindRoute.danApi);
+    expect(row.bound, isFalse);
+    expect(row.active, isFalse);
+    expect(debugPlayerDanmakuCount(), 0);
+    expect(loadDanmakuBind('fixture', 'work'), isNull);
+    await tester.pump(const Duration(seconds: 2));
+  });
 
   testWidgets('single match keeps search open and loads the selected episode', (
     tester,

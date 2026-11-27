@@ -42,6 +42,32 @@ class UiPrefs {
   static Future<void>? _writing;
   static int _generation = 0;
 
+  // Only saved connection settings invalidate service requests. A monotonic
+  // revision also rejects A -> B -> A while an old response is in flight.
+  static int _danmakuConnectionRevision = 0;
+  static int get danmakuConnectionRevision => _danmakuConnectionRevision;
+  static final _danmakuConnectionListeners = <void Function()>{};
+  static void addDanmakuConnectionListener(void Function() listener) =>
+      _danmakuConnectionListeners.add(listener);
+  static void removeDanmakuConnectionListener(void Function() listener) =>
+      _danmakuConnectionListeners.remove(listener);
+
+  static bool _isDanmakuConnectionKey(String key) => const {
+    danmakuEndpointKey,
+    danmakuTokenKey,
+    danmakuProxyModeKey,
+    danmakuProxyUrlKey,
+    'dsh.danmaku.appId',
+    'dsh.danmaku.appSecret',
+  }.contains(key);
+
+  static void _notifyDanmakuConnectionChanged() {
+    _danmakuConnectionRevision++;
+    for (final listener in _danmakuConnectionListeners.toList()) {
+      listener();
+    }
+  }
+
   /// 是否已加载
   static bool get isLoaded => _file != null;
 
@@ -56,6 +82,7 @@ class UiPrefs {
     _file = null;
     _dirty = false;
     // An already-started write retains ownership until its captured file settles.
+    _notifyDanmakuConnectionChanged();
   }
 
   /// 从数据目录加载
@@ -87,6 +114,7 @@ class UiPrefs {
       debugLog('偏好文件读取失败（降级为空）: $e');
       _data = {};
     }
+    if (generation == _generation) _notifyDanmakuConnectionChanged();
   }
 
   /// 读一个键（不存在返回 null）
@@ -101,6 +129,7 @@ class UiPrefs {
     _data[key] = value;
     _dirty = true;
     _flushSoon();
+    if (_isDanmakuConnectionKey(key)) _notifyDanmakuConnectionChanged();
   }
 
   /// 删一个键
@@ -109,6 +138,7 @@ class UiPrefs {
     _data.remove(key);
     _dirty = true;
     _flushSoon();
+    if (_isDanmakuConnectionKey(key)) _notifyDanmakuConnectionChanged();
   }
 
   static Timer? _pending;
@@ -407,8 +437,7 @@ class UiPrefs {
   ///
   /// ⚠️ 默认必须是 direct：改前弹幕链路没有任何代理支持，
   ///    用户的既有使用方式不能被这次改动悄悄改掉。
-  static String get danmakuProxyMode =>
-      _data[danmakuProxyModeKey] ?? 'direct';
+  static String get danmakuProxyMode => _data[danmakuProxyModeKey] ?? 'direct';
 
   /// 自定义代理地址（仅 mode == 'custom' 时有意义；空串 = 没填）
   static String get danmakuProxyUrl => _data[danmakuProxyUrlKey] ?? '';
@@ -460,6 +489,7 @@ class UiPrefs {
       set(shellLayoutKey, layoutId.trim());
     }
   }
+
   /// 存储键：自建弹幕服务的可选 token（放在路径前缀上，见 DanmakuEndpoint）
   static const danmakuTokenKey = 'dsh.danmaku.endpoint.token';
 

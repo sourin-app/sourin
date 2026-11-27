@@ -2335,6 +2335,13 @@ class ExternalDanmakuClient {
   final String _appId;
   final String _appSecret;
   final DateTime Function() _clock;
+  bool _closed = false;
+
+  void _checkRequestConnection(int revision) {
+    if (_closed || revision != UiPrefs.danmakuConnectionRevision) {
+      throw DanmakuException('弹幕服务配置已更新，请重试');
+    }
+  }
 
   /// true ⇒ 打本机外部弹幕（127.0.0.1:2080，http、免签名）。
   /// false ⇒ 官方 api.dandanplay.net（https、签名），行为与改前逐字一致。
@@ -2592,13 +2599,17 @@ class ExternalDanmakuClient {
     required Map<String, String> headers,
     String? body,
   }) async {
+    final revision = UiPrefs.danmakuConnectionRevision;
+    _checkRequestConnection(revision);
     try {
-      return await _transport.send(
+      final response = await _transport.send(
         method: method,
         uri: uri,
         headers: headers,
         body: body,
       );
+      _checkRequestConnection(revision);
+      return response;
     } on TimeoutException {
       throw DanmakuException(
         '弹幕服务没有响应（超时）。可以稍后重试。',
@@ -2926,6 +2937,7 @@ class ExternalDanmakuClient {
   ///    全部失败才把最后一个异常抛出去（否则会把一个偶发网络错误
   ///    演成“搜不到这部番”，那是假因果）。
   Future<List<DanmakuMatch>> searchEpisodesSmart(String title) async {
+    final revision = UiPrefs.danmakuConnectionRevision;
     final kws = danmakuSearchKeywords(title);
     if (kws.isEmpty) return const <DanmakuMatch>[];
     final seen = <int, DanmakuMatch>{};
@@ -2942,6 +2954,7 @@ class ExternalDanmakuClient {
       } catch (e) {
         lastErr = e;
       }
+      _checkRequestConnection(revision);
     }
     if (!anyOk && lastErr != null) throw lastErr;
 
@@ -2997,13 +3010,16 @@ class ExternalDanmakuClient {
     String episode = '',
     bool allowSearchFallback = true,
   }) async {
+    final revision = UiPrefs.danmakuConnectionRevision;
     final matches = await match(
       fileName: fileName,
       videoDuration: videoDuration,
     );
+    _checkRequestConnection(revision);
     if (matches.isNotEmpty) {
       final m = matches.first;
       final cs = await fetchComments(m.episodeId, shift: m.shift);
+      _checkRequestConnection(revision);
       return DanmakuFetchResult(
         comments: cs,
         match: m,
@@ -3025,11 +3041,13 @@ class ExternalDanmakuClient {
     final found = anime.isNotEmpty
         ? await searchEpisodesSmart(anime)
         : await searchEpisodes(anime: anime, episode: episode);
+    _checkRequestConnection(revision);
     if (found.isEmpty) {
       throw DanmakuNoMatch();
     }
     final m = found.first;
     final cs = await fetchComments(m.episodeId);
+    _checkRequestConnection(revision);
     return DanmakuFetchResult(
       comments: cs,
       match: m,
@@ -3058,7 +3076,10 @@ class ExternalDanmakuClient {
     return out;
   }
 
-  void close() => _transport.close();
+  void close() {
+    _closed = true;
+    _transport.close();
+  }
 }
 
 /// 弹幕数据源：本机外部弹幕（127.0.0.1:2080）或官方开放平台

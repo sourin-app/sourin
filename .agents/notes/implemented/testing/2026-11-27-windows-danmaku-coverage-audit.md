@@ -41,7 +41,11 @@ The older failures have successors in the linked implementation notes.
   its overall false is preserved. The correction passes 57 adjacent component
   cases. v125 on v80 passes actual delayed success/failure, clean current info,
   and current 8802/120-comment recovery with 237-second pause. Configuration
-  changes for binding remain. Saved-configuration search cancellation passes
+  changes for binding pass in v83/v145: delayed comment 200/503 are rejected
+  after original Clear, current 8802/120-comment binding recovers, and the
+  information panel/rendered frame confirm current ownership with 61-second
+  pause. All 55 steps, natural exit, profile restoration and package audit pass.
+  Saved-configuration search cancellation passes
   [v83/v144](../bug-fix/2026-11-28-windows-danmaku-connection-ownership.md): old
   200/503 rejected, old completed failure cleared, current search recovered,
   and 60-second pause preserved. All 45 steps, profile restoration and package

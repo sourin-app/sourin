@@ -1,7 +1,7 @@
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 
-import 'dart:io';
+import 'support/miuix_dialog_host.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
@@ -14,7 +14,7 @@ import 'package:sourin_spike/ui/widgets/danmaku_settings_dialog.dart';
 
 /// 弹幕搜索页的契约：设置弹窗不再承载搜索，搜索与选择性在独立页上。
 ///
-/// 本文件原来只有一条「源码里不许再出现三个旧分节」的字符串判据（保留在最后）。
+/// 本文件原来只有一条「源码里不许再出现三个旧分节」的字符串判据。
 /// 字符串判据只证明"写法变了"，证明不了"行为对不对" ⇒ 这里补三条
 /// 驱动真实 `DanmakuSearchPage` 的行为判据：
 ///   ① 过期结果禁止选中，并且"没过期时能选"（两个方向都断）
@@ -261,20 +261,39 @@ void main() {
     });
   });
 
-  // 保留：设置弹窗不再渲染旧的三块（源码判据）
-  test('设置弹窗不再渲染请求 / 搜索 / 服务端返回三块', () {
-    final source = File('lib/ui/widgets/danmaku_settings_dialog.dart')
-        .readAsStringSync();
-    expect(source, contains('final VoidCallback? onOpenSearch;'));
-    expect(source, contains('danmaku-settings-scroll'));
-    final start = source.indexOf('final settings =');
-    expect(start, greaterThan(0), reason: '锚点变了就要同步改这条判据，别让它变成恒真');
-    final build = source.substring(
-      start,
-      source.indexOf('final body =', start),
+  testWidgets('设置弹窗通过独立搜索入口打开请求详情', (tester) async {
+    var opened = 0;
+    await pumpMiuixDialog(
+      tester,
+      DanmakuSettingsDialog(
+        state: stateWith(searchError: DanmakuException('owned search failure')),
+        fill: false,
+        onSetEnabled: (_) {},
+        onSetFontScale: (_) {},
+        onSetOpacity: (_) {},
+        onSetSpeed: (_) {},
+        onSetArea: (_) {},
+        onReload: () {},
+        onClose: () {},
+        onOpenSearch: () => opened++,
+      ),
     );
-    expect(build, isNot(contains('_group(_requestSection())')));
-    expect(build, isNot(contains('_group(_searchSection())')));
-    expect(build, isNot(contains('_group(_errorSection(s.error!))')));
+    for (final tab in ['显示', '高级', '弹幕来源']) {
+      await tester.tap(find.text(tab).first);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('danmaku-settings-scroll')),
+        findsOneWidget,
+      );
+      expect(find.text('请求与服务端详情'), findsNothing);
+      expect(find.text('服务端返回详情'), findsNothing);
+      expect(find.bySemanticsLabel('弹幕搜索关键词'), findsNothing);
+    }
+    final search = find.text('搜索…').last;
+    await tester.ensureVisible(search);
+    await tester.tap(search);
+    await tester.pumpAndSettle();
+    expect(opened, 1);
+    expect(tester.takeException(), isNull);
   });
 }

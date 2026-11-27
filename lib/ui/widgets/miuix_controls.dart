@@ -1165,6 +1165,7 @@ class ListTile extends StatelessWidget {
     this.autofocus = false,
     this.minLeadingWidth,
     this.horizontalTitleGap,
+    this.mergeSemantics = true,
   });
   final Widget? title, subtitle, leading, trailing;
   final VoidCallback? onTap, onLongPress;
@@ -1175,6 +1176,9 @@ class ListTile extends StatelessWidget {
   final VisualDensity? visualDensity;
   final FocusNode? focusNode;
   final double? minLeadingWidth, horizontalTitleGap;
+
+  /// Keep independent controls in custom content exposed to accessibility.
+  final bool mergeSemantics;
   @override
   Widget build(BuildContext context) {
     final theme = miuix.MiuixTheme.of(context);
@@ -1231,9 +1235,8 @@ class ListTile extends StatelessWidget {
     // Selection belongs to the named row action, alongside its enabled state.
     // Merge only the primary component; independent trailing controls stay
     // outside this semantics group and retain their own names and actions.
-    body = MergeSemantics(
-      child: Semantics(selected: selected, child: body),
-    );
+    body = Semantics(selected: selected, child: body);
+    if (mergeSemantics) body = MergeSemantics(child: body);
     // The row has one keyboard stop. Independent end actions live outside its
     // internal Miuix pressable so excluding duplicate focus cannot hide them.
     if (trailing != null) {
@@ -1324,12 +1327,16 @@ class CheckboxListTile extends StatelessWidget {
     this.secondary,
     this.controlAffinity = ListTileControlAffinity.platform,
     this.tristate = false,
+    this.mergeSemantics = true,
   });
   final bool? value;
   final ValueChanged<bool?>? onChanged;
   final Widget? title, subtitle, secondary;
   final bool? dense;
   final bool tristate;
+
+  /// Disable for rows containing their own dropdowns or action menus.
+  final bool mergeSemantics;
   final EdgeInsetsGeometry? contentPadding;
   final ListTileControlAffinity controlAffinity;
   @override
@@ -1337,22 +1344,22 @@ class CheckboxListTile extends StatelessWidget {
     final control = ExcludeFocus(
       child: Checkbox(value: value, onChanged: onChanged, tristate: tristate),
     );
-    return MergeSemantics(
-      child: ListTile(
-        title: title,
-        subtitle: subtitle,
-        dense: dense,
-        contentPadding: contentPadding,
-        enabled: onChanged != null,
-        onTap: onChanged == null ? null : () => onChanged!(!(value ?? false)),
-        leading: controlAffinity == ListTileControlAffinity.leading
-            ? control
-            : secondary,
-        trailing: controlAffinity == ListTileControlAffinity.leading
-            ? secondary
-            : control,
-      ),
+    final tile = ListTile(
+      mergeSemantics: mergeSemantics,
+      title: title,
+      subtitle: subtitle,
+      dense: dense,
+      contentPadding: contentPadding,
+      enabled: onChanged != null,
+      onTap: onChanged == null ? null : () => onChanged!(!(value ?? false)),
+      leading: controlAffinity == ListTileControlAffinity.leading
+          ? control
+          : secondary,
+      trailing: controlAffinity == ListTileControlAffinity.leading
+          ? secondary
+          : control,
     );
+    return mergeSemantics ? MergeSemantics(child: tile) : tile;
   }
 }
 

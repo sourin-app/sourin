@@ -613,6 +613,7 @@ void persistOutcome(
 ///   4. 落盘
 ///
 /// [manual] = true 时无条件接受（用户自己填的链接，不必过标题门槛）。
+/// [isCurrent] lets the owner cancel a request before it writes a binding.
 Future<BiliBindOutcome> bindFromInput({
   required BiliApi api,
   required String input,
@@ -623,6 +624,7 @@ Future<BiliBindOutcome> bindFromInput({
   int forcedPage = 0,
   int forcedEpisode = -1,
   bool manual = true,
+  bool Function()? isCurrent,
 }) async {
   final parsed = parseBiliInput(input);
   if (parsed == null) {
@@ -641,7 +643,9 @@ Future<BiliBindOutcome> bindFromInput({
     existing: existing,
   );
 
-  persistOutcome(provider, id, outcome, manual: manual);
+  if (isCurrent == null || isCurrent()) {
+    persistOutcome(provider, id, outcome, manual: manual);
+  }
   return outcome;
 }
 

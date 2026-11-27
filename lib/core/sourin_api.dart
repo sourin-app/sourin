@@ -1109,6 +1109,7 @@ class SourinApi {
           return MediaDetail.fromJson(jmap(r) ?? {});
         },
         resource: id,
+        rejectReplacedConfiguration: true,
       );
 
   /// 播放源列表（一个作品可能有多个源）
@@ -1124,6 +1125,7 @@ class SourinApi {
           return jlist<PlaySource>(r, PlaySource.fromJson).toList();
         },
         resource: id,
+        rejectReplacedConfiguration: true,
       );
 
   /// 某源下的剧集列表
@@ -1143,6 +1145,7 @@ class SourinApi {
       return jlist<Episode>(r, Episode.fromJson).toList();
     },
     resource: jsonEncode([id, sourceCode]),
+    rejectReplacedConfiguration: true,
   );
 
   /// 解析出**可直接播放的地址**（返回候选列表，不是一个）
@@ -1200,6 +1203,7 @@ class SourinApi {
       return StreamPreparer.prepare(raw);
     },
     resource: jsonEncode([id, req?.toJson()]),
+    rejectReplacedConfiguration: true,
     failureOf: (streams) => streams.any((stream) => stream.isPlayable)
         ? null
         : const SourceFailure(kind: 'no_playable'),

@@ -1,6 +1,6 @@
 # Windows danmaku unbinding and stale controls
 
-Status: implemented; actual successor pending
+Status: implemented; actual unbind successor passed; full item 16 open
 
 Related: continues [route status and mapping labels](2026-11-27-windows-danmaku-feed-status.md)
 and [session ownership](2026-11-26-windows-danmaku-completed-search-session.md).
@@ -74,6 +74,17 @@ The first v97 audit incorrectly expected one search HTTP request: the one
 search action issues the full keyword and its shortened fallback. The corrected
 audit verifies both preceded binding; original tool failure is preserved.
 
-Build a matching successor and visually validate empty pixels. Full item 16
-and the 18-item Windows plan remain open. External-video binding ownership is
-a separate next repair.
+The matching v71 successor `w24-danmaku-v99` passed 27 actions and the original
+Ask/Quit exit (0), without forced cleanup; 148 zero-member samples span 8.035
+seconds. The same paused frame stayed at 577 seconds throughout binding and
+removal. Its video crop gained 7,052 comment pixels after binding and returned
+to exactly the pre-bind pixels after removal (zero different pixels). Both
+actual screenshots were inspected. The stale bound controls also disappeared.
+All 845 source files and 67 runtime/ZIP members matched. Five unrelated tables
+and both plugins stayed unchanged; original preferences were restored after
+exit, with only progress/history changing. Evidence is
+`danmaku-player-actual-v99/result.json` and `pixel-comparison.json` under the
+evidence root. The v70 visual failure remains preserved.
+
+Full item 16 and the 18-item Windows plan remain open. External-video binding
+ownership is a separate next repair.

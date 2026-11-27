@@ -1,6 +1,6 @@
 # Windows danmaku settings tab visibility
 
-Status: implemented; matching Windows package and actual successor pending
+Status: implemented; actual editor draft and cancellation acceptance passed
 
 Related: extends the retained settings navigation in
 [player progress and danmaku modal workflow](2026-11-04-player-progress-and-danmaku-modal-workflow.md).
@@ -57,6 +57,21 @@ semanticLabel property. `danmaku-editor-names-red-v104` reproduces the absent
 name in the real semantics tree. `danmaku-editor-names-green-v104` passes all
 six direct cases; `danmaku-editor-names-analyze-v104.log` has no diagnostics.
 
-Rebuild and verify draft retention/reopening in the isolated Windows client.
+The v74 successor `w24-tabs-v104` verified both named native editors. An
+unsaved endpoint survived Advanced -> Display -> Advanced and was discarded
+on close: reopening showed the original endpoint. Playback remained paused
+at 191 seconds throughout. The 845 product inputs and 67 runtime/archive
+members matched; original Ask/Quit exited 0 and the Job drained for at least
+eight seconds. Only progress/history changed, both JS files were unchanged,
+and the original preferences and disabled-provider bytes were restored.
+
+The overall `danmaku-tabs-actual-v104/result.json` remains false because a
+separate search attempt displayed HTTP 503 and a successful empty-result
+message together. Retrying the original action after recovery returned two
+matches and cleared the error. See [search result states](2026-11-27-windows-danmaku-search-states.md).
+The initial audit expected a nonexistent tree receipt for the finish command;
+its failure was preserved and the successor audited the 43 tree steps plus
+finish sequence 44 using the actual normal-exit receipt.
+
 Actual frame cadence, remaining binding retry cases and full items 16/18 remain
-open. No personal profile or host input is used.
+open. No personal profile or host input was used.

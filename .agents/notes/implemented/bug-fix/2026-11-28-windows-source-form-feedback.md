@@ -1,6 +1,6 @@
 # 源配置表单名称与错误反馈
 
-Status: implemented; native successor pending
+Status: implemented; HTTP feedback and live configuration accepted on Windows
 
 Date: 2026-11-28
 
@@ -20,7 +20,8 @@ v86/v163原HTTP保存被401拒绝时，表单露出了SourinCoreException(networ
 - 干净前提交的同一用例确认8项业务RED：四种地址表单空值/回填及普通/JSON模式、HTTP401/403/网络错误、订阅403。原JSON格式校验正对照保持。
 - 当前新9项全部通过，地址提交与导入草稿相邻14项通过，共23个不同场景。修改区域静态分析0error/0warning，无新增诊断。
 - v164漏测试模型import、v165语义句柄释放过晚、v167订阅按钮误名都是工具夹具失败，原件保留；均已修正并通过后继，不计为产品RED。基线v167四个名称断言仍失败，清理句柄后的修复版四项通过。
-- 新包与实际Windows后继待验，完整12仍开放。
+- v87/v169两个Windows进程102步通过：原HTTP401短提示可见且无内部异常/响应正文、失败不写、原保存重试和重开；直播原三个字段可独立编辑、继续编辑保留草稿、放弃不写、新建保存实际拉取播放列表、旧配置修改取消不写、保存后同进程及新进程准确读回，origin/provider身份、备用地址和其他来源保持。两次自然exit0、Job零各8.007秒、七表不变、全部隔离配置恢复、JS不变，845源码/67包成员/ZIP一致。原v163总体false保留。
+- 已查看HTTP拒绝提示、直播卡片、修改后编辑页及新进程重开截图。聚合订阅实际矩阵与配置ABA仍待，完整12开放；本轮是配置验收，没有以播放列表导入代替真实直播播放。
 
 ## Consequences
 

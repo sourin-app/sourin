@@ -1,6 +1,6 @@
 # 源配置更新后拒收旧详情与播放地址
 
-Status: implemented; regression passed, packaged successor acceptance pending
+Status: implemented; regression and packaged Windows detail success/failure successors passed
 
 Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)12；承接[健康归属](2026-11-28-windows-source-health-roundtrip.md)与[搜索配置往返](../testing/2026-11-28-windows-search-config-roundtrip.md)。
 
@@ -25,10 +25,27 @@ Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-clie
 - `content-config-shell-v190` 10项通过：新增详情/剧集列表 × 旧成功/失败四项经真实 Shell 回调，旧请求不导航、不解析，明确重试恢复 B 第2集166秒；原六种历史入口保持。该检查使用 Windows 测试进程与既有原生库，跳过媒体 open，不称为实际视频验收。
 - `content-config-analysis-v190-r2` 按诊断多重集与修改前冻结源码比较，前后均96条既有诊断，无新增；首轮发现一个测试重复导入，移除后复核，原记录保留。两组回归去重共56场景。
 
+### Windows 打包后继
+
+v90 与产品提交 `b8511077770f0515eabad29a283c216cd8dd70aa` 匹配；新 AOT 已实际加载。`detail-cycle-actual-v191/result.json` 与 `detail-cycle-actual-v193/result.json` 分别覆盖旧详情 HTTP 200 与 503。
+
+| 记录 | 两次原父更新完成 | 旧响应返回 | 原卡片重试后的暂停/落盘位置 |
+| --- | --- | --- | --- |
+| v191，旧200 | 3.437秒 | 3.932秒 | 59秒 |
+| v193，旧503 | 4.500秒 | 5.006秒 | 60秒 |
+
+两轮均从原作品卡发起请求，再经原设置和父更新操作完成 A→B→A。旧响应返回后仍停留源设置页，没有旧标题、自动导航或提前媒体请求；旧 detail 健康记录逐字段不变。返回首页再次点击原卡片后显示当前详情，实际十分钟合成视频从已有37秒继续，服务端媒体请求均发生在明确重试之后。暂停后两次视频区域像素一致，退出后 SQLite 位置与画面控件一致。
+
+每轮12步，四张截图已查看，原 Ask/Quit 自然 exit0；Job 零成员持续8.047/8.028秒。七表及20个配置/插件文件恢复，845产品输入、67运行成员与ZIP逐SHA一致，夹具自然退出；无宿主输入、焦点或桌面切换。视频无音轨，不作为声音、网盘或性能验收。
+
+保留两个工具失败：v191导航最后期待按钮名“播放”，实际为“播放 / 暂停”，所有动作均成功，追加第12步只读画面确认，没有重复操作。v192第三步截图回执晚于25秒运输等待，后续从第4步继续，业务检查通过且原退出0，但退出守卫的250毫秒过渡等待失败，整轮仍为false；Job排空8.262秒及资料恢复独立核对。v193保持同一包、同一守卫与时限重新验证通过，不改写v192。
+
+`runtime-retention-result-v193.json` 核对11份旧运行目录与保留ZIP逐成员完全一致后，仅移除多余解压副本；当前保留v86–v90五份运行包，ZIP与失败证据均保留。
+
 ## Alternatives considered
 
 只拒绝健康写入不足以阻止旧详情和媒体地址。把所有请求一律作废又会误拒核心确实已选择当前 B 的响应，因此保留实际 lease 与发起时快照的判据，并对完整入口增加配置检查。
 
 ## Consequences
 
-不新增网络请求、轮询、磁盘格式或全局清理。当前正常播放无需因无关健康通知重启；此次检查作用于完成中的四种内容请求。新 AOT 和原 Windows 入口的修复后验收继续，完整12及18项交付保持开放。
+不新增网络请求、轮询、磁盘格式或全局清理。当前正常播放无需因无关健康通知重启；此次检查作用于完成中的四种内容请求。旧详情成功/失败的原 Windows 入口后继已闭环；分类、其他详情/剧集和解析入口仍按覆盖矩阵继续，完整12及18项交付保持开放。

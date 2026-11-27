@@ -1580,13 +1580,19 @@ class _DanmakuBindingsEditorState extends State<DanmakuBindingsEditor> {
                 row.label,
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
-              Text(
-                row.bound
-                    ? '${row.workTitle} · ${row.episodeTitle.isNotEmpty ? row.episodeTitle : "第${row.episodeNo}集"} · #${row.bindId}'
-                    : row.note.isNotEmpty
-                    ? row.note
-                    : '未绑定',
-              ),
+              if (!row.bound)
+                Text(row.note.isNotEmpty ? row.note : '未绑定')
+              else if (row.workTitle.trim().isNotEmpty ||
+                  row.episodeTitle.trim().isNotEmpty ||
+                  row.episodeNo > 0 || row.bindId > 0)
+                Text([
+                  if (row.workTitle.trim().isNotEmpty) row.workTitle.trim(),
+                  if (row.episodeTitle.trim().isNotEmpty)
+                    row.episodeTitle.trim()
+                  else if (row.episodeNo > 0)
+                    '第${row.episodeNo}集',
+                  if (row.bindId > 0) '#${row.bindId}',
+                ].join(' · ')),
               if (row.bound && row.note.isNotEmpty) Text(row.note),
               if (row.active) const Text('正在供弹'),
               Wrap(

@@ -1127,7 +1127,6 @@ class _LocalPick extends StatelessWidget {
   @override
   Widget build(BuildContext context) => SettingsDropdown<int>(
     key: const ValueKey<String>('danmaku-local-pick'),
-    width: 100,
     value: value < -1 || value >= titles.length ? -1 : value,
     options: [
       const SettingsDropdownOption(-1, '不绑定'),

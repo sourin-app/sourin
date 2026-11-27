@@ -3389,13 +3389,15 @@ class _PlayerPageState extends State<PlayerPage>
       }
     }
 
-    // dan-api 在宿主语义里同时覆盖内置/自建服务那几档
-    final danApiActive =
-        _infoSource == DanmakuInfoSource.service ||
-        _infoSource == DanmakuInfoSource.selfHosted;
-    final localActive =
-        _infoSource == DanmakuInfoSource.localDanmaku ||
-        _infoSource == DanmakuInfoSource.library;
+    // Report each contributing channel, including simultaneous native feeds.
+    // The primary source label cannot identify the other aggregated routes.
+    bool hasFeed(DanmakuFeedChannel channel) =>
+        _danmakuControlGeneration == _playSessionGen &&
+        (_danmakuFeedSamples[channel]?.isNotEmpty ?? false);
+    final showing = _danmakuEnabled && _danmakuComments.isNotEmpty;
+    final nativeFeed = hasFeed(DanmakuFeedChannel.plugin) ||
+        hasFeed(DanmakuFeedChannel.biliSource);
+    final localFeed = hasFeed(DanmakuFeedChannel.localService);
 
     return <DanmakuBindRouteView>[
       // ① 本片源自带 —— 旧10 强制常开语义 ⇒ **只显示、不可解绑**
@@ -3403,8 +3405,8 @@ class _PlayerPageState extends State<PlayerPage>
         route: DanmakuBindRoute.sourceNative,
         label: '本片源自带',
         note: '随片加载，无法解绑',
-        bound: _infoSource != DanmakuInfoSource.none,
-        active: _infoSource != DanmakuInfoSource.none,
+        bound: nativeFeed,
+        active: showing && nativeFeed,
         unbindable: false,
       ),
       // ② dan-api 路 —— 可解绑
@@ -3419,7 +3421,7 @@ class _PlayerPageState extends State<PlayerPage>
         note: _bindingFeedAllowed(DanmakuBindChannel.danApi) ? '' : '全局来源已停用',
         offsetSeconds: danControl?.offsetSeconds,
         active:
-            danApiActive &&
+            showing && hasFeed(DanmakuFeedChannel.danApi) &&
             (danControl?.enabled ?? true) &&
             _bindingFeedAllowed(DanmakuBindChannel.danApi),
         unbindable: true,
@@ -3437,7 +3439,7 @@ class _PlayerPageState extends State<PlayerPage>
         note: _bindingFeedAllowed(DanmakuBindChannel.bili) ? '' : '全局来源已停用',
         offsetSeconds: biliControl?.offsetSeconds,
         active:
-            _infoSource == DanmakuInfoSource.bili &&
+            showing && hasFeed(DanmakuFeedChannel.biliExternal) &&
             (biliControl?.enabled ?? true) &&
             _bindingFeedAllowed(DanmakuBindChannel.bili),
         unbindable: true,
@@ -3447,8 +3449,8 @@ class _PlayerPageState extends State<PlayerPage>
         route: DanmakuBindRoute.localExternal,
         label: '本机外部',
         note: '按当前播放地址自动匹配',
-        bound: localActive,
-        active: localActive,
+        bound: localFeed,
+        active: showing && localFeed,
         unbindable: false,
       ),
     ];

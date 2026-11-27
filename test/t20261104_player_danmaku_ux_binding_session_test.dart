@@ -20,6 +20,7 @@ import 'package:sourin_spike/ui/player_page.dart';
 import 'package:sourin_spike/ui/remote_bridge.dart';
 import 'package:sourin_spike/ui/tokens.dart';
 import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
+import 'package:sourin_spike/ui/widgets/danmaku_info_panel.dart';
 
 const _episodes = [
   Episode(id: 'e1', title: 'Episode One'),
@@ -257,6 +258,43 @@ void main() {
     debugPlayerDanmakuLocalProbeTransportForTest = null;
     UiPrefs.debugResetForTest(<String, String>{});
   });
+
+  for (final nativeComments in [false, true]) {
+    testWidgets('Windows active binding routes reflect actual feeds native=$nativeComments', (tester) async {
+      final original = SourinCore.debugCallAsyncTransport!;
+      SourinCore.debugCallAsyncTransport = (command, args) async {
+        if (command == 'provider_danmaku_list') {
+          return {
+            'source': 'fixture-native',
+            'items': [
+              if (nativeComments)
+                {'cid': 2, 'p': '2,1,25,16777215,1700000000,0,fixture,1', 'm': 'Native'},
+            ],
+          };
+        }
+        return original(command, args);
+      };
+      final transport = _CommentTransport();
+      debugSetDanmakuTransportForTest(transport);
+      final search = await _mountSearch(tester);
+      search.onPickMatch(const DanmakuMatch(episodeId: 12, animeTitle: 'Work', episodeTitle: 'Episode One'));
+      await _drainRequest(tester);
+      DanmakuBindingsEditor editor() => tester.widget<DanmakuBindingsEditor>(find.byType(DanmakuBindingsEditor));
+      Set<DanmakuBindRoute> active() => editor().bindings.where((row) => row.active).map((row) => row.route).toSet();
+      expect(active(), {DanmakuBindRoute.danApi, if (nativeComments) DanmakuBindRoute.sourceNative});
+      expect(find.textContaining('第0集'), findsNothing);
+      editor().onSetRouteEnabled!(DanmakuBindRoute.danApi, false);
+      await tester.pump();
+      expect(active(), {if (nativeComments) DanmakuBindRoute.sourceNative});
+      expect(debugPlayerDanmakuCount(), nativeComments ? 1 : 0);
+      editor().onSetRouteEnabled!(DanmakuBindRoute.danApi, true);
+      await tester.pump();
+      expect(active(), {DanmakuBindRoute.danApi, if (nativeComments) DanmakuBindRoute.sourceNative});
+      await _switchContent(tester);
+      expect(active(), isEmpty, reason: 'The old session cannot advertise a current feed');
+      await tester.pump(const Duration(seconds: 2));
+    });
+  }
 
   testWidgets('single match keeps search open and loads the selected episode', (
     tester,

@@ -25,7 +25,7 @@ import '../app_log.dart';
 class InstallLaunch {
   InstallLaunch._();
 
-  /// 返回一句给用户看的说明；失败返回 null（调用方只提示"请手动打开"）
+  /// 需要用户处理时返回说明；Windows 成功打开安装包时返回 null。
   static Future<String?> open(File file) async {
     try {
       if (Platform.isWindows) {
@@ -38,7 +38,7 @@ class InstallLaunch {
       }
     } catch (e) {
       AppLog.write('UPDATE', '拉起安装包失败: $e');
-      return '没能自动打开安装包，请在「下载」文件夹里手动打开。';
+      return '没能自动打开安装包，请在「关于」页重试更新。';
     }
     return null;
   }

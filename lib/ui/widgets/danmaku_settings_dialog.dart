@@ -2442,6 +2442,7 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog>
         const SizedBox(height: Sp.x2),
         ui.TextField(
           controller: _endpointUrl,
+          semanticLabel: '弹幕服务地址',
           style: const TextStyle(
             color: DanmakuTextColors.body,
             fontSize: FontSizes.sm,
@@ -2486,6 +2487,7 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog>
         // ── token（可选）──
         ui.TextField(
           controller: _endpointToken,
+          semanticLabel: '弹幕服务 Token',
           style: const TextStyle(
             color: DanmakuTextColors.body,
             fontSize: FontSizes.sm,

@@ -29,9 +29,12 @@ The older failures have successors in the linked implementation notes.
 
 ## Remaining actual coverage
 
-- Sustained playing progress while operating the modal; the accepted runs
-  above verify preservation of an already-paused main player.
-- Rapid tab transitions and reduced-motion presentation in the actual package.
+- Sustained playing progress now passes in [v117](2026-11-27-windows-danmaku-playing-continuity.md):
+  original settings/search operations keep a2 advancing from 57 to 532 seconds,
+  with 90 continuous progress samples and no media reload.
+- Consecutive tabs and the app no-animation preference pass in
+  [v119/v122](2026-11-27-windows-danmaku-tab-runtime.md). Interrupting the
+  unfinished 180 ms animation and Windows system reduced motion remain open.
 - In-flight search/binding followed by line/config changes; completed-result
   invalidation after switching episodes has already passed.
 

@@ -96,12 +96,38 @@ late imports and search ownership. Receipts are
 `danmaku-binding-metadata-red-v125` and `danmaku-binding-metadata-green-v125`.
 `danmaku-binding-metadata-analysis-v125/result.json` confirms no new diagnostics:
 zero errors and the same 16 warnings/14 infos as HEAD. A rebuilt Windows
-package and actual follow-up are still required.
+package and actual follow-up are recorded below.
+
+## Actual corrected Windows follow-up, 2026-11-28
+
+v125 uses the newly compiled v80 package from source commit `652ae8e`.
+Original bind and freshly observed other-line actions are 0.573/0.596 seconds
+apart. The old 200/503 replies arrive 3.606/3.585 seconds after switching and
+more than five seconds before observation. Neither creates a new-line binding.
+The current A information panel now shows unbound/unmatched, with no old cid
+or manual-matching text; its HTTP 501 remains the current automatic request's
+error. The actual screenshot was visually checked against the failed v124.
+
+Original search and menu selection then fetch current episode 8802 with 200,
+render 120 comments and show that route supplying comments. The information
+panel has the current manual identity and no failure section. Paused UI and
+saved A2 progress stay at 237 seconds throughout recovery. All 43 action/read
+steps pass; original Ask/Quit exits 0 without forced cleanup and Job membership
+remains zero for 8.033 seconds. Seven tables, preference and disabled-provider
+bytes are restored, JS is unchanged, and the fixture exits naturally.
+
+`danmaku-binding-line-actual-v125/result.json` and
+`../smoke-runs/w24-binding-line-v125` contain the audit and original evidence.
+The audit verifies 845 current product inputs and all 67 runtime/ZIP members.
+Candidate: `D:/WishProject/daidai_scripts/sourin-w24-build-v1/Sourin-Windows-v80-candidate-20261128.zip`
+(49,309,269 bytes, SHA256
+`B2758F01B86C93B051D975123BF8FDFAC30DA241F3D5478F64E2C0F2CBBD386E`).
+This package is an isolated-test candidate, not final ordinary-profile delivery.
 
 ## Consequences
 
 Late search success/failure across line changes and current-line recovery pass.
-In-flight binding now has a preserved business failure and source correction;
-its actual successor, configuration changes and unfinished animation interruption
+In-flight binding now has a preserved business failure and a passing actual
+successor. Configuration changes and unfinished animation interruption
 remain open. Full item 16 and the complete Windows plan remain
 open; this synthetic silent media is not Quark or audio acceptance.

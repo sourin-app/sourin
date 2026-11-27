@@ -39,7 +39,9 @@ The older failures have successors in the linked implementation notes.
   pass in [v123](2026-11-27-windows-danmaku-inflight-line.md). v124 binding
   success/failure is rejected across lines, but old match/cid metadata remains:
   its overall false is preserved. The correction passes 57 adjacent component
-  cases; new-package actual follow-up and configuration changes remain.
+  cases. v125 on v80 passes actual delayed success/failure, clean current info,
+  and current 8802/120-comment recovery with 237-second pause. Configuration
+  changes remain.
 
 These gaps keep item 16 open. Entry frame timing belongs to item 07. Existing
 paused-position, single/multi-bind, selected retry and JS checks need not be

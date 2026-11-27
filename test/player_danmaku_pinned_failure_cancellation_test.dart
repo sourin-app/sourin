@@ -516,6 +516,59 @@ void main() {
     }
   });
 
+  testWidgets('connection change clears a completed service failure', (
+    tester,
+  ) async {
+    final transport = _PinnedFailureTransport();
+    debugSetDanmakuTransportForTest(transport);
+    debugPlayerDanmakuLocalProbeTransportForTest = transport;
+    await _mount(tester);
+    _bind(41);
+    final load = debugPlayerLoadDanmakuForProbe('Failed old service');
+    try {
+      await _waitFor(tester, () => transport.entered.isCompleted);
+      transport.fail();
+      expect(await _completeLoad(tester, load), -1);
+      expect(debugPlayerDanmakuSettingsState()!.error, isNotNull);
+      UiPrefs.setDanmakuEndpoint('http://127.0.0.1:38882');
+      expect(debugPlayerDanmakuSettingsState()!.error, isNull);
+      expect(debugPlayerDanmakuSettingsState()!.status, contains('配置已更新'));
+      expect(debugPlayerDanmakuInfoForTest()!.error, isNull);
+    } finally {
+      transport.fail();
+      await _completeLoad(tester, load);
+      await _finish(tester);
+    }
+  });
+
+  testWidgets('connection change preserves completed comments and session', (
+    tester,
+  ) async {
+    final transport = _PinnedFailureTransport()..recovered = true;
+    debugSetDanmakuTransportForTest(transport);
+    debugPlayerDanmakuLocalProbeTransportForTest = transport;
+    await _mount(tester);
+    _bind(41);
+    expect(
+      await _completeLoad(
+        tester,
+        debugPlayerLoadDanmakuForProbe('Loaded service'),
+      ),
+      1,
+    );
+    final session = debugPlayerSessionGenForProbe();
+    final calls = List<String>.of(transport.calls);
+    UiPrefs.setDanmakuEndpoint('http://127.0.0.1:38882');
+    expect(debugPlayerDanmakuCount(), 1);
+    expect(debugPlayerSessionGenForProbe(), session);
+    expect(transport.calls, calls);
+    expect(
+      debugPlayerDanmakuSettingsState()!.status,
+      contains('Loaded service'),
+    );
+    await _finish(tester);
+  });
+
   for (final change in ['same saved value', 'appearance']) {
     testWidgets('connection keeps a request after $change change', (
       tester,

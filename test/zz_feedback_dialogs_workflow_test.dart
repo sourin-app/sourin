@@ -170,7 +170,7 @@ void main() {
         onBatchBind: (_) {}, onBiliImport: (_) {}, onBiliSelectPage: (_) {}, onClose: () {},
       ),
     );
-    final explanation = find.text('结果已过期：播放会话已变化，请重新搜索。');
+    final explanation = find.text('结果已过期：播放内容或服务配置已变化，请重新搜索。');
     final query = t.getRect(find.byKey(const ValueKey('danmaku-search-group')));
     final viewport = t.getRect(find.byKey(const ValueKey('danmaku-search-results-scroll')));
     expect(t.getRect(explanation).top, greaterThanOrEqualTo(query.bottom));

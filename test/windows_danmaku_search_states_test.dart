@@ -103,7 +103,7 @@ void main() {
     'Windows stale empty danmaku search cannot describe the new episode',
     (t) async {
       await pumpMiuixDialog(t, _page(_empty.copyWith(searchStale: true)));
-      expect(find.text('结果已过期：播放会话已变化，请重新搜索。'), findsOneWidget);
+      expect(find.text('结果已过期：播放内容或服务配置已变化，请重新搜索。'), findsOneWidget);
       expect(find.text('dan-api 未找到匹配剧集'), findsNothing);
       await _details(t);
       expect(find.text('搜索状态：结果已过期'), findsOneWidget);

@@ -538,7 +538,7 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
                   SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '结果已过期：播放会话已变化，请重新搜索。',
+                      '结果已过期：播放内容或服务配置已变化，请重新搜索。',
                       style: TextStyle(fontSize: 12),
                     ),
                   ),

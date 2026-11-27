@@ -51,3 +51,31 @@ and request paths with isolated transports. Media open is disabled. They do
 not establish decoded video, GUI operation or normal-desktop performance.
 Actual Windows config-change acceptance and the complete 18-item plan remain
 open; earlier accepted JS, cover, sorting and equal-height checks are unchanged.
+
+## Actual v81 execution and state correction
+
+`w24-connection-v134` missed the quick-popover Advanced Settings entry;
+`w24-connection-v135` chose Sources instead of the Advanced tab containing
+service configuration. Both stop at step 10, perform original Ask/Quit exit 0,
+drain their Jobs for at least eight seconds, restore all seven tables and
+preferences, and retain overall false. Neither reaches the Clear action.
+
+`danmaku-connection-actual-v136` runs all 45 steps and exits naturally. Original
+search to original Clear takes 1.376/1.322 seconds; delayed 200/503 arrive
+3.634/3.687 seconds later. Both are rejected, the keyword remains, and original
+Test Connection plus search restores two dan-api results. Video remains paused
+at 69 seconds with exactly one resolve. Runtime/source/ZIP verification and
+full isolated-profile restoration pass. Screenshots were visually inspected.
+
+The overall result remains false: the notice wrongly calls a configuration
+change a playback-session change, and the settings panel retains the completed
+old service failure. The successor tracks the service-state token separately
+from pending work, clears only an obsolete service failure, and preserves
+completed comments. The notice now covers playback content or service changes.
+
+`danmaku-connection-state-red-v137` reproduces the retained HTTP 500.
+`danmaku-connection-state-green-v138` passes 56 adjacent cases but a new test
+incorrectly expects an empty string rather than null for a cleared info error.
+That failed receipt remains; `danmaku-connection-state-green-v139` corrects the
+assertion and passes the targeted case. The product bytes are unchanged
+between those two green runs. Actual successor acceptance remains required.

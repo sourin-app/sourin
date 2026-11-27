@@ -275,10 +275,11 @@ void main() {
   });
 
   for (final entry in ['external load', 'manual update']) {
-    for (final changeSession in [true, false]) {
+    for (final change in ['session', 'none', 'service configuration']) {
+      final changeSession = change == 'session';
       for (final pluginFailure in [false, true]) {
         testWidgets(
-          '$entry: ${changeSession ? "new session rejects" : "current session accepts"} delayed ${pluginFailure ? "failed" : "successful"} aggregation',
+          '$entry after $change: ${changeSession ? "new session rejects" : "current session accepts"} delayed ${pluginFailure ? "failed" : "successful"} aggregation',
           (tester) async {
             plugin.failOnRelease = pluginFailure;
             var oldStarted = false;
@@ -350,6 +351,10 @@ void main() {
                     reason: 'The new resolve remains pending; no new loader has run');
                 expect(debugPlayerDanmakuCount(), 0);
               } else {
+                if (change == 'service configuration') {
+                  UiPrefs.setDanmakuEndpoint('http://127.0.0.1:38882');
+                  UiPrefs.setDanmakuToken('isolated-fixture');
+                }
                 expect(resolver.nextCalls, 0);
               }
 

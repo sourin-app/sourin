@@ -3327,6 +3327,53 @@ class _PlayerPageState extends State<PlayerPage>
     });
   }
 
+  int? _danmakuServiceRequestToken;
+
+  void _onDanmakuConnectionChanged() {
+    if (!mounted) return;
+    _resetDanmakuClient();
+    _danmakuLocalStatus = null;
+    _danmakuSearchRequest++;
+    final cancelService = _danmakuServiceRequestToken == _danmakuFetchToken;
+    _danmakuServiceRequestToken = null;
+    setState(() {
+      _danmakuSearchLoading = false;
+      _danmakuSearchError = null;
+      _danmakuSearchResults = const <DanmakuMatch>[];
+      _danmakuSourceLine = '数据源：配置已更新，待检测';
+      _danmakuSettings = _danmakuSettings.copyWith(
+        searchLoading: false,
+        clearSearchError: true,
+        searchResults: const <DanmakuMatch>[],
+        searchStale: _danmakuSearchSearched,
+        sourceLine: _danmakuSourceLine,
+      );
+      if (cancelService) {
+        // Do not cancel independent external-video imports or clear feeds
+        // already loaded into the current playback session.
+        _danmakuFetchToken++;
+        _pinnedEpisodeId = null;
+        _pinnedEpisodeGeneration = -1;
+        _biliCid = 0;
+        _danmakuLoading = false;
+        _danmakuError = null;
+        _danmakuErrorAt = null;
+        _danmakuStatus = '弹幕服务配置已更新，可重新获取';
+        _setDanmakuInfo(
+          source: DanmakuInfoSource.none,
+          match: DanmakuInfoMatch.none,
+          clearTitle: true,
+          clearDetail: true,
+        );
+        _danmakuSettings = _danmakuSettings.copyWith(
+          loading: false,
+          clearError: true,
+          status: _danmakuStatus,
+        );
+      }
+    });
+  }
+
   void _setBindingControl(
     DanmakuBindRoute route, {
     bool? enabled,
@@ -4358,6 +4405,7 @@ class _PlayerPageState extends State<PlayerPage>
   @override
   void initState() {
     super.initState();
+    UiPrefs.addDanmakuConnectionListener(_onDanmakuConnectionChanged);
     /*
      * ★ 2026-09-26 第二轮：封面初值取自构造参数
      *
@@ -9085,10 +9133,14 @@ class _PlayerPageState extends State<PlayerPage>
   Future<DanmakuLocalStatus> _ensureDanmakuLocalStatus() async {
     final cached = _danmakuLocalStatus;
     if (cached != null) return cached;
+    final revision = UiPrefs.danmakuConnectionRevision;
     final st = await DanmakuLocalService.probe(
       transport: debugPlayerDanmakuLocalProbeTransportForTest,
+      endpoint: DanmakuConfig.danmakuEndpoint,
     );
-    _danmakuLocalStatus = st;
+    if (mounted && revision == UiPrefs.danmakuConnectionRevision) {
+      _danmakuLocalStatus = st;
+    }
     return st;
   }
 
@@ -9770,11 +9822,14 @@ class _PlayerPageState extends State<PlayerPage>
      *   探测结果进程内缓存；本机不在线 ⇒ 走官方（行为与改前一致）。
      *   本地服务就是 danmaku-service 协议 ⇒ 成功状态仍用「danmaku-service · 」前缀。
      */
+    _danmakuServiceRequestToken = token;
     final localStatus = await _ensureDanmakuLocalStatus();
     if (!mounted ||
         generation != _playSessionGen ||
-        token != _danmakuFetchToken)
+        token != _danmakuFetchToken) {
+      if (_danmakuServiceRequestToken == token) _danmakuServiceRequestToken = null;
       return;
+    }
     _danmakuSourceLine = '数据源：${localStatus.line}';
     /*
      * ★★★ T27-14（CodeRabbit A7）：自动路由 = 「本机在线就优先本机」。
@@ -10213,6 +10268,8 @@ class _PlayerPageState extends State<PlayerPage>
         );
       });
       _flash('弹幕失败：$e');
+    } finally {
+      if (_danmakuServiceRequestToken == token) _danmakuServiceRequestToken = null;
     }
   }
 
@@ -18412,6 +18469,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   @override
   void dispose() {
+    UiPrefs.removeDanmakuConnectionListener(_onDanmakuConnectionChanged);
     _clearInitialCachedIdentity();
     _playClosed = true;
     _cancelAttempt();

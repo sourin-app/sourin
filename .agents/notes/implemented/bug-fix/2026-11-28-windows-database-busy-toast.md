@@ -18,9 +18,13 @@ v83实际Windows弹窗在SQLite写锁占用时，Toast和行内错误直接显�
 - 21步driver/wrapper通过、原Ask/Quit自然exit0、Job零8.006秒；七表、偏好恢复，JS和媒体样本不变，845源码/67包成员/ZIP匹配。业务整体保持false，截图`toast-skip-save-failure-10.png`和`cache-toast-actual-v149/result.json`保留。
 - v150两个新增测试均RED，分别复现统一显示入口和真实SkipMarkerDialog把英文诊断原样显示。v151测试筛选参数被当作普通文本，没有运行任何测试，失败保留。
 - v152修复后25项Toast/弹窗/边界回归及4项原错误显示回归通过；验证诊断留日志、非数据库源错误不变、草稿保持、确认按钮可见、原按钮重试关闭。
-- 静态分析为0 error、1既有warning、2既有info，前后比较无新增。组件测试不启动原生媒体，实际新包后继仍待完成。
+- 静态分析为0 error、1既有warning、2既有info，前后比较无新增。组件测试不启动原生媒体。
+- v84/v153实际后继通过：同一原片头片尾入口遇真实SQLite写锁后，Toast显示“保存失败：数据暂时忙，请稍后重试”，行内错误同样使用中文原因；完整database is locked诊断保留在原日志。失败时磁盘仍10/50/500/550、草稿为12/50/500/550；锁释放后原确认保存12秒、弹窗关闭，主播放和退出历史保持60秒。
+- 已查看实际采样第12帧的Toast及第19帧消失状态；确认按钮区域(885,788)-(986,828)和底栏(0,840)-(1200,900)前后逐像素一致。21步、原Ask/Quit自然exit0、Job零8.034秒；七表/偏好完整恢复、JS和媒体不变，845产品输入与67包成员/ZIP逐SHA匹配。原v149业务false不追改。
 
-证据根：D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1。测试记录`skip-database-toast-red-v150`、`skip-database-toast-green-v151`、`skip-database-toast-green-v152`、`user-error-existing-green-v152`；分析对照`skip-database-toast-analysis-v152/comparison.json`。
+证据根：D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1。测试记录`skip-database-toast-red-v150`、`skip-database-toast-green-v151`、`skip-database-toast-green-v152`、`user-error-existing-green-v152`；分析对照`skip-database-toast-analysis-v152/comparison.json`。实际汇总`cache-toast-actual-v153/result.json`，窗口相邻`smoke-runs/w24-skip-failure-v153`。
+
+匹配包：D:/WishProject/daidai_scripts/sourin-w24-build-v1/Sourin-Windows-v84-candidate-20261128.zip，49,311,080字节，SHA256 `106010F6307777C65C198F5407EFFBCD0134CA4E5B463A904681739525A62E06`。包尚未完成全部18项及真实资料普通启动交付。
 
 ## Alternatives considered
 
@@ -28,4 +32,4 @@ v83实际Windows弹窗在SQLite写锁占用时，Toast和行内错误直接显�
 
 ## Consequences
 
-需要新AOT与同路径原生验收，原v149不追认为通过。完整06、17及18项继续；本轮不涉及Android/TV、发布或个人资料。
+新AOT与同路径原生保存失败/重试验收已完成，原v149不追认为通过。完整06、17及18项继续；本轮不涉及Android/TV、发布或个人资料。

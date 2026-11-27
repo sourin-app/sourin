@@ -41,6 +41,20 @@ Evidence: `windows-feedback-20261124-v1/danmaku-actions-actual-v110/result.json`
 High machine load coincided with the helper delay, but its cause is unproven.
 Neither the helper deadline nor its desktop/process guards were relaxed.
 
+The v79 `w24-actions-v112` successor also timed out in a read-only helper after
+seven accepted steps. Its false, forced cleanup, process absence, database
+integrity, restored preferences and source/package checks are retained in
+`windows-feedback-20261124-v1/danmaku-actions-actual-v112/result.json`.
+
+Separate v113 tool copies add QPC phase logging around the helper's COM calls,
+output and teardown, preserving GetLastError and original return values. The
+driver also retains the primary error before cleanup. `/W4 /WX` compilation
+and six no-GUI control groups pass; helper text, provenance and ownership
+checks remain enabled. The 15-second deadline is unchanged. v113 then finishes
+41 action/read steps and normal exit successfully. The timeout does not recur,
+so this establishes neither a root cause nor a timeout fix. Sources, diffs,
+hashes and controls are under `windows-feedback-20261124-v1/semantic-phase-v113`.
+
 Evidence root:
 `D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current`.
 

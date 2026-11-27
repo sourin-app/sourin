@@ -1,6 +1,6 @@
 # Windows long-duration skip marker layout
 
-Status: implemented; Windows package acceptance pending
+Status: implemented; actual Windows long-duration layout and outro acceptance passed
 
 ## Problem
 
@@ -43,10 +43,12 @@ Evidence root:
 
 These are Windows-targeted component tests with no native media initialization.
 Their expected preview-initialization log is not video playback evidence.
-Actual long-duration rendering and outro skipping still require the next package.
+Actual successors are recorded in
+[long-duration layout and outro countdown](../testing/2026-11-27-windows-skip-long-native.md).
 
 ## Consequences
 
 Continue item 17 of the [18-item plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md).
 Retain earlier actual save/reopen/cancel and intro-skip evidence. A matching new
-application AOT is required; v78 predates this fix and is not the final package.
+application AOT is in v79; v78 predates this fix. The actual successors verify
+845 product inputs and all 67 runtime/ZIP members against v79.

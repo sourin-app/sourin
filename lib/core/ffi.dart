@@ -289,6 +289,13 @@ class SourinCoreException implements Exception {
 String userErrorText(Object error, {String fallback = '操作没有完成，请稍后重试'}) {
   if (error is SourinCoreException) {
     final m = error.displayMessage.trim();
+    // These are local store diagnostics, not a provider's message. Preserve
+    // the original exception in logs while giving the user a recovery action.
+    if (error.kind == 'other' &&
+        RegExp(r'^写入(?:跳过点|进度)失败:\s*database is locked$').hasMatch(m)) {
+      debugPrint('[user-error] ${error.runtimeType}: $error');
+      return '数据暂时忙，请稍后重试';
+    }
     if (m.isNotEmpty) return m;
   }
   // 原始串只进日志：排障时要看类名与参数，用户不需要。

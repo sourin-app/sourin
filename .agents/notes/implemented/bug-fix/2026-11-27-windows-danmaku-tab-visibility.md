@@ -44,7 +44,19 @@ result and fail against the prior fade implementation.
 
 ## Remaining acceptance
 
-Build matching AOT and verify normal settings entries, tab changes, drafts and
-reopening in the isolated Windows client. Actual frame cadence, remaining
-binding retry cases and full items 16/18 remain open. No personal profile or
-host input is used.
+The matching v73 package built successfully in 84.1 seconds. Its 845 product
+inputs and 67 runtime/archive members matched. Actual `w24-tabs-v103` opened
+Display, Advanced and Sources and retained the same 147-second pause after
+closing. It then exposed two unnamed native editable controls: service address
+and Token. Draft editing was not attempted against an ambiguous target, and
+`danmaku-tabs-actual-v103/result.json` remains false. Original Ask/Quit exited 0;
+only progress/history changed and original isolated preferences were restored.
+
+Both original editors now expose distinct labels through the existing Miuix
+semanticLabel property. `danmaku-editor-names-red-v104` reproduces the absent
+name in the real semantics tree. `danmaku-editor-names-green-v104` passes all
+six direct cases; `danmaku-editor-names-analyze-v104.log` has no diagnostics.
+
+Rebuild and verify draft retention/reopening in the isolated Windows client.
+Actual frame cadence, remaining binding retry cases and full items 16/18 remain
+open. No personal profile or host input is used.

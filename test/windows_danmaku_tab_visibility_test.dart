@@ -68,6 +68,22 @@ void main() {
     UiPrefs.debugResetForTest();
   });
 
+  testWidgets('advanced service editors expose distinct accessible names', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      await pumpMiuixDialog(tester, _dialog());
+      await tester.tap(find.text('高级'));
+      await tester.pumpAndSettle();
+      for (final label in ['弹幕服务地址', '弹幕服务 Token']) {
+        expect(find.bySemanticsLabel(label), findsOneWidget);
+      }
+    } finally {
+      semantics.dispose();
+    }
+  });
+
   for (final brightness in Brightness.values) {
     testWidgets('tab content never paints an empty frame in $brightness', (
       tester,

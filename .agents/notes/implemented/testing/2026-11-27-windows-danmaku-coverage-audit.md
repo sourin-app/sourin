@@ -1,0 +1,44 @@
+# Windows danmaku coverage audit
+
+Status: implemented; evidence indexed, item 16 remains open
+
+Relations: consolidates [independent result actions](../bug-fix/2026-11-27-windows-danmaku-result-actions.md)
+and [settings tab visibility](../bug-fix/2026-11-27-windows-danmaku-tab-visibility.md)
+for [plan item 16](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md).
+
+## Verified coverage
+
+`audit_danmaku_coverage_v116.py` checks seven existing actual evidence groups
+and records each result hash and the exact accepted fields. It does not rerun
+completed cases or change a failed result to passing.
+
+| Behavior | Actual evidence | Limit |
+| --- | --- | --- |
+| Invalid/negative offset, per-episode offset, enable/disable and reopen | `danmaku-player-actual-v92` | Original run false for later display failures; these fields were accepted |
+| Unbind controls and rendered comments disappear | `danmaku-player-actual-v99` | Complete run passes |
+| Real external-video search/bind, episode cid changes, unbind | `danmaku-player-actual-v102` | Complete run passes |
+| Named editors, draft across tabs, cancel restores endpoint | `danmaku-tabs-actual-v104` | Original run false for the separate search-state failure |
+| Search failure/empty/stale/retry, keyword/scroll retained, preview cancel does not write | `danmaku-search-actual-v105` | Original run false for the subsequent comment-loading defect |
+| Selected 503 preserved, same ID retries 200/120 comments, loading ends | `danmaku-selected-actual-v107` | Complete run passes and closes that loading defect |
+| Independent checkbox/dropdown/menu, two-episode mapping/bind, stale search on episode switch | `danmaku-actions-actual-v113` | Complete v79 run passes |
+
+The native slider-rebuild suite and tab visibility/reduced-motion suite have
+successful receipts. They remain component/native regression evidence, not
+ordinary-desktop frame-rate measurements or actual rapid-switch acceptance.
+The older failures have successors in the linked implementation notes.
+
+## Remaining actual coverage
+
+- Sustained playing progress while operating the modal; the accepted runs
+  above verify preservation of an already-paused main player.
+- Rapid tab transitions and reduced-motion presentation in the actual package.
+- In-flight search/binding followed by line/config changes; completed-result
+  invalidation after switching episodes has already passed.
+
+These gaps keep item 16 open. Entry frame timing belongs to item 07. Existing
+paused-position, single/multi-bind, selected retry and JS checks need not be
+repeated merely to restate their results.
+
+Evidence root:
+`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1`.
+Index: `danmaku-coverage-v116/result.json`.

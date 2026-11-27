@@ -1,6 +1,6 @@
 # Windows 启动更新失败提示
 
-Status: implemented; component regressions passed; packaged follow-up pending
+Status: implemented; component regressions and packaged follow-up passed
 
 Date: 2026-11-28
 
@@ -26,8 +26,18 @@ Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-clie
 - `update-feedback-analysis-v181` 对两个产品文件和新测试分析，无任何诊断。测试仅替换HTTP边界，文件写入/删除与Windows拒绝执行均真实发生。
 - 初版缺主题导入的编译失败、使用假时钟检查真实计时器、旧偏好测试误用DATA_DIR_OVERRIDE的工具失败全部保留；修正测试环境后取得上述结果，不算产品 RED。
 
-实际新包后继待完成；完整06和18项交付仍开放。测试资料继续使用原隔离目录和唯一凭据命名空间，不接触个人配置。
+### v89 打包客户端后继
+
+`update-toast-actual-v182/result.json` 为浅色校验失败，`update-toast-actual-v183/result.json` 为深色 Windows 拒绝打开无效文件。均使用原自动更新入口及原“下载更新”按钮，两次本机请求分别为元数据和65字节无效资产，没有真实安装器运行。
+
+- v182实际日志确认digest失败，文件删除；第4帧显示“文件校验未通过，已删除，请重试”，第9帧与之后首页逐像素相同。
+- v183实际ProcessException保留文件，SHA与服务端一致；第4帧显示“没能自动打开安装包，请在「关于」页重试更新。”，第9帧提示消失。保留文件随后归档并从隔离资料清理。
+- 已亲眼查看两轮第4帧。提示中与消失后的底部导航区域(310,815)-(890,900)逐像素一致。每轮3个业务步骤，原Ask/Quit自然exit0，Job零成员持续8.026/8.007秒；七表不变，20个配置/插件文件递归逐字恢复。
+- 当前845个产品输入、67个运行成员及ZIP逐SHA一致；v89重新编译AOT，仅`data/app.so`相对v88改变。ZIP为`Sourin-Windows-v89-candidate-20261128.zip`，SHA256 `98D555A858E283B7CD04B3B283737A4C349E472C171F2B40CD4333F58561CBCE`。
+- 原v178/v180业务失败与工具失败继续保留。没有宿主输入、桌面切换、焦点操作或个人资料修改。
+
+启动更新两条失败入口实际闭环；完整06的其他入口及18项交付继续按总表核对，不把本轮通过扩大为整项完成。
 
 ## Consequences
 
-失败原因可见并提供正确的重试入口，不新增下载请求、弹窗、计时器或安装操作。新包必须覆盖上述两条真实生产入口后再确认 Windows 验收。
+失败原因可见并提供正确的重试入口，不新增下载请求、弹窗、计时器或安装操作。实际后继覆盖上述两条生产入口，组件回归另覆盖网络失败、未操作静默与旧界面失效边界。

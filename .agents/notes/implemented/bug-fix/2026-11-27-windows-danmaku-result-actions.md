@@ -1,6 +1,6 @@
 # Windows danmaku result actions
 
-Status: implemented; partial Windows observations, full acceptance pending
+Status: implemented; independent actions accepted on Windows, full item coverage pending
 
 Relations: extends [selected loading and retry](2026-11-27-windows-danmaku-selected-load.md).
 
@@ -67,3 +67,30 @@ package-member/ZIP checks. Both fixture processes exited naturally. Screenshot
 phase diagnostics are tracked in
 [isolated capture timing](../testing/2026-11-27-windows-capture-phase-diagnostics.md).
 Complete checkbox follow-through and items 16/18 remain open.
+
+Successor v79 `w24-actions-v113` completes 41 native action/read steps. Two
+independent checkbox actions select episodes 1 and 2; the original preview
+shows both mappings and 2/2 matched. Batch confirmation keeps the modal open
+and loads current episode 8802 with 120 comments. Switching to episode 1 loads
+8801, marks the previous search stale and preserves its draft. Searching again
+clears stale selection. The first result's dropdown maps to local episode 2
+without selecting it, while its separate menu still binds the current episode
+1. Requests are exactly 8802, 8801, 8801; persisted mappings are 0→8801 and
+1→8802 under `playsource40:source-item`.
+
+The main player remains paused at 478 seconds before/after batch binding and
+38 seconds before/after the first-episode operations. Six screenshots were
+visually inspected. Original Ask/Quit exits 0, no forced cleanup, 148 empty
+Job samples span 8.008 seconds. SQLite integrity passes; only test history and
+progress change. Plugin hashes remain identical, preferences and disabled
+providers are restored byte-for-byte. All 845 product inputs and 67 runtime/ZIP
+members match v79. The fixture exits naturally with code 0.
+`danmaku-actions-actual-v113/result.json` and `audit_danmaku_v113.py` retain the
+assertions. This synthetic video has no audio and is not Quark evidence.
+
+The preceding v112 read-helper timeout remains false, with process absence,
+data restoration and package checks in its own result. v113 adds read-helper
+phase logging in separate tool copies, without changing the 15-second timeout
+or input/desktop/lifecycle guards. Six no-GUI control groups pass. The timeout
+did not recur in this run; its root cause is not established. Full item 16 still
+needs its remaining animation/reduced-motion and request-ownership coverage.

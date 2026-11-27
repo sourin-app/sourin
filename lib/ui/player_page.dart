@@ -9843,11 +9843,8 @@ class _PlayerPageState extends State<PlayerPage>
        *   内部匹配到之后用的是**同一个**调用）。
        * ⇒ 有 `_episodeIdPinned` 时**跳过** match()/搜索，直接取那一条。
        * ```
-       * ⚠️ `_episodeIdPinned` 是**一次性**的（取完即清）——它表达的是
-       *    "用户刚刚点了这一条"，不是"这一集永远钉在这条"。
-       *    下次正常起播仍走既有的匹配链路（否则换了片名也不更新）。
-       * ⚠️ 一旦请求失败 ⇒ **清掉** pin 并**继续**走原链路（不能因为
-       *    用户点的那条失效就什么都不取）。
+       * 明确选择只在成功后消费；失败保留身份供原重试入口使用。
+       * 换集仍由播放代次检查清除，不能把失败变成另一次自动匹配。
        */
       /*
        * ★ 整部绑定的 pin 在这里才生效 —— 提前 return 的路径不会污染它（见函数上方说明）。
@@ -9861,7 +9858,6 @@ class _PlayerPageState extends State<PlayerPage>
       if (_pinnedEpisodeId == null && boundId > 0) _pinnedEpisodeId = boundId;
       final pinned = _pinnedEpisodeId;
       if (pinned != null) {
-        _pinnedEpisodeId = null; // 一次性
         try {
           final cs = await client.fetchComments(pinned);
           if (!mounted ||
@@ -9892,8 +9888,10 @@ class _PlayerPageState extends State<PlayerPage>
             return;
           }
           setState(() {
+            _pinnedEpisodeId = null;
             _danmakuComments = agg.comments;
             _danmakuError = null;
+            _danmakuErrorAt = null;
             _danmakuLoading = false;
             _danmakuStatus =
                 '已载入「$fileName」（弹幕库 #$pinned · '
@@ -9903,21 +9901,27 @@ class _PlayerPageState extends State<PlayerPage>
               detail: fileName,
               aggregate: agg,
             );
+            _danmakuSettings = _danmakuSettings.copyWith(
+              loading: false,
+              clearError: true,
+              status: _danmakuStatus,
+            );
           });
           debugPrint(
             '[DMK] 按用户点选的 episodeId 直达：#$pinned ⇒ '
             '${agg.comments.length} 条 · ${agg.summary}',
           );
           return;
-        } catch (e) {
-          // A canceled selection must stop before starting fallback requests.
+        } catch (_) {
+          // A canceled selection cannot publish an error to the new session.
           if (!mounted ||
               generation != _playSessionGen ||
               token != _danmakuFetchToken) {
             return;
           }
-          debugPrint('[DMK] 点选的那一条取失败（回落到匹配链路）: $e');
-          // 不 return —— 继续走下面的正常链路
+          // Preserve the selected id and report its error through the shared
+          // failure path. Guessing another match could load another episode.
+          rethrow;
         }
       }
 

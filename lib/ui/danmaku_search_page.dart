@@ -1037,6 +1037,8 @@ class _DanmakuSearchPageState extends State<DanmakuSearchPage> {
                       Text(
                         '请求状态：${s.loading
                             ? "正在获取弹幕"
+                            : s.error != null
+                            ? "获取失败"
                             : s.status.isEmpty
                             ? "尚无请求状态"
                             : s.status}',

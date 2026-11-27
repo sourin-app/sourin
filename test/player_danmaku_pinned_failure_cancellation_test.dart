@@ -1,7 +1,7 @@
 @Tags(['native-media'])
 library;
 
-// Mounts the production PlayerPage, exercises its real pinned-fetch fallback,
+// Mounts the production PlayerPage, exercises its real selected comment fetch,
 // and observes transport requests and the host's actual panel state. Native
 // video initialization is acknowledged; opening media is disabled. These cases
 // prove request cancellation, not live source playback or decoded pixels.
@@ -71,6 +71,7 @@ class _PinnedFailureTransport implements DanmakuTransport {
   final calls = <String>[];
   final entered = Completer<void>();
   final pending = Completer<DanmakuHttpResponse>();
+  bool recovered = false;
 
   void fail() {
     if (!pending.isCompleted) {
@@ -93,6 +94,14 @@ class _PinnedFailureTransport implements DanmakuTransport {
       );
     }
     if (uri.path == '/api/v2/comment/41') {
+      if (recovered) {
+        return const DanmakuHttpResponse(
+          statusCode: 200,
+          body:
+              '{"comments":[{"cid":41,"p":"1,1,25,16777215",'
+              '"m":"selected episode recovered"}]}',
+        );
+      }
       if (!entered.isCompleted) entered.complete();
       return pending.future;
     }
@@ -290,7 +299,7 @@ void main() {
   }
 
   testWidgets(
-    'a current pinned failure retains the normal match/search fallback',
+    'a current selected failure keeps its error and retries the selected episode',
     (tester) async {
       final transport = _PinnedFailureTransport();
       debugSetDanmakuTransportForTest(transport);
@@ -298,18 +307,121 @@ void main() {
       await _mount(tester);
       final current = (await _startPinned(tester, transport)).load;
       transport.fail();
-      expect(await _completeLoad(tester, current), 0);
-      expect(
-        transport.calls.where((path) => path.endsWith('/match')),
-        hasLength(1),
-      );
+      expect(await _completeLoad(tester, current), -1);
+      expect(transport.calls.where((path) => path.endsWith('/match')), isEmpty);
       expect(
         transport.calls.any((path) => path.contains('/search/episodes')),
-        isTrue,
+        isFalse,
       );
-      expect(debugPlayerDanmakuSettingsState()!.status, '未找到匹配弹幕，可手动搜索');
+      final failed = debugPlayerDanmakuSettingsState()!;
+      expect(failed.error?.statusCode, 500);
+      expect(failed.loading, isFalse);
+      expect(loadDanmakuBind('fixture', 'work')!.episodes, {0: 41});
+      transport.recovered = true;
+      expect(
+        await _completeLoad(
+          tester,
+          debugPlayerLoadDanmakuForProbe('RetrySelectedEpisode'),
+        ),
+        1,
+      );
+      expect(transport.calls.where((path) => path.contains('/comment/')), [
+        '/api/v2/comment/41',
+        '/api/v2/comment/41',
+      ]);
+      expect(debugPlayerDanmakuSettingsState()!.loading, isFalse);
       expect(debugPlayerDanmakuSettingsState()!.error, isNull);
+      expect(
+        debugPlayerDanmakuSettingsState()!.status,
+        contains('RetrySelectedEpisode'),
+      );
       await _finish(tester);
     },
   );
+
+  testWidgets('selected success completes the live settings state', (
+    tester,
+  ) async {
+    final transport = _PinnedFailureTransport()..recovered = true;
+    debugSetDanmakuTransportForTest(transport);
+    debugPlayerDanmakuLocalProbeTransportForTest = transport;
+    await _mount(tester);
+    _bind(41);
+    expect(
+      await _completeLoad(
+        tester,
+        debugPlayerLoadDanmakuForProbe('SelectedSuccess'),
+      ),
+      1,
+    );
+    final settings = debugPlayerDanmakuSettingsState()!;
+    expect(settings.loading, isFalse);
+    expect(settings.error, isNull);
+    expect(settings.status, contains('SelectedSuccess'));
+    expect(transport.calls.where((path) => path.endsWith('/match')), isEmpty);
+    await _finish(tester);
+  });
+
+  testWidgets('an unbound request still uses normal matching and search', (
+    tester,
+  ) async {
+    final transport = _PinnedFailureTransport();
+    debugSetDanmakuTransportForTest(transport);
+    debugPlayerDanmakuLocalProbeTransportForTest = transport;
+    await _mount(tester);
+    expect(
+      await _completeLoad(
+        tester,
+        debugPlayerLoadDanmakuForProbe('UnboundWork'),
+      ),
+      0,
+    );
+    expect(
+      transport.calls.where((path) => path.endsWith('/match')),
+      hasLength(1),
+    );
+    expect(
+      transport.calls.any((path) => path.contains('/search/episodes')),
+      isTrue,
+    );
+    expect(debugPlayerDanmakuSettingsState()!.loading, isFalse);
+    expect(debugPlayerDanmakuSettingsState()!.error, isNull);
+    await _finish(tester);
+  });
+
+  testWidgets('an unsaved selected failure retains its id for retry', (
+    tester,
+  ) async {
+    final transport = _PinnedFailureTransport();
+    debugSetDanmakuTransportForTest(transport);
+    debugPlayerDanmakuLocalProbeTransportForTest = transport;
+    await _mount(tester);
+    debugPlayerPickDanmakuMatchForProbe(
+      const DanmakuMatch(
+        episodeId: 41,
+        animeTitle: 'Selection',
+        episodeTitle: 'Episode One',
+      ),
+    );
+    await _waitFor(tester, () => transport.entered.isCompleted);
+    transport.fail();
+    await _waitFor(tester, () => !debugPlayerDanmakuSettingsState()!.loading);
+    expect(debugPlayerDanmakuSettingsState()!.error?.statusCode, 500);
+    expect(loadDanmakuBind('fixture', 'work'), isNull);
+    transport.recovered = true;
+    expect(
+      await _completeLoad(
+        tester,
+        debugPlayerLoadDanmakuForProbe('RetryUnsavedSelection'),
+      ),
+      1,
+    );
+    expect(transport.calls.where((path) => path.contains('/comment/')), [
+      '/api/v2/comment/41',
+      '/api/v2/comment/41',
+    ]);
+    expect(transport.calls.where((path) => path.endsWith('/match')), isEmpty);
+    expect(debugPlayerDanmakuSettingsState()!.loading, isFalse);
+    await _finish(tester);
+  });
 }

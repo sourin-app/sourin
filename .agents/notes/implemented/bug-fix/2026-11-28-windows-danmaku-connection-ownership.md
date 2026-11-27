@@ -1,6 +1,6 @@
 # Agent Note: Saved danmaku connection changes retire old requests
 
-Status: implemented; actual Windows acceptance pending
+Status: implemented; actual search configuration change accepted, binding pending
 
 Relations: extends [item 16 coverage](../testing/2026-11-27-windows-danmaku-coverage-audit.md)
 and the [Windows plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md).
@@ -103,3 +103,26 @@ service, external aggregation and binding/session suites, including closing an
 unfinished import aggregate. Static baseline/current comparison has no new
 diagnostics (0 errors, 16 existing warnings and 13 infos). Actual new-package
 acceptance remains pending.
+
+## Actual v83 search successor
+
+`w24-connection-v143` passes a literal slash-n instead of the observed newline
+in the search entry name. Step 8 is not invoked; overall false is retained.
+Original Quit exits 0, the Job stays empty 8.031 seconds, all seven tables and
+preferences are restored, and the fixture exits naturally. The initial restore
+attempt ran before the final receipt existed and changed no profile data; the
+successful restore follows the wrapper's observed exit.
+
+`danmaku-connection-actual-v144` uses the observed control name and passes all
+45 steps. Original Search -> Back -> Advanced -> Clear takes 1.270/1.258
+seconds; old 200/503 arrive 3.739/3.750 seconds after Clear and never repopulate
+results or errors. The old completed service failure is cleared, the keyword
+remains, and the notice identifies playback content or service changes.
+Original Test Connection and Search restore two current dan-api episodes.
+Screenshots confirm the clean settings and stale search states.
+
+Video remains paused at 60 seconds with one resolve. Original Quit exits 0,
+the Job drains, all seven tables/preferences are restored, plugins are
+unchanged, and the fixture exits naturally. All 845 product inputs and 67
+runtime/ZIP members match v83. In-flight binding/configuration and remaining
+item 16 coverage stay open; this does not establish full-plan acceptance.

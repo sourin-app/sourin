@@ -29,3 +29,26 @@ Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-clie
 ## Consequences
 
 下一次实际验收必须在同一隔离资料中触发真实本机读取失败，验证首次无源、原重试、旧内容保留和恢复，并保留前后数据审计。v65包含本修复，但后继封面修复需要另构建新包。
+
+## 2026-11-27 native boundary follow-up
+
+Current v79 `sourin_core.dll` was loaded in a separate Windows process without
+calling `sourin_start`. The actual asynchronous `list_providers` export with
+`with_health_config=true` returns the native `error`/`kind=unsupported` object
+for an uninitialized core. Before/after `core_is_started` both report false;
+the process exits 0, no GUI, input, core startup or profile mutation is used.
+The existing isolated credential namespace is explicitly set.
+
+Evidence: `home-registry-native-boundary-v116-r2/result.json` and
+`probe_registry_native_error_v116_r2.py` under the evidence root. The first
+probe expected an `ok:false` field that this native error contract does not
+contain; its false result is preserved in `home-registry-native-boundary-v116`.
+The successor checks the real error/kind contract.
+
+Source inspection confirms the ordinary initialized registry enumeration is
+local. Invalid/missing disabled-provider files fall back to the existing empty
+disabled list; they do not produce this read failure. This probe establishes
+one real native error boundary only. It does not establish first-page failure,
+the original retry restoring an initialized core, or preservation of loaded
+content. Those actual UI cases and full item 13 remain open; no HTTP fixture
+failure is substituted for a local registry failure.

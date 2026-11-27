@@ -1,6 +1,6 @@
 # Windows danmaku search failure and empty results
 
-Status: implemented; matching package acceptance in progress
+Status: implemented; actual Windows search-state acceptance passed
 
 Relations: [Windows plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md) item 16;
 [settings tabs](2026-11-27-windows-danmaku-tab-visibility.md).
@@ -48,5 +48,19 @@ Evidence root:
 - `danmaku-search-states-analyze-v105.log` has no errors/warnings and three
   existing infos on unchanged code (two brace hints and onReorder deprecation).
 
-The actual rebuilt Windows failure/empty/retry successor remains. This change
-does not close full item 16 or the complete 18-item plan.
+The v75 successor `w24-search-v105` actually verified initial, HTTP 503,
+successful empty, expired empty after switching episodes, and recovered two
+results. The same keyword survived each transition. Previewing one assignment
+then closing left preference bytes unchanged; reopening retained selection,
+preview and scroll. The second episode stayed paused at 227 seconds and the
+first at 32 seconds. Normal exit 0, 149 Job-zero samples over 8.014 seconds,
+845 source inputs and 67 runtime/archive members passed. Original preferences
+were restored; only test progress/history changed, with both JS files intact.
+
+The overall `danmaku-search-actual-v105/result.json` remains false for two
+newly observed selected-comment loading defects: a failed chosen id fell back
+to matching and replaced its HTTP 503 with a different HTTP 501; retrying
+successfully loaded 120 comments but left the search details loading and the
+reload button disabled. See [selected comment loading](2026-11-27-windows-danmaku-selected-load.md).
+These do not invalidate the search-state acceptance, and full item 16 remains
+open until its remaining cases have evidence.

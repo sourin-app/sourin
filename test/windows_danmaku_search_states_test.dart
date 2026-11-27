@@ -52,6 +52,23 @@ void main() {
     expect(find.text('dan-api 未找到匹配剧集'), findsNothing);
   });
 
+  testWidgets('Windows comment failure is distinct from a completed search', (
+    t,
+  ) async {
+    await pumpMiuixDialog(
+      t,
+      _page(
+        _empty.copyWith(
+          error: DanmakuException('弹幕服务返回 HTTP 503', statusCode: 503),
+        ),
+      ),
+    );
+    await _details(t);
+    expect(find.text('请求状态：获取失败'), findsOneWidget);
+    expect(find.text('搜索状态：搜索完成'), findsOneWidget);
+    expect(find.text('请求状态：尚无请求状态'), findsNothing);
+  });
+
   testWidgets(
     'Windows successful empty danmaku search is a real empty result',
     (t) async {

@@ -253,10 +253,13 @@ class SourceHealthStore extends ChangeNotifier {
   final Map<String, SourceRequestHealth> _records = {};
   final Map<String, int> _issued = {};
   final Set<int> _active = {};
+  final Map<int, Map<String, SourceConfigurationToken>> _requestConfigurations =
+      {};
   final Map<String, String?> _managed = {};
   final Map<String, int> _stale = {};
   // This read-only request gate is separate from health history and its epochs.
   final Map<String, SourceConfigurationToken> _configurations = {};
+  Map<String, SourceConfigurationToken> _configurationSnapshot = const {};
   final Map<String, int> _configurationInvalidated = {};
   int _lastConfigurationReply = 0;
   String? _directory;
@@ -340,6 +343,7 @@ class SourceHealthStore extends ChangeNotifier {
     _configurationInvalidated.removeWhere(
       (id, ack) => !present.contains(id) && ack <= ticket,
     );
+    _configurationSnapshot = Map.unmodifiable(_configurations);
     notifyListeners();
   }
 
@@ -357,6 +361,15 @@ class SourceHealthStore extends ChangeNotifier {
       !_stale.containsKey(token.providerId) &&
       (!token.managed || HealthLease.validTag(token.configTag));
 
+  bool _leaseBelongsToReplacedConfiguration(
+    SourceConfigurationToken? configuration,
+    HealthLease? lease,
+  ) =>
+      configuration != null &&
+      configuration.managed &&
+      configuration.matchesLease(lease) &&
+      !isConfigurationCurrent(configuration);
+
   Future<void> load() {
     final directory = DiskCache.dataDir;
     if (_started && _directory == directory) {
@@ -367,9 +380,11 @@ class SourceHealthStore extends ChangeNotifier {
     _records.clear();
     _issued.clear();
     _active.clear();
+    _requestConfigurations.clear();
     _managed.clear();
     _stale.clear();
     _configurations.clear();
+    _configurationSnapshot = const {};
     _configurationInvalidated.clear();
     _lastConfigurationReply = ++_sequence;
     _providerEpoch.clear();
@@ -435,6 +450,8 @@ class SourceHealthStore extends ChangeNotifier {
     unawaited(load());
     final directory = _directory;
     final providerEpoch = _providerEpoch[providerId] ?? 0;
+    // Share an immutable snapshot; request startup does not copy the registry.
+    final configurations = _configurationSnapshot;
     final key = sha256
         .convert(
           utf8.encode(jsonEncode([providerId, operation.name, resource])),
@@ -462,6 +479,11 @@ class SourceHealthStore extends ChangeNotifier {
       if (actual == null && (_providerEpoch[providerId] ?? 0) != providerEpoch)
         return;
       final owner = actual?.providerId ?? providerId;
+      // Config equivalence alone cannot identify an A -> B -> A request.
+      // A genuinely different native lease can still belong to the new config.
+      if (_leaseBelongsToReplacedConfiguration(configurations[owner], actual)) {
+        return;
+      }
       final actualKey = owner == providerId
           ? key
           : sha256
@@ -492,8 +514,7 @@ class SourceHealthStore extends ChangeNotifier {
       if (!cancelled) record(SourceFailure.fromError(error));
       rethrow;
     } finally {
-      _active.remove(ticket);
-      if (_active.isEmpty) _issued.clear();
+      releaseTicket(ticket);
     }
   }
 
@@ -537,6 +558,7 @@ class SourceHealthStore extends ChangeNotifier {
   void invalidateProvider(String providerId) {
     unawaited(load());
     _configurations.remove(providerId);
+    _configurationSnapshot = Map.unmodifiable(_configurations);
     _configurationInvalidated[providerId] = ++_sequence;
     // Unversioned outcomes have no immutable configuration identity. Fence
     // their pending replies and stored snapshots even when tagged history exists.
@@ -563,11 +585,13 @@ class SourceHealthStore extends ChangeNotifier {
     unawaited(load());
     final ticket = ++_sequence;
     _active.add(ticket);
+    _requestConfigurations[ticket] = _configurationSnapshot;
     return ticket;
   }
 
   void releaseTicket(int ticket) {
     _active.remove(ticket);
+    _requestConfigurations.remove(ticket);
     if (_active.isEmpty) _issued.clear();
   }
 
@@ -600,6 +624,12 @@ class SourceHealthStore extends ChangeNotifier {
         .convert(utf8.encode(jsonEncode([providerId, operation.name, ''])))
         .toString();
     final actualProvider = healthLease?.providerId ?? providerId;
+    if (_leaseBelongsToReplacedConfiguration(
+      _requestConfigurations[issueTicket]?[actualProvider],
+      healthLease,
+    )) {
+      return;
+    }
     final actualKey = actualProvider == providerId
         ? key
         : sha256

@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
-import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
 
 /// Opt-in evidence for an isolated Windows process. This accepts only empty
@@ -104,6 +103,7 @@ class WindowsAcceptanceCapture {
         _requests++;
         final started = DateTime.now().toUtc().toIso8601String();
         final watch = Stopwatch()..start();
+        final progress = _CaptureProgress(watch);
         String? failure;
         _CapturePixels? pixels;
         try {
@@ -114,7 +114,8 @@ class WindowsAcceptanceCapture {
               await File('${output.path}.tmp').exists()) {
             throw StateError('CAPTURE_OUTPUT_ALREADY_EXISTS');
           }
-          pixels = await _pixels().timeout(const Duration(seconds: 5));
+          pixels = await _pixels(progress).timeout(const Duration(seconds: 5));
+          progress.enter('writePng');
           final temporary = File('${output.path}.tmp');
           await temporary.writeAsBytes(pixels.png, flush: true);
           // Recheck before publishing; this private directory has one producer.
@@ -122,7 +123,9 @@ class WindowsAcceptanceCapture {
             throw StateError('CAPTURE_OUTPUT_ALREADY_EXISTS');
           }
           await temporary.rename(output.path);
+          progress.enter('complete');
         } on TimeoutException {
+          progress.expired = true;
           failure = 'CAPTURE_FRAME_TIMEOUT';
         } on StateError catch (error) {
           failure = error.message.toString();
@@ -142,6 +145,7 @@ class WindowsAcceptanceCapture {
           'elapsedMs': watch.elapsedMilliseconds,
           'passed': failure == null,
           'error': failure,
+          'captureDiagnostics': progress.snapshot(),
           if (failure == null) ...{
             'file': '$id.png',
             'bytes': pixels!.png.length,
@@ -159,7 +163,8 @@ class WindowsAcceptanceCapture {
     }
   }
 
-  Future<_CapturePixels> _pixels() async {
+  Future<_CapturePixels> _pixels(_CaptureProgress progress) async {
+    progress.enter('validateBoundary');
     final boundary = boundaryKey.currentContext?.findRenderObject();
     if (boundary is! RenderRepaintBoundary) {
       throw StateError('CAPTURE_BOUNDARY_NOT_READY');
@@ -169,14 +174,21 @@ class WindowsAcceptanceCapture {
       throw StateError('CAPTURE_SIZE_OUT_OF_RANGE');
     }
     boundary.markNeedsPaint();
+    progress.enter('waitForFrame');
     WidgetsBinding.instance.scheduleFrame();
     await WidgetsBinding.instance.endOfFrame;
+    progress.requireActive();
+    progress.enter('rasterize');
     final image = await boundary.toImage(pixelRatio: 1.0);
     try {
+      progress.requireActive();
+      progress.enter('encodePng');
       final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      progress.requireActive();
       if (data == null || data.lengthInBytes == 0) {
         throw StateError('CAPTURE_PNG_EMPTY');
       }
+      progress.enter('readSemantics');
       return _CapturePixels(
         data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
         image.width,
@@ -231,6 +243,42 @@ class WindowsAcceptanceCapture {
     await temporary.writeAsString('${jsonEncode(value)}\n', flush: true);
     if (await file.exists()) throw StateError('CAPTURE_RECEIPT_ALREADY_EXISTS');
     await temporary.rename(file.path);
+  }
+}
+
+// Diagnostic timings only: no page labels, editor values or app settings.
+// Expired frame waits must not start a late raster operation after failure.
+class _CaptureProgress {
+  _CaptureProgress(this.watch);
+
+  final Stopwatch watch;
+  final List<Map<String, Object>> _completed = [];
+  String _stage = 'validateRequest';
+  int _startedMs = 0;
+  bool expired = false;
+
+  void enter(String stage) {
+    final now = watch.elapsedMilliseconds;
+    _completed.add({'stage': _stage, 'elapsedMs': now - _startedMs});
+    _stage = stage;
+    _startedMs = now;
+  }
+
+  void requireActive() {
+    if (expired) throw StateError('CAPTURE_EXPIRED');
+  }
+
+  Map<String, Object?> snapshot() {
+    final binding = WidgetsBinding.instance;
+    return {
+      'stage': _stage,
+      'stageElapsedMs': watch.elapsedMilliseconds - _startedMs,
+      'completedStages': List.of(_completed),
+      'framesEnabled': binding.framesEnabled,
+      'hasScheduledFrame': binding.hasScheduledFrame,
+      'schedulerPhase': binding.schedulerPhase.name,
+      'lifecycleState': binding.lifecycleState?.name,
+    };
   }
 }
 

@@ -3782,6 +3782,7 @@ class _PlayerPageState extends State<PlayerPage>
   int _biliPanelToken = 0;
   int _biliSearchSerial = 0;
   int _biliMutationSerial = 0;
+  int? _biliMutationFetchToken;
   int _biliStateGeneration = -1;
 
   void _syncBiliSession() {
@@ -3789,6 +3790,7 @@ class _PlayerPageState extends State<PlayerPage>
     _biliStateGeneration = _playSessionGen;
     _biliMutationSerial++;
     _biliSearchSerial++;
+    _biliMutationFetchToken = null;
     _biliState = const BiliImportState();
     _biliInfoCache = null;
   }
@@ -3796,7 +3798,10 @@ class _PlayerPageState extends State<PlayerPage>
   void _cancelBiliMutation() {
     _biliMutationSerial++;
     _biliSearchSerial++;
-    if (_biliState.loading) _danmakuFetchToken++;
+    // Search shares the panel's loading flag but does not own a comment load.
+    // Only retire the import/update that still owns the current aggregate.
+    if (_biliMutationFetchToken == _danmakuFetchToken) _danmakuFetchToken++;
+    _biliMutationFetchToken = null;
     _biliState = _biliState.copyWith(loading: false);
   }
 
@@ -11297,6 +11302,7 @@ class _PlayerPageState extends State<PlayerPage>
     _syncBiliSession();
     final serial = ++_biliMutationSerial;
     final token = ++_danmakuFetchToken;
+    _biliMutationFetchToken = token;
     final generation = _playSessionGen;
     final provider = _provider;
     final id = _contentId;
@@ -11347,7 +11353,7 @@ class _PlayerPageState extends State<PlayerPage>
           trace: _biliApi?.trace ?? const <BiliHttpTrace>[],
         );
       });
-      await _biliApplyComments(r);
+      await _biliApplyComments(r, mutationSerial: serial);
     } on ArgumentError catch (e) {
       if (!ownsRequest()) return;
       // ★ 解析失败 ⇒ 一个请求都没发（`bindFromInput` 第一行就抛）
@@ -11356,6 +11362,7 @@ class _PlayerPageState extends State<PlayerPage>
       if (!ownsRequest()) return;
       _biliFail('$e');
     } finally {
+      if (serial == _biliMutationSerial) _biliMutationFetchToken = null;
       if (mounted && serial == _biliMutationSerial && _biliState.loading) {
         setState(() => _biliState = _biliState.copyWith(loading: false));
       }
@@ -11616,7 +11623,10 @@ class _PlayerPageState extends State<PlayerPage>
   /// ⚠️ 改成 `Future<void>` 的理由：聚合要 `await` 插件的弹幕。
   ///    三个调用方（`_biliImport` / `_biliAutoRefresh` / `_biliUpdateNow`）
   ///    **本来就是 async** ⇒ 这里加 await 不会传染出新的 async。
-  Future<void> _biliApplyComments(BiliUpdateResult r) async {
+  Future<void> _biliApplyComments(
+    BiliUpdateResult r, {
+    int? mutationSerial,
+  }) async {
     if (!r.ok) {
       _flash('弹幕失败：${r.error}');
       return;
@@ -11632,6 +11642,9 @@ class _PlayerPageState extends State<PlayerPage>
      */
     final generation = _playSessionGen;
     final token = ++_danmakuFetchToken;
+    if (mutationSerial != null && mutationSerial == _biliMutationSerial) {
+      _biliMutationFetchToken = token;
+    }
     final agg = await _aggregateDanmaku(
       primary: r.comments,
       primaryKind: DanmakuSourceChannel.imported,
@@ -11811,6 +11824,7 @@ class _PlayerPageState extends State<PlayerPage>
     if (b == null || b.isEmpty) return;
     final serial = ++_biliMutationSerial;
     final token = ++_danmakuFetchToken;
+    _biliMutationFetchToken = token;
     final generation = _playSessionGen;
     final episodeIndex = _epIndex;
     final cid = b.cidFor(episodeIndex);
@@ -11840,8 +11854,9 @@ class _PlayerPageState extends State<PlayerPage>
           trace: _biliApi?.trace ?? const <BiliHttpTrace>[],
         );
       });
-      await _biliApplyComments(r);
+      await _biliApplyComments(r, mutationSerial: serial);
     } finally {
+      if (serial == _biliMutationSerial) _biliMutationFetchToken = null;
       if (mounted && serial == _biliMutationSerial && _biliState.loading) {
         setState(() => _biliState = _biliState.copyWith(loading: false));
       }

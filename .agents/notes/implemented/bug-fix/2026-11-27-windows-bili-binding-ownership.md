@@ -1,6 +1,6 @@
 # Windows external-video binding ownership
 
-Status: implemented; matching package and actual Windows successor pending
+Status: implemented; matching package and real external-video bind/switch/unbind accepted; full item 16 remains open
 
 Related: continues [completed-search session ownership](2026-11-26-windows-danmaku-completed-search-session.md)
 and [unbind cache and empty frame](2026-11-27-windows-danmaku-unbind-cache.md).
@@ -47,9 +47,39 @@ Evidence root:
 - `bili-ownership-analyze-final-v100.json`: no errors or new diagnostics; the
   player's existing 29 diagnostics and one existing test info remain.
 
+## Windows v72 actual successor
+
+- The new application AOT built naturally in 75.6 seconds. All 845 product
+  inputs and 67 runtime/archive members match. Candidate archive SHA256:
+  `C2455ADED08840006107E8128F479B2BEBF95268CD0F9D967BD1796C849BD1BC`.
+- `danmaku-player-actual-v101/result.json` retains a tool failure: SetValue
+  was attempted before activating the original search field. No search or
+  binding occurred. Original Ask/Quit exited 0 and preferences were restored.
+- `danmaku-player-actual-v102/result.json` passes 34 business/read steps:
+  the normal search returned 20 real video results; selecting
+  `BV1yi7rzDEWc` imported 327 comments for episode two, page title
+  `成为老鼠的汤姆`, cid `30291724228`. The original previous-episode button
+  switched to episode one, `百万富翁猫`, cid `30290281681`, with 705 comments.
+  The keyword remained while old video candidates cleared and the expired
+  search notice appeared.
+- Original removal cleared the stored binding, count, enabled/offset controls
+  and rendered comment text. Before/after screenshots both hold 341 seconds;
+  26,730 pixels changed within the upper comment area and the lower video area
+  is identical. Both screenshots were visually inspected. This run has no
+  pre-bind empty frame for episode one; the separate v99 proof covers exact
+  empty-frame equivalence.
+- Step 18 and its step 19 capture passed. The issuer briefly failed reading
+  the atomically replaced lease (`LEASE_OPEN_NATIVE_ERROR:2`); its original
+  transport log is retained and the successful binding was not repeated.
+- Original Ask/Quit exited 0 without forced cleanup; Job zero lasted 8.053
+  seconds. Only isolated progress/history tables changed; five other tables
+  and two JS files did not. Original preferences/disabled providers were
+  restored byte-for-byte and the fixture exited naturally.
+
 ## Remaining acceptance
 
-Build the matching Windows AOT/package, then exercise the normal external-video
-entry in the owned desktop. Component
-results do not close item 16 or the full 18-item plan. All earlier failed runs
-remain preserved; no personal profile or host input is used.
+Settings Tab/reduced-motion and the remaining multi-bind/retry matrix continue.
+This is actual real-network comment retrieval over an isolated silent fixture
+video; it does not prove Quark playback, audio, normal desktop window behavior
+or the full 18-item plan. All earlier failed runs remain preserved; no personal
+profile or host input is used.

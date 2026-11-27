@@ -6,6 +6,8 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+06/17发现并修复[本地保存占用提示](../../implemented/bug-fix/2026-11-28-windows-database-busy-toast.md)：v149原生写锁实测草稿与原确认重试正常，但Toast暴露database is locked，业务false保留。显示入口改为可重试中文提示，原诊断留日志；v150两项RED、v152共29项回归通过，分析无新增。待新AOT及实际Windows后继，完整06/17继续。
+
 06补v148深色原投屏按钮地址限制提示：本地视频暂停22秒，原按钮Toast可见/消失、菜单画面前后及底栏前中后逐像素一致，原菜单关闭和22秒历史保持。13步自然exit0、Job零8.034秒、七表/偏好恢复、845源码/67成员核对通过；v147操作顺序false保留。详见[Toast入口覆盖](../../implemented/testing/2026-11-28-windows-toast-entry-coverage.md)，完整06继续。
 
 06新增[入口覆盖与缓存删除实测](../../implemented/testing/2026-11-28-windows-toast-entry-coverage.md)：v83的v146原取消保留两个样本SHA、原确认删除与空态、实际Toast显示和消失通过，底部导航逐像素不变。15步自然exit0、Job零8.021秒、七表/偏好恢复及845源码/67包成员核对通过。旧源码扫描与不可到达测速组件单独注明，完整06和18继续开放。

@@ -45,10 +45,15 @@ Widget _hosted(Widget home) => m.MaterialApp(
 );
 
 void main() {
-  for (final size in [const Size(1280, 800), const Size(900, 600)]) {
+  for (final size in [
+    const Size(1280, 800),
+    const Size(900, 600),
+    const Size(1200, 900),
+  ]) {
     final timeout = size.width == 900;
+    final databaseBusy = size.width == 1200;
     testWidgets(
-      'Windows real skip dialog: ${timeout ? 'timeout' : 'rejection'} toast keeps draft and allows retry at $size',
+      'Windows real skip dialog: ${timeout ? 'timeout' : databaseBusy ? 'database busy' : 'rejection'} toast keeps draft and allows retry at $size',
       (t) async {
         debugDefaultTargetPlatformOverride = TargetPlatform.windows;
         t.view.physicalSize = size;
@@ -112,7 +117,10 @@ void main() {
           if (timeout) {
             await t.pump(const Duration(seconds: 11));
           } else {
-            pending.completeError(StateError('受控保存失败'));
+            pending.completeError(databaseBusy
+                ? SourinCoreException(
+                    '写入跳过点失败: database is locked', 'other')
+                : StateError('受控保存失败'));
             await t.pump();
           }
           await t.pump(const Duration(milliseconds: 180));
@@ -123,7 +131,11 @@ void main() {
               .data
               .visuals
               .message;
-          expect(message, equals(timeout ? '保存失败：超时' : '保存失败：请稍后重试'));
+          expect(message, equals(timeout
+              ? '保存失败：超时'
+              : databaseBusy
+                  ? '保存失败：数据暂时忙，请稍后重试'
+                  : '保存失败：请稍后重试'));
           for (final point in ['00:10', '00:50', '08:20', '09:10']) {
             expect(find.text(point), findsOneWidget);
           }

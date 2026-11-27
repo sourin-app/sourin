@@ -8,6 +8,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:sourin_spike/core/batch_bind.dart';
+import 'package:sourin_spike/core/bili/bili_api.dart';
+import 'package:sourin_spike/core/bili/bili_auto_update.dart';
+import 'package:sourin_spike/core/bili/bili_bind.dart';
 import 'package:sourin_spike/core/danmaku.dart';
 import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
@@ -21,6 +24,40 @@ import 'package:sourin_spike/ui/remote_bridge.dart';
 import 'package:sourin_spike/ui/tokens.dart';
 import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 import 'package:sourin_spike/ui/widgets/danmaku_info_panel.dart';
+import 'package:sourin_spike/ui/widgets/bili_import_dialog.dart';
+
+class _NoExternalHttp implements HttpClient {
+  @override
+  void close({bool force = false}) {}
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('Unexpected external HTTP: ${invocation.memberName}');
+}
+
+class _BindingApi extends BiliApi {
+  _BindingApi() : super(client: _NoExternalHttp());
+  final pendingInfo = <String, Completer<BiliVideoInfo>>{};
+  final infoCalls = <String>[];
+  final fetched = <int>[];
+  Completer<List<DanmakuComment>>? pendingComments;
+
+  static BiliVideoInfo info(String bvid) => BiliVideoInfo(
+    bvid: bvid, aid: bvid.endsWith('2') ? 2 : 1, title: bvid,
+    pages: [BiliPage(cid: bvid.endsWith('2') ? 202 : 101, page: 1, part: 'Episode One')],
+  );
+
+  @override
+  Future<BiliVideoInfo> videoInfo(BiliRef ref) async {
+    infoCalls.add(ref.bvid);
+    return pendingInfo.remove(ref.bvid)?.future ?? info(ref.bvid);
+  }
+
+  @override
+  Future<List<DanmakuComment>> danmaku(int cid) async {
+    fetched.add(cid);
+    return pendingComments?.future ?? [DanmakuComment(cid: cid, time: 1, text: 'External $cid')];
+  }
+}
 
 const _episodes = [
   Episode(id: 'e1', title: 'Episode One'),
@@ -236,6 +273,7 @@ void main() {
     if (dll.existsSync()) MediaKit.ensureInitialized(libmpv: dll.absolute.path);
   });
   setUp(() {
+    BiliDanmakuStore.debugResetForTest();
     UiPrefs.debugResetForTest(<String, String>{});
     RemoteBridge.instance.stop();
     debugPlayerSkipOpenForProbe = true;
@@ -249,6 +287,7 @@ void main() {
     };
   });
   tearDown(() {
+    BiliDanmakuStore.debugResetForTest();
     RemoteBridge.instance.stop();
     debugPlayerSkipOpenForProbe = false;
     SourinApi.debugSkipMarkerFetcher = null;
@@ -257,6 +296,219 @@ void main() {
     debugSetDanmakuTransportForTest(null);
     debugPlayerDanmakuLocalProbeTransportForTest = null;
     UiPrefs.debugResetForTest(<String, String>{});
+  });
+
+  testWidgets('Windows bili ownership uses the current work for import and page', (tester) async {
+    await _mountSearch(tester);
+    await _switchContent(tester);
+    final api = _BindingApi();
+    debugPlayerSetBiliApiForProbe(api);
+    final search = tester.widget<DanmakuSearchPage>(find.byType(DanmakuSearchPage));
+    search.onBiliSelectPage(1);
+    expect(UiPrefs.get(BiliPrefs.pageKey('next', 'next-work')), '1');
+    expect(UiPrefs.get(BiliPrefs.pageKey('fixture', 'work')), isNull);
+    search.onBiliImport('BV1000000001');
+    await _drainRequest(tester);
+    expect(loadBinding('fixture', 'work'), isNull);
+    expect(loadBinding('next', 'next-work')?.cidFor(0), 101);
+    expect(api.fetched, [101]);
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  for (final change in ['content', 'episode', 'remove', 'close']) {
+    testWidgets('Windows bili ownership discards pending import after $change', (tester) async {
+      final search = await _mountSearch(tester);
+      final api = _BindingApi();
+      if (change == 'remove') {
+        saveBinding('fixture', 'work', const BiliBinding(
+          bvid: 'BV1000000002', title: 'Existing', manual: true,
+          episodes: [BiliEpisodeBinding(episodeIndex: 0, page: 1, cid: 202)],
+        ));
+      }
+      final pending = Completer<BiliVideoInfo>();
+      api.pendingInfo['BV1000000001'] = pending;
+      debugPlayerSetBiliApiForProbe(api);
+      search.onBiliImport('BV1000000001');
+      await tester.pump();
+      expect(api.infoCalls, ['BV1000000001']);
+      switch (change) {
+        case 'content': await _switchContent(tester);
+        case 'episode': await debugPlayerGotoEpisodeForProbe(_episodes[1]);
+        case 'remove': tester.widget<DanmakuBindingsEditor>(find.byType(DanmakuBindingsEditor)).onUnbindRoute!(DanmakuBindRoute.bili);
+        case 'close': search.onClose();
+      }
+      await tester.pump();
+      pending.complete(_BindingApi.info('BV1000000001'));
+      await _drainRequest(tester);
+      expect(loadBinding('fixture', 'work'), isNull);
+      expect(loadBinding('next', 'next-work'), isNull);
+      expect(api.fetched, isEmpty);
+      if (change != 'close') {
+        expect(tester.widget<DanmakuSearchPage>(find.byType(DanmakuSearchPage)).biliState.loading, isFalse);
+      }
+      await tester.pump(const Duration(seconds: 2));
+    });
+  }
+
+  testWidgets('Windows bili ownership keeps the newer import when replies reverse', (tester) async {
+    final search = await _mountSearch(tester);
+    final api = _BindingApi();
+    final pending = Completer<BiliVideoInfo>();
+    api.pendingInfo['BV1000000001'] = pending;
+    debugPlayerSetBiliApiForProbe(api);
+    search.onBiliImport('BV1000000001');
+    await tester.pump();
+    search.onBiliImport('BV1000000002');
+    await _drainRequest(tester);
+    expect(loadBinding('fixture', 'work')?.bvid, 'BV1000000002');
+    pending.complete(_BindingApi.info('BV1000000001'));
+    await _drainRequest(tester);
+    expect(loadBinding('fixture', 'work')?.bvid, 'BV1000000002');
+    expect(api.fetched, [202]);
+    expect(tester.widget<DanmakuSearchPage>(find.byType(DanmakuSearchPage)).biliState.info?.bvid, 'BV1000000002');
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('Windows bili ownership ignores detached search actions after switching work', (tester) async {
+    final old = await _mountSearch(tester);
+    final api = _BindingApi();
+    debugPlayerSetBiliApiForProbe(api);
+    await _switchContent(tester);
+    old.onBiliSelectPage(1);
+    old.onBiliImport('BV1000000001');
+    await _drainRequest(tester);
+    expect(api.infoCalls, isEmpty);
+    expect(loadBinding('fixture', 'work'), isNull);
+    expect(loadBinding('next', 'next-work'), isNull);
+    expect(UiPrefs.get(BiliPrefs.pageKey('fixture', 'work')), isNull);
+    expect(UiPrefs.get(BiliPrefs.pageKey('next', 'next-work')), isNull);
+  });
+
+  testWidgets('Windows bili ownership reload uses the active work binding', (tester) async {
+    await _mountSearch(tester);
+    await _switchContent(tester);
+    final api = _BindingApi();
+    debugPlayerSetBiliApiForProbe(api);
+    for (final (provider, id, cid) in [('fixture', 'work', 101), ('next', 'next-work', 202)]) {
+      saveBinding(provider, id, BiliBinding(bvid: 'BV1000000002', title: id, manual: true,
+        episodes: [BiliEpisodeBinding(episodeIndex: 0, page: 1, cid: cid)]));
+    }
+    await tester.runAsync(() => debugPlayerLoadDanmakuForProbe('Next Work'));
+    await _drainRequest(tester);
+    expect(api.fetched, [202]);
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('Windows bili ownership drops late metadata after switching work', (tester) async {
+    final search = await _mountSearch(tester);
+    final api = _BindingApi();
+    final first = Completer<BiliVideoInfo>();
+    final metadata = Completer<BiliVideoInfo>();
+    api.pendingInfo['BV1000000001'] = first;
+    debugPlayerSetBiliApiForProbe(api);
+    search.onBiliImport('BV1000000001');
+    await tester.pump();
+    api.pendingInfo['BV1000000001'] = metadata;
+    first.complete(_BindingApi.info('BV1000000001'));
+    await tester.pump();
+    expect(api.infoCalls, hasLength(2));
+    expect(loadBinding('fixture', 'work')?.bvid, 'BV1000000001');
+    await _switchContent(tester);
+    metadata.complete(_BindingApi.info('BV1000000001'));
+    await _drainRequest(tester);
+    final current = tester.widget<DanmakuSearchPage>(find.byType(DanmakuSearchPage));
+    expect(current.biliState.info, isNull);
+    expect(current.biliState.pages, isEmpty);
+    expect(current.biliState.loading, isFalse);
+    expect(loadBinding('next', 'next-work'), isNull);
+    expect(api.fetched, isEmpty);
+  });
+
+  testWidgets('Windows bili ownership allows retry after metadata failure', (tester) async {
+    final search = await _mountSearch(tester);
+    final api = _BindingApi();
+    final pending = Completer<BiliVideoInfo>();
+    api.pendingInfo['BV1000000001'] = pending;
+    debugPlayerSetBiliApiForProbe(api);
+    search.onBiliImport('BV1000000001');
+    await tester.pump();
+    pending.completeError(StateError('Fixture metadata unavailable'));
+    await _drainRequest(tester);
+    var current = tester.widget<DanmakuSearchPage>(find.byType(DanmakuSearchPage));
+    expect(current.biliState.loading, isFalse);
+    expect(current.biliState.error?.message, contains('Fixture metadata unavailable'));
+    expect(loadBinding('fixture', 'work'), isNull);
+    current.onBiliImport('BV1000000001');
+    await _drainRequest(tester);
+    current = tester.widget<DanmakuSearchPage>(find.byType(DanmakuSearchPage));
+    expect(current.biliState.loading, isFalse);
+    expect(current.biliState.error, isNull);
+    expect(loadBinding('fixture', 'work')?.cidFor(0), 101);
+    expect(debugPlayerDanmakuCount(), 1);
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('Windows bili ownership close cancels an unfinished aggregate', (tester) async {
+    final original = SourinCore.debugCallAsyncTransport!;
+    final entered = Completer<void>();
+    final pending = Completer<Map<String, dynamic>>();
+    SourinCore.debugCallAsyncTransport = (command, args) async {
+      if (command == 'provider_danmaku_list') {
+        if (!entered.isCompleted) entered.complete();
+        return pending.future;
+      }
+      return original(command, args);
+    };
+    final search = await _mountSearch(tester);
+    final api = _BindingApi();
+    debugPlayerSetBiliApiForProbe(api);
+    search.onBiliImport('BV1000000001');
+    await _drainRequest(tester);
+    expect(entered.isCompleted, isTrue);
+    expect(debugPlayerDanmakuCount(), 0);
+    search.onClose();
+    await tester.pump();
+    pending.complete({'source': 'fixture-native', 'items': <dynamic>[]});
+    await _drainRequest(tester);
+    expect(debugPlayerDanmakuCount(), 0);
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('Windows bili ownership panel unbind retains native feed and rejects late update', (tester) async {
+    final original = SourinCore.debugCallAsyncTransport!;
+    SourinCore.debugCallAsyncTransport = (command, args) async {
+      if (command == 'provider_danmaku_list') {
+        return {'source': 'fixture-native', 'items': [
+          {'cid': 2, 'p': '2,1,25,16777215,1700000000,0,fixture,1', 'm': 'Native'},
+        ]};
+      }
+      return original(command, args);
+    };
+    final search = await _mountSearch(tester);
+    final api = _BindingApi();
+    debugPlayerSetBiliApiForProbe(api);
+    search.onBiliImport('BV1000000001');
+    await _drainRequest(tester);
+    expect(debugPlayerDanmakuCount(), 2);
+    expect(debugPlayerOpenBiliSheetForProbe(), isTrue);
+    await tester.pump();
+    await tester.pump(Motion.medium);
+    final panel = tester.widget<BiliImportDialog>(find.byType(BiliImportDialog));
+    final pending = Completer<List<DanmakuComment>>();
+    api.pendingComments = pending;
+    final updating = panel.onUpdateNow();
+    await tester.pump();
+    expect(api.fetched, [101, 101]);
+    panel.onUnbind();
+    await tester.pump();
+    expect(loadBinding('fixture', 'work'), isNull);
+    expect(debugPlayerDanmakuCount(), 1);
+    pending.complete(const [DanmakuComment(cid: 9, time: 1, text: 'Late')]);
+    await updating;
+    await _drainRequest(tester);
+    expect(debugPlayerDanmakuCount(), 1);
+    expect(tester.widget<BiliImportDialog>(find.byType(BiliImportDialog)).state.bound, isFalse);
+    await tester.pump(const Duration(seconds: 2));
   });
 
   for (final nativeComments in [false, true]) {

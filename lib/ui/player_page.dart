@@ -2833,6 +2833,7 @@ class _PlayerPageState extends State<PlayerPage>
   bool _danmakuSearchOpen = false;
 
   void _openDanmakuSearch([String? keyword]) {
+    _syncBiliSession();
     _popover.close();
     if (keyword != null) _danmakuSearchDraft.keyword = keyword.trim();
     setState(() {
@@ -3489,6 +3490,9 @@ class _PlayerPageState extends State<PlayerPage>
         debugPrint('[DMK] 信息面板解绑：dan-api 路（$p:$id）');
       case DanmakuBindRoute.bili:
         clearBinding(p, id);
+        _biliMutationSerial++;
+        _biliState = const BiliImportState();
+        _biliInfoCache = null;
         debugPrint('[DMK] 信息面板解绑：Bili 路（$p:$id）');
       case DanmakuBindRoute.sourceNative:
       case DanmakuBindRoute.localExternal:
@@ -3710,6 +3714,34 @@ class _PlayerPageState extends State<PlayerPage>
   /// （与 `_danmakuFetchToken` 同一条规矩）。
   int _biliPanelToken = 0;
   int _biliSearchSerial = 0;
+  int _biliMutationSerial = 0;
+  int _biliStateGeneration = -1;
+
+  void _syncBiliSession() {
+    if (_biliStateGeneration == _playSessionGen) return;
+    _biliStateGeneration = _playSessionGen;
+    _biliMutationSerial++;
+    _biliSearchSerial++;
+    _biliState = const BiliImportState();
+    _biliInfoCache = null;
+  }
+
+  void _cancelBiliMutation() {
+    _biliMutationSerial++;
+    _biliSearchSerial++;
+    if (_biliState.loading) _danmakuFetchToken++;
+    _biliState = _biliState.copyWith(loading: false);
+  }
+
+  void _closeBiliSheet() {
+    _cancelBiliMutation();
+    _biliSheetOpen = false;
+  }
+
+  void _closeDanmakuSearch() {
+    _cancelBiliMutation();
+    _danmakuSearchOpen = false;
+  }
 
   /// ★★★ task-31 ⑤：「在线搜索字幕」（assrt.net）面板是否打开
   bool _subtitlePanelOpen = false;
@@ -9643,8 +9675,8 @@ class _PlayerPageState extends State<PlayerPage>
      *     不再只有源码级判据（那是 2026-10-28 独立复核指出的覆盖缺口）。
      */
     final biliAutoCid = biliCidForAutoApply(
-      binding: loadBinding(widget.provider, widget.id),
-      manual: isManualBinding(widget.provider, widget.id),
+      binding: loadBinding(_provider, _contentId),
+      manual: isManualBinding(_provider, _contentId),
       episodeIndex: _epIndex,
     );
     if (biliAutoCid > 0) {
@@ -10978,6 +11010,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 打开「外部弹幕弹幕」面板
   void _openBiliSheet() {
+    _syncBiliSession();
     final b = loadBinding(_provider, _contentId);
     final manual = isManualBinding(_provider, _contentId);
     /*
@@ -11076,10 +11109,21 @@ class _PlayerPageState extends State<PlayerPage>
   ///    给 `BiliBindOutcome` 加字段要动 `bili_bind.dart` 并让已跑绿的 t70
   ///    跟着改 ⇒ **不采**；这里多拉一次（服务端有缓存，实测 ~200 ms）。
   Future<void> _biliRefreshInfo(BiliBinding b) async {
+    final generation = _playSessionGen;
+    final serial = _biliMutationSerial;
+    final token = _danmakuFetchToken;
+    final provider = _provider;
+    final id = _contentId;
     try {
       final ref = BiliRef(bvid: b.bvid, aid: b.aid);
       final info = await _ensureBiliApi().videoInfo(ref);
-      if (!mounted) return;
+      if (!mounted || generation != _playSessionGen ||
+          serial != _biliMutationSerial || token != _danmakuFetchToken ||
+          provider != _provider || id != _contentId) {
+        return;
+      }
+      final current = loadBinding(provider, id);
+      if (current?.bvid != b.bvid || current?.aid != b.aid) return;
       setState(() {
         _biliInfoCache = info;
         _biliState = _biliState.copyWith(
@@ -11107,6 +11151,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// ⚠️ 令牌判据与 `_biliImport` 同一条：面板是"哪一集"打开的，
   ///   中途换集后回来的结果必须丢掉（否则会绑到错的那一集）。
   Future<void> _biliSearch(String keyword) async {
+    _syncBiliSession();
     final kw = keyword.trim();
     if (kw.isEmpty) return;
     final token = _biliPanelToken;
@@ -11167,8 +11212,18 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 用户点了「导入并绑定」
   Future<void> _biliImport(String input, int page) async {
-    final token = _biliPanelToken;
+    _syncBiliSession();
+    final serial = ++_biliMutationSerial;
+    final token = ++_danmakuFetchToken;
     final generation = _playSessionGen;
+    final provider = _provider;
+    final id = _contentId;
+    final episodeIndex = _epIndex;
+    final episodeId = currentEpisodeId;
+    bool ownsRequest() => mounted && serial == _biliMutationSerial &&
+        token == _danmakuFetchToken && generation == _playSessionGen &&
+        provider == _provider && id == _contentId &&
+        episodeIndex == _epIndex && episodeId == currentEpisodeId;
     setState(() {
       _biliState = _biliState.copyWith(
         input: input,
@@ -11182,50 +11237,22 @@ class _PlayerPageState extends State<PlayerPage>
       final outcome = await bindFromInput(
         api: api,
         input: input,
-        provider: widget.provider,
-        id: widget.id,
+        provider: provider,
+        id: id,
         localTitle: _liveTitle,
         episodeTitles: [for (final e in _episodes) e.title],
         forcedPage: page,
-        forcedEpisode: page > 0 ? _epIndex : -1,
+        forcedEpisode: page > 0 ? episodeIndex : -1,
         manual: true,
+        isCurrent: ownsRequest,
       );
-      if (!mounted ||
-          generation != _playSessionGen ||
-          token != _biliPanelToken) {
-        return;
-      }
-      /*
-       * ★ 面板开着的时候用户换了集 ⇒ 这次导入的结果已经过时
-       *
-       * 绑定**照样落盘**（那是全局的，与集无关），但面板上的
-       * 「当前这一集 / 条数」不能再往上写 —— 写了就是在撒谎。
-       */
-      if (token != _biliPanelToken) {
-        debugPrint('[BILI] 导入完成时已经换集 ⇒ 不更新面板读数');
-        setState(() {
-          _biliState = _biliState.copyWith(
-            loading: false,
-            binding: outcome.binding,
-          );
-        });
-        return;
-      }
+      if (!ownsRequest()) return;
       await _biliRefreshInfo(outcome.binding);
-      if (!mounted ||
-          generation != _playSessionGen ||
-          token != _biliPanelToken) {
-        return;
-      }
+      if (!ownsRequest()) return;
       final r = await _biliFetch(outcome.binding, force: true);
-      if (!mounted ||
-          generation != _playSessionGen ||
-          token != _biliPanelToken) {
-        return;
-      }
+      if (!ownsRequest()) return;
       setState(() {
         _biliState = _biliState.copyWith(
-          loading: false,
           binding: outcome.binding,
           info: _biliInfoCache,
           pages: _biliInfoCache?.pages ?? const <BiliPage>[],
@@ -11240,20 +11267,16 @@ class _PlayerPageState extends State<PlayerPage>
       });
       await _biliApplyComments(r);
     } on ArgumentError catch (e) {
-      if (!mounted ||
-          generation != _playSessionGen ||
-          token != _biliPanelToken) {
-        return;
-      }
+      if (!ownsRequest()) return;
       // ★ 解析失败 ⇒ 一个请求都没发（`bindFromInput` 第一行就抛）
       _biliFail('没认出 BV 号 / av 号 / 链接：${e.message}');
     } catch (e) {
-      if (!mounted ||
-          generation != _playSessionGen ||
-          token != _biliPanelToken) {
-        return;
-      }
+      if (!ownsRequest()) return;
       _biliFail('$e');
+    } finally {
+      if (mounted && serial == _biliMutationSerial && _biliState.loading) {
+        setState(() => _biliState = _biliState.copyWith(loading: false));
+      }
     }
   }
 
@@ -11672,7 +11695,8 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 面板里选了第几 P
   void _biliSelectPage(int page) {
-    UiPrefs.set(BiliPrefs.pageKey(widget.provider, widget.id), '$page');
+    _syncBiliSession();
+    UiPrefs.set(BiliPrefs.pageKey(_provider, _contentId), '$page');
     setState(() {
       _biliState = _biliState.copyWith(selectedPage: page);
     });
@@ -11698,10 +11722,16 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 面板里点了「立即更新」
   Future<void> _biliUpdateNow() async {
-    final b = _biliState.binding;
+    _syncBiliSession();
+    final provider = _provider;
+    final id = _contentId;
+    final b = loadBinding(provider, id);
     if (b == null || b.isEmpty) return;
-    final token = _biliPanelToken;
+    final serial = ++_biliMutationSerial;
+    final token = ++_danmakuFetchToken;
     final generation = _playSessionGen;
+    final episodeIndex = _epIndex;
+    final cid = b.cidFor(episodeIndex);
     setState(() {
       _biliState = _biliState.copyWith(
         loading: true,
@@ -11709,18 +11739,31 @@ class _PlayerPageState extends State<PlayerPage>
         clearError: true,
       );
     });
-    final r = await _biliFetch(b, force: true);
-    if (!mounted || generation != _playSessionGen) return;
-    setState(() {
-      _biliState = _biliState.copyWith(
-        loading: false,
-        result: r,
-        comments: r.total,
-        trace: _biliApi?.trace ?? const <BiliHttpTrace>[],
-      );
-    });
-    if (token != _biliPanelToken) return;
-    await _biliApplyComments(r);
+    try {
+      final r = await _biliFetch(b, force: true);
+      if (!mounted || generation != _playSessionGen ||
+          serial != _biliMutationSerial || token != _danmakuFetchToken ||
+          provider != _provider || id != _contentId || episodeIndex != _epIndex) {
+        return;
+      }
+      final current = loadBinding(provider, id);
+      if (current?.bvid != b.bvid || current?.aid != b.aid ||
+          current?.cidFor(episodeIndex) != cid) {
+        return;
+      }
+      setState(() {
+        _biliState = _biliState.copyWith(
+          result: r,
+          comments: r.total,
+          trace: _biliApi?.trace ?? const <BiliHttpTrace>[],
+        );
+      });
+      await _biliApplyComments(r);
+    } finally {
+      if (mounted && serial == _biliMutationSerial && _biliState.loading) {
+        setState(() => _biliState = _biliState.copyWith(loading: false));
+      }
+    }
   }
 
   /// 面板里点了「解除绑定」
@@ -11729,15 +11772,7 @@ class _PlayerPageState extends State<PlayerPage>
   ///   那条 外部视频站优先分支查不到绑定了）。这里顺手把画面上的弹幕也清掉 ——
   ///   留着会让用户以为解绑没生效。
   void _biliUnbind() {
-    clearBinding(widget.provider, widget.id);
-    setState(() {
-      _biliState = const BiliImportState();
-      _biliInfoCache = null;
-      _biliCid = 0;
-      _danmakuComments = const <DanmakuComment>[];
-      _danmakuStatus = '';
-      _danmakuError = null;
-    });
+    _unbindDanmakuRoute(DanmakuBindRoute.bili);
     _flash('已解除 外部视频站弹幕绑定');
   }
 
@@ -13864,6 +13899,7 @@ class _PlayerPageState extends State<PlayerPage>
   ///   写三遍必然漂 —— 本项目已踩过"两处同构必须一起改"的坑。
   String? _lastReportedEpisodeId;
   void _reportEpisodeChanged() {
+    _syncBiliSession();
     _publishPlaybackProgress();
     final id = currentEpisodeId;
     if (id == _lastReportedEpisodeId) return;
@@ -17702,11 +17738,11 @@ class _PlayerPageState extends State<PlayerPage>
       if (_hintsOpen) {
         _escCloseSheet(() => _hintsOpen = false);
       } else if (_biliSheetOpen) {
-        _escCloseSheet(() => _biliSheetOpen = false);
+        _escCloseSheet(_closeBiliSheet);
       } else if (_subtitlePanelOpen) {
         _escCloseSheet(() => _subtitlePanelOpen = false);
       } else if (_danmakuSearchOpen) {
-        _escCloseSheet(() => _danmakuSearchOpen = false);
+        _escCloseSheet(_closeDanmakuSearch);
       } else if (_danmakuSheetOpen) {
         /*
          * ★ task-13 ⑦ 弹幕设置面板 —— 它挂在设置面板**之后**
@@ -18614,6 +18650,7 @@ class _PlayerPageState extends State<PlayerPage>
     // Keep the draft visible, but an old menu/confirmation cannot bind a new
     // episode, source or query after an in-place playback change.
     final searchGeneration = _playSessionGen;
+    bool ownsBiliAction() => mounted && searchGeneration == _playSessionGen;
     final searchRequest = _danmakuSearchRequest;
     final searchSettings = _danmakuSettings.copyWith(
       searchStale: _danmakuSearchIsStale,
@@ -20493,9 +20530,12 @@ class _PlayerPageState extends State<PlayerPage>
                           onBatchBind: bindSearchMatches,
                           // 第 11 项：搜索页交上来的**用户确认映射**（含改号与拖动后的顺序）
                           onBatchBindPlan: bindSearchPlan,
-                          onBiliImport: (input) =>
-                              unawaited(_biliImport(input, 0)),
-                          onBiliSelectPage: _biliSelectPage,
+                          onBiliImport: (input) {
+                            if (ownsBiliAction()) unawaited(_biliImport(input, 0));
+                          },
+                          onBiliSelectPage: (page) {
+                            if (ownsBiliAction()) _biliSelectPage(page);
+                          },
                           /*
                            * ★ 第 12 项：请求状态与返回详情搬进本页的可展开诊断区后，
                            *   诊断区里那两条补救动作必须**真实可用**，否则提示悬空
@@ -20508,13 +20548,13 @@ class _PlayerPageState extends State<PlayerPage>
                           onOpenLocal: _useLocalDanmakuSource,
                           onBack: () {
                             setState(() {
-                              _danmakuSearchOpen = false;
+                              _closeDanmakuSearch();
                             });
                             _popover.toggle('danmakuQuick');
                             _holdSheetGuard();
                           },
                           onClose: () {
-                            setState(() => _danmakuSearchOpen = false);
+                            setState(_closeDanmakuSearch);
                             _restoreBarsAfterSheet();
                             _holdSheetGuard();
                           },
@@ -20538,15 +20578,23 @@ class _PlayerPageState extends State<PlayerPage>
                         child: BiliImportDialog(
                           fill: false,
                           state: _biliState,
-                          onImport: _biliImport,
+                          onImport: (input, page) async {
+                            if (ownsBiliAction()) await _biliImport(input, page);
+                          },
                           onSearch: _biliSearch,
-                          onSelectPage: _biliSelectPage,
+                          onSelectPage: (page) {
+                            if (ownsBiliAction()) _biliSelectPage(page);
+                          },
                           onSetAutoUpdate: _biliSetAutoUpdate,
                           onSetInterval: _biliSetInterval,
-                          onUpdateNow: _biliUpdateNow,
-                          onUnbind: _biliUnbind,
+                          onUpdateNow: () async {
+                            if (ownsBiliAction()) await _biliUpdateNow();
+                          },
+                          onUnbind: () {
+                            if (ownsBiliAction()) _biliUnbind();
+                          },
                           onClose: () {
-                            setState(() => _biliSheetOpen = false);
+                            setState(_closeBiliSheet);
                             // ★ Owner 2026-10-11 第 2 条：关面板 ⇒ 顶/底栏一起回来。
                             _restoreBarsAfterSheet();
                             // ★ 2026-10-18（R3-④）：同弹幕面板，见 _holdSheetGuard。

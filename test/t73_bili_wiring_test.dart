@@ -556,7 +556,7 @@ void main() {  // ════════════════════�
     test('④ 切集与集列表变化都会触发自动刷新', () {
       final iGoto = _page.indexOf('Future<void> _gotoEpisode(');
       expect(iGoto, greaterThan(0));
-      final gotoBody = _page.substring(iGoto, iGoto + 3000);
+      final gotoBody = _memberSlice(_page, iGoto);
       expect(
         gotoBody.contains('if (biliAutoUpdateEnabled()) unawaited(_biliAutoRefresh());'),
         isTrue,
@@ -571,7 +571,7 @@ void main() {  // ════════════════════�
       final iUpd = _page.indexOf('void updateEpisodes(');
       // ignore: unnecessary_statements
       expect(iUpd, greaterThan(0));
-      final updBody = _page.substring(iUpd, iUpd + 2200);
+      final updBody = _memberSlice(_page, iUpd);
       expect(
         updBody.contains('if (biliAutoUpdateEnabled()) unawaited(_biliAutoRefresh());'),
         isTrue,
@@ -582,11 +582,11 @@ void main() {  // ════════════════════�
     test('⑤ 解绑真的清记录；不带 manual 的裸套用形态不许回来（R2-#5）', () {
       final i0 = _page.indexOf('void _biliUnbind()');
       expect(i0, greaterThan(0));
-      final body = _page.substring(i0, i0 + 900);
-      expect(body.contains('clearBinding(widget.provider, widget.id);'), isTrue,
-          reason: '★ 解绑要真的把偏好删掉（记录不清 = 面板展示与解绑失去对象）');
-      expect(body.contains('_danmakuComments = const <DanmakuComment>[];'), isTrue,
-          reason: '★ 画面上的弹幕也要清 —— 留着会让用户以为解绑没生效');
+      final body = _memberSlice(_page, i0);
+      expect(body.contains('_unbindDanmakuRoute(DanmakuBindRoute.bili);'), isTrue,
+          reason: 'Panel removal shares the current-session unbind path');
+      // Actual removal, other-feed retention and late replies are checked by
+      // the mounted PlayerPage cases in the binding-session suite.
       expect(_page.contains('if (biliBind != null && !biliBind.isEmpty) {'), isFalse,
           reason: '★★ R2-#5（2026-10-27）：**不带 manual 判据**的套用形态不许回来 —— '
               '它会让 manual=false 的历史残留也被自动套用（Owner 眼中的「自动绑定」）');

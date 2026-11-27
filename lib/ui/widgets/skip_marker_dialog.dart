@@ -259,16 +259,7 @@ const double kRowH = 36;
 /// ```
 const double kHintW = 56;
 
-/// 约束提示**最多**能占的宽（可让位）
-///
-/// `kHintW` 是"预算里按 56 记"，这个常量是"提示文字本身最多量到多宽"。
-/// 两者分开是因为 `_EdgeRow` 现在**按实测需要**分配：
-/// ```text
-/// 提示要占宽 = min(实测文字宽 + Sp.x1, kHintMaxW)
-/// 挤不下时提示**让位**（标签与读数优先）—— 见 _EdgeRow 的分配段
-/// ```
-/// 取 `kHintW` 同一个值：提示最长 `"00:05-00:19"` 在 `FontSizes.cap`
-/// 下约 46px，56 足够，超过就说明我算错了，不该继续吃标签的宽。
+/// 保留旧布局预算的公开常量；当前范围提示按全文测量，放不下时换行。
 const double kHintMaxW = kHintW;
 
 /// 配对色条的宽度（task㉝）
@@ -3450,13 +3441,32 @@ String _fmtSeconds(int sec) {
 ///   `TextPainter` —— 字号、字重、monospace 回退、系统字体缩放
 ///   全部自动算对，永远不会再和 `tokens.dart` 脱钩。
 double _textWidthOf(BuildContext context, String text, TextStyle style) {
+  // Match Text's inherited font, fallback and spacing when measuring the row.
+  var effectiveStyle = style.inherit
+      ? DefaultTextStyle.of(context).style.merge(style)
+      : style;
+  if (MediaQuery.boldTextOf(context)) {
+    effectiveStyle = effectiveStyle.merge(
+      const TextStyle(fontWeight: FontWeight.bold),
+    );
+  }
+  effectiveStyle = effectiveStyle.copyWith(
+    letterSpacing: MediaQuery.maybeLetterSpacingOverrideOf(context),
+    wordSpacing: MediaQuery.maybeWordSpacingOverrideOf(context),
+  );
   final tp = TextPainter(
-    text: TextSpan(text: text, style: style),
+    text: TextSpan(text: text, style: effectiveStyle),
     maxLines: 1,
     textDirection: Directionality.of(context),
     textScaler: MediaQuery.textScalerOf(context),
-  )..layout();
-  return tp.width;
+    locale: Localizations.maybeLocaleOf(context),
+  );
+  try {
+    tp.layout();
+    return tp.width;
+  } finally {
+    tp.dispose();
+  }
 }
 
 /// 时间轴上的四个端点
@@ -3619,12 +3629,40 @@ class _EdgeRow extends StatelessWidget {
      *   （`labelW + valueW <= textSpace` 恒成立，与按钮真实宽度无关）。
      *   这正是当初把「挑阈值」改成「算预算」的原因。
      *
-     * ⚠️ 只降**宽度**，不降高度 —— 高度预算（`kMidRestH`）依赖每行 40px，
-     *    这里改动高度会让四行又挤出视口（那正是用户报的 bug）。
+     * 控件行保留原高度；完整范围放不下一行时移到下一行，
+     * 由弹窗内容区滚动承载，底部确认按钮保持可见。
      */
     return LayoutBuilder(
       builder: (context, box) {
-        final compact = box.maxWidth < 300;
+        final labelStyle = TextStyle(
+          fontSize: FontSizes.sm,
+          color: colors.foreground,
+        );
+        final valueStyle = TextStyle(
+          fontSize: FontSizes.sm,
+          fontFamily: 'monospace',
+          color: v == null ? colors.mutedForeground : colors.foreground,
+        );
+        final hintStyle = TextStyle(
+          fontSize: FontSizes.cap,
+          color: colors.mutedForeground,
+        );
+        final accentCost = accent != null ? kAccentW + Sp.x1 : 0.0;
+        final labelNeed = _textWidthOf(context, label, labelStyle) + accentCost + 1;
+        final valueNeed = _textWidthOf(
+          context,
+          v == null ? '— — —' : _fmtSeconds(v),
+          valueStyle,
+        ) + 1;
+        final fullPreviewWidth = math.max(
+          68.0,
+          18 + Sp.x2 + Sp.x1 * 2 + 2 +
+              _textWidthOf(context, '预览', const TextStyle(fontSize: FontSizes.sm)),
+        );
+        final buttonCost = (onEdit != null ? stepSize : 0.0) +
+            stepSize * 2 + Sp.x2 + (v != null ? stepSize : 0.0);
+        final compact = box.maxWidth < 300 ||
+            labelNeed + valueNeed + buttonCost + fullPreviewWidth > box.maxWidth;
 
         /*
          * ══════════════════════════════════════════════════════════════
@@ -3681,8 +3719,7 @@ class _EdgeRow extends StatelessWidget {
          * ① 标签先拿到它**实测需要**的宽（含色条）
          * ② 读数再拿到它**实测需要**的宽
          * ③ 还有富余 ⇒ 按 72:76 的比例分掉（桌面下结果与改前**逐像素相同**）
-         * ④ 约束提示挤不下 ⇒ **让位**（它是四行里唯一纯提示性的东西；
-         *    越界时仍会 toast + 底部红字，所以"不静默"没有丢）
+         * ④ 约束提示挤不下 ⇒ 移到控件下方，保留完整合法范围。
          * ```
          *
          * 下面这四个常量现在的角色是「**富余部分的分配上限**」，
@@ -3724,17 +3761,7 @@ class _EdgeRow extends StatelessWidget {
         /// 除**三个文字列**外必须占掉的宽（按钮类，宽度是钉死的）
         ///
         /// ⚠️ 提示的宽**不在这里** —— 它是可让位的，见下面的分配。
-        final previewWidth = compact
-            ? stepSize
-            : math.max(
-                68.0,
-                18 + Sp.x2 + Sp.x1 * 2 + 2 +
-                    _textWidthOf(
-                      context,
-                      '预览',
-                      const TextStyle(fontSize: FontSizes.sm),
-                    ),
-              );
+        final previewWidth = compact ? stepSize : fullPreviewWidth;
         final fixedCore =
             (onEdit != null ? stepSize : 0.0) +
             stepSize * 2 // − / +
@@ -3744,13 +3771,6 @@ class _EdgeRow extends StatelessWidget {
             previewWidth // 与实际按钮和缩放后的文字使用同一宽度
             +
             (v != null ? stepSize : 0.0); // 清除按钮（只有设过值才有）
-
-        /// 配对色条 + 它与文字之间的间距（task㉝）
-        ///
-        /// ⚠️ 我第一版漏了它 ⇒ 文字列多占了 `kAccentW + Sp.x1` 的宽，
-        ///    而"文字列之和 <= 可用宽"的前提是固定开销完整。
-        ///    少算就会**溢出**（"RenderFlex overflowed by 14 pixels"）。
-        final accentCost = accent != null ? kAccentW + Sp.x1 : 0.0;
 
         final lMax = compact ? compactLabelMax : labelMax;
         final vMax = compact ? compactValueMax : valueMax;
@@ -3764,39 +3784,15 @@ class _EdgeRow extends StatelessWidget {
          * `Text(...)` 用的 style **逐字一致** —— 否则量出来的宽
          * 又不是真实占宽，等于把"猜字号"换成"猜 style"。
          */
-        final labelStyle = TextStyle(
-          fontSize: FontSizes.sm,
-          color: colors.foreground,
-        );
-        final valueStyle = TextStyle(
-          fontSize: FontSizes.sm,
-          fontFamily: 'monospace',
-          color: v == null ? colors.mutedForeground : colors.foreground,
-        );
-        final hintStyle = TextStyle(
-          fontSize: FontSizes.cap,
-          color: colors.mutedForeground,
-        );
-
-        final labelNeed = _textWidthOf(context, label, labelStyle) +
-            accentCost +
-            // ★ 2026-10-10：留 1px 余量。`_textWidthOf` 用 TextPainter 量，
-            //   而真正布局时 `RenderParagraph.getMaxIntrinsicWidth` 的取整
-            //   路径可能给出**大 1px** 的结果（实测手机宽度下 need=57 / avail=56）。
-            //   差这 1px 就会把四个汉字截成 `片…` —— 宁可左边多 1px 空隙。
-            1.0;
-        final valueNeed = _textWidthOf(
-          context,
-          v == null ? '— — —' : _fmtSeconds(v),
-          valueStyle,
-        );
-        // 提示左边有 Sp.x1 的内边距，所以它要 `文字宽 + Sp.x1` 才不省略
-        final hintNeed = hint == null
+        // Keep the entire range readable. Move it below the controls when
+        // there is not enough horizontal room, including for hour-long values.
+        final fullHintNeed = hint == null
             ? 0.0
-            : math.min(_textWidthOf(context, hint, hintStyle) + Sp.x1, kHintMaxW,
-              );
+            : _textWidthOf(context, hint, hintStyle) + Sp.x1 + 1;
 
         final budget = math.max(box.maxWidth - fixedCore, 0.0);
+        final inlineHint = labelNeed + valueNeed + fullHintNeed <= budget;
+        final hintNeed = inlineHint ? fullHintNeed : 0.0;
 
         /*
          * ══════════════════════════════════════════════════════════════
@@ -3806,7 +3802,7 @@ class _EdgeRow extends StatelessWidget {
          * ```text
          * ① 三者都放得下 ⇒ 各拿"够用的"，富余按 72:76 分给标签/读数
          *                   （桌面 1280 下结果与改前**逐像素相同**）
-         * ② 放不下       ⇒ 提示**让位**（它是唯一纯提示性的）
+         * ② 放不下       ⇒ 提示移到下一行
          * ③ 还是放不下   ⇒ 标签与读数按"需要的比例"缩
          * ④ 标签永远优先于读数 —— 标签是"这是哪一点"，
          *                   读数旁边就是它自己的值，读不出还能点预览
@@ -3869,10 +3865,7 @@ class _EdgeRow extends StatelessWidget {
           }
         }
 
-        return Padding(
-          // 行间距 Sp.x2(8) → Sp.x1(4)：四行再省 16px
-          padding: const EdgeInsets.only(bottom: Sp.x1),
-          child: Row(
+        final controls = Row(
             children: [
               /*
                * ── ★ 配对色条（task㉝：让"一对"看得出来）──
@@ -3965,15 +3958,13 @@ class _EdgeRow extends StatelessWidget {
                * ⚠️ 只在**有对应邻居**时才显示：全都未设置时显示四个
                *    `≥ 00:00` 是纯噪音（那本来就是显然的）。
                */
-              if (hint != null)
+              if (hint != null && inlineHint)
                 // ⚠️ 显式限宽（= 分配到的 `hintW`）—— 让宽度预算与真实占宽**相等**。
                 //    不限宽的话文字会按内容撑，预算又对不上（会溢出）。
                 //
-                // ★ 2026-10-02：从固定 `kHintW` 改成**分配值** `hintW` ——
-                //   挤不下时它会小于 `kHintW`（标签与读数优先），
-                //   此时提示自身省略，而不是把标签压成 `片…`。
+                // hintW 已包含提示左侧 Padding，不能重复扣掉。
                 SizedBox(
-                  width: math.max(hintW - Sp.x1, 0.0),
+                  width: hintW,
                   child: Padding(
                     padding: const EdgeInsets.only(left: Sp.x1),
                     child: Text(
@@ -4086,6 +4077,19 @@ class _EdgeRow extends StatelessWidget {
                   ),
                 ),
               ),
+            ],
+        );
+        return Padding(
+          padding: const EdgeInsets.only(bottom: Sp.x1),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              controls,
+              if (hint != null && !inlineHint)
+                Padding(
+                  padding: EdgeInsets.only(left: accentCost, top: Sp.x1),
+                  child: Text(hint, style: hintStyle),
+                ),
             ],
           ),
         );

@@ -6,6 +6,8 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+17新增[长时长读数与范围完整显示](../../implemented/bug-fix/2026-11-27-windows-skip-long-duration.md)：真实组件复现范围限宽、重复扣内边距和继承字距漏算，原业务RED保留。全文测量和窄行范围换行后15项Windows组件回归通过，包含明暗长时长、Tab/Space开关可达、Esc取消重开及时间输入；静态无error/warning。新包实际显示、片尾跳过及完整17继续。v78启动截图100ms成功，后继只读helper超时，整轮false；资料恢复、进程消失及来源核对完成，详见截图阶段诊断。
+
 16新增[弹幕结果行独立操作](../../implemented/bug-fix/2026-11-27-windows-danmaku-result-actions.md)：两项业务RED后修复，45个相关场景通过；10项旧布局断言在前提交同位置失败，原件保留。v77实际下拉独立改映射、菜单单绑当前8802/120条且仍零勾选；后续Tab helper超时，整轮false。v109暂停动作后截图5002ms超时，整轮false；两轮进程均消失、资料完整并恢复偏好，845源码/67成员/ZIP核对通过。新增[截图阶段诊断](../../implemented/testing/2026-11-27-windows-capture-phase-diagnostics.md)四项回归通过，实际后继及完整16/18继续。
 
 16新增[指定弹幕加载与重试](../../implemented/bug-fix/2026-11-27-windows-danmaku-selected-load.md)：v75实际503被自动匹配501掩盖、恢复120条后仍加载的false保留。修复后21项回归通过；v76实际指定8802的503原错保留、原按钮同ID恢复120条、成功终态及302秒暂停保持通过。29步正常exit0、Job零8.041秒、845源码/67成员匹配与原资料恢复；v106换行参数工具false保留，结果行独立操作及完整16/18继续。

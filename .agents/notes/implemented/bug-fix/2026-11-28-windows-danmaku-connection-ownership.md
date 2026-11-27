@@ -1,6 +1,6 @@
 # Agent Note: Saved danmaku connection changes retire old requests
 
-Status: implemented; actual search configuration change accepted, binding pending
+Status: implemented; actual search and binding configuration changes accepted
 
 Relations: extends [item 16 coverage](../testing/2026-11-27-windows-danmaku-coverage-audit.md)
 and the [Windows plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md).
@@ -126,3 +126,22 @@ the Job drains, all seven tables/preferences are restored, plugins are
 unchanged, and the fixture exits naturally. All 845 product inputs and 67
 runtime/ZIP members match v83. In-flight binding/configuration and remaining
 item 16 coverage stay open; this does not establish full-plan acceptance.
+
+## Actual v83 binding successor
+
+`danmaku-connection-actual-v145` passes 55 steps. The original result menu binds
+episode 8802, then Back -> Advanced -> Clear runs in 1.685/1.698 seconds.
+The pending comment 200/503 arrive 3.503/3.486 seconds after Clear; both leave
+zero comments, no obsolete failure and the configuration-updated status.
+Reopening search retains the keyword and requires a fresh search.
+
+Original Test Connection -> Search -> result menu -> Bind Current Episode
+then restores 120 comments for episode 8802. The information panel and rendered
+frame confirm current manual binding and comments, and the paused position
+remains 61 seconds. Original Quit exits 0, the Job drains normally, all seven
+tables/preferences are restored, plugins remain unchanged, and the fixture
+exits naturally. All 845 product inputs and 67 runtime/ZIP members match v83.
+Screenshots and delayed-request timestamps remain with the acceptance record.
+The synthetic clip has no audio track; this does not establish Quark playback,
+audio or ordinary-desktop performance. Remaining item 16 animation coverage and
+the full 18-item plan stay open.

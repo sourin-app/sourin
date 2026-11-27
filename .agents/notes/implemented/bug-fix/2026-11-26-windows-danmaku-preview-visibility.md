@@ -1,6 +1,6 @@
 # Windows danmaku preview visibility and binding controls
 
-Status: implemented; actual successor validation pending
+Status: implemented; v68 actual scoped successor passed, overall item remains open
 
 ## Problem
 
@@ -44,6 +44,11 @@ Evidence root:
   info diagnostics. The preceding unused-test-import warning log is retained.
 
 ## Relations
+
+The actual v68 successor is recorded in
+[route status and mapping labels](2026-11-27-windows-danmaku-feed-status.md).
+It confirms the preview, control names and fixed stale guidance, while preserving
+the additional route-status and picker-label failures as an overall false.
 
 Continues [completed-search ownership](2026-11-26-windows-danmaku-completed-search-session.md)
 and item 16 of [the Windows plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md).

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/danmaku.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
@@ -12,6 +13,7 @@ import 'package:sourin_spike/ui/widgets/app_dialog_shell.dart';
 import 'package:sourin_spike/ui/widgets/bili_import_dialog.dart';
 import 'package:sourin_spike/ui/widgets/danmaku_info_panel.dart';
 import 'package:sourin_spike/ui/widgets/danmaku_settings_dialog.dart';
+import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 import 'package:sourin_spike/ui/widgets/overlay_motion.dart';
 import 'package:sourin_spike/ui/widgets/page_transition.dart';
 import 'package:sourin_spike/ui/widgets/skip_marker_dialog.dart';
@@ -43,6 +45,33 @@ Finder inputWithin(Finder f) =>
 void main() {
   setUp(() => UiPrefs.debugResetForTest());
   tearDown(() => UiPrefs.debugResetForTest());
+
+  for (final width in [820.0, 360.0]) {
+    testWidgets('Windows local mapping labels fit at width $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 800);
+      addTearDown(t.view.reset);
+      await pumpMiuixDialog(t, DanmakuSearchPage(
+        state: searchState(), biliState: const BiliImportState(),
+        localTitles: const ['第1集', '第2集'],
+        onSearch: (_) {}, onBiliSearch: (_) {}, onPickMatch: (_) {},
+        onBatchBind: (_) {}, onBiliImport: (_) {}, onBiliSelectPage: (_) {}, onClose: () {},
+      ));
+      final pick = find.byKey(const ValueKey('danmaku-local-pick'));
+      final label = find.descendant(of: pick, matching: find.text('不绑定'));
+      await t.ensureVisible(pick);
+      await t.pumpAndSettle();
+      expect(t.renderObject<RenderParagraph>(label).didExceedMaxLines, isFalse);
+      final checkbox = find.descendant(
+        of: find.byKey(const ValueKey<int>(1)), matching: find.byType(ui.Checkbox));
+      await t.ensureVisible(checkbox);
+      await t.tap(checkbox);
+      await t.pumpAndSettle();
+      final selected = find.descendant(of: pick, matching: find.text('第1集'));
+      expect(t.renderObject<RenderParagraph>(selected).didExceedMaxLines, isFalse);
+      expect(t.takeException(), isNull);
+    });
+  }
 
   testWidgets(
     'Windows long search brings the actual mapping preview into view',

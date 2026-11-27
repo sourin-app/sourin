@@ -52,6 +52,28 @@ Evidence root:
 
 ## Remaining acceptance
 
-Build a matching successor and validate actual unbind, reopen, original close
-and natural application exit. Full item 16 and the 18-item Windows plan remain
-open. External-video binding ownership is a separate next repair.
+The v70 successor `w24-danmaku-v97` passed 43 actions, unbound controls,
+close/reopen, preserved keyword/selection and video/dan-api tab returns.
+Only episode 8802 was loaded; reopening/tabs made no new dan-api request.
+The 543-second pause stayed unchanged. Both original close actions completed,
+and original Ask/Quit exited 0 with 129 zero-member samples across 8 seconds.
+All 845 sources and 67 runtime/ZIP members matched; original preferences and
+plugins were restored, with only playback history/progress changing.
+
+**The overall run remains false:** `closed.png` and `closed-again.png` visibly
+retain old comment pixels after the data list becomes empty. The overlay
+skipped layout on empty input and reused its previous nonempty layout.
+It now replaces that layout on empty input too. Two pixel-level RED cases
+reproduced 6,700 stale pixels, paused and playing; both turn green and also
+verify empty remains empty and rebinding paints again.
+
+`danmaku-empty-pixels-green-v98` passed 18 cases; two native suites were
+skipped there; `danmaku-empty-native-adjacent-v98` separately passed all seven.
+Changed overlay and pixel test static analysis reported no diagnostics.
+The first v97 audit incorrectly expected one search HTTP request: the one
+search action issues the full keyword and its shortened fallback. The corrected
+audit verifies both preceded binding; original tool failure is preserved.
+
+Build a matching successor and visually validate empty pixels. Full item 16
+and the 18-item Windows plan remain open. External-video binding ownership is
+a separate next repair.

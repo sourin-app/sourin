@@ -659,7 +659,8 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
         );
         if (rect == null) return const SizedBox.shrink();
 
-        if (widget.enabled && widget.comments.isNotEmpty) {
+        // Empty input must replace the previous layout, including while paused.
+        if (widget.enabled) {
           _ensureLayout(Size(rect.width, rect.height));
         }
         _syncTicker();

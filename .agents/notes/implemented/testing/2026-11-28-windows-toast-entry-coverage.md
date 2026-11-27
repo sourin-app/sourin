@@ -1,0 +1,42 @@
+# Agent Note: Windows Toast 入口覆盖与缓存删除实测
+
+Status: implemented
+
+Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)06；沿用[播放页提示](2026-11-26-windows-player-toast-controls.md)与[WebDAV 明暗矩阵](2026-11-25-windows-webdav-light-toast-and-dedup.md)。
+
+## Problem
+
+旧调用点测试除真实片头片尾弹窗外主要扫描源码，不能证明所有入口均实际操作过。测速清空组件只有定义，没有生产调用点；把它列为待点击入口会重复验证不存在的页面。
+
+## Decision
+
+按入口和证据类型记录覆盖，保留旧失败；继续补可到达的 Windows 原控件。缓存删除仅使用本轮新建目录和两个样本文件，隔离资料临时指定该下载目录，退出后恢复全部偏好与七张数据表。
+
+## Verification
+
+| 入口 | 已确认的证据 | 边界 |
+| --- | --- | --- |
+| WebDAV 测试连接 | 深浅色207/401/404/超时、长文案、连续点击去重、超时原按钮重试、在途离页不串提示 | 沿用v9/v11/v36原实际记录，不重复 |
+| 播放页收藏 | v50实际收藏/取消提示、自动消失、底栏逐像素不变 | 不代表其他调用点均已点击 |
+| 片头片尾保存失败 | v50真实弹窗拒绝/超时保留草稿、原确认重试，相邻37项回归 | 组件测试，不冒充原生保存失败实测 |
+| 已缓存删除 | v146原更多→删除整部→取消、重开确认→删除；原Toast可见并自动消失 | 仅本轮专用样本，不操作个人下载 |
+| 测速清空 | `PluginSpeedTestClearButton`全lib仅定义，无生产调用点 | 源码接线检查，不列作实际入口通过 |
+| 投屏、自动更新启动反馈 | 当前生产调用点仍存在 | 旧源码扫描不升级为Windows实际通过 |
+
+v146使用匹配当前产品源码的v83包，1200×900浅色窗口。取消后两个文件名称、字节数和SHA不变；确认弹窗明确显示1集/4.1 KiB，确认后样本目录消失，页面显示“还没有下载过东西”。实际截图显示“已删除 Toast sample v146：2 个文件 / 4.1 KiB”，之后提示消失。样本为一个4096字节的未完成视频文件与元数据文件，未启动播放。
+
+底部导航区域(310,815)-(890,900)在取消后、提示显示中与提示消失后逐像素一致。15个业务步骤通过，原Ask/Quit自然exit0，Job零成员持续8.021秒；七表未变化并恢复，偏好与disabled-providers恢复，JS字节不变。845产品输入、67包成员和ZIP逐SHA核对通过。没有宿主输入、桌面切换或个人资料修改。
+
+证据根：D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1。
+
+- 新汇总：`cache-toast-actual-v146/result.json`；取消核对：`cancel-verification.json`。
+- 原窗口：相邻`smoke-runs/w24-cache-toast-v146`；已查看`flutter-ui-capture/toast-cache-delete-05.png`与`cache-after-delete.png`。
+- 沿用：`webdav-dark-four-cases-v9.json`、`windows-webdav-route-exit-v11.json`、`webdav-toast-guest-accepted-v36.json`、`toast-player-actual-v50/result.json`、`toast-callsite-real-v50-r2/result.json`。
+
+## Alternatives considered
+
+不为没有生产入口的组件伪造操作，不把源码扫描当原生验收。短提示使用原时长和十帧被动采样，未延长产品Toast时长。
+
+## Consequences
+
+06新增缓存页原入口实测和覆盖索引，完整06仍开放。没有产品源码改动，无需重新构建相同AOT；完整18项和真实资料普通启动交付继续。

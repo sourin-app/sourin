@@ -6,6 +6,10 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+13补[真实核心与原首页重试](../../implemented/testing/2026-11-28-windows-home-window-coverage-audit.md)：v104核心未启动时真实报错，启动同一个隔离核心后，不重建页面，原重试恢复目录和卡片；r4正常exit0、偏好落盘和真字体截图通过。证据范围为Windows flutter_tester加真实候选核心，非候选EXE窗口；编译、路径断言及r3收尾挂起原失败保留。14/17另补[进度条与底栏检查](../../implemented/testing/2026-11-28-windows-seek-controls-followup.md)，17项原生/页面及7项组件检查通过，实际键盘矩阵继续。
+
+07补齐[v104十轮进入性能矩阵](../../implemented/testing/2026-11-28-windows-entry-matrix-v104.md)：两版各5冷/20热，总50次native open、正常exit0、七表及20文件恢复；20张首末截图已复核。新版首次反馈构建P95 35.951ms、热进入转场结束P95 283.983ms，UI超过100ms帧从15降为0；冷进程仍有6个raster长帧、最大266.466ms。此为独立桌面/受限CPU条件，精确可见首帧、实际键盘ready及普通条件仍缺，完整07开放。
+
 07/15补[长剧集目录按需创建](../../implemented/bug-fix/2026-11-28-windows-large-episode-catalogue.md)：500按钮业务RED后，长列表只创建视口附近控件，原换行排版和远处当前集滚入保持。侧栏实测创建11个按钮；新增布局/键盘及相邻89项通过，另有方向导航1项通过。2项旧源码检查在原v103同位置失败，原件保留。新包实际后继和完整07/15/18继续。
 
 15/18补[页面延后焦点归属](../../implemented/bug-fix/2026-11-28-windows-page-focus-ownership.md)：v249预览Esc业务false后，将自动选焦点绑定到当前页面，旧页面延后任务停止，弹窗自行管理焦点，首路由保留标题栏启动行为。39项相关回归通过；v103实际系统动画On时预览Esc返回通过。系统动画Off后发现[画面停在旧帧](../../implemented/testing/2026-11-28-windows-v103-motion-stale-frame.md)，整轮false保留；正常退出0、动画已恢复、七表不变，仅两缓存文件变化。新问题继续查明，完整15/16/18开放。

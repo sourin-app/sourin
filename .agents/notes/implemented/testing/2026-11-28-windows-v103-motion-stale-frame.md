@@ -13,3 +13,7 @@
 截图位于`windows-full-session-isolation-v1/guest-v1/guest-preview-v250-*.png`，回执位于同目录`receipts`，按id查找。日志回执为截断尾部，不能据未见异常推定完整日志无错误。029观察过期、040目标像素变化拦截均保留，不放松输入守卫。
 
 下一步用新进程及必要的v102对照区分应用路由快照、窗口合成和环境问题；v249旧包系统On→Off→On通过证据保持原范围，不能覆盖本轮失败。完整15/16/18和实际弹幕系统Off仍未通过。
+
+v251后继：同一v103包新进程PID12260在首次进入设置、尚未访问预览时，关闭Windows动画后实际显示“系统已关闭动态效果”（截图018）。receipt117取样早于系统设置落定，仍为true，不能拿它当Off证明。下一次点击预览前Windows自行开始关机，019像素守卫拒绝输入；020为“Getting Windows ready”。本次关机原因等待Event1074核实，不能沿用前次许可原因。`system-motion-actual-v251/result.json`保持false，command118无完成回执，正常退出、资料审计和系统动画恢复均待后继处理。
+
+`motion-return-sequence-v251/result.json`为一个针对该时序的组件检查：真实SourinApp设置→预览→Esc返回后，通过原生通道边界依次通知Off/On/Off/On，每次再次预览返回，提示更新且稳定后SnapshotController关闭。检查通过，未在组件层复现旧帧；这不是产品修复或实际Windows验收，不据此关闭现场失败。未修改产品源码。

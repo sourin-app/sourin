@@ -2025,7 +2025,18 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
              *   缺口之外则被这层盖住 ⇒ 黑带消失。
              *   ⇒ 以后右侧换**任何** widget 都不会再退化。
              */
-            child: ColoredBox(color: surface, child: detailOrDownloads),
+            child: Focus(
+              canRequestFocus: false,
+              onKeyEvent: (_, event) {
+                final session = _session;
+                return session is MediaDetailKeyboardSession &&
+                        (session as MediaDetailKeyboardSession)
+                            .handleDetailEscape(event)
+                    ? KeyEventResult.handled
+                    : KeyEventResult.ignored;
+              },
+              child: ColoredBox(color: surface, child: detailOrDownloads),
+            ),
           ),
         ],
       ),

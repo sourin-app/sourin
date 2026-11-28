@@ -500,6 +500,8 @@ Status: proposed
 
 ## Acceptance criteria
 
+- 2026-11-28：v104 在系统动画 On、实际视频暂停后也出现画面冻结及正常关闭未完成。线程快照定位到 Flutter 取纹理、ANGLE 绘制和 mpv 更新通知的循环等待，新增[原生渲染通知锁修复](../../implemented/bug-fix/2026-11-28-windows-video-render-lock-cycle.md)。旧生产方法定向 RED、新 CMake 生成方法三项控制通过；新候选 EXE 后继、重启资料审计及完整 14/18 仍待验，不将 guest 中断算正常退出。
+
 ### 2026-11-24 实施进度
 
 - 03、08 新增[苹果CMS 当前动态分类](../../implemented/bug-fix/2026-11-25-windows-applecms-current-categories.md)：v17包原父订阅入口新增1/变更1，2子源和父clock同步，首页3类→2类自动变化；503显示明确旧缓存，原重试恢复。但200空class仍展示旧分类，整体 false 及原截图保留。29业务步、4516次锁定观察与正常退出通过不替代空目录通过。Type1现从当前ac=list读取，成功空/解析错误/HTTP失败分开处理；真实Provider 3个RED修复后与相邻27项通过（含3项），新核心、实际空目录后继及父更新重启仍待验，不关闭完整03/08。

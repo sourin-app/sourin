@@ -63,7 +63,7 @@ function(sourin_fix_media_kit_video_shutdown)
   {
     // Serialize admission of both render tasks with NotifyRender. An update
     // callback that already passed its check must enqueue before this fence.
-    std::lock_guard<std::mutex> lock(textures_mutex_);
+    std::lock_guard<std::mutex> lock(render_admission_mutex_);
     destroyed_ = true;
   }
   // Pending CheckAndResize may replace texture_id_. Finish it before choosing
@@ -126,7 +126,10 @@ function(sourin_fix_media_kit_video_shutdown)
   thread_pool_ref_->Post(std::bind(&VideoOutput::Render, this));
 }]=])
   set(after [=[void VideoOutput::NotifyRender() {
-  std::lock_guard<std::mutex> lock(textures_mutex_);
+  // The raster callback holds textures_mutex_ while waiting for ANGLE::Read.
+  // Render holds ANGLE's mutex while libmpv waits for this update callback.
+  // Admission must therefore never wait for the raster's texture mutex.
+  std::lock_guard<std::mutex> lock(render_admission_mutex_);
   if (destroyed_) {
     return;
   }
@@ -162,7 +165,18 @@ function(sourin_fix_media_kit_video_shutdown)
   file(WRITE "${patched}.in" "${source}")
   configure_file("${patched}.in" "${patched}" COPYONLY)
   # Keep the quoted video_output.h -> angle_surface_manager.h include private.
-  configure_file("${plugin_dir}/video_output.h" "${patch_dir}/video_output.h" COPYONLY)
+  file(READ "${plugin_dir}/video_output.h" output_header)
+  string(REPLACE "\r\n" "\n" output_header "${output_header}")
+  set(before "#include <optional>")
+  set(after "#include <atomic>\n#include <optional>")
+  sourin_media_replace_exact(output_header before after)
+  set(before "  bool destroyed_ = false;")
+  set(after [=[  // Read by texture-release callbacks under a different mutex.
+  std::atomic<bool> destroyed_{false};
+  std::mutex render_admission_mutex_;]=])
+  sourin_media_replace_exact(output_header before after)
+  file(WRITE "${patch_dir}/video_output.h.in" "${output_header}")
+  configure_file("${patch_dir}/video_output.h.in" "${patch_dir}/video_output.h" COPYONLY)
   file(READ "${plugin_dir}/angle_surface_manager.h" compatibility_source)
   string(REPLACE "\r\n" "\n" compatibility_source "${compatibility_source}")
   set(before [====[  const int32_t width() const { return width_; }]====])

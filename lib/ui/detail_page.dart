@@ -1357,13 +1357,13 @@ class _DetailPageState extends State<DetailPage> {
   ///
   /// ⚠️ **已经完整可见时不动** —— 否则用户刚点的那一集会被莫名挪到中间，
   ///    看起来像"我点错了"。
-  void _scrollEpisodesIntoView() {
+  void _scrollEpisodesIntoView({String? focusedEpisodeId}) {
     /*
      * ★ task-12 ⑤：本地模式的"当前集"身份是**绝对路径**（播放器报的文件名换来的），
      *    在线模式是 Episode.id —— 两套 key 表各查各的（见 [_localRowKeyFor]）。
      */
-    final local = widget.isLocalFile;
-    final id = local ? _activeLocalPath : _activeEpisodeId;
+    final local = focusedEpisodeId == null && widget.isLocalFile;
+    final id = focusedEpisodeId ?? (local ? _activeLocalPath : _activeEpisodeId);
     if (id == null) return;
     if (!_epsCtrl.hasClients) return;
 
@@ -1414,6 +1414,14 @@ class _DetailPageState extends State<DetailPage> {
       maxExtent: _epsCtrl.position.maxScrollExtent,
     );
     if (want == null) return; // 已可见 / 无需动
+
+    // Tab's directional ensureVisible can leave cached rows above the view
+    // hidden after wheel scrolling. Reveal keyboard focus in either direction
+    // before activation, using only this list's own controller.
+    if (focusedEpisodeId != null) {
+      _epsCtrl.jumpTo(want);
+      return;
+    }
 
     debugPrint(
       '[DETAIL] 选集自动滚动: $id '
@@ -4137,6 +4145,8 @@ class _DetailPageState extends State<DetailPage> {
               active: active == ep.id,
               played: _resume?.episodeId == ep.id,
               onTap: () => _play(ep),
+              onKeyboardFocus: () =>
+                  _scrollEpisodesIntoView(focusedEpisodeId: ep.id),
             ),
           );
         },
@@ -4296,6 +4306,8 @@ class _DetailPageState extends State<DetailPage> {
                               active: _activeEpisodeId == ep.id,
                               played: _resume?.episodeId == ep.id,
                               onTap: () => _play(ep),
+                              onKeyboardFocus: () =>
+                                  _scrollEpisodesIntoView(focusedEpisodeId: ep.id),
                             ),
                           ),
                       ],
@@ -5800,6 +5812,7 @@ class _EpisodeButton extends StatelessWidget {
     required this.active,
     required this.played,
     required this.onTap,
+    required this.onKeyboardFocus,
   });
 
   final String title;
@@ -5811,34 +5824,45 @@ class _EpisodeButton extends StatelessWidget {
   final bool played;
 
   final VoidCallback onTap;
+  final VoidCallback onKeyboardFocus;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return miuix.MiuixPressable(
-      onPressed: onTap,
-      borderRadius: Radii.rSm,
-      child: Container(
-        constraints: const BoxConstraints(minWidth: 64),
-        padding: const EdgeInsets.symmetric(horizontal: Sp.x3, vertical: Sp.x2),
-        decoration: BoxDecoration(
-          color: active ? colors.primary.withValues(alpha: 0.16) : null,
-          borderRadius: Radii.rSm,
-          border: Border.all(
-            color: active ? colors.primary : colors.outlineVariant,
-            width: active ? 2 : 1,
+    return Focus(
+      canRequestFocus: false,
+      onFocusChange: (focused) {
+        if (focused &&
+            FocusManager.instance.highlightMode ==
+                FocusHighlightMode.traditional) {
+          onKeyboardFocus();
+        }
+      },
+      child: miuix.MiuixPressable(
+        onPressed: onTap,
+        borderRadius: Radii.rSm,
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 64),
+          padding: const EdgeInsets.symmetric(horizontal: Sp.x3, vertical: Sp.x2),
+          decoration: BoxDecoration(
+            color: active ? colors.primary.withValues(alpha: 0.16) : null,
+            borderRadius: Radii.rSm,
+            border: Border.all(
+              color: active ? colors.primary : colors.outlineVariant,
+              width: active ? 2 : 1,
+            ),
           ),
-        ),
-        child: Text(
-          title,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: FontSizes.sm,
-            fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-            // 看过的用主色文字标出来（与"选中"的边框区分开）
-            color: active
-                ? colors.primary
-                : (played ? colors.primary : colors.onSurface),
+          child: Text(
+            title,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: FontSizes.sm,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+              // 看过的用主色文字标出来（与"选中"的边框区分开）
+              color: active
+                  ? colors.primary
+                  : (played ? colors.primary : colors.onSurface),
+            ),
           ),
         ),
       ),

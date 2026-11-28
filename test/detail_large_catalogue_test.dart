@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/models.dart';
@@ -111,6 +112,54 @@ void main() {
   }
 
   for (final brightness in [Brightness.light, Brightness.dark]) {
+    testWidgets('wheel then Tab reveals the focused episode $brightness',
+        (tester) async {
+      try {
+        await mount(tester, width: 440, height: 560,
+            brightness: brightness);
+        final grid = find.byType(GridView);
+        final viewport = find.descendant(of: grid,
+            matching: find.byType(Scrollable));
+        final header = tester.getTopLeft(find.text('长列表验收'));
+        Focus.of(tester.element(find.text('下载'))).requestFocus();
+        await tester.pumpAndSettle();
+        final pointer = TestPointer(1, PointerDeviceKind.mouse);
+        await tester.sendEventToBinding(pointer.hover(tester.getCenter(grid)));
+        await tester.sendEventToBinding(pointer.scroll(const Offset(0, 800)));
+        await tester.pumpAndSettle();
+        final scroller = tester.state<ScrollableState>(viewport);
+        expect(scroller.position.pixels, closeTo(800, .01),
+            reason: 'Mouse scrolling must not snap back to the old selection.');
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        final focus = FocusManager.instance.primaryFocus!;
+        final focusedBox = focus.context!.findRenderObject()! as RenderBox;
+        final bounds = focusedBox.localToGlobal(Offset.zero) & focusedBox.size;
+        final view = tester.getRect(viewport);
+        expect(bounds.top, greaterThanOrEqualTo(view.top),
+            reason: 'The focused cached episode must be visible before Enter.');
+        expect(bounds.bottom, lessThanOrEqualTo(view.bottom));
+        expect(tester.getTopLeft(find.text('长列表验收')), header);
+        expect(played, isEmpty);
+        final visibleOffset = scroller.position.pixels;
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pumpAndSettle();
+        expect(FocusManager.instance.primaryFocus, same(focus));
+        expect(scroller.position.pixels, visibleOffset,
+            reason: 'Already-visible focus must not move the list.');
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(played, hasLength(1));
+        expect(tester.takeException(), isNull);
+      } finally {
+        await finish(tester);
+      }
+    });
+
     testWidgets('minimum-height sidebar keeps long episodes reachable $brightness',
         (tester) async {
       try {

@@ -463,11 +463,11 @@ void main() {
        * ★ 把断言限定在**那个方法体内** —— 排除"文件别处合法地用了别的
        *   滚动 API"造成的假红（本仓铁律⑤的同族：先缩小范围再断言）。
        */
-      final at = src.indexOf('void _scrollEpisodesIntoView() {');
+      final at = src.indexOf('void _scrollEpisodesIntoView(');
       expect(at, greaterThan(0), reason: '★ 方法必须存在');
       var depth = 0;
       var end = at;
-      for (var i = src.indexOf('{', at); i < src.length; i++) {
+      for (var i = src.indexOf(') {', at) + 2; i < src.length; i++) {
         if (src[i] == '{') depth++;
         if (src[i] == '}') {
           depth--;
@@ -619,7 +619,7 @@ void main() {
       expect(src.contains('_scheduleEpisodeScroll();'), isTrue,
           reason: '★ 触发路径存在');
       // 具体在 `_loadEpisodes` 的成功分支里
-      final at = src.indexOf('Future<void> _loadEpisodes(');
+      final at = src.indexOf('Future<bool> _loadEpisodes(');
       expect(at, greaterThan(0));
       final body = src.substring(at, at + 1200);
       expect(body.contains('_scheduleEpisodeScroll();'), isTrue,
@@ -627,7 +627,8 @@ void main() {
     });
 
     test('★★★ 路径②：用户点选集要滚', () {
-      final at = src.indexOf('void _play([Episode? ep]) {');
+      expect(src.contains('void _play([Episode? ep]) => _requestPlay(ep);'), isTrue);
+      final at = src.indexOf('void _requestPlay(Episode? ep,');
       expect(at, greaterThan(0));
       final body = src.substring(at, at + 1200);
       expect(body.contains('_scheduleEpisodeScroll();'), isTrue,

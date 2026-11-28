@@ -6,6 +6,8 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+15新增[v300实际Enter后继与v301焦点可见性修复](../../implemented/bug-fix/2026-11-29-windows-sidebar-focus-visibility.md)：v109最小浅色窗口Tab/Enter正确选集且不进全屏，滚轮与固定头部通过；但滚动后Tab停在屏幕外a18，Enter后才滚入，整轮false保留。明暗业务RED后修复独立选集焦点滚入，46项目录/滚动加12项页面通过，静态无新增。原X正常exit0、数据库完整性与关键表摘要通过；937×600尚需恢复1280×800，候选明暗/ShiftTab及完整15/18继续。
+
 13完成[v299覆盖审计](../../implemented/testing/2026-11-28-windows-home-window-coverage-audit.md)：原9组候选窗口、实际核心/原HomePage重试恢复和当前30项组件合并为11组，93份关联文件SHA核对通过。注册表恢复明确属于Windows flutter_tester加真实当前核心；首页/API/FFI与依赖未变化。首次/切源/缓存、空/失败/恢复、源参与、取消/迟到和健康归属覆盖接受，旧false限定引用且保留。当前已接受13项，剩余02/07/14/15/18。
 
 15新增[v297实际小窗口与键盘归属修复](../../implemented/bug-fix/2026-11-29-windows-sidebar-keyboard-ownership.md)：v108浅色900×600已完整显示长标题选集，滚动与固定头部通过，正常exit0、1280×800和system/动画On恢复、数据库完整性通过。但Tab到详情按钮后Enter被播放器抢为全屏，整轮false保留。两项业务RED后修复同路由兄弟控件的快捷键归属，25项页面/原键盘通过、静态无新增；两条旧双击测试同HEAD失败。新候选明暗与实际键盘后继、完整15/18继续。

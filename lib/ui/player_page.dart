@@ -17298,6 +17298,19 @@ class _PlayerPageState extends State<PlayerPage>
     final f = FocusManager.instance.primaryFocus;
     if (_focusIsInsideThisPage(f)) return false;
 
+    // MediaPage's visible detail pane is a sibling of this player. Its focused
+    // buttons own their keys; that is not the stale previous-route focus this
+    // fallback repairs. Fullscreen may retain offstage detail focus, so keep
+    // the player's fullscreen escape/shortcut handling in that case.
+    if (!_fullscreen &&
+        route != null &&
+        f != null &&
+        f is! FocusScopeNode &&
+        f.context != null &&
+        identical(ModalRoute.of(f.context!), route)) {
+      return false;
+    }
+
     final k = event.logicalKey;
     /*
      * ══════════════════════════════════════════════════════════════════

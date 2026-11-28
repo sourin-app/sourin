@@ -185,6 +185,92 @@ void main() {
     resolved.deleteSync(recursive: true);
   });
 
+  for (final key in [
+    LogicalKeyboardKey.enter,
+    LogicalKeyboardKey.space,
+    LogicalKeyboardKey.numpadEnter,
+  ]) {
+    testWidgets('real MediaPage sidebar owns ${key.keyLabel} activation',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(900, 600);
+      addTearDown(tester.view.reset);
+      final theme = AppTheme.themeFor(Brightness.light);
+      try {
+        await tester.pumpWidget(MaterialApp(
+          theme: theme,
+          builder: (_, child) => AppThemeHost(data: theme, child: child!),
+          home: Padding(
+            padding: const EdgeInsets.only(top: AppMetrics.titleBarHeight),
+            child: MediaPage(
+              provider: _provider,
+              id: _item,
+              title: _title,
+              episodeId: 'PAN1:1',
+              episodeTitle: 'PAN1 正片',
+              episodeIndex: 0,
+              episodes: [for (final row in _episodeRows) Episode.fromJson(row)],
+              sourceCode: 'PAN1',
+              isTouchOnly: false,
+            ),
+          ),
+        ));
+        await _advance(tester);
+        final episode = _insideDetail(find.text('PAN1 中文字幕'));
+        expect(episode.hitTestable(), findsOneWidget);
+        final focus = Focus.of(tester.element(episode));
+        focus.requestFocus();
+        await _advance(tester);
+        expect(focus.hasPrimaryFocus, isTrue);
+        final fullscreenBefore = debugPlayerFullscreenCalls();
+        expect(fullscreenBefore, isNotNull);
+        await tester.sendKeyEvent(key);
+        await _advance(tester);
+        expect(forwarded, hasLength(1),
+            reason: 'The visible focused episode must receive activation.');
+        expect(forwarded.single.episodeId, 'PAN1:2');
+        expect(debugPlayerFullscreenCalls(), fullscreenBefore,
+            reason: 'Sidebar Enter must not trigger video fullscreen.');
+        expect(debugPlayerIsFullscreen(), isFalse);
+        expect(tester.takeException(), isNull);
+
+        final detailState = tester.state(find.byType(DetailPage));
+        final playerFocus = tester.widget<Focus>(find.descendant(
+          of: find.byType(PlayerPage),
+          matching: find.byWidgetPredicate((widget) => widget is Focus &&
+              widget.focusNode?.debugLabel == 'PlayerPage'),
+        )).focusNode!;
+        playerFocus.requestFocus();
+        await _advance(tester);
+        expect(playerFocus.hasPrimaryFocus, isTrue);
+        final playBefore = debugPlayerTogglePlayCalls()!;
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await _advance(tester);
+        expect(debugPlayerTogglePlayCalls(), playBefore + 1,
+            reason: 'Video focus must retain its original Space shortcut.');
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await _advance(tester);
+        expect(debugPlayerFullscreenCalls(), fullscreenBefore! + 1);
+        expect(debugPlayerIsFullscreen(), isTrue);
+
+        // Offstage retains the detail State. Its stale focus must not block
+        // Escape from leaving fullscreen, as in the real guest failure.
+        focus.requestFocus();
+        await _advance(tester);
+        expect(focus.hasPrimaryFocus, isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _advance(tester);
+        expect(debugPlayerIsFullscreen(), isFalse);
+        expect(debugPlayerFullscreenCalls(), fullscreenBefore + 2);
+        expect(tester.state(find.byType(DetailPage)), same(detailState));
+        expect(forwarded, hasLength(1));
+        expect(tester.takeException(), isNull);
+      } finally {
+        await _unmount(tester);
+      }
+    });
+  }
+
   for (final (size, brightness) in [
     (const Size(860, 904), Brightness.light),
     (const Size(900, 600), Brightness.light),

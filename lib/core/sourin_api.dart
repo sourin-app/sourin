@@ -2117,7 +2117,14 @@ class SourinApi {
 
   /// 重新加载全部 JS 插件 —— 返回加载成功的数量
   static Future<int> reloadPlugins() async {
+    // Capture the registered instances before reload, including plugins which
+    // disappear or fail to load. An unchanged manifest cannot identify their
+    // replacement; pending work must not survive a successful native reload.
+    final previous = await listProviders();
     final r = await SourinCore.callAsync('reload_plugins');
+    _invalidateProviderHealth(
+      previous.where((provider) => provider.kind == 'js').map((p) => p.id),
+    );
     return r is int ? r : 0;
   }
 

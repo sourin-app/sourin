@@ -12,6 +12,11 @@ class KeyboardDiagnostics {
   bool _installed = false;
   int _lines = 0;
   int _rasterFrames = 0;
+  int _lastBuildUs = -1;
+  int _lastRasterUs = -1;
+  int _lastTotalUs = -1;
+  int _maxBuildUs = 0;
+  int _maxRasterUs = 0;
   final Stopwatch _clock = Stopwatch();
   int? _lastRasterMs;
 
@@ -78,6 +83,13 @@ class KeyboardDiagnostics {
   void _timings(List<FrameTiming> timings) {
     _rasterFrames += timings.length;
     _lastRasterMs = _clock.elapsedMilliseconds;
+    for (final timing in timings) {
+      _lastBuildUs = timing.buildDuration.inMicroseconds;
+      _lastRasterUs = timing.rasterDuration.inMicroseconds;
+      _lastTotalUs = timing.totalSpan.inMicroseconds;
+      if (_lastBuildUs > _maxBuildUs) _maxBuildUs = _lastBuildUs;
+      if (_lastRasterUs > _maxRasterUs) _maxRasterUs = _lastRasterUs;
+    }
   }
 
   String _frameState() {
@@ -90,7 +102,10 @@ class KeyboardDiagnostics {
         ' phase=${binding.schedulerPhase.name}'
         ' lifecycle=${binding.lifecycleState?.name}'
         ' transientCallbacks=${binding.transientCallbackCount}'
-        ' rasterFrames=$_rasterFrames rasterAgeMs=$age';
+        ' rasterFrames=$_rasterFrames rasterAgeMs=$age'
+        ' lastBuildUs=$_lastBuildUs lastRasterUs=$_lastRasterUs'
+        ' lastTotalUs=$_lastTotalUs maxBuildUs=$_maxBuildUs'
+        ' maxRasterUs=$_maxRasterUs';
   }
 
   void _record(String event) {

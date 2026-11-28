@@ -1014,6 +1014,7 @@ class SourinApi {
           });
           return jlist<Category>(r, Category.fromJson).toList();
         },
+        rejectReplacedConfiguration: true,
       );
 
   /// 某源的排行榜
@@ -1034,6 +1035,7 @@ class SourinApi {
       },
       resource: rankId,
       onHealthLease: onHealthLease,
+      rejectReplacedConfiguration: true,
     );
   }
 
@@ -1076,6 +1078,7 @@ class SourinApi {
       },
       resource: categoryId,
       onHealthLease: onHealthLease,
+      rejectReplacedConfiguration: true,
     );
   }
 

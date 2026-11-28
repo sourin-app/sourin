@@ -101,6 +101,7 @@ class BrowsePageState extends State<BrowsePage> {
   int? _failedPage;
   bool _loadingCategories = false;
   bool _directoryEmpty = false;
+  bool _needsCurrentDirectory = false;
   Map<String, String> _selectedFilters = {};
 
   List<models.CategoryFilter> get _filterGroups =>
@@ -280,7 +281,7 @@ class BrowsePageState extends State<BrowsePage> {
 
     // 榜单模式下不拉分类（它没有分类概念）
     if (!_isRankMode) await _loadCategories();
-    if (!mounted || _directoryEmpty) return;
+    if (!mounted || _directoryEmpty || _needsCurrentDirectory) return;
     await _load(1);
   }
 
@@ -293,6 +294,7 @@ class BrowsePageState extends State<BrowsePage> {
       setState(() {
         _categories = categories;
         _categoryError = null;
+        _needsCurrentDirectory = false;
         _directoryEmpty = categories.isEmpty;
         final selected =
             categories.where((c) => c.id == _categoryId).firstOrNull ??
@@ -301,8 +303,11 @@ class BrowsePageState extends State<BrowsePage> {
           selected,
           preserve: selected?.id == _categoryId,
         );
-        final filtersChanged = nextFilters.length != _selectedFilters.length ||
-            nextFilters.entries.any((entry) => _selectedFilters[entry.key] != entry.value);
+        final filtersChanged =
+            nextFilters.length != _selectedFilters.length ||
+            nextFilters.entries.any(
+              (entry) => _selectedFilters[entry.key] != entry.value,
+            );
         _selectedFilters = nextFilters;
         if (selected == null || selected.id != _categoryId || filtersChanged) {
           _gen++;
@@ -325,9 +330,11 @@ class BrowsePageState extends State<BrowsePage> {
       });
     } catch (error) {
       if (mounted) {
-        setState(
-          () => _categoryError = SourceFailure.fromError(error).safeSummary,
-        );
+        final failure = SourceFailure.fromError(error);
+        setState(() {
+          if (failure.kind == 'source_changed') _discardReplacedConfiguration();
+          _categoryError = failure.safeSummary;
+        });
       }
     } finally {
       if (mounted) setState(() => _loadingCategories = false);
@@ -342,12 +349,41 @@ class BrowsePageState extends State<BrowsePage> {
   }
 
   Future<void> _retryList() async {
-    if (_loading || _loadingMore || _failedPage == null) return;
+    if (_loading || _loadingMore || _loadingCategories || _failedPage == null) {
+      return;
+    }
+    if (_needsCurrentDirectory) {
+      setState(() {
+        _listError = null;
+        _failedPage = null;
+      });
+      await _retryCategories();
+      return;
+    }
     await _load(_failedPage!);
   }
 
+  // A replaced source invalidates the directory as well as its visible pages.
+  // Retry must obtain current category IDs before sending another list request.
+  void _discardReplacedConfiguration() {
+    _gen++;
+    _categories = [];
+    _items = [];
+    _selectedFilters = {};
+    _page = 1;
+    _pageCount = null;
+    _loading = false;
+    _loadingMore = false;
+    _directoryEmpty = false;
+    _needsCurrentDirectory = !_isRankMode;
+    _categoryError = null;
+    _listError = null;
+    _failedPage = null;
+    _viewportFillBudget = _viewportFillBudgetMax;
+  }
+
   Future<void> _load(int p) async {
-    if (!mounted) return;
+    if (!mounted || _needsCurrentDirectory) return;
     setState(() {
       _listError = null;
       _failedPage = null;
@@ -403,9 +439,12 @@ class BrowsePageState extends State<BrowsePage> {
       _fillViewportIfNeeded(grew);
     } catch (e) {
       if (mounted && gen == _gen) {
+        final failure = SourceFailure.fromError(e);
         setState(() {
-          _listError = SourceFailure.fromError(e).safeSummary;
-          _failedPage = p;
+          final changed = failure.kind == 'source_changed';
+          if (changed) _discardReplacedConfiguration();
+          _listError = failure.safeSummary;
+          _failedPage = changed ? 1 : p;
         });
       }
     } finally {
@@ -419,6 +458,7 @@ class BrowsePageState extends State<BrowsePage> {
   }
 
   Future<void> _switchCategory(Category c) async {
+    if (_needsCurrentDirectory) return;
     setState(() {
       _selectedFilters = _filtersFor(c, preserve: c.id == _categoryId);
       _categoryId = c.id;
@@ -461,7 +501,7 @@ class BrowsePageState extends State<BrowsePage> {
   }
 
   Future<void> _selectFilter(models.CategoryFilter filter, String value) async {
-    if (_selectedFilters[filter.key] == value) return;
+    if (_needsCurrentDirectory || _selectedFilters[filter.key] == value) return;
     setState(() {
       _selectedFilters = {..._selectedFilters, filter.key: value};
       _items = [];

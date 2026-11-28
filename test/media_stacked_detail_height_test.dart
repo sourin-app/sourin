@@ -185,6 +185,153 @@ void main() {
     resolved.deleteSync(recursive: true);
   });
 
+  for (final brightness in [Brightness.light, Brightness.dark]) {
+    testWidgets('visible sidebar Escape returns once in $brightness',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(900, 600);
+      addTearDown(tester.view.reset);
+      final navigator = GlobalKey<NavigatorState>();
+      final theme = AppTheme.themeFor(brightness);
+      var returns = 0;
+      bool? pauseResult;
+      try {
+        await tester.pumpWidget(MaterialApp(
+          navigatorKey: navigator,
+          theme: theme,
+          builder: (_, child) => AppThemeHost(data: theme, child: child!),
+          home: const SizedBox(key: ValueKey('previous-page')),
+        ));
+        unawaited(navigator.currentState!.push<bool>(MaterialPageRoute(
+          builder: (_) => Padding(
+            padding: const EdgeInsets.only(top: AppMetrics.titleBarHeight),
+            child: MediaPage(
+              provider: _provider,
+              id: _item,
+              title: _title,
+              episodeId: 'PAN1:1',
+              episodeTitle: 'PAN1 正片',
+              episodeIndex: 0,
+              episodes: [for (final row in _episodeRows) Episode.fromJson(row)],
+              sourceCode: 'PAN1',
+              isTouchOnly: false,
+            ),
+          ),
+        )).then((value) {
+          returns++;
+          pauseResult = value;
+        }));
+        await _advance(tester);
+        final episode = _insideDetail(find.text('PAN1 中文字幕'));
+        expect(episode.hitTestable(), findsOneWidget);
+        final focus = Focus.of(tester.element(episode));
+        final playerFocus = tester.widget<Focus>(find.descendant(
+          of: find.byType(PlayerPage),
+          matching: find.byWidgetPredicate((widget) => widget is Focus &&
+              widget.focusNode?.debugLabel == 'PlayerPage'),
+        )).focusNode!;
+        playerFocus.requestFocus();
+        await _advance(tester);
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await _advance(tester);
+
+        // A child that consumes Escape must get first refusal.
+        final consuming = FocusNode(onKeyEvent: (_, event) =>
+            event.logicalKey == LogicalKeyboardKey.escape
+                ? KeyEventResult.handled : KeyEventResult.ignored);
+        final attachment = consuming.attach(tester.element(episode));
+        attachment.reparent(parent: focus);
+        consuming.requestFocus();
+        await _advance(tester);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _advance(tester);
+        expect(returns, 0);
+        expect(find.byType(MediaPage), findsOneWidget);
+        attachment.detach();
+        consuming.dispose();
+
+        // Same-route text entry remains in the detail focus branch. The test
+        // overlay supplies an editor without replacing the real detail page.
+        final inputFocus = FocusNode();
+        var inputDismisses = 0;
+        final editor = OverlayEntry(builder: (_) => Positioned(
+          left: 460, top: 100, width: 250, height: 80,
+          child: Focus(
+            parentNode: focus,
+            child: Actions(
+              actions: {
+                DismissIntent: CallbackAction<DismissIntent>(onInvoke: (_) {
+                  inputDismisses++;
+                  return null;
+                }),
+              },
+              child: Material(child: TextField(focusNode: inputFocus)),
+            ),
+          ),
+        ));
+        Overlay.of(tester.element(episode)).insert(editor);
+        await _advance(tester);
+        inputFocus.requestFocus();
+        await _advance(tester);
+        expect(debugPlayerIsTypingForProbe(), isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _advance(tester);
+        expect(inputDismisses, 1);
+        expect(returns, 0);
+        expect(find.byType(MediaPage), findsOneWidget);
+        editor.remove();
+        editor.dispose();
+        await _advance(tester);
+        inputFocus.dispose();
+
+        // A covering route must not be popped by stale sidebar focus.
+        unawaited(navigator.currentState!.push<void>(MaterialPageRoute(
+          builder: (_) => const SizedBox(key: ValueKey('covering-page')),
+        )));
+        await _advance(tester);
+        focus.requestFocus();
+        await _advance(tester);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _advance(tester);
+        expect(find.byKey(const ValueKey('covering-page')), findsOneWidget);
+        expect(returns, 0);
+        navigator.currentState!.pop();
+        await _advance(tester);
+
+        expect(debugPlayerOpenHintsForProbe(), isTrue);
+        await _advance(tester);
+        focus.requestFocus();
+        await _advance(tester);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _advance(tester);
+        expect(returns, 0);
+        expect(find.byType(MediaPage), findsOneWidget);
+        if (debugPlayerAnySheetOpen() == true) {
+          playerFocus.requestFocus();
+          await _advance(tester);
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await _advance(tester);
+        }
+        expect(debugPlayerAnySheetOpen(), isFalse);
+        focus.requestFocus();
+        await _advance(tester);
+        expect(focus.hasPrimaryFocus, isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _advance(tester);
+        expect(find.byType(MediaPage), findsNothing,
+            reason: 'Escape from the visible sidebar must use player exit.');
+        expect(find.byKey(const ValueKey('previous-page')), findsOneWidget);
+        expect(returns, 1);
+        expect(pauseResult, isFalse,
+            reason: 'The original player exit must return playback intent.');
+        expect(forwarded, isEmpty);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await _unmount(tester);
+      }
+    });
+  }
+
   for (final key in [
     LogicalKeyboardKey.enter,
     LogicalKeyboardKey.space,

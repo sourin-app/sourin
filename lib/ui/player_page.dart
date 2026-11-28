@@ -1040,6 +1040,7 @@ class _PlayerPageState extends State<PlayerPage>
         MediaSession,
         MediaProgressSession,
         MediaLineSession,
+        MediaDetailKeyboardSession,
         LivePlaybackTarget {
   late final Player _player;
   late final VideoController _controller;
@@ -17495,6 +17496,21 @@ class _PlayerPageState extends State<PlayerPage>
     if (identical(f, _pageFocusNode)) return true;
     // ★ `ancestors` 是惰性 Iterable —— 用 `any` 短路，别展开整个链
     return f.ancestors.any((a) => identical(a, _pageFocusNode));
+  }
+
+  @override
+  bool handleDetailEscape(KeyEvent event) {
+    // The detail pane calls only after its focused child has declined the key.
+    // Covered routes, text entry and player sheets keep ownership of Escape.
+    if (!mounted ||
+        event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.escape ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        _anySheetOpen ||
+        _isTypingInField()) {
+      return false;
+    }
+    return _onKey(_pageFocusNode, event) == KeyEventResult.handled;
   }
 
   /// 处理按键

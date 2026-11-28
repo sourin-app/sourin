@@ -21,6 +21,7 @@
 
 import '../core/models.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 /// A transient playback observation, not a completed-episode/history record.
 class MediaPlaybackProgress {
@@ -59,6 +60,11 @@ abstract interface class MediaProgressSession {
 /// Windowed detail controls reuse the player's episode matching and resume path.
 abstract interface class MediaLineSession {
   void selectEpisodeLine(String flag);
+}
+
+/// Escape bubbling from the embedded detail controls uses the player exit path.
+abstract interface class MediaDetailKeyboardSession {
+  bool handleDetailEscape(KeyEvent event);
 }
 
 /// 播放请求 —— 「要播哪一个作品的哪一集/哪条线路」

@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +11,7 @@ import 'package:sourin_spike/core/source_health.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/shell.dart' show SourinApp;
 import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/spatial_nav.dart';
 import 'package:sourin_spike/ui/remote_bridge.dart';
 import 'package:sourin_spike/ui/settings/source_manager_page.dart';
 import 'package:sourin_spike/ui/settings/theme_page.dart';
@@ -18,6 +20,7 @@ import 'package:sourin_spike/ui/titlebar_visibility.dart';
 import 'package:sourin_spike/ui/widgets/app_dialog_shell.dart';
 import 'package:sourin_spike/ui/widgets/app_miuix_dialog_host.dart';
 import 'package:sourin_spike/ui/widgets/settings_kit.dart';
+import 'package:sourin_spike/ui/widgets/settings_sub_page.dart';
 
 import 'support/follow_fixture.dart';
 
@@ -85,6 +88,65 @@ bool _focusInsideMiuixDialog() {
 }
 
 void main() {
+  for (final reduced in [false, true]) {
+    testWidgets(
+      'Windows settings preview receives Escape after deferred focus reduced=$reduced',
+      (tester) async {
+        tester.platformDispatcher.accessibilityFeaturesTestValue =
+            FakeAccessibilityFeatures(disableAnimations: reduced);
+        addTearDown(
+          tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+        );
+        await _mount(tester, ready: true);
+        await tester.tap(find.text('设置').last);
+        await tester.pumpAndSettle();
+        final preview = find.text('试试页面切换');
+        await tester.scrollUntilVisible(
+          preview,
+          400,
+          scrollable: find
+              .descendant(
+                of: find.byType(SettingsPage),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.tap(preview, kind: PointerDeviceKind.mouse);
+        // Pump the intermediate frames too: the observer retries during route
+        // entry, not only after the page has settled.
+        for (var frame = 0; frame < 40; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('动画预览'), findsOneWidget);
+        // Resolve a late priming attempt as seen in the guest trace.
+        primeFocus();
+        await tester.pumpAndSettle();
+        final focus = FocusManager.instance.primaryFocus;
+        var insidePage = false;
+        focus?.context?.visitAncestorElements((element) {
+          if (element.widget is SettingsSubPage) insidePage = true;
+          return !insidePage;
+        });
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        final returned = find.text('动画预览').evaluate().isEmpty;
+        final focusDescription = focus.toString();
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+        expect(
+          insidePage,
+          isTrue,
+          reason:
+              'New page must receive keyboard input; focus was $focusDescription',
+        );
+        expect(returned, isTrue, reason: 'Escape must return to settings');
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
+  }
+
   testWidgets(
     'Windows settings navigation keeps repeated close dialog focus above covered pages',
     (tester) async {

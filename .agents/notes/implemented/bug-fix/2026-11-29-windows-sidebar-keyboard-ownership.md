@@ -1,10 +1,10 @@
 # Windows 详情栏的键盘归属
 
-Status: 修复与页面回归通过，候选程序后继待验。
+Status: 修复与页面回归通过；v109浅色实际Enter通过，滚动后焦点可见性另行修复。
 
 Relations: 接续[最小窗口选集区](2026-11-29-windows-minimum-sidebar-episodes.md)，关联[Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)14/15/18。
 
-v108/v297实际900×600窗口已完整显示500集的长标题按钮。暂停109秒后，滚轮到19～23集，固定标题和操作区不移动；原鼠标选择22集正确更新身份，该fixture只为前两集提供媒体，22集无地址是测试输入限制。键盘Tab确实到达`_EpisodeButton`，但Enter触发了播放器全屏，没有选择剧集。Esc退出全屏通过。整轮`guest-v1/narrow-v297-result.json`保持false，深色最小窗口尚待验。
+v108/v297实际900×600窗口已完整显示500集的长标题按钮。暂停109秒后，滚轮到19～23集，固定标题和操作区不移动；原鼠标选择22集正确更新身份，该fixture只为前三集提供媒体，22集无地址是测试输入限制。键盘Tab确实到达`_EpisodeButton`，但Enter触发了播放器全屏，没有选择剧集。Esc退出全屏通过。整轮`guest-v1/narrow-v297-result.json`保持false，深色最小窗口尚待验。
 
 播放器的early键盘兜底只判断焦点是否在PlayerPage子树内，把同一路由的详情栏兄弟节点误判成旧页面遗留焦点。现在非全屏时，同一路由中已有实际控件焦点则由该控件处理按键。输入框、浮层、播放器自身焦点和无控件焦点的原兜底均保持；全屏保留的offstage详情焦点不阻断Esc。
 

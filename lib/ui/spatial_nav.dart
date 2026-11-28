@@ -326,7 +326,10 @@ List<_Candidate> _collect() {
        */
       if (child.canRequestFocus &&
           !child.skipTraversal &&
-          _isLeafFocusTarget(child)) {
+          _isLeafFocusTarget(child) &&
+          // Covered routes keep their focus nodes and layout while alive.
+          // A delayed priming attempt must not move a modal's focus into them.
+          (ctx == null || (ModalRoute.of(ctx)?.isCurrent ?? true))) {
         final ro = child.context?.findRenderObject();
         if (ro is RenderBox && ro.hasSize && ro.attached) {
           final size = ro.size;

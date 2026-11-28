@@ -1452,7 +1452,7 @@ bool seedFocusToFirst() {
 ///    所以这里把它归到"需要 prime"那一类，而不是当成一个正常起点。
 ///
 /// 返回是否成功放置焦点。
-bool primeFocus() {
+bool primeFocus({Route<dynamic>? route}) {
   final cur = FocusManager.instance.primaryFocus;
 
   /*
@@ -1463,7 +1463,14 @@ bool primeFocus() {
    */
   if (cur != null && _isLeafFocusTarget(cur)) return false;
 
-  return _primeTarget() != null;
+  final context = cur?.context;
+  final focusedRoute = context == null ? null : ModalRoute.of(context);
+  final page = route ??
+      (focusedRoute is PageRoute && focusedRoute.isCurrent
+          ? focusedRoute
+          : null);
+  // The first route retains the existing desktop caption startup seed.
+  return _primeTarget(withinRoute: page?.isFirst == true ? null : page) != null;
 }
 
 /// 选出"该把焦点种给谁"并种下去；返回被选中的候选（没得种返回 null）
@@ -1485,8 +1492,15 @@ bool primeFocus() {
 ///              跳去左上角会很突兀）
 /// ```
 /// 所以选择策略由 [selector] 外置，而不是硬编码一种。
-_Candidate? _primeTarget({int Function(_Candidate a, _Candidate b)? selector}) {
-  final candidates = _collect();
+_Candidate? _primeTarget({
+  int Function(_Candidate a, _Candidate b)? selector,
+  Route<dynamic>? withinRoute,
+}) {
+  final candidates = _collect().where((candidate) {
+    if (withinRoute == null) return true;
+    final context = candidate.node.context;
+    return context != null && ModalRoute.of(context) == withinRoute;
+  }).toList();
   if (candidates.isEmpty) return null;
 
   /*
@@ -1708,10 +1722,16 @@ class FocusPrimingObserver extends NavigatorObserver {
   /// 新页面真的没有可聚焦控件时，最多排 8 帧就停，不会无限排。
   final int maxPrimeTries;
 
-  void _prime() {
+  void _prime(Route<dynamic>? route) {
+    // Modal hosts own their autofocus/editor and closed-loop Tab traversal.
+    // Seeding a button here would change their initial Tab/Shift+Tab order.
+    if (route == null || route is PopupRoute) return;
     var tries = 0;
     void attempt() {
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        // A previous page's delayed callback must not seed focus after another
+        // page or modal has replaced it. The caption is outside all routes.
+        if (!route.isCurrent) return;
         /*
          * ★ 停止条件只有"真的种上了"。
          *
@@ -1720,7 +1740,7 @@ class FocusPrimingObserver extends NavigatorObserver {
          *    我第一版就是这么写的（`.probe/an_obs13_probe_test.dart`），
          *    结果第 1 帧就停了，什么都没改善。
          */
-        if (primeFocus()) return;
+        if (primeFocus(route: route)) return;
         if (++tries >= maxPrimeTries) return;
         attempt();
       });
@@ -1732,26 +1752,26 @@ class FocusPrimingObserver extends NavigatorObserver {
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didPush(route, previousRoute);
-    _prime();
+    _prime(route);
   }
 
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didPop(route, previousRoute);
     // 返回上一页后，原来那页的焦点可能被销毁了 -> 也要重新种
-    _prime();
+    _prime(previousRoute);
   }
 
   @override
   void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didRemove(route, previousRoute);
-    _prime();
+    _prime(previousRoute);
   }
 
   @override
   void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
     super.didReplace(newRoute: newRoute, oldRoute: oldRoute);
-    _prime();
+    _prime(newRoute);
   }
 }
 

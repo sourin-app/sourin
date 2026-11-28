@@ -325,6 +325,20 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
   late String _contentId = widget.id;
   late PlaybackEntrySnapshot? _entrySnapshot = widget.entrySnapshot;
 
+  void _onPlayerSourceChanged(
+    PlaybackEntrySnapshot snapshot,
+    String? episodeId,
+  ) {
+    if (!mounted) return;
+    setState(() {
+      _provider = snapshot.provider;
+      _contentId = snapshot.id;
+      _entrySnapshot = snapshot;
+      _detailTitle = snapshot.detail.title;
+      _currentEpisodeId = episodeId;
+    });
+  }
+
   /*
    * ★★★ T27-04（首页收藏点本地条目播放失败）：本页的**本地会话裁决值**
    *
@@ -897,6 +911,13 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
   ///   ⇒ `PlayerPage.applySession` 的"同一会话"分支**只更新标题、不重启流**
   ///   （那条分支的存在理由就是这件事，见它的注释）。
   Future<void> _onDetailLoaded(MediaDetail d) async {
+    final entry = _entrySnapshot;
+    final catalogue = entry != null &&
+            entry.matches(_provider, _contentId) &&
+            identical(entry.detail, d) &&
+            entry.catalogueSource == entry.sourceCode
+        ? entry.catalogue
+        : null;
     // The initial sidebar has consumed it. A later remount must load afresh.
     _entrySnapshot = null;
     debugPrint('[MEDIA] 详情已加载: 「${d.title}」⇒ 转给播放器顶栏');
@@ -938,7 +959,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
      * ⚠️ 必须用 `updateEpisodes` 而**不是** `applySession` ——
      *    后者会重新解析流（黑屏 + 丢进度），而这里只是"补列表"。
      */
-    _session?.updateEpisodes(d.episodes);
+    _session?.updateEpisodes(catalogue ?? d.episodes);
 
     /*
      * ★★★ task-11 ②：记下**详情加载回来的真标题** —— 下载面板靠它认「这部剧」。
@@ -1611,6 +1632,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
 
     final player = PlayerPage(
       key: _playerKey,
+      onSourceChanged: _onPlayerSourceChanged,
       provider: _provider,
       id: _contentId,
       title: widget.title,

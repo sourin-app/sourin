@@ -83,6 +83,7 @@ import 'core/device.dart';
 import 'core/disk_cache.dart';
 import 'core/playback_disk_cache.dart';
 import 'core/playback_entry_snapshot.dart';
+import 'ui/playback_entry_page.dart';
 import 'core/playback_resume.dart' show CachedPlaybackIdentity;
 import 'core/ffi.dart';
 import 'core/ui_prefs.dart';
@@ -5570,7 +5571,7 @@ class _ShellPageState extends State<ShellPage>
    */
 
   /// 正在解析续播位置的条目 —— 键 = `provider|id`（见上面那段注释）
-  final Set<String> _resumeResolveInFlight = <String>{};
+  final Map<String, Object> _resumeResolveInFlight = <String, Object>{};
 
   /// 测试门禁：给"解析续播位置"注入延迟（默认 null ⇒ 生产路径逐字不变）
   ///
@@ -5670,11 +5671,30 @@ class _ShellPageState extends State<ShellPage>
      *   reason 里带上这个键，是为了让日志能区分"被防重入挡掉"与"没点中"。
      */
     final inFlightKey = '$provider|$id';
-    if (!debugResumeDedupeOff && _resumeResolveInFlight.contains(inFlightKey)) {
+    if (!debugResumeDedupeOff && _resumeResolveInFlight.containsKey(inFlightKey)) {
       debugPrint('[NAV] ★ 续播定位进行中 ⇒ 忽略重复点击（$inFlightKey）');
       return;
     }
-    if (!debugResumeDedupeOff) _resumeResolveInFlight.add(inFlightKey);
+    final attempt = Object();
+    if (!debugResumeDedupeOff) _resumeResolveInFlight[inFlightKey] = attempt;
+    void releaseAttempt() {
+      if (identical(_resumeResolveInFlight[inFlightKey], attempt)) {
+        _resumeResolveInFlight.remove(inFlightKey);
+      }
+    }
+    final navigator = Navigator.of(context);
+    final entry = Platform.isWindows
+        ? PlaybackEntryPage(navigator, onClosed: releaseAttempt)
+        : null;
+    bool entryActive() => mounted && (entry?.isActive ?? true);
+    void showMedia(MaterialPageRoute<void> media) {
+      if (!entryActive()) return;
+      if (entry != null) {
+        entry.show(media.builder);
+      } else {
+        navigator.push(media);
+      }
+    }
 
     final health = SourceHealthStore.instance;
     final configuration = health.captureConfiguration(provider);
@@ -5682,9 +5702,10 @@ class _ShellPageState extends State<ShellPage>
         !health.isConfigurationCurrent(configuration);
     var pushed = false;
     void stopSelected(String message) {
-      if (pushed || !mounted) return;
+      if (pushed || !entryActive()) return;
       pushed = true;
-      if (ModalRoute.of(context)?.isCurrent ?? true) {
+      final visible = entry?.close() ?? (ModalRoute.of(context)?.isCurrent ?? true);
+      if (visible) {
         showAppToast(context, configurationChanged()
             ? '内容源配置已更新，请重新打开作品。' : message);
       }
@@ -5702,9 +5723,9 @@ class _ShellPageState extends State<ShellPage>
         stopSelected('暂时无法确认这条观看记录对应的剧集，请稍后重试。');
         return;
       }
-      if (pushed || !mounted) return;
+      if (pushed || !entryActive()) return;
       pushed = true;
-      Navigator.of(context).push(_mediaRoute(provider, id));
+      showMedia(_mediaRoute(provider, id));
     }
 
     try {
@@ -5718,7 +5739,9 @@ class _ShellPageState extends State<ShellPage>
       final delay = debugResumeResolveDelay;
       if (delay != null) await delay(provider, id);
 
+      if (!entryActive()) return;
       final rows = await SourinApi.listAllProgress();
+      if (!entryActive()) return;
       final mine = rows
           .where(
             (p) =>
@@ -5737,7 +5760,7 @@ class _ShellPageState extends State<ShellPage>
         sourceId: provider, contentId: id, progress: mine,
         selectedEpisodeId: selectedEpisodeId,
       );
-      if (pushed || !mounted) return;
+      if (pushed || !entryActive()) return;
       if (stopChangedConfiguration()) return;
       if (cachedIdentity != null &&
           cachedIdentity.isCurrent &&
@@ -5747,7 +5770,7 @@ class _ShellPageState extends State<ShellPage>
             .where((p) => p.episodeId == cachedIdentity.episodeId)
             .firstOrNull;
         pushed = true;
-        Navigator.of(context).push(_mediaRoute(
+        showMedia(_mediaRoute(
           provider, id,
           title: cachedIdentity.title,
           cover: matchedProgress?.cover,
@@ -5759,6 +5782,7 @@ class _ShellPageState extends State<ShellPage>
       }
 
       final d = await SourinApi.getDetail(provider, id);
+      if (!entryActive()) return;
       var eps = d.episodes;
       String? sourceCode;
       String? fetchedCatalogueSource;
@@ -5795,6 +5819,7 @@ class _ShellPageState extends State<ShellPage>
         }
       }
 
+      if (!entryActive()) return;
       // A history card is an explicit episode selection. Work-only entries
       // retain the established furthest-episode policy.
       var best = -1;
@@ -5827,10 +5852,10 @@ class _ShellPageState extends State<ShellPage>
       debugPrint(
         '[NAV] 续播定位：$provider:$id ⇒ 第 ${best + 1}/${eps.length} 集 (${ep.id})',
       );
-      if (pushed || !mounted) return;
+      if (pushed || !entryActive()) return;
       if (stopChangedConfiguration()) return;
       pushed = true;
-      Navigator.of(context).push(
+      showMedia(
         _mediaRoute(
           provider,
           id,
@@ -5866,7 +5891,7 @@ class _ShellPageState extends State<ShellPage>
        *    逐条清必然漏一处，而漏掉的那一处会让该条目**永久点不开**。
        *    finally 是唯一不用逐条维护的写法（本仓铁律：同一纪律只有一个实现）。
        */
-      _resumeResolveInFlight.remove(inFlightKey);
+      releaseAttempt();
     }
   }
 

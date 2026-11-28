@@ -5218,6 +5218,9 @@ const Duration kPlaybackTimeoutWindowSlack = Duration(milliseconds: 500);
 /// ⚠️ 窗口**必须**由 [kPlaybackNetworkTimeoutSeconds] 算出来，
 ///    不许写字面量 5.0 —— 否则哪天把 `network-timeout` 调大，这一档永远不命中。
 enum PlaybackFailureKind {
+  /// The request belongs to a source configuration that has been replaced.
+  configurationChanged,
+
   /// Selected line catalogue has no episode matching the current episode.
   missingEpisode,
 
@@ -5292,6 +5295,7 @@ class PlaybackFailure {
   ///
   /// ⚠️ 不许出现：宿主类名、内部代理地址、开发过程用语。
   String get headline => switch (kind) {
+    PlaybackFailureKind.configurationChanged => '内容源配置已更新',
     PlaybackFailureKind.missingEpisode => '这条线路没有当前集',
     PlaybackFailureKind.source => '这个源没有返回可播放地址',
     /*
@@ -5333,6 +5337,7 @@ class PlaybackFailure {
 
   /// 给用户的**下一步**（空串 = 没什么可说的，别硬凑）
   String get nextStep => switch (kind) {
+    PlaybackFailureKind.configurationChanged => '点「重试」，使用当前配置重新获取播放地址。',
     PlaybackFailureKind.missingEpisode => '换一条线路，或从这条线路选择其他集。',
     PlaybackFailureKind.source => '换一个源，或者换一集再试。',
     /*
@@ -5380,6 +5385,9 @@ class PlaybackFailure {
 ///   `network` / `unknown` **不冒认**——写「说不清」比写错强。
 /// ```
 enum PlaybackFailureOwner {
+  /// A local source edit retired the request; no provider fault is established.
+  configuration,
+
   /// A known catalogue mismatch; no media request or decoder failure occurred.
   catalogue,
 
@@ -5405,6 +5413,7 @@ extension PlaybackFailureOwnerText on PlaybackFailureOwner {
   /// ⚠️ 不许出现：宿主类名、内部代理地址、"插件"以外的实现术语、
   ///    开发过程用语、具体端口。
   String get label => switch (this) {
+    PlaybackFailureOwner.configuration => '内容源配置',
     PlaybackFailureOwner.catalogue => '线路目录',
     PlaybackFailureOwner.plugin => '插件侧问题',
     PlaybackFailureOwner.player => '播放器问题',
@@ -5424,6 +5433,7 @@ extension PlaybackFailureOwnerText on PlaybackFailureOwner {
 ///   不许 UI 里再写一份 switch。
 /// ```
 PlaybackFailureOwner ownerOf(PlaybackFailureKind kind) => switch (kind) {
+  PlaybackFailureKind.configurationChanged => PlaybackFailureOwner.configuration,
   PlaybackFailureKind.missingEpisode => PlaybackFailureOwner.catalogue,
   // ── 插件侧 ──────────────────────────────────────────────
   // 「这个源没有返回可播放地址」= 插件取流失败 / 返回空列表 /
@@ -5848,6 +5858,17 @@ class PlaybackErrorText {
      */
     final display = forDisplay(text);
     final lower = text.toLowerCase();
+
+    // Only the structured ownership decision establishes this condition.
+    // Upstream prose or a late HTTP error must not override that decision.
+    if (kindHint == 'source_changed' ||
+        (kindHint == null && error is SourinCoreException &&
+            error.kind == 'source_changed')) {
+      return const PlaybackFailure(
+        kind: PlaybackFailureKind.configurationChanged,
+        detail: '内容源配置已更新，请重试',
+      );
+    }
 
     // Only an explicit catalogue decision establishes this failure. Upstream
     // prose alone cannot prove which episode is missing from a selected line.

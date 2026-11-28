@@ -152,5 +152,34 @@ void main() {
     expect(playback.detail, '内容源配置已更新，请重试');
     expect(playback.canRetry, isTrue);
     expect(playback.owner, isNot(PlaybackFailureOwner.remote));
+    expect(playback.owner, isNot(PlaybackFailureOwner.plugin));
+    expect(playback.headline, '内容源配置已更新');
+    expect(playback.nextStep, '点「重试」，使用当前配置重新获取播放地址。');
+  });
+
+  test('structured configuration changes take priority over stale error prose', () {
+    for (final error in [
+      SourinCoreException('old HTTP 503', 'source_changed'),
+      'SourinCoreException(source_changed): old HTTP 503',
+    ]) {
+      final playback = PlaybackErrorText.classify(error, kindHint: 'source_changed');
+      expect(playback.kind, PlaybackFailureKind.configurationChanged);
+      expect(playback.detail, '内容源配置已更新，请重试');
+      expect(playback.owner, PlaybackFailureOwner.configuration);
+      expect(playback.canRetry, isTrue);
+    }
+    final typed = PlaybackErrorText.classify(
+      SourinCoreException('old HTTP 503', 'source_changed'),
+    );
+    expect(typed.kind, PlaybackFailureKind.configurationChanged);
+    expect(
+      PlaybackErrorText.classify('内容源配置已更新，请重试').kind,
+      isNot(PlaybackFailureKind.configurationChanged),
+      reason: 'Upstream text alone cannot prove configuration replacement.',
+    );
+    expect(
+      PlaybackErrorText.classify('HTTP 503', kindHint: 'network').kind,
+      PlaybackFailureKind.network,
+    );
   });
 }

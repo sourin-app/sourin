@@ -44,6 +44,9 @@ void main() {
         isTrue,
       );
       expect(lines.join(), isNot(contains('private')));
+      expect(lines.join(), contains('framesEnabled=true'));
+      expect(lines.join(), contains('phase=idle'));
+      expect(lines.join(), contains('rasterFrames='));
       diagnostics.stop();
       lines.clear();
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);

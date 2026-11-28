@@ -1,6 +1,6 @@
 # Windows 播放请求配置更新提示
 
-Status: implemented; component checks passed; packaged Windows successor pending
+Status: implemented; component checks and packaged Windows player exit/update/reopen acceptance passed
 
 Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)12、14；接续[内容请求归属](2026-11-28-windows-source-content-roundtrip.md)。
 
@@ -24,4 +24,21 @@ Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-clie
 
 ## Consequences
 
-没有修改播放请求、缓存、超时和重试策略。实际 Windows 解析退出/配置更新/重开后继继续，完整12与18项交付保持开放；不替代网盘、性能或最终真实资料启动。
+没有修改播放请求、缓存、超时和重试策略。完整12与18项交付保持开放；不替代网盘、性能或最终真实资料启动。
+
+## Windows packaged acceptance
+
+v94对应产品提交`ac4d4e31f27ba1f6c73cd655e88f7ed85d9d11f0`，重新构建AOT。845个产品输入、67个运行成员及ZIP逐SHA一致；归档`Sourin-Windows-v94-candidate-20261128.zip`，49,315,813字节，SHA256 `D7402EEDEE5309FFC621D0105B414E2CE0C2600D0721828244365E88468CC5CF`。
+
+原作品卡进入播放器并发出真实解析请求，原返回退出播放器，再通过原设置/父订阅按钮连续更新A→B→A。旧请求在更新完成后返回，再由原作品卡重新进入播放。
+
+| 证据 | 旧HTTP响应 | 两次更新完成 | 旧响应送达 | 新视频暂停/历史 |
+| --- | --- | --- | --- | --- |
+| `resolve-cycle-actual-v217/result.json` | 200 | 10.277秒 | 10.432秒 | 33秒 |
+| `resolve-cycle-actual-v218/result.json` | 503 | 8.565秒 | 8.656秒 | 29秒 |
+
+两轮均12步成功、原Ask/Quit自然exit0，Job零成员持续8.075/8.032秒。旧结果没有跳页、没有覆盖解析健康记录；每轮仅当前地址发生一次native open，实际960×540画面推进，暂停前后截图和SQLite位置一致，loading已结束。成功旧请求读取过一次旧HLS清单，这是Rust解析候选时的时长探测；没有旧视频分段请求，不误称旧地址零请求。失败轮HTTP503是输入响应，解析最终按原实现归为不支持，不能将HTTP状态等同于最终错误类型。
+
+七表与20个资料文件逐轮恢复，插件文件内容保持；夹具自然退出，无宿主输入、焦点抢占或桌面切换。v217的step001、v218的step003截图超过transport 25秒等待，原false日志保留；原receipt随后成功，检查原图后从下一步续跑，没有重复GUI动作。
+
+本路径在父更新前已销毁PlayerPage；保留页面时配置变化、正确配置提示和原“重试”由上面的6项组件场景证明，不能混称实际包已覆盖。测试视频无音轨、无封面URL，不计入声音、网盘或封面验收。完整12的JS榜单等请求归属继续。

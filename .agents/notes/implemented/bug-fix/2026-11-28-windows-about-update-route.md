@@ -1,6 +1,6 @@
 # 关于页更新结果的页面归属
 
-Status: implemented; Windows regression passed; packaged successor pending
+Status: implemented; Windows regression and packaged About successors passed
 
 Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)06；承接[启动更新失败反馈](2026-11-28-windows-update-failure-feedback.md)。
 
@@ -27,7 +27,16 @@ Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-clie
 - `about-route-actual-v199/result.json` 保留工具false：延迟响应头触发20秒超时及公开元数据回退403，没有复现预期旧弹窗；原退出0、Job零8.012秒，七表不变、20文件恢复、845产品输入/67成员/ZIP一致。
 - `about-route-actual-v200/result.json` 保留桌面守卫false：宿主桌面变化时租约返回`INPUT_DESKTOP_UNAVAILABLE:5`，原工具停止且仅隔离Job强制清理，未继续GUI输入；确认目标进程已消失后恢复资料。七表不变、20文件逐字恢复、845产品输入/67成员/ZIP一致。该轮不称自然退出或页面通过。
 
-匹配修复的AOT及实际Windows后继仍待完成，完整06和18项交付保持开放。
+### v91 Windows实际后继
+
+v91对应产品提交`77b71e12dbf5af5d79acdce9f89b632a786d5b11`，重新编译AOT，845产品输入、67包成员和ZIP逐SHA一致，仅`data/app.so`相对v90变化。ZIP `Sourin-Windows-v91-candidate-20261128.zip`，SHA256 `3E2DBC47C63495BDB7AF1A44969C9AE44EDF6191AECB7C28E1C7B12C6E0D8768`。
+
+- `about-route-actual-v201/result.json`：深色原“关于→检查更新→全局代理设置”，晚到新版不弹窗、晚到无效元数据不串Toast；十张旧失败采样与最终代理页逐像素相同。返回原About检查失败时短提示可见，第7–9帧到期消失；原按钮再次检查正常显示新版对话框，原“稍后”关闭。四张关键截图已查看，提示前后上方控件与底部区域逐像素相同。31步自然exit0，Job零8.044秒。
+- `about-download-actual-v202/result.json`：浅色原“检查更新→下载更新→全局代理设置”，55字节自造不可执行文件按真实digest下载校验成功后保留在隔离updates目录，未触发打开；十张采样与代理页终态相同。返回About原按钮重试、重新下载同一文件后，Windows真实拒绝打开一次，Toast显示“没能自动打开安装包，请在「关于」页重试更新。”且第7–9帧消失。原检查按钮、全局代理按钮和镜像选项像素不变。三张关键截图已查看，23步自然exit0，Job零8.051秒，没有安装器运行。
+- v202首轮像素审查误用整段底部区域，把Toast阴影y805–810算进控件；原false及差异矩形保留。后继依据实际按钮/选项矩形比较通过，未改变截图、产品或Toast时长。
+- 两轮各七表不变、20个配置/插件文件逐字恢复，实际网络请求均为本机夹具，两个夹具自然退出。锁屏期间只运行已授权非输入desktop，无宿主输入、焦点或桌面切换。
+
+上述About检查和下载入口实际闭环。完整06其他受影响入口及18项交付保持开放。
 
 ## Alternatives considered
 

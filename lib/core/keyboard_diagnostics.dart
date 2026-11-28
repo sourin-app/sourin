@@ -1,3 +1,5 @@
+import 'dart:ui' show FrameTiming;
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -9,10 +11,15 @@ class KeyboardDiagnostics {
   final void Function(String) write;
   bool _installed = false;
   int _lines = 0;
+  int _rasterFrames = 0;
+  final Stopwatch _clock = Stopwatch();
+  int? _lastRasterMs;
 
   void start() {
     if (_installed) return;
     _installed = true;
+    _clock.start();
+    WidgetsBinding.instance.addTimingsCallback(_timings);
     HardwareKeyboard.instance.addHandler(_hardware);
     FocusManager.instance.addEarlyKeyEventHandler(_early);
     FocusManager.instance.addLateKeyEventHandler(_late);
@@ -23,6 +30,8 @@ class KeyboardDiagnostics {
   void stop() {
     if (!_installed) return;
     _installed = false;
+    WidgetsBinding.instance.removeTimingsCallback(_timings);
+    _clock.stop();
     HardwareKeyboard.instance.removeHandler(_hardware);
     FocusManager.instance.removeEarlyKeyEventHandler(_early);
     FocusManager.instance.removeLateKeyEventHandler(_late);
@@ -66,6 +75,24 @@ class KeyboardDiagnostics {
 
   void _focusChanged() => _record('focus-changed');
 
+  void _timings(List<FrameTiming> timings) {
+    _rasterFrames += timings.length;
+    _lastRasterMs = _clock.elapsedMilliseconds;
+  }
+
+  String _frameState() {
+    final binding = WidgetsBinding.instance;
+    final age = _lastRasterMs == null
+        ? -1
+        : _clock.elapsedMilliseconds - _lastRasterMs!;
+    return 'framesEnabled=${binding.framesEnabled}'
+        ' scheduled=${binding.hasScheduledFrame}'
+        ' phase=${binding.schedulerPhase.name}'
+        ' lifecycle=${binding.lifecycleState?.name}'
+        ' transientCallbacks=${binding.transientCallbackCount}'
+        ' rasterFrames=$_rasterFrames rasterAgeMs=$age';
+  }
+
   void _record(String event) {
     if (_lines++ >= 400) return;
     final primary = FocusManager.instance.primaryFocus;
@@ -82,7 +109,7 @@ class KeyboardDiagnostics {
       return widgets.length < 32;
     });
     try {
-      write('$event chain=$chain widgets=${widgets.join('>')}');
+      write('$event ${_frameState()} chain=$chain widgets=${widgets.join('>')}');
     } catch (_) {
       // A diagnostic sink must never affect input dispatch.
     }

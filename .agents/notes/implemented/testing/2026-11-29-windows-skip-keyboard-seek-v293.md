@@ -25,3 +25,7 @@ fixture 通过 stop.request 自然 exit0；产品退出、审计完成后暂停�
 证据根：`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1`。
 
 主要结果为 `windows-full-session-isolation-v1/guest-v1/skip-v293-result.json`、`recovery-audit-v293.json`、`interrupted-v292.json`、`paused-v293.json`。审计脚本 `audit_guest_skip_v293.py` 核对原回执、截图 SHA、正常退出及恢复内容，并更新外置 CURRENT_STATE，原中断结果保持 false。
+
+后继 `skip-completion-v294/result.json` 完成完整17范围的覆盖审计：11组结果与64份带SHA引用文件通过核对。包括v31非法纠正/保存/跨进程读回及实际片头、v32草稿重置取消/关闭/单点清除/确认全空、v33新进程空读回、v34深色矮窗、v114/v115五小时明暗范围及自动片尾倒计时、v153保存失败草稿与原重试、v262原生/组件主动seek、v293实际键盘和主动seek。旧false仅引用其明确通过字段，原值不改；v33布局失败由v34和长时长后继覆盖。
+
+五个片头片尾设置/窗口/记忆文件与v84逐SHA相同；播放器的自动跳过、手动seek、已跳标记、片尾倒计时和seek豁免五个完整方法也与v84逐字相同。没有宣称整个播放器未变。完整17现接受；07性能、14旧高分辨率停帧和完整18仍开放。

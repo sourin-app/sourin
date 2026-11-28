@@ -16,4 +16,6 @@ v102真实Windows动画预览页先收到容器焦点，稍后自动焦点移到
 - `preview-focus-final-regression-v250-r2`：39项通过，覆盖动画开关下预览Esc、重复关闭弹窗、信息弹窗、方向键、路由返回、标题栏明暗/hover、启动焦点及Enter/遥控激活。测试为隔离资料和命名空间。
 - `preview-focus-final-red-v250-r2`以最终测试对修改前源码再次确认两项业务RED，结束后源码精确恢复；前一版仅重放observer时序未能报红，原记录保留。`preview-focus-analysis-v250`基线与当前各2个既有诊断，无新增；补丁空白检查通过。
 
-新包与实际Windows后继继续；组件通过不替代实际验收，完整15和18仍开放。
+v103候选包已包含新AOT，851个源码输入和67个运行文件核对通过；与v102相比产品源码仅`spatial_nav.dart`、包内仅`data/app.so`变化。ZIP SHA256为`792C672C3729E8772F264569191C005483973D0624372452B9F1987661F74F51`。
+
+v250真实Windows PID2304在系统动画开启时，预览页返回按钮获得焦点，原Esc返回设置；`preview-escape-actual-v250/result.json`为该范围通过。关闭系统动画后发现独立的旧帧停留问题，详见[实际记录](../testing/2026-11-28-windows-v103-motion-stale-frame.md)。整包实际验收不通过，完整15/16/18保持开放。

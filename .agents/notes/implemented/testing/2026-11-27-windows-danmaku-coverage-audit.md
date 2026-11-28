@@ -53,9 +53,25 @@ The older failures have successors in the linked implementation notes.
   and 60-second pause preserved. All 45 steps, profile restoration and package
   provenance pass; the earlier v140 business failure stays retained.
 
-These gaps keep item 16 open. Entry frame timing belongs to item 07. Existing
+At the time of v116 these gaps kept item 16 open. They are now covered by
+the successors below. Entry frame timing belongs to item 07. Existing
 paused-position, single/multi-bind, selected retry and JS checks need not be
 repeated merely to restate their results.
+
+## Completion audit v291
+
+The 15-group read-only audit `danmaku-completion-v291/result.json` accepts
+item 16's specified Windows functional scope. It verifies the seven original
+per-case groups and v117 continuous playback, v122 app reduced motion,
+v123/v125 line changes, v144/v145 configuration changes, v228 sub180ms tab
+actions, and [v290 actual system animation-Off tabs and Escape](2026-11-29-windows-motion-seek-v290.md).
+The relevant 14 danmaku/motion source files are byte-identical to v96.
+Original false runs retain their values and only their named accepted fields
+are used. v290 finishes with natural exit0 and system animation restored On.
+
+This does not claim ordinary performance, every-frame motion proof, or that
+the older high-resolution guest stale-frame failure is resolved. Those remain
+under items07/14, and the full18 plan is not complete. No product code changed.
 
 Evidence root:
 `D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1`.

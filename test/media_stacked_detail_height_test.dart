@@ -185,14 +185,24 @@ void main() {
     resolved.deleteSync(recursive: true);
   });
 
-  for (final size in [const Size(860, 904), const Size(1440, 900)]) {
+  for (final (size, brightness) in [
+    (const Size(860, 904), Brightness.light),
+    (const Size(900, 600), Brightness.light),
+    (const Size(900, 600), Brightness.dark),
+    (const Size(900, 799), Brightness.light),
+    (const Size(900, 800), Brightness.light),
+    (const Size(900, 839), Brightness.dark),
+    (const Size(900, 840), Brightness.light),
+    (const Size(1200, 600), Brightness.dark),
+    (const Size(1440, 900), Brightness.light),
+  ]) {
     testWidgets(
-      'real MediaPage ${size.width}x${size.height}: fixed header and reachable episodes',
+      'real MediaPage ${size.width}x${size.height} $brightness: fixed header and reachable episodes',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = size;
         addTearDown(tester.view.reset);
-        final theme = AppTheme.themeFor(Brightness.light);
+        final theme = AppTheme.themeFor(brightness);
         try {
           await tester.pumpWidget(
             MaterialApp(
@@ -239,7 +249,8 @@ void main() {
             expect(detailRect.height, closeTo(475.2, 0.2));
             expect(detailRect.top, closeTo(playerRect.bottom, 0.2));
           } else {
-            expect(detailRect.height, closeTo(860, 0.2));
+            expect(detailRect.height,
+                closeTo(size.height - AppMetrics.titleBarHeight, 0.2));
             expect(detailRect.left, greaterThan(playerRect.left));
           }
 

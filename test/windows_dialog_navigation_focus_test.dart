@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -88,6 +90,72 @@ bool _focusInsideMiuixDialog() {
 }
 
 void main() {
+  testWidgets(
+    'Windows preview return stays live through native motion changes',
+    (tester) async {
+      const motion = MethodChannel('sourin/windows_motion');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(motion, (_) async => false);
+      addTearDown(() => messenger.setMockMethodCallHandler(motion, null));
+      await _mount(tester, ready: true);
+      await tester.tap(find.text('设置').last);
+      await tester.pumpAndSettle();
+      final preview = find.text('试试页面切换');
+      await tester.scrollUntilVisible(
+        preview,
+        400,
+        scrollable: find
+            .descendant(
+              of: find.byType(SettingsPage),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+
+      Future<void> visitAndReturn() async {
+        await tester.tap(preview, kind: PointerDeviceKind.mouse);
+        for (var frame = 0; frame < 40; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        primeFocus();
+        await tester.pumpAndSettle();
+        expect(find.text('动画预览'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.text('动画预览'), findsNothing);
+        // A settled route must not keep showing its transition snapshot.
+        for (final snapshot in tester.widgetList<SnapshotWidget>(
+          find.byType(SnapshotWidget),
+        )) {
+          expect(snapshot.controller.allowSnapshotting, isFalse);
+        }
+      }
+
+      await visitAndReturn();
+      for (final reduced in [true, false, true, false]) {
+        final delivered = Completer<void>();
+        messenger.handlePlatformMessage(
+          motion.name,
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall('changed', reduced),
+          ),
+          (_) => delivered.complete(),
+        );
+        await delivered.future;
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('系统已关闭动态效果'),
+          reduced ? findsOneWidget : findsNothing,
+        );
+        await visitAndReturn();
+        expect(tester.takeException(), isNull);
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   for (final reduced in [false, true]) {
     testWidgets(
       'Windows settings preview receives Escape after deferred focus reduced=$reduced',

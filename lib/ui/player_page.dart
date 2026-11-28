@@ -15151,6 +15151,13 @@ class _PlayerPageState extends State<PlayerPage>
           episodeTitle: episode?.title,
           episodeOrder: episode == null ? null : line.indexOf(episode) + 1,
         );
+        // Failure belongs to the pending source, while the accepted playback
+        // state must stay unchanged until that source supplies playable media.
+        _attempt.contextLabel = [
+          sourceSnapshot.detail.title,
+          request.episodeTitle,
+          request.flag,
+        ].whereType<String>().where((s) => s.trim().isNotEmpty).join(' · ');
       }
       // A source change must not borrow the old source's cached identity.
       final cached = provider == _provider && contentId == _contentId

@@ -459,6 +459,11 @@ void main() {
       expect(_resolveCalls.single.request['episode_order'], 2);
       expect(debugPlayerErrorForProbe(), '新源没有可播放的地址');
       expect(find.textContaining('新源没有可播放的地址'), findsOneWidget);
+      expect(
+        find.textContaining('New source title · 第1集 · new-line'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Original title · Episode 1'), findsNothing);
       _resolve = () async => [
         {'url': 'https://media.fixture.invalid/retry.mp4', 'kind': 'mp4'},
       ];
@@ -520,6 +525,11 @@ void main() {
       );
       expect(_openCalls, isEmpty);
       expect(debugPlayerErrorForProbe(), contains('new HTTP 503'));
+      expect(
+        find.textContaining('New source title · 第1集 · new-line'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Original title · Episode 1'), findsNothing);
       expect(_events, isNot(contains('repoint')));
       await _finishMounted[tester]!();
     },

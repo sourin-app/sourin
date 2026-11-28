@@ -38,6 +38,7 @@ void main() {
   group('① 映射表：九档逐档（漏一档 = 那一档会悄悄错档）', () {
     test('★★★ 每一档都必须有明确归属，且与下表逐档一致', () {
       const expected = <PlaybackFailureKind, PlaybackFailureOwner>{
+        PlaybackFailureKind.configurationChanged: PlaybackFailureOwner.configuration,
         PlaybackFailureKind.missingEpisode: PlaybackFailureOwner.catalogue,
         PlaybackFailureKind.source: PlaybackFailureOwner.plugin,
         PlaybackFailureKind.proxy: PlaybackFailureOwner.service,
@@ -180,6 +181,7 @@ void main() {
       // 每个 label 都要出现"插件/播放器/服务/网络/源站/说不清"之一，
       // 否则它就是一句无信息量的空话。
       final subjects = <RegExp>[
+        RegExp(r'内容源配置'),
         RegExp(r'线路目录'),
         RegExp(r'插件'),
         RegExp(r'播放器'),

@@ -6575,6 +6575,18 @@ class _PlayerPageState extends State<PlayerPage>
         _resumeFailureAttempt == _attempt.token) {
       return had;
     }
+    // media_kit forwards vd error-level probe logs as stream errors. With
+    // auto-safe, failure to create a hardware device can precede successful
+    // software playback. Keep this open's resume intent and existing deadline;
+    // a real decoder/open error or a lack of progress still fails normally.
+    if (Platform.isWindows &&
+        _hwdecMode == HwdecMode.auto &&
+        _nativeOpenAttempt == _attempt.token &&
+        _attempt.accepts(_attempt.token) &&
+        e.trim() == 'Failed to allocate AVHWDeviceContext.') {
+      AppLog.write('PLAY', '硬件解码设备初始化失败，继续等待自动解码回退；保留续播位置和原超时');
+      return had;
+    }
     if (!had) _failAttempt();
     /*
      * ★ 落盘：这条错误**必须**能在事后看到。

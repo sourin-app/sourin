@@ -6,6 +6,8 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
+2026-11-29：[硬件探测错误保留续播](../../implemented/bug-fix/2026-11-29-windows-hwdec-probe-resume.md)修复了v106实际177秒记录因可恢复硬件错误而失效的问题。旧逻辑两项业务RED保留，修复后38项相关检查通过；候选EXE后继待验。v106旧画面延迟继续开放，正常Alt+F4 exit0与SQLite完整性仅算本轮有限证据；新增默认关闭的每帧耗时诊断继续定位。
+
 2026-11-29：[v105实际渲染后继](../../implemented/testing/2026-11-29-windows-v105-stale-frame-followup.md)仍保留旧画面失败。新dump未见原三方死锁，Tab/全屏内部更新而屏幕不变；原Alt+F4正常exit0、纹理释放及资料完整性通过。加入默认关闭的只读帧调度诊断，控制键测试通过，继续定位旧画面；不关闭14/18。
 
 13补[真实核心与原首页重试](../../implemented/testing/2026-11-28-windows-home-window-coverage-audit.md)：v104核心未启动时真实报错，启动同一个隔离核心后，不重建页面，原重试恢复目录和卡片；r4正常exit0、偏好落盘和真字体截图通过。证据范围为Windows flutter_tester加真实候选核心，非候选EXE窗口；编译、路径断言及r3收尾挂起原失败保留。14/17另补[进度条与底栏检查](../../implemented/testing/2026-11-28-windows-seek-controls-followup.md)，17项原生/页面及7项组件检查通过，实际键盘矩阵继续。

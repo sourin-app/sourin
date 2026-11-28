@@ -47,6 +47,8 @@ void main() {
       expect(lines.join(), contains('framesEnabled=true'));
       expect(lines.join(), contains('phase=idle'));
       expect(lines.join(), contains('rasterFrames='));
+      expect(lines.join(), contains('lastBuildUs='));
+      expect(lines.join(), contains('lastRasterUs='));
       diagnostics.stop();
       lines.clear();
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);

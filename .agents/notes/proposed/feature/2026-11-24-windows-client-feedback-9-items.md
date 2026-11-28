@@ -6,7 +6,7 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
-15/18补[页面延后焦点归属](../../implemented/bug-fix/2026-11-28-windows-page-focus-ownership.md)：v249预览Esc业务false后，将自动选焦点绑定到当前页面，旧页面延后任务停止，弹窗自行管理焦点，首路由保留标题栏启动行为。39项相关回归通过；被回归拒绝的中间修法与原失败保留，新候选包及实际后继继续。
+15/18补[页面延后焦点归属](../../implemented/bug-fix/2026-11-28-windows-page-focus-ownership.md)：v249预览Esc业务false后，将自动选焦点绑定到当前页面，旧页面延后任务停止，弹窗自行管理焦点，首路由保留标题栏启动行为。39项相关回归通过；v103实际系统动画On时预览Esc返回通过。系统动画Off后发现[画面停在旧帧](../../implemented/testing/2026-11-28-windows-v103-motion-stale-frame.md)，整轮false保留；正常退出0、动画已恢复、七表不变，仅两缓存文件变化。新问题继续查明，完整15/16/18开放。
 
 15/16/18新增[v102隔离Windows实际后继](../../implemented/testing/2026-11-28-windows-guest-keyboard-motion.md)：v249连续深色/系统主题关闭弹窗Esc、Tab及Shift+Tab/Enter取消通过；系统动画On→Off→On真实传至应用并恢复，原风格保留。原X自然exit0、七表计数/摘要不变，三份缓存/偏好文件变化单列。新发现动画预览页Esc焦点落到标题栏、未返回，独立false保留并继续修复。旧v241中断经Event1074证实为Windows试用许可到期关机，更正下文未证实的“更新”推测；不改写原失败记录。完整15/16/18继续。
 

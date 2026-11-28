@@ -13,15 +13,35 @@ import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/remote_bridge.dart';
 import 'package:sourin_spike/ui/settings/source_manager_page.dart';
 import 'package:sourin_spike/ui/settings/theme_page.dart';
+import 'package:sourin_spike/ui/settings_page.dart';
 import 'package:sourin_spike/ui/titlebar_visibility.dart';
 import 'package:sourin_spike/ui/widgets/app_dialog_shell.dart';
+import 'package:sourin_spike/ui/widgets/app_miuix_dialog_host.dart';
+import 'package:sourin_spike/ui/widgets/settings_kit.dart';
 
 import 'support/follow_fixture.dart';
 
-Future<List<String>> _mount(WidgetTester tester) async {
+Future<List<String>> _mount(WidgetTester tester, {bool ready = false}) async {
   UiPrefs.debugResetForTest();
   Device.overrideKind(DeviceKind.desktop);
-  SourinCore.debugCallAsyncTransport = followFixtureTransport;
+  SourinCore.debugCallAsyncTransport = (command, args) async =>
+      switch (command) {
+        'list_plugins' => {'plugins': <Object>[], 'failed': <Object>[]},
+        'remote_status_cmd' => {'running': false},
+        'remote_auto_start' => false,
+        'list_skip_markers' ||
+        'restore_failures' ||
+        'global_proxy_migration_choices' ||
+        'get_provider_order' => <Object>[],
+        'list_tvbox_sources' => {'sources': <Object>[]},
+        'list_plugin_sources' ||
+        'list_proxy_configs' ||
+        'source_discovery_status' ||
+        'source_catalog_get' ||
+        'tvbox_update_schedule_get' ||
+        'pan_cleanup_temp' => <String, Object?>{},
+        _ => followFixtureTransport(command, args),
+      };
   titleBarVisible.value = true;
   final calls = <String>[];
   const channel = MethodChannel('window_manager');
@@ -39,7 +59,7 @@ Future<List<String>> _mount(WidgetTester tester) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(1280, 800);
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(const SourinApp(coreError: '隔离键盘验收'));
+  await tester.pumpWidget(SourinApp(coreError: ready ? null : '隔离键盘验收'));
   await tester.pumpAndSettle();
   // The application singleton outlives widget disposal; stop its test polling.
   RemoteBridge.instance.stop();
@@ -55,7 +75,87 @@ bool _focusInsideDialog() {
   return inside;
 }
 
+bool _focusInsideMiuixDialog() {
+  var inside = false;
+  FocusManager.instance.primaryFocus?.context?.visitAncestorElements((e) {
+    if (e.widget is AppMiuixDialogHost) inside = true;
+    return !inside;
+  });
+  return inside;
+}
+
 void main() {
+  testWidgets(
+    'Windows settings navigation keeps repeated close dialog focus above covered pages',
+    (tester) async {
+      await _mount(tester, ready: true);
+      await tester.tap(find.text('设置').last);
+      await tester.pumpAndSettle();
+      final appearance = find.byWidgetPredicate(
+        (widget) => widget is SettingsEntryRow && widget.title == '外观',
+      );
+      await tester.scrollUntilVisible(
+        appearance,
+        400,
+        scrollable: find
+            .descendant(
+              of: find.byType(SettingsPage),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.tap(appearance);
+      await tester.pumpAndSettle();
+      final focusStayedInside = <bool>[];
+      final escaped = <bool>[];
+      for (final label in ['跟随系统', '深色', '深色', '跟随系统']) {
+        await tester.tap(find.text(label).first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('shell-window-close')));
+        AppTray.instance.onWindowClose();
+        await tester.pumpAndSettle();
+        // Real windows keep receiving later frames after the route settles.
+        // Drain the navigation observer's deferred focus attempts as well.
+        for (var frame = 0; frame < 12; frame++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        focusStayedInside.add(_focusInsideMiuixDialog());
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        final closed = find.text('要关闭还是彻底退出？').evaluate().isEmpty;
+        escaped.add(closed);
+        if (!closed) {
+          await tester.tap(find.text('取消'));
+          await tester.pumpAndSettle();
+        }
+      }
+      AppTray.instance.onWindowClose();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      focusStayedInside.add(_focusInsideMiuixDialog());
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      focusStayedInside.add(_focusInsideMiuixDialog());
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      final keyboardCanceled = find.text('要关闭还是彻底退出？').evaluate().isEmpty;
+      if (!keyboardCanceled) {
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+      expect(focusStayedInside, everyElement(isTrue));
+      expect(escaped, everyElement(isTrue));
+      expect(keyboardCanceled, isTrue);
+      expect(AppTray.instance.action, CloseAction.ask);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   testWidgets(
     'Windows repeated close dialogs retain keyboard after theme changes',
     (tester) async {

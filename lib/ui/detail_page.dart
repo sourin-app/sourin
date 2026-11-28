@@ -82,6 +82,7 @@ import 'widgets/app_toast.dart';
 import 'widgets/app_menu.dart';
 import 'widgets/cover_image.dart';
 import 'widgets/detail_raw_meta.dart';
+import 'widgets/episode_wrap_layout.dart';
 // ★★★ 2026-10-30（现场反馈批次 1.1/1.2）：多线路选集的**公共判据**
 //   （与 `lib/ui/player/episode_panel.dart` 同一份 —— 两条渲染路径不许各写一份）。
 import 'widgets/episode_filter.dart';
@@ -1319,6 +1320,8 @@ class _DetailPageState extends State<DetailPage> {
   /// ⚠️ 必须**稳定复用**：每帧新建 `GlobalKey` 会让 Flutter
   ///    重新挂载整棵子树（闪烁 + 丢状态）。
   final Map<String, GlobalKey> _epKeys = <String, GlobalKey>{};
+  final _episodeLayoutCache = EpisodeWrapLayoutCache();
+  EpisodeWrapLayout? _episodeLayout;
 
   GlobalKey _epKeyFor(String id) => _epKeys.putIfAbsent(id, () => GlobalKey());
 
@@ -1365,6 +1368,26 @@ class _DetailPageState extends State<DetailPage> {
     if (!_epsCtrl.hasClients) return;
 
     final itemCtx = (local ? _localRowKeys[id] : _epKeys[id])?.currentContext;
+    // A distant item has no RenderBox until the lazy grid brings it into view.
+    // Its measured geometry provides the same independent-scroll target.
+    if (!local && itemCtx == null && _episodeLayout != null) {
+      final index = _lineEpisodes.indexWhere((episode) => episode.id == id);
+      if (index < 0) return;
+      final tile = _episodeLayout!.getGeometryForChildIndex(index);
+      final want = episodeScrollTarget(
+        itemDy: tile.scrollOffset - _epsCtrl.offset,
+        itemH: tile.mainAxisExtent,
+        viewH: _epsCtrl.position.viewportDimension,
+        currentOffset: _epsCtrl.offset,
+        maxExtent: _epsCtrl.position.maxScrollExtent,
+      );
+      if (want != null) {
+        _epsCtrl.animateTo(want,
+            duration: const Duration(milliseconds: 250),
+            curve: Curves.easeOutCubic);
+      }
+      return;
+    }
     if (itemCtx == null) return;
     final itemBox = itemCtx.findRenderObject();
     if (itemBox is! RenderBox || !itemBox.hasSize) return;
@@ -1416,7 +1439,9 @@ class _DetailPageState extends State<DetailPage> {
 
   /// 剧集列表变了 ⇒ 清掉已消失的 key（防无限增长）
   void _pruneEpisodeKeys() {
-    _epKeys.removeWhere((k, _) => !_episodes.any((e) => e.id == k));
+    final ids = _episodes.map((episode) => episode.id).toSet();
+    _epKeys.removeWhere((id, _) => !ids.contains(id));
+    _episodeLayout = null;
   }
 
   /// ★ task-12 ⑤：本地模式解析出来的「来源」显示名
@@ -4077,6 +4102,41 @@ class _DetailPageState extends State<DetailPage> {
     return null;
   }
 
+  Widget _buildLazyEpisodes() {
+    final episodes = _lineEpisodes;
+    final active = _activeEpisodeId;
+    return LayoutBuilder(builder: (context, constraints) {
+      final layout = _episodeLayoutCache.layoutFor(
+        context,
+        constraints.maxWidth,
+        [for (final ep in episodes) (ep.title, ep.id == active)],
+      );
+      if (!identical(_episodeLayout, layout)) {
+        _episodeLayout = layout;
+        _scheduleEpisodeScroll();
+      }
+      return GridView.builder(
+        controller: _epsCtrl,
+        padding: EdgeInsets.zero,
+        clipBehavior: Clip.antiAlias,
+        gridDelegate: EpisodeWrapDelegate(layout),
+        itemCount: episodes.length,
+        itemBuilder: (context, index) {
+          final ep = episodes[index];
+          return KeyedSubtree(
+            key: _epKeyFor(ep.id),
+            child: _EpisodeButton(
+              title: ep.title,
+              active: active == ep.id,
+              played: _resume?.episodeId == ep.id,
+              onTap: () => _play(ep),
+            ),
+          );
+        },
+      );
+    });
+  }
+
   /// `_buildBody` 里**选集那一段**（含标题）—— 高度由调用方按剩余空间给
   List<Widget> _bodyEpisodes(double epsH) {
     /*
@@ -4185,7 +4245,11 @@ class _DetailPageState extends State<DetailPage> {
                 height: epsH,
                 child: Scrollbar(
                   controller: _epsCtrl,
-                  child: SingleChildScrollView(
+                  // Small catalogues keep their existing Wrap; long lists only
+                  // construct the visible neighbourhood of pressable buttons.
+                  child: _lineEpisodes.length > 80
+                      ? _buildLazyEpisodes()
+                      : SingleChildScrollView(
                     clipBehavior: Clip.antiAlias,
                     controller: _epsCtrl,
                     child: Wrap(

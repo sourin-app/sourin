@@ -88,6 +88,7 @@ import 'core/ffi.dart';
 import 'core/ui_prefs.dart';
 import 'core/window_bounds.dart';
 import 'core/windows_acceptance_capture.dart';
+import 'ui/widgets/windows_motion_host.dart';
 import 'delivery_test.dart';
 import 'core/sourin_api.dart' show SectionSource, SourinApi;
 import 'core/source_health.dart';
@@ -896,7 +897,12 @@ Future<void> main() async {
     windows: Platform.isWindows,
     boundaryKey: _probeShotKey,
   );
-  Widget app = SourinApp(coreError: coreError, coreDataDir: coreDataDir);
+  final windowsReduceMotion = await readWindowsReduceMotion() ?? false;
+  Widget app = SourinApp(
+    coreError: coreError,
+    coreDataDir: coreDataDir,
+    windowsReduceMotion: windowsReduceMotion,
+  );
   if (shotMode || acceptanceCapture != null) {
     app = RepaintBoundary(key: _probeShotKey, child: app);
   }
@@ -1445,7 +1451,14 @@ class _SourinScrollBehavior extends ScrollBehavior {
 }
 
 class SourinApp extends StatefulWidget {
-  const SourinApp({super.key, this.coreError, this.coreDataDir});
+  const SourinApp({
+    super.key,
+    this.coreError,
+    this.coreDataDir,
+    this.windowsReduceMotion = false,
+  });
+
+  final bool windowsReduceMotion;
 
   /// 核心启动失败时的错误消息（null = 启动成功）
   ///
@@ -2117,6 +2130,7 @@ class _SourinAppState extends State<SourinApp> with WidgetsBindingObserver {
        *    用 `_TitleBarHost`（下面）根据"当前是否在播放页"动态收起。
        */
         builder: (context, child) => _TextScaleHost(
+          windowsReduceMotion: widget.windowsReduceMotion,
           child: AppThemeHost(
             data: materialTheme,
             /*
@@ -7138,9 +7152,10 @@ class _BottomBarState {
 }
 
 class _TextScaleHost extends StatelessWidget {
-  const _TextScaleHost({required this.child});
+  const _TextScaleHost({required this.child, required this.windowsReduceMotion});
 
   final Widget child;
+  final bool windowsReduceMotion;
 
   /// 这台设备**实际**该用的字号系数
   ///
@@ -7158,15 +7173,18 @@ class _TextScaleHost extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final mq = MediaQuery.maybeOf(context);
-    if (mq == null) return child;
     final want = scaleOf(context);
-    if (want == 1.0) return child;
     // ★ 挂上去的值必须是 `want` 本身，不能写死 `const TextScaler.linear(
     //   AppMetrics.tvScale)` —— 否则「判定的值」与「生效的值」是两个真源，
     //   迟早分叉（第一版就是这个形状：判定看平台，挂的是 tvScale 常量）。
+    final content = WindowsMotionHost(
+      initiallyReduced: windowsReduceMotion,
+      child: child,
+    );
+    if (mq == null || want == 1.0) return content;
     return MediaQuery(
       data: mq.copyWith(textScaler: TextScaler.linear(want)),
-      child: child,
+      child: content,
     );
   }
 }

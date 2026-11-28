@@ -44,9 +44,8 @@ import 'page_transition.dart';
 abstract final class MotionPrefs {
   /// 用户是否要求**减少动态效果**
   ///
-  /// 读 `MediaQueryData.disableAnimations`（Windows 上对应
-  /// 「设置 → 辅助功能 → 视觉效果 → 动画效果」关闭；
-  /// Android 上对应「开发者选项 → 动画程序时长缩放」类开关）。
+  /// 读 `MediaQueryData.disableAnimations`。Windows 由根部
+  /// WindowsMotionHost 将系统「动画效果」关闭与引擎无障碍值合并。
   ///
   /// ★ 拿不到 `MediaQuery` ⇒ 返回 `false`（= 不减少，保持既有行为）。
   ///   理由：**"读不到偏好"不等于"用户要求减少"** ——

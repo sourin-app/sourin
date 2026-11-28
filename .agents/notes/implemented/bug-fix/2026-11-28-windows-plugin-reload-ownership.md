@@ -1,0 +1,27 @@
+# Windows JS 重载后的请求归属
+
+Status: implemented; component checks passed; packaged successor pending
+
+Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)12；[浏览页配置归属](2026-11-28-windows-browse-config-roundtrip.md)。
+
+## Problem
+
+“重新加载 JS”会替换全部已注册脚本，但Dart入口没有作废旧请求。脚本ID、名称和能力不变时，源列表重读也无法识别实例已经替换。旧榜单成功或失败仍可回到业务调用方，并重新写入请求健康。
+
+## Decision
+
+调用原生重载前读取已注册源；重载成功后立即通过现有配置归属机制作废其中JS源的旧结果，包括重载后消失或未加载的脚本。返回零个插件仍属于成功重载。重载抛错不作废原请求，独立HTTP/聚合源不受影响。原设置按钮及自建媒体服务页面共用该API，无新增产品测试入口。
+
+## Verification
+
+证据根：D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1。
+
+- `plugin-reload-red-v219-r2`：单次/两次重载×旧成功/失败，以及成功重载零个插件，共5项业务RED；重载失败和独立HTTP请求两个正对照通过。首轮失败回包未使用FFI envelope，错误被测试设施当数据，原日志保留；r2经真实解码分别确认旧Page和旧network错误仍泄漏。
+- `plugin-reload-green-v219`：65项通过；8个旧JS地址测试仍查找已经替换的SourceAddressDialog而失败。`plugin-reload-unrelated-baseline-v219`撤回本次产品改动后8项同样失败，当前源码已逐字恢复。保留失败，不把整套称为全绿，也不重复已通过的JS双字段验收。
+- `plugin-reload-green-v219-r2`：7项新增及4项原重载按钮/重试/去重/路由退出场景全部通过。前一轮其余通过项包含浏览页配置往返、健康与令牌相邻场景；重复运行不累加场景数。
+- `plugin-reload-analysis-v219`：产品前后各90条既有诊断、新测试0，无新增。
+- `rank-reload-actual-v220/result.json`：修改前v94原刷新→设置→源→更多操作→重新加载JS，4.361秒完成点击，旧榜单200在5.054秒送达；新榜单已成功，但旧榜单健康checkedAt更新至1795834889873，实际业务false保留。7步原操作和首页当前内容独立通过，原Ask/Quit自然exit0、Job零8.045秒，七表不变/20文件恢复。845个v94冻结输入、67个运行成员与ZIP核对一致；不冒称该包包含新改动。
+
+## Consequences
+
+仅JS重载入口增加一次本机源列表读取；成功时清理受影响JS的旧健康并拒绝在途旧结果。新包实际旧成功/失败后继继续，完整12和18保持开放。原窗口/键盘、性能、网盘凭据和最终真实数据普通启动不由本项替代。

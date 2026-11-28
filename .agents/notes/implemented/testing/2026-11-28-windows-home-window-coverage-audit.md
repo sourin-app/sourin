@@ -20,6 +20,6 @@ Relations: 补充[本机源列表失败重试](../bug-fix/2026-11-26-windows-hom
 
 该证据运行于Windows的`flutter_tester`，不是候选EXE窗口；旧内容保留等场景仍引用既有组件与实际窗口记录，不能冒充本次覆盖。原首轮编译错误、r2路径表示差异和r3收尾挂起全部保留。r3业务已恢复但未完成退出，按失败记录；r4通过同时推进真实事件循环与测试时钟完成保存，未改产品源码。正常初始化后的注册表枚举仍是本地内存操作，没有用HTTP503伪造本机注册表错误。
 
-18仍需信息弹窗的实际键盘后继、当前系统动画关闭后的旧帧问题及中断guest的恢复审计。原v103动画On预览Esc通过与Off旧帧失败保持各自范围。宿主个人资料和输入限制仍有效，不安排个人资料普通启动。
+后继已补[信息弹窗实际键盘](2026-11-29-windows-dialog-keyboard-v286.md)及[中断 guest 恢复审计](2026-11-29-windows-guest-recovery-v285.md)。18仍需关闭播放器旧帧等剩余缺口；原v103动画On预览Esc通过与Off旧帧失败保持各自范围。宿主个人资料和输入限制仍有效，不安排个人资料普通启动。
 
 证据根：`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/`。

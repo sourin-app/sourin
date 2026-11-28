@@ -281,9 +281,12 @@ void main() {
       final control = entry == 'unchanged' || entry == 'same-session';
       expect(resolveCalls, control ? 0 : 1,
           reason: 'The requested production entry must reach stream resolution.');
-      if (entry == 'episode' || entry == 'source-without-resume') {
+      if (entry == 'episode') {
         expect(debugPlayerPendingSeekForProbe(), isNull,
             reason: 'The new playback request has no resume position.');
+      } else if (entry == 'source-without-resume') {
+        expect(debugPlayerPendingSeekForProbe(), target,
+            reason: 'An unresolved source retains the old intent, while its old waiter must stay cancelled.');
       }
       debugPlayerPushDurationForProbe(const Duration(minutes: 10));
       await t.pump(const Duration(milliseconds: 250));

@@ -52,3 +52,20 @@ one real native error boundary only. It does not establish first-page failure,
 the original retry restoring an initialized core, or preservation of loaded
 content. Those actual UI cases and full item 13 remain open; no HTTP fixture
 failure is substituted for a local registry failure.
+
+## 2026-11-28 native HomePage follow-up
+
+`home-registry-native-ui-v257-r4` now renders the original HomePage on Windows
+with the v104 native core (SHA and actual loaded module path verified). Before
+startup, the genuine asynchronous provider enumeration fails and the page shows
+the local registry message. The original retry still fails until the same core
+is started against an empty owned data directory and a local JS source. Without
+remounting the page, the original retry then loads its catalogue and item and
+clears the error. No core transport or Home fetcher is replaced. Preferences
+finish writing, callbacks detach, and the test exits 0. Both real-font screenshots
+were inspected. See the [coverage audit](../testing/2026-11-28-windows-home-window-coverage-audit.md).
+
+This is the actual native boundary plus the production Flutter page in
+`flutter_tester`, not a packaged EXE window. Loaded-content preservation remains
+covered separately. The original compilation failure, path comparison failure,
+and r3 cleanup hang are preserved; the last did not finish and remains failed.

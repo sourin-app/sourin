@@ -292,7 +292,7 @@ String userErrorText(Object error, {String fallback = '操作没有完成，请�
     // These are local store diagnostics, not a provider's message. Preserve
     // the original exception in logs while giving the user a recovery action.
     if (error.kind == 'other' &&
-        RegExp(r'^写入(?:跳过点|进度)失败:\s*database is locked$').hasMatch(m)) {
+        RegExp(r'^写入(?:跳过点|进度|收藏)失败:\s*database is locked$').hasMatch(m)) {
       debugPrint('[user-error] ${error.runtimeType}: $error');
       return '数据暂时忙，请稍后重试';
     }

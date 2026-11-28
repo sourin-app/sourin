@@ -13,6 +13,7 @@ void main() {
       for (final message in [
         '写入跳过点失败: database is locked',
         '写入进度失败: database is locked',
+        '写入收藏失败: database is locked',
       ]) {
         final error = SourinCoreException(message, 'other');
         expect(userErrorText(error), '数据暂时忙，请稍后重试');

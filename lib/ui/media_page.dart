@@ -1539,8 +1539,9 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
      */
     final bool hasRightDetail = wide && !fullscreen;
     /*
-     * ★ 右侧信息栏宽度：30% 视口，夹在 [340, 440]
-     *   · 下限 340 ⇒ 保证卡片/按钮不被压变形（详情区最小可用宽度）
+     * ★ 右侧信息栏宽度：30% 视口，上限 440。
+     *   · 下限包含详情头部并排所需宽度及左右留白。原340扣除48后
+     *     只有292，会触发上下堆叠，在900×600窗口把选集挤出视口。
      *   · 上限 440 ⇒ 超宽屏上不让信息栏无限拉伸（某长视频站也是定宽侧栏）
      */
     /*
@@ -1568,7 +1569,17 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
      * ⚠️ 不能直接 `.roundToDouble()`：那在高 DPR 下仍可能落到半个设备像素。
      * ```
      */
-    final double rawDetailW = (mq.size.width * 0.30).clamp(340.0, 440.0);
+    // A short side-by-side pane needs the same compact spacing as the stacked
+    // layout. Use the existing maximum sidebar width to reduce wrapped rows,
+    // leaving room for both the resume chip and a complete episode button.
+    final compactDetail = !wide ||
+        mq.size.height - AppMetrics.titleBarHeight < 800;
+    final double rawDetailW = (mq.size.width * 0.30).clamp(
+      wide && compactDetail
+          ? 440.0
+          : kHeaderCompactMax + AppMetrics.contentPadding * 2,
+      440.0,
+    );
     final double detailW =
         (rawDetailW * mq.devicePixelRatio).roundToDouble() / mq.devicePixelRatio;
 
@@ -1728,7 +1739,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
       onLoaded: _onDetailLoaded,
       // ★ 合并页里详情区**不画返回按钮**（顶层负责返回）
       embedded: true,
-      compactHeader: !wide,
+      compactHeader: compactDetail,
       /*
        * ★★★ 2026-09-26 第二轮：把"播放器正在播哪一集"喂给详情区
        *

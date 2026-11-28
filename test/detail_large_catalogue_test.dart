@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/models.dart';
 import 'package:sourin_spike/core/playback_entry_snapshot.dart';
+import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
@@ -56,9 +57,13 @@ void main() {
     double textScale = 1,
     int count = 500,
     String Function(int) title = _title,
+    String workTitle = '长列表验收',
+    String? description,
     Brightness brightness = Brightness.light,
   }) async {
     data = makeData(count, title);
+    data['title'] = workTitle;
+    if (description != null) data['description'] = description;
     final snapshot = PlaybackEntrySnapshot(
       provider: _provider,
       id: 'work',
@@ -103,6 +108,56 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
     tester.view.reset();
+  }
+
+  for (final brightness in [Brightness.light, Brightness.dark]) {
+    testWidgets('minimum-height sidebar keeps long episodes reachable $brightness',
+        (tester) async {
+      try {
+        await mount(tester,
+            width: 440,
+            height: 560,
+            workTitle: '隔离播放器操作验收',
+            description: 'Owned entry benchmark, silent video',
+            brightness: brightness);
+        final state = tester.state(find.byType(DetailPage)) as dynamic;
+        state.debugSetResume(const Progress(
+          key: 'owned-minimum-window', provider: _provider, nativeId: 'work',
+          title: '隔离播放器操作验收', episodeId: 'a2',
+          episodeTitle: '第一季第2集 Windows 长名称展示与性能验收',
+          position: 57, duration: 600,
+        ));
+        await tester.pumpAndSettle();
+        final episode = find.text(_title(2)).last;
+        final button = find.ancestor(of: episode,
+            matching: find.byWidgetPredicate(
+                (widget) => widget.runtimeType.toString() == '_EpisodeButton'));
+        final viewport = find.ancestor(of: button,
+            matching: find.byType(Scrollable)).first;
+        final bounds = tester.getRect(button);
+        final visible = tester.getRect(viewport);
+        expect(bounds.top, greaterThanOrEqualTo(visible.top));
+        expect(bounds.bottom, lessThanOrEqualTo(visible.bottom));
+        expect(episode.hitTestable(), findsOneWidget);
+        final titleBefore = tester.getTopLeft(find.text('隔离播放器操作验收'));
+        Focus.of(tester.element(episode)).requestFocus();
+        await tester.pump();
+        for (var n = 0; n < 20; n++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pumpAndSettle();
+        }
+        expect(find.text(_title(22)).hitTestable(), findsOneWidget);
+        expect(tester.getTopLeft(find.text('隔离播放器操作验收')), titleBefore);
+        expect(played, isEmpty);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(played, hasLength(1));
+        expect((played.single as PlayRequestData).episodeId, 'a22');
+        expect(tester.takeException(), isNull);
+      } finally {
+        await finish(tester);
+      }
+    });
   }
 
   testWidgets('500 episode sidebar only builds the visible neighbourhood', (

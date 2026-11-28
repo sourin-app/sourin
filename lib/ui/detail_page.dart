@@ -3366,7 +3366,14 @@ class _DetailPageState extends State<DetailPage> {
          *   ⇒ 按钮折行、简介折行，且与下方的选集**基准线不一致**（见上）。
          */
         if (w < 620) {
-          final coverW = w >= 420 ? 138.0 : kCoverNarrow;
+          // The short embedded pane must leave room for an episode even after
+          // the resume chip appears. A 64x96 cover keeps the original text size
+          // and all actions while reducing the fixed header's height.
+          final coverW = w >= 420
+              ? 138.0
+              : widget.compactHeader
+                  ? 64.0
+                  : kCoverNarrow;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -3716,7 +3723,7 @@ class _DetailPageState extends State<DetailPage> {
         child: _buildHeader(context, d, sourceCount),
       ),
 
-      SizedBox(height: widget.compactHeader ? Sp.x4 : Sp.x8),
+      SizedBox(height: widget.compactHeader ? Sp.x2 : Sp.x8),
 
       // ── 一级：播放源（单选项时隐藏）──
       //

@@ -123,8 +123,13 @@ void main() {
           case 'resolve_stream':
             requests.add(Map<String, dynamic>.from(args!['req'] as Map));
             return [{'url': 'https://fixture.invalid/not-opened.mp4', 'kind': 'mp4'}];
-          case 'list_providers': case 'get_provider_order':
           case 'list_favorites': case 'list_following_for_ui':
+            // Route return rereads the real shelf; keep its fixture available.
+            return configScenario ? [const Favorite(
+              key: 'source-history:work', provider: _provider, nativeId: _work,
+              title: _title, following: true,
+            ).toJson()] : <Object>[];
+          case 'list_providers': case 'get_provider_order':
           case 'continue_watching': case 'list_history': case 'get_home':
           case 'list_downloads': case 'download_list': case 'list_plugins':
           case 'list_tvbox_sources': case 'get_source_health':
@@ -194,7 +199,10 @@ void main() {
               reason: 'A stale entry may neither push old detail nor fall back to a new media route.');
           expect(requests, isEmpty);
           expect(find.text('内容源配置已更新，请重新打开作品。'), findsOneWidget);
-          cards.single.onTap();
+          // Returning from the waiting route refreshes the shelf. Resolve its
+          // current card instead of retaining the old lazy element iterator.
+          tester.widgetList<CompactShelfCard>(find.byType(CompactShelfCard))
+              .singleWhere((card) => card.title == _title).onTap();
           await advance();
           expect(find.byType(MediaPage), findsOneWidget,
               reason: 'The old entry releases its dedupe key for an explicit retry.');

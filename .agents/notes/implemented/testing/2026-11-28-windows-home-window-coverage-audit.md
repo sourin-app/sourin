@@ -2,6 +2,10 @@
 
 日期：2026-11-28。关联合并计划13、18；本记录不关闭整项。
 
+2026-11-29后继：`home-item13-coverage-v299/result.json`已完成13的覆盖审计；18继续开放。复核原9组候选窗口记录、真实核心/原HomePage恢复及当前30项组件，共11组、93份关联文件SHA。旧整轮false只采用原明确通过字段，保留失败本身。核心注册表恢复证据仍明确是Windows flutter_tester加实际核心，不冒充候选EXE。
+
+当前30项重新验证初次/切源加载、缓存首帧、刷新失败保留、成功空/失败/恢复、禁用源、目录与列表迟到及原重试。原native恢复用例的HomePage、SourinApi、FFI、依赖锁和测试源码SHA与当前一致，加载核心也与v109构建内容一致。结合原刷新控件、源参与规则、搜索取消/迟到和健康记录的实际窗口证据，13接受；本轮没有产品源码变更，不重跑已验证的上游样本。
+
 Relations: 补充[本机源列表失败重试](../bug-fix/2026-11-26-windows-home-registry-retry.md)及[隔离Windows键盘与系统动画](2026-11-28-windows-guest-keyboard-motion.md)，不替代各原结果。
 
 `audit_remaining_coverage_v259.py`只读取既有证据，核对14组结果的明确字段及135份引用文件SHA。汇总为外置证据根下`remaining-coverage-v259/result.json`。没有重跑应用、改变原结果或把部分通过的整轮失败改成成功。

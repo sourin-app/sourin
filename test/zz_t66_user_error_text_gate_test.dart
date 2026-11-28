@@ -195,7 +195,7 @@ const Map<String, int> _debt = <String, int>{
   'lib/ui/subtitle/subtitle_panel.dart': 3,
   'lib/ui/widgets/player_settings_sheet.dart': 3,
   'lib/ui/widgets/tvbox_source_panel.dart': 3,
-  'lib/ui/detail_page.dart': 2,
+  'lib/ui/detail_page.dart': 0,
   'lib/ui/settings/skip_page.dart': 2,
   'lib/ui/widgets/live_embedded_player.dart': 2,
   'lib/ui/cast/cast_device_sheet.dart': 1,

@@ -49,6 +49,7 @@ import '../core/app_log.dart';
 import '../core/download_dir.dart';
 import '../core/download_queue.dart';
 import '../core/sourin_api.dart';
+import '../core/ffi.dart' show userErrorText;
 import '../core/source_health.dart';
 import '../core/ui_prefs.dart';
 import 'app_scaffold.dart';
@@ -2501,7 +2502,7 @@ class _DetailPageState extends State<DetailPage> {
           _following = prevFollowing;
         });
       }
-      _flash('操作失败：$e');
+      _flash(userErrorText(e, fallback: '收藏操作没有完成，请重试'));
     }
   }
 
@@ -2563,7 +2564,7 @@ class _DetailPageState extends State<DetailPage> {
       }
     } catch (e) {
       if (mounted) setState(() => _following = prev);
-      _flash('操作失败：$e');
+      _flash(userErrorText(e, fallback: '追更操作没有完成，请重试'));
     }
   }
 
@@ -2591,11 +2592,10 @@ class _DetailPageState extends State<DetailPage> {
   ///     都能弹（`test/toast_host_mounted_test.dart` 有守卫）
   ///   · 多条堆叠、各自计时、可手动关闭、Esc 可关
   /// ```
-  /// ⚠️ `if (!mounted) return` **保留**：`_flash` 在 await 之后被调用，
-  ///    那时页面可能已经 pop（`showAppToast` 本身找不到宿主会静默 no-op，
-  ///    但显式 return 更清楚，也省一次祖先查找）。
+  /// 退出动画和上层页面仍可保留本详情区；只让当前页显示操作结果。
   void _flash(String msg) {
     if (!mounted) return;
+    if (ModalRoute.of(context)?.isCurrent == false) return;
     showAppToast(context, msg);
   }
 

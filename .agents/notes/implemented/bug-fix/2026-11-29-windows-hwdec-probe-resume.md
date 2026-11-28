@@ -1,6 +1,6 @@
 # Windows hardware probe failure preserves resume
 
-Status: source and focused regressions passed; candidate EXE successor pending.
+Status: source, focused regressions and actual resume progression passed; full run interrupted by guest shutdown, stale frames remain open.
 
 Related: [Windows plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md), items 04, 07, 14 and 18.
 
@@ -16,4 +16,16 @@ The same v106 run still had delayed visible updates despite timely Dart key even
 
 Original Alt+F4 reached the normal quit handler, released textures and detached callbacks; command 153 reported exit 0. Command 154 found SQLite integrity OK and stable seven-table counts, with expected progress/history changes. This is limited exit/integrity evidence, not byte-for-byte profile restoration or full item 18 acceptance. The guest was paused afterward and contains no running product.
 
-Default-off keyboard diagnostics now also report last build/raster/total frame durations and maximum build/raster durations. They do not request frames, change focus or capture typed text. Actual successor validation is still required for both resume and delayed visible updates. The fixture has no audio and does not validate Quark.
+Default-off keyboard diagnostics now also report last build/raster/total frame durations and maximum build/raster durations. They do not request frames, change focus or capture typed text. The fixture has no audio and does not validate Quark.
+
+## v107 actual successor
+
+`hwdec-fallback-analysis-comparison-v280.json` found no added diagnostics: both current and baseline had 16 warnings and 12 infos. The new AOT built successfully from commit `3ded15c6`, and all 853 frozen product sources and 67 package/deployed files matched. ZIP SHA256: `5997CA59D6820DDD14DDD3DD6562821145C6D4F51CAA7DE97D2714B8046E8529`; app.so: `9A73B210984CAE8CD149D6230E4D049441B7DF97F131BA4DDCAB8BA7B726ED09`. The core, engine and media plugin were unchanged from v106.
+
+Command 157 launched v107 PID 2328. The existing saved history was still 177 seconds; it was not 36 seconds as inferred from the prior visible paused frame. The new exact warning guard retained the attempt, the real player sent its 177-second seek, and subsequent native positions were 190666 and 197458 milliseconds. Images `guest-v281-005/006/007` show advancing video and eventual removal of the resume overlay. The 600-second fixture repeats a 120-second segment, so its burned-in timestamp wraps and must not be mistaken for the full media position. `hwdec-resume-v281-app-tail.log` and `hwdec-resume-v281-result.json` preserve the evidence.
+
+The overall run remains false. Home raster time reached 9.644457 seconds in the QEMU TCG environment, and later screenshots showed stale or partially black frames. These measurements are not ordinary-host performance. The guest then shut down before normal product-exit and data audits; command 161 had no receipt before restart. Its subsequent receipt, if collected by a new agent, cannot prove the prior product exited normally. Shutdown cause still requires the successor Windows event audit.
+
+## Isolated environment comparison
+
+A read-only host query found an existing usable WHPX interface. A no-disk QEMU probe started virtual CPUs and exited normally, without enabling any host features. Reusing the task guest with WHPX then produced `DRIVER IRQL NOT LESS OR EQUAL` before the product ran; a second run with `kernel-irqchip=off` produced `KMODE EXCEPTION NOT HANDLED`. Screenshots and failures are preserved in `whpx-guest-failure-v282.json` and `whpx-guest-failure-v283.json`. Original ACPI power requests were sent, with no product normal-exit claim. Restore the original TCG configuration before continuing guest acceptance; these failures do not establish a product bug or a performance improvement.

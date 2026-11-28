@@ -87,9 +87,11 @@ class AboutSettingsPageState extends State<AboutSettingsPage> {
 
   /// 手动检查更新
   Future<void> _checkNow() async {
+    final originRoute = ModalRoute.of(context);
     final c = AppUpdateController.instance;
     final res = await c.check(manual: true);
-    if (!mounted) return;
+    // 返回动画或打开下级页面时，State 仍 mounted，结果已经不属于当前页。
+    if (!mounted || originRoute?.isCurrent == false) return;
 
     final rel = res.release;
     if (rel == null) {
@@ -103,7 +105,7 @@ class AboutSettingsPageState extends State<AboutSettingsPage> {
       rel,
       platform: platform,
     );
-    if (!wantDownload) return;
+    if (!wantDownload || !mounted || originRoute?.isCurrent == false) return;
     await _downloadAndInstall(c, rel, platform);
   }
 
@@ -112,8 +114,10 @@ class AboutSettingsPageState extends State<AboutSettingsPage> {
     ReleaseInfo rel,
     UpdatePlatform platform,
   ) async {
+    final originRoute = ModalRoute.of(context);
     final file = await c.downloadRelease(rel);
-    if (!mounted) return;
+    // 离页后不补弹下载结果，也不再自动拉起安装程序。
+    if (!mounted || originRoute?.isCurrent == false) return;
     if (file == null) {
       showAppToast(
         context,
@@ -125,13 +129,14 @@ class AboutSettingsPageState extends State<AboutSettingsPage> {
     if (!InstallLaunch.canInstallDirectly) {
       final url = selectAsset(rel, platform)?.browserUrl ?? rel.htmlUrl;
       final msg = await InstallLaunch.openInBrowser(url);
-      if (!mounted) return;
+      if (!mounted || originRoute?.isCurrent == false) return;
       showAppToast(context, msg ?? '请在浏览器里完成更新');
       return;
     }
     final msg = await InstallLaunch.open(file);
     if (!mounted) return;
     if (msg != null) {
+      if (originRoute?.isCurrent == false) return;
       showAppToast(context, msg);
     } else if (Platform.isWindows) {
       // 安装向导已拉起 ⇒ 退出，让安装程序接管

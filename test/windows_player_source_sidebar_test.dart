@@ -60,6 +60,8 @@ final _openCalls = <_OpenCall>[];
 final _events = <String>[];
 final _finishMounted = Expando<Future<void> Function()>();
 Future<dynamic> Function()? _resolve;
+Future<void> Function()? _repoint;
+final _repointCalls = <Map<String, dynamic>>[];
 
 // Match the existing event-ownership native fixture: only the desktop texture
 // adapter is simulated. NativePlayer construction and prepareNativeMediaTransport
@@ -266,6 +268,8 @@ void main() {
     _openCalls.clear();
     _events.clear();
     _resolve = null;
+    _repoint = null;
+    _repointCalls.clear();
     final scratch = Directory.systemTemp.createTempSync('sourin-sidebar-v234-');
     CachePage.debugScanRootOverride = scratch.path;
     ClipDownloader.debugSetDataDir(scratch.path);
@@ -333,7 +337,12 @@ void main() {
         ];
       }
       if (command == 'save_progress') return <String, dynamic>{};
-      if (command == 'repoint_item') return <String, dynamic>{};
+      if (command == 'repoint_item') {
+        _events.add('repoint');
+        _repointCalls.add(Map<String, dynamic>.from(args!));
+        await _repoint?.call();
+        return <String, dynamic>{};
+      }
       if (command == 'get_detail') {
         throw StateError('Switch must reuse the already fetched detail');
       }
@@ -374,6 +383,7 @@ void main() {
         debugPlayerApplySwitchForProbe(
           provider: 'new-provider',
           id: 'new-work',
+          repointThroughTransport: true,
           detail: const MediaDetail(
             id: 'new-work',
             title: 'New source title',
@@ -422,6 +432,10 @@ void main() {
     (tester) async {
       await _mount(tester);
       final originalState = tester.state(find.byType(PlayerPage));
+      expect(
+        debugPlayerSetPositionOnlyForProbe(const Duration(seconds: 141)),
+        isTrue,
+      );
       _resolve = () async => <Object>[];
       final pending = _Operation(_switch('new-provider', 'new-work'));
       await pending.finish(tester);
@@ -432,6 +446,17 @@ void main() {
         _provider,
       );
       expect(_openCalls, isEmpty);
+      expect((originalState as MediaSession).currentEpisodeId, 'episode-1');
+      expect(
+        (originalState as MediaSession).currentPosition,
+        const Duration(seconds: 141),
+      );
+      expect(debugPlayerEpisodeIndexForProbe(), 0);
+      expect(debugPlayerPendingSeekForProbe(), isNull);
+      expect(_events, isNot(contains('repoint')));
+      expect(_resolveCalls.single.request['flag'], 'new-line');
+      expect(_resolveCalls.single.request['episode_title'], '第1集');
+      expect(_resolveCalls.single.request['episode_order'], 2);
       expect(debugPlayerErrorForProbe(), '新源没有可播放的地址');
       expect(find.textContaining('新源没有可播放的地址'), findsOneWidget);
       _resolve = () async => [
@@ -453,6 +478,9 @@ void main() {
       );
       expect(find.text('New source description'), findsOneWidget);
       expect(debugPlayerEpisodeIndexForProbe(), 1);
+      expect((originalState as MediaSession).currentEpisodeId, 'new-1');
+      expect(debugPlayerPendingSeekForProbe(), const Duration(seconds: 141));
+      expect(_events.where((event) => event == 'repoint'), hasLength(1));
       expect(
         identical(tester.state(find.byType(PlayerPage)), originalState),
         isTrue,
@@ -462,7 +490,82 @@ void main() {
     },
   );
 
+  testWidgets(
+    'pending and rejected source keeps current episode and progress',
+    (tester) async {
+      await _mount(tester);
+      final session = tester.state(find.byType(PlayerPage)) as MediaSession;
+      expect(
+        debugPlayerSetPositionOnlyForProbe(const Duration(seconds: 63)),
+        isTrue,
+      );
+      final held = Completer<dynamic>();
+      _resolve = () => held.future;
+      final pending = _Operation(_switch('new-provider', 'new-work'));
+      await _waitFor(tester, () => _resolveCalls.length == 1, 'pending source');
+      expect(session.currentEpisodeId, 'episode-1');
+      expect(session.currentPosition, const Duration(seconds: 63));
+      expect(debugPlayerPendingSeekForProbe(), isNull);
+      expect(_openCalls, isEmpty);
+      expect(_events, isNot(contains('repoint')));
+      held.completeError(SourinCoreException('new HTTP 503', 'network'));
+      await pending.finish(tester);
+      await tester.pump();
+      expect(session.currentEpisodeId, 'episode-1');
+      expect(session.currentPosition, const Duration(seconds: 63));
+      expect(debugPlayerSessionKeyForProbe(), '$_provider:$_contentId');
+      expect(
+        tester.widget<DetailPage>(find.byType(DetailPage)).provider,
+        _provider,
+      );
+      expect(_openCalls, isEmpty);
+      expect(debugPlayerErrorForProbe(), contains('new HTTP 503'));
+      expect(_events, isNot(contains('repoint')));
+      await _finishMounted[tester]!();
+    },
+  );
+
   for (final failed in [false, true]) {
+    testWidgets(
+      'record migration ${failed ? 'failure' : 'success'} waits before new media opens',
+      (tester) async {
+        await _mount(tester);
+        final session = tester.state(find.byType(PlayerPage)) as MediaSession;
+        final held = Completer<void>();
+        _repoint = () => held.future;
+        _resolve = () async => [
+          {'url': 'https://media.fixture.invalid/new.mp4', 'kind': 'mp4'},
+        ];
+        final pending = _Operation(_switch('new-provider', 'new-work'));
+        await _waitFor(
+          tester,
+          () => _repointCalls.length == 1,
+          'record migration',
+        );
+        expect(_repointCalls.single, {
+          'fromProvider': _provider,
+          'fromId': _contentId,
+          'toProvider': 'new-provider',
+          'toId': 'new-work',
+        });
+        expect(session.currentEpisodeId, 'episode-1');
+        expect(debugPlayerSessionKeyForProbe(), '$_provider:$_contentId');
+        expect(_openCalls, isEmpty);
+        if (failed) {
+          held.completeError(StateError('record write rejected'));
+        } else {
+          held.complete();
+        }
+        await pending.finish(tester);
+        expect(_openCalls, hasLength(1));
+        expect(debugPlayerSessionKeyForProbe(), 'new-provider:new-work');
+        expect(session.currentEpisodeId, 'new-1');
+        expect(debugPlayerErrorForProbe(), isNull);
+        expect(_events.indexOf('repoint'), lessThan(_events.indexOf('open')));
+        await _finishMounted[tester]!();
+      },
+    );
+
     testWidgets(
       'late source ${failed ? 'failure' : 'success'} cannot replace a newer accepted sidebar',
       (tester) async {
@@ -517,6 +620,8 @@ void main() {
           'https://media.fixture.invalid/current.mp4',
         );
         expect(_resolveCalls, hasLength(2));
+        expect(_repointCalls, hasLength(1));
+        expect(_repointCalls.single['toProvider'], 'current-provider');
         expect(debugPlayerErrorForProbe(), isNull);
         expect(
           identical(tester.state(find.byType(PlayerPage)), originalState),
@@ -527,12 +632,35 @@ void main() {
       },
     );
   }
+
+  for (final seconds in [0, 3, 4]) {
+    testWidgets('accepted source resume threshold at $seconds seconds', (
+      tester,
+    ) async {
+      await _mount(tester);
+      expect(
+        debugPlayerSetPositionOnlyForProbe(Duration(seconds: seconds)),
+        isTrue,
+      );
+      _resolve = () async => [
+        {'url': 'https://media.fixture.invalid/resume.mp4', 'kind': 'mp4'},
+      ];
+      await _Operation(_switch('new-provider', 'new-work')).finish(tester);
+      expect(_openCalls, hasLength(1));
+      expect(
+        debugPlayerPendingSeekForProbe(),
+        seconds > 3 ? Duration(seconds: seconds) : isNull,
+      );
+      await _finishMounted[tester]!();
+    });
+  }
 }
 
 Future<bool> _switch(String provider, String id) =>
     debugPlayerApplySwitchForProbe(
       provider: provider,
       id: id,
+      repointThroughTransport: true,
       detail: MediaDetail(
         id: id,
         title: 'New source title',

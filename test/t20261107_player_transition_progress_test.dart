@@ -89,7 +89,7 @@ void main() {
   });
 
   for (final transition in ['episode', 'session', 'source']) {
-    testWidgets('$transition transition resets displayed progress immediately', (
+    testWidgets('$transition transition displays the active session progress', (
       tester,
     ) async {
       final resolution = Completer<List<StreamCandidate>>();
@@ -123,7 +123,10 @@ void main() {
         await tester.pump();
         expect(identical(tester.state(find.byType(PlayerPage)), state), isTrue);
         expect(state.currentEpisodeId, transition == 'source' ? 'A1' : 'A2');
-        expect(state.currentPosition, Duration.zero);
+        final expectedPosition = transition == 'source'
+            ? const Duration(seconds: 6)
+            : Duration.zero;
+        expect(state.currentPosition, expectedPosition);
         expect(resolution.isCompleted, isFalse);
 
         // Reveal the actual transport after the pending resolver's loading UI.
@@ -135,20 +138,20 @@ void main() {
           tester
               .widget<PlayerProgressSlider>(find.byType(PlayerProgressSlider))
               .position,
-          Duration.zero,
-          reason: 'New media must not display the previous media position.',
+          expectedPosition,
+          reason: 'A pending source still owns the old media; accepted episode/session changes reset it.',
         );
         expect(
           find.descendant(
             of: find.byType(PlayerBottomBar),
-            matching: find.text('00:00'),
+            matching: find.text(transition == 'source' ? '00:06' : '00:00'),
           ),
           findsOneWidget,
         );
         expect(
           find.descendant(
             of: find.byType(PlayerBottomBar),
-            matching: find.text('00:06'),
+            matching: find.text(transition == 'source' ? '00:00' : '00:06'),
           ),
           findsNothing,
         );

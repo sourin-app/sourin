@@ -13257,125 +13257,27 @@ class _PlayerPageState extends State<PlayerPage>
 
       if (!mounted) return;
 
-      /*
-       * ══════════════════════════════════════════════════════════════════
-       * ★★★ task-77：换源时把记录**搬到**新源（与合并页完全同一条路径）
-       * ══════════════════════════════════════════════════════════════════
-       *
-       * # 这里原来**没有**这一步，于是播放器内换源与合并页换源不一致
-       *
-       * ```text
-       * 合并页（正确）：lib/ui/media_page.dart:476 → SourinApi.repointItem(...)
-       * 播放器内（缺陷）：本函数 → 直接 _resolveAndPlay ⇒ 从不迁移
-       * ```
-       * 四张表（favorites / progress / history / skip_markers）的 key 都是
-       * `<provider>:<id>`（`commands_write.rs:42 item_key`）⇒ 换源 ⇒ key 变
-       * ⇒ 新源的写入是【新行】，旧行原样留着 ⇒ 同一部剧**两条记录**，
-       * 且旧源上的进度**不被带走**。
-       *
-       * # 为什么放在 `setState` **之前**、且 `await`（不是 `unawaited`）
-       *
-       * ```text
-       * ① from 值就是下面这两个字段：_provider / _contentId
-       *    —— 而 `_resolveAndPlay`（:4508 附近）会把它们改写成新源
-       *    ⇒ 一旦跑到那里，就再也拿不到"旧源是谁"了
-       * ② 迁移是一个事务，很快（纯本地 SQLite，无网络）
-       *    而紧接着的 `_resolveAndPlay` 会**立刻起播**并**写新进度**
-       *    ⇒ 若迁移还没做完，新源的 save_progress 可能先落库，
-       *      之后迁移再"把旧行合并进新行"就会把刚写的进度覆盖掉
-       * ```
-       *
-       * # ★★★ 失败**绝不阻断**换源
-       *
-       * 「记录搬不动也得让用户能看 —— 换源本身是用户刚做的动作」
-       * ⇒ catch 住 + debugPrint 如实记 + 继续往下走（照 `media_page` 的裁决）
-       *
-       * ⚠️ 同 provider 的情形（换线路/同源不同 id）**不在这里判** ——
-       *    Rust 侧 `commands_write.rs:527` 有一道 `from_provider == to_provider`
-       *    守卫，同 provider 直接 `Ok(())`。判据只有一份，不在这边重写。
-       */
-      try {
-        final repoint = _switchRepointForProbe;
-        if (repoint != null) {
-          await _awaitAttempt(repoint(p), attemptToken);
-        } else {
-          await _awaitAttempt(
-            SourinApi.repointItem(
-              fromProvider: _provider,
-              fromId: _contentId,
-              toProvider: p.provider,
-              toId: p.id,
-            ),
-            attemptToken,
-          );
-        }
-        debugPrint(
-          '[PLAYER] ★ 换源迁移记录完成: '
-          '$_provider:$_contentId → ${p.provider}:${p.id}',
-        );
-      } catch (e) {
-        debugPrint(
-          '[PLAYER] ★ 换源迁移记录失败'
-          '（不阻断换源，列表可能仍显示旧源）: $e',
-        );
-      }
-
-      /*
-       * ★ 换源后要**续播原来的秒数**
-       *
-       * 不用比例（各源时长可能不同）—— 直接用秒数记到 `_pendingSeek`，
-       * 等新流就绪后跳过去。若新源总时长比这个秒数还短，
-       * `_startPlayback` 里会做夹取。
-       */
-      if (!_isCurrentPlayResolve(generation)) return;
-      setState(() {
-        // 整批替换（新源的 id/剧集/线路全变了）
-        _episodes = eps;
-        /*
-         * ★★★ 2026-10-28（Owner 图4：「左侧出现多个重复剧集，应该是多个线路区分出来的」）
-         * ```text
-         * 换源/换剧会整批替换 `_episodes`，但**没有同步"所选线路"** ⇒
-         * `_selectedFlag` 还停在旧值（或 null）⇒ `episodeLineFilter` 原样返回全部
-         * ⇒ 面板把 N 条线路的集**平铺**成一大串（第01集…第26集 / 第1集…第26集 …）。
-         * 修法：替换后立刻让线路落到合法值（与 initState / updateEpisodes 同一处理）。
-         * ```
-         */
-        _epIndex = keep != null ? eps.indexOf(keep) : 0;
-        _unlistedEpisodeId = keep?.id;
-        _unlistedEpisodeTitle = keep?.title;
-        _selectedFlag = null;
-        _syncSelectedFlag();
-        _current = null;
-        _streams = [];
-        _skipMarker = null;
-        _memoryIntroEnd = null; // ★ T7：上一集的记忆缓存不适用于本集（去重判据换键了）
-        _advancePlaySession(); // 换源时一并作废旧请求和弹幕身份。
-        _cancelAttempt();
-        _position = Duration.zero; // ★ 同步复位 —— 否则补判会读到**上一集**的位置
-        _positionNotifier.value = Duration.zero;
-        // ★ 换源 ⇒ 上一集下载过的那份文件不再代表「当前这一集」
-        //   （Lead 审计 team-message-914508ce【低】第 4 条：这两个字段原先从不重置）
-        _clipDownloaded = false;
-        _clipDownloadError = null;
-        _introSkipped = false;
-        _outroSkipped = false;
-        _nextCountdown = 0;
-        _countdownTimer?.cancel();
-        // ★ 续播位置
-        _pendingSeek = position > 3 ? Duration(seconds: position) : null;
-      });
-
-      /*
-       * ⚠️ 换源要**重新解析流**，但 provider/id 变了 ——
-       *    播放器页的 `widget.provider/id` 是 final，没法改。
-       *    所以这里直接调 `resolveStream` 拿新流并播放，
-       *    不重建整个页面（原地换源）。
-       */
+      // Keep the current episode, position and records until the new source
+      // supplies a playable address. The retry retains this same target.
       await _resolveAndPlay(
         p.provider,
         p.id,
         keep?.id,
         srcCode,
+        sourceResumePosition: position > 3 ? Duration(seconds: position) : null,
+        beforeSourceAdopt: () async {
+          final repoint = _switchRepointForProbe;
+          if (repoint != null) {
+            await repoint(p);
+            return;
+          }
+          await SourinApi.repointItem(
+            fromProvider: _provider,
+            fromId: _contentId,
+            toProvider: p.provider,
+            toId: p.id,
+          );
+        },
         sourceSnapshot: PlaybackEntrySnapshot(
           provider: p.provider,
           id: p.id,
@@ -13385,9 +13287,6 @@ class _PlayerPageState extends State<PlayerPage>
           catalogue: eps,
         ),
       );
-
-      // 换源后重新读跳过点（新源的片头片尾可能不同）
-      await _loadSkipMarker();
     } catch (e) {
       if (!_isCurrentPlayResolve(generation)) return;
       _failAttempt();
@@ -15201,6 +15100,8 @@ class _PlayerPageState extends State<PlayerPage>
     String? episodeId,
     String? sourceCode, {
     PlaybackEntrySnapshot? sourceSnapshot,
+    Duration? sourceResumePosition,
+    Future<void> Function()? beforeSourceAdopt,
   }) async {
     if (!mounted || _playClosed) return;
     _clearInitialCachedIdentity();
@@ -15211,9 +15112,11 @@ class _PlayerPageState extends State<PlayerPage>
       episodeId,
       sourceCode,
       sourceSnapshot: sourceSnapshot,
+      sourceResumePosition: sourceResumePosition,
+      beforeSourceAdopt: beforeSourceAdopt,
     );
     final attemptToken = _attempt.token;
-    final session = _playSessionGen;
+    var session = _playSessionGen;
     setState(() {
       _loading = true;
       _error = null;
@@ -15222,12 +15125,33 @@ class _PlayerPageState extends State<PlayerPage>
       _errorLoginKind = null;
     });
     try {
-      final request = _episodePlayRequest(
-        sourceCode: sourceCode,
-        generation: generation,
-        episodeId: episodeId,
-        selectedLine: false,
-      );
+      final PlayRequest request;
+      if (sourceSnapshot == null) {
+        request = _episodePlayRequest(
+          sourceCode: sourceCode,
+          generation: generation,
+          episodeId: episodeId,
+          selectedLine: false,
+        );
+      } else {
+        // Resolve against the pending catalogue, without borrowing the old
+        // episode's line/title/order or publishing the new selection early.
+        final catalogue =
+            sourceSnapshot.catalogue ?? sourceSnapshot.detail.episodes;
+        final matches = catalogue.where((ep) => ep.id == episodeId);
+        final episode =
+            matches.where((ep) => ep.flag == sourceCode).firstOrNull ??
+            matches.firstOrNull;
+        final line = catalogue.where((ep) => ep.flag == episode?.flag).toList();
+        request = PlayRequest(
+          sourceCode: sourceCode,
+          extra: {'play_consumer': _playConsumer, 'play_generation': generation},
+          episodeId: episodeId,
+          flag: episode?.flag ?? sourceCode,
+          episodeTitle: episode?.title,
+          episodeOrder: episode == null ? null : line.indexOf(episode) + 1,
+        );
+      }
       // A source change must not borrow the old source's cached identity.
       final cached = provider == _provider && contentId == _contentId
           ? await _reopenCurrentEpisode(request, attemptToken)
@@ -15261,12 +15185,53 @@ class _PlayerPageState extends State<PlayerPage>
         return;
       }
 
+      if (beforeSourceAdopt != null) {
+        try {
+          // Migrate records before the first new-source progress write, but
+          // never for an empty, rejected or superseded resolve result.
+          await _awaitAttempt(beforeSourceAdopt(), attemptToken);
+        } on PlaybackAttemptCancelled {
+          rethrow;
+        } catch (e) {
+          debugPrint('[PLAYER] 换源迁移记录失败（不阻断换源）: $e');
+        }
+        if (!_isCurrentPlayResolve(generation) || session != _playSessionGen) {
+          return;
+        }
+      }
+
       /*
        * ★ 解析成功后才替换 provider/id
        *
        * 失败的话保持原状态，用户可以继续看原来那个源。
        */
       setState(() {
+        if (sourceSnapshot != null) {
+          _episodes = sourceSnapshot.catalogue ?? sourceSnapshot.detail.episodes;
+          final index = _episodes.indexWhere(
+            (ep) => ep.id == episodeId &&
+                (request.flag == null || ep.flag == request.flag),
+          );
+          _epIndex = index < 0 ? 0 : index;
+          _unlistedEpisodeId = episodeId;
+          _unlistedEpisodeTitle = request.episodeTitle;
+          _selectedFlag = request.flag;
+          _syncSelectedFlag();
+          _current = null;
+          _skipMarker = null;
+          _memoryIntroEnd = null;
+          _advancePlaySession();
+          session = _playSessionGen;
+          _position = Duration.zero;
+          _positionNotifier.value = Duration.zero;
+          _clipDownloaded = false;
+          _clipDownloadError = null;
+          _introSkipped = false;
+          _outroSkipped = false;
+          _nextCountdown = 0;
+          _countdownTimer?.cancel();
+          _pendingSeek = sourceResumePosition;
+        }
         _provider = provider;
         _contentId = contentId;
         _sourceCode = sourceCode;
@@ -15298,6 +15263,11 @@ class _PlayerPageState extends State<PlayerPage>
       unawaited(_loadDanmakuSendCapability());
 
       await _startPlayback(first);
+      if (sourceSnapshot != null &&
+          _isCurrentPlayResolve(generation) &&
+          session == _playSessionGen) {
+        await _loadSkipMarker();
+      }
     } catch (e) {
       if (e is PlaybackAttemptCancelled) return;
       if (_isCurrentPlayResolve(generation) && session == _playSessionGen) {
@@ -23903,11 +23873,12 @@ Future<bool> debugPlayerApplySwitchForProbe({
   required String provider,
   required String id,
   required MediaDetail detail,
+  bool repointThroughTransport = false,
 }) async {
   final s = _livePlayerState;
   if (s == null) return false;
   s._switchDetailForProbe = (_, __) async => detail;
-  s._switchRepointForProbe = (_) async {};
+  s._switchRepointForProbe = repointThroughTransport ? null : (_) async {};
   try {
     await s._applySwitch(
       SwitchPick(

@@ -1,6 +1,6 @@
 # 源配置更新后拒收旧详情与播放地址
 
-Status: implemented; regression and packaged Windows detail success/failure successors passed
+Status: implemented; regression and packaged Windows detail and episode success/failure successors passed
 
 Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)12；承接[健康归属](2026-11-28-windows-source-health-roundtrip.md)与[搜索配置往返](../testing/2026-11-28-windows-search-config-roundtrip.md)。
 
@@ -42,10 +42,23 @@ v90 与产品提交 `b8511077770f0515eabad29a283c216cd8dd70aa` 匹配；新 AOT 
 
 `runtime-retention-result-v193.json` 核对11份旧运行目录与保留ZIP逐成员完全一致后，仅移除多余解压副本；当前保留v86–v90五份运行包，ZIP与失败证据均保留。
 
+### 已记住线路的剧集请求后继
+
+`episode-cycle-actual-v196/result.json` 与 `episode-cycle-actual-v197/result.json` 使用同一v90，覆盖原作品入口读取已记住线路后的独立剧集请求。夹具只保留入口开始后的第二次详情HTTP调用，第一次详情先正常返回，分别在两次父更新完成后返回旧剧集200与503。
+
+| 记录 | 两次原父更新完成 | 旧剧集响应返回 | 原卡片重试后的暂停/落盘位置 |
+| --- | --- | --- | --- |
+| v196，旧200 | 3.560秒 | 4.047秒 | 59秒 |
+| v197，旧503 | 3.849秒 | 4.351秒 | 64秒 |
+
+两轮旧响应均未跳离源设置页、未写入旧episodes健康，也没有提前请求媒体；200中的过期集和媒体地址未使用。返回后原卡片可重试，当前详情和剧集恢复，合成视频从37秒续播。暂停截图控件、视频区域静止像素与退出后的SQLite位置一致；四张截图逐轮已查看。
+
+每轮12步，原Ask/Quit自然exit0，Job零成员持续8.035/8.044秒，七表与20文件恢复，845产品输入、67运行成员及ZIP逐SHA一致。两个夹具自然退出，无宿主输入或桌面切换。该结果补齐这条真实剧集入口，其他播放解析和浏览页请求仍按矩阵继续，完整12保持开放。
+
 ## Alternatives considered
 
 只拒绝健康写入不足以阻止旧详情和媒体地址。把所有请求一律作废又会误拒核心确实已选择当前 B 的响应，因此保留实际 lease 与发起时快照的判据，并对完整入口增加配置检查。
 
 ## Consequences
 
-不新增网络请求、轮询、磁盘格式或全局清理。当前正常播放无需因无关健康通知重启；此次检查作用于完成中的四种内容请求。旧详情成功/失败的原 Windows 入口后继已闭环；分类、其他详情/剧集和解析入口仍按覆盖矩阵继续，完整12及18项交付保持开放。
+不新增网络请求、轮询、磁盘格式或全局清理。当前正常播放无需因无关健康通知重启；此次检查作用于完成中的四种内容请求。旧详情与已记住线路剧集成功/失败的原 Windows 入口后继已闭环；浏览页和解析等其他入口仍按覆盖矩阵继续，完整12及18项交付保持开放。

@@ -130,6 +130,7 @@ import '../core/bili/bili_bind.dart';
 import '../core/ffi.dart';
 import '../core/pip.dart';
 import '../core/player_gestures.dart';
+import '../core/playback_entry_snapshot.dart';
 import '../core/progress_origin.dart';
 import '../core/sourin_api.dart';
 // ★ ②（2026-11-01）：候选「空 / 被摘」的留痕要读 `StreamPreparer` 的两个静态
@@ -747,6 +748,7 @@ class PlayerPage extends StatefulWidget {
     this.episodeId,
     this.episodeTitle,
     this.initialCachedIdentity,
+    this.onSourceChanged,
     this.sourceCode,
     this.episodes = const [],
     this.episodeIndex,
@@ -850,6 +852,10 @@ class PlayerPage extends StatefulWidget {
   final String? episodeId;
   final String? episodeTitle;
   final CachedPlaybackIdentity? initialCachedIdentity;
+  /// An accepted source change carries its fetched detail and catalogue to the
+  /// enclosing page. Updating the sidebar must not start a second playback.
+  final void Function(PlaybackEntrySnapshot snapshot, String? episodeId)?
+      onSourceChanged;
   final String? sourceCode;
   final List<Episode> episodes;
   final int? episodeIndex;
@@ -13365,7 +13371,20 @@ class _PlayerPageState extends State<PlayerPage>
        *    所以这里直接调 `resolveStream` 拿新流并播放，
        *    不重建整个页面（原地换源）。
        */
-      await _resolveAndPlay(p.provider, p.id, keep?.id, srcCode);
+      await _resolveAndPlay(
+        p.provider,
+        p.id,
+        keep?.id,
+        srcCode,
+        sourceSnapshot: PlaybackEntrySnapshot(
+          provider: p.provider,
+          id: p.id,
+          detail: d,
+          sourceCode: srcCode,
+          catalogueSource: srcCode,
+          catalogue: eps,
+        ),
+      );
 
       // 换源后重新读跳过点（新源的片头片尾可能不同）
       await _loadSkipMarker();
@@ -15180,13 +15199,19 @@ class _PlayerPageState extends State<PlayerPage>
     String provider,
     String contentId,
     String? episodeId,
-    String? sourceCode,
-  ) async {
+    String? sourceCode, {
+    PlaybackEntrySnapshot? sourceSnapshot,
+  }) async {
     if (!mounted || _playClosed) return;
     _clearInitialCachedIdentity();
     final generation = _beginPlayResolve();
-    _attemptRetry = () =>
-        _resolveAndPlay(provider, contentId, episodeId, sourceCode);
+    _attemptRetry = () => _resolveAndPlay(
+      provider,
+      contentId,
+      episodeId,
+      sourceCode,
+      sourceSnapshot: sourceSnapshot,
+    );
     final attemptToken = _attempt.token;
     final session = _playSessionGen;
     setState(() {
@@ -15249,6 +15274,13 @@ class _PlayerPageState extends State<PlayerPage>
         // ★★★ CR #22 ⑥：换会话 ⇒ 作废在途的切集续播浮层（理由见 applySession 处）
         _rewatchToken++;
       });
+      if (sourceSnapshot != null) {
+        updateDisplayTitle(
+          sourceSnapshot.detail.title,
+          cover: sourceSnapshot.detail.cover,
+        );
+        widget.onSourceChanged?.call(sourceSnapshot, episodeId);
+      }
       // ★★★ T1b 接线①：换源后同样预检（新源的线路是新的）
       _armPanPrecheck(list);
 

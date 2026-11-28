@@ -1,0 +1,547 @@
+@Tags(['native-media'])
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart' show Video;
+import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/core/disk_cache.dart';
+import 'package:sourin_spike/core/source_health.dart';
+import 'package:sourin_spike/core/playback_disk_cache.dart';
+import 'package:sourin_spike/core/sourin_api.dart';
+import 'package:sourin_spike/ui/player_page.dart';
+import 'package:sourin_spike/ui/media_page.dart';
+import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
+import 'package:sourin_spike/ui/detail_page.dart';
+import 'package:sourin_spike/ui/cache_page.dart';
+import 'package:sourin_spike/core/clip_download.dart';
+import 'package:sourin_spike/core/ui_prefs.dart';
+import 'package:sourin_spike/core/playback_entry_snapshot.dart';
+import 'package:sourin_spike/ui/remote_bridge.dart';
+
+// Source ownership through the real MediaPage, PlayerPage and DetailPage.
+// This reuses the established native-player fixture: real libmpv construction and
+// transport setup, simulated texture adapter, final native open observed only.
+// No rendered video/audio or packaged Windows acceptance is claimed here.
+
+// Run explicitly, serially, with the repository's real libmpv fixture:
+// RUN_NATIVE_PLAYER_TESTS=1 flutter test <this file> --run-skipped
+//   --tags native-media --concurrency=1 --reporter=expanded
+// A skipped native-media file is not a RED or a GREEN result.
+const _provider = 'cache-reopen-fixture';
+const _contentId = 'series-reopen';
+const _line = 'line-a';
+const _episodes = [
+  Episode(id: 'episode-1', title: 'Episode 1', index: 0, flag: _line),
+  Episode(id: 'episode-2', title: 'Episode 2', index: 1, flag: _line),
+];
+const _miss = <String, dynamic>{'cache_hit': false};
+const _videoChannel = MethodChannel('com.alexmercerind/media_kit_video');
+
+typedef _CacheCall = ({String command, Map<String, dynamic> arguments});
+typedef _ResolveCall = ({
+  String provider,
+  String id,
+  Map<String, dynamic> request,
+});
+typedef _OpenCall = ({String uri, Map<String, String> headers, bool play});
+
+final _createdHandles = <String>[];
+final _disposedHandles = <String>[];
+final _pushedHandles = <String>{};
+final _cacheCalls = <_CacheCall>[];
+final _resolveCalls = <_ResolveCall>[];
+final _openCalls = <_OpenCall>[];
+final _events = <String>[];
+final _finishMounted = Expando<Future<void> Function()>();
+Future<dynamic> Function()? _resolve;
+
+// Match the existing event-ownership native fixture: only the desktop texture
+// adapter is simulated. NativePlayer construction and prepareNativeMediaTransport
+// still run; zero texture dimensions do not pretend that a frame was decoded.
+Future<void> _pushCreatedTextures() async {
+  for (final handle in _createdHandles.toList()) {
+    if (!_pushedHandles.add(handle)) continue;
+    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .handlePlatformMessage(
+          _videoChannel.name,
+          _videoChannel.codec.encodeMethodCall(
+            MethodCall('VideoOutput.Resize', <String, dynamic>{
+              'handle': int.parse(handle),
+              'id': 7,
+              'rect': const <String, dynamic>{
+                'left': 0.0,
+                'top': 0.0,
+                'width': 0.0,
+                'height': 0.0,
+              },
+            }),
+          ),
+          null,
+        );
+  }
+}
+
+Future<void> _waitFor(
+  WidgetTester tester,
+  bool Function() ready,
+  String stage,
+) async {
+  final elapsed = Stopwatch()..start();
+  while (!ready() && elapsed.elapsed < const Duration(seconds: 10)) {
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.runAsync(() async {
+      await _pushCreatedTextures();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    });
+  }
+  expect(
+    ready(),
+    isTrue,
+    reason:
+        'Fixture must finish: $stage; events=$_events; '
+        'playerError=${debugPlayerErrorForProbe()}; '
+        'attempt=${debugPlayerAttemptSnapshotForProbe()}',
+  );
+}
+
+class _Operation {
+  _Operation(Future<bool> future) {
+    future.then(
+      (value) {
+        result = value;
+        done = true;
+      },
+      onError: (Object caught, StackTrace stack) {
+        error = caught;
+        done = true;
+      },
+    );
+  }
+
+  bool done = false;
+  bool? result;
+  Object? error;
+
+  Future<void> finish(WidgetTester tester) async {
+    await _waitFor(tester, () => done, 'production player operation');
+    expect(error, isNull);
+    expect(
+      result,
+      isTrue,
+      reason: 'The mounted production entry must be used.',
+    );
+  }
+}
+
+Future<void> _mount(WidgetTester tester) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = const Size(1280, 800);
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: MediaPage(
+        provider: _provider,
+        id: _contentId,
+        title: 'Original title',
+        episodes: _episodes,
+        episodeIndex: 0,
+        episodeId: 'episode-1',
+        episodeTitle: 'Episode 1',
+        sourceCode: _line,
+        entrySnapshot: PlaybackEntrySnapshot(
+          provider: _provider,
+          id: _contentId,
+          detail: const MediaDetail(
+            id: _contentId,
+            title: 'Original title',
+            episodes: _episodes,
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  expect(debugPlayerSessionKeyForProbe(), '$_provider:$_contentId');
+  expect(debugPlayerEpisodeIndexForProbe(), 0);
+  final native =
+      tester.widget<Video>(find.byType(Video)).controller.player.platform
+          as NativePlayer;
+  var finished = false;
+  Future<void> finish() async {
+    if (finished) return;
+    finished = true;
+    debugPlayerSetOpenForProbe(null);
+    final handle = _createdHandles.single;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _waitFor(
+      tester,
+      () => native.disposed && _disposedHandles.contains(handle),
+      'native player and video controller disposal',
+    );
+    var unlocked = false;
+    final barrier = NativePlayer.lock.synchronized(() async {
+      unlocked = true;
+    });
+    await _waitFor(tester, () => unlocked, 'native disposal lock release');
+    await barrier;
+    // The existing native fixture accounts for delayed mpv destruction and
+    // retired production observers; this is teardown, not a playback assertion.
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pump(const Duration(seconds: 1));
+    for (var i = 0; i < 8; i++) {
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      });
+      await tester.pump(const Duration(seconds: 1));
+    }
+  }
+
+  _finishMounted[tester] = finish;
+  addTearDown(finish);
+  await _waitFor(
+    tester,
+    () => native.videoControllerCompleter.isCompleted,
+    'real native player and video controller initialization',
+  );
+  // Mount with a genuine cache miss + empty resolve result so no media can open
+  // before the final native-open observer is armed. The cases below call the
+  // production source-switch entry, not a copied selection algorithm.
+  await _waitFor(
+    tester,
+    () => debugPlayerErrorForProbe() != null,
+    'unarmed initial load to finish',
+  );
+  expect(debugPlayerLoadCallsForProbe(), 1);
+  expect(debugPlayerStartPlaybackCallsForProbe(), 0);
+  _cacheCalls.clear();
+  _resolveCalls.clear();
+  _events.clear();
+  expect(
+    debugPlayerSetOpenForProbe((media, {required bool play}) async {
+      _events.add('open');
+      _openCalls.add((
+        uri: media.uri,
+        headers: Map<String, String>.from(media.httpHeaders ?? const {}),
+        play: play,
+      ));
+    }),
+    isTrue,
+  );
+}
+
+void main() {
+  setUpAll(() {
+    expect(
+      Platform.environment['RUN_NATIVE_PLAYER_TESTS'],
+      '1',
+      reason: 'Set RUN_NATIVE_PLAYER_TESTS=1 and run the native-media tag explicitly.',
+    );
+    final native = File('build/windows/x64/libmpv/libmpv-2.dll');
+    expect(
+      native.existsSync(),
+      isTrue,
+      reason: 'Real native fixture is required.',
+    );
+    MediaKit.ensureInitialized(libmpv: native.absolute.path);
+  });
+
+  setUp(() async {
+    // Each case starts without the previous case's successful health record.
+    // Disabled roots keep advisory health independent of disk IO.
+    DiskCache.debugResetForTest('');
+    await SourceHealthStore.instance.load();
+    DiskCache.debugResetForTest();
+    await SourceHealthStore.instance.load();
+    _createdHandles.clear();
+    _disposedHandles.clear();
+    _pushedHandles.clear();
+    _cacheCalls.clear();
+    _resolveCalls.clear();
+    _openCalls.clear();
+    _events.clear();
+    _resolve = null;
+    final scratch = Directory.systemTemp.createTempSync('sourin-sidebar-v234-');
+    CachePage.debugScanRootOverride = scratch.path;
+    ClipDownloader.debugSetDataDir(scratch.path);
+    // Keep advisory health writes disabled in the widget clock. Download IO
+    // still uses the explicit isolated directory above.
+    DiskCache.debugResetForTest();
+    UiPrefs.debugResetForTest({
+      'dsh.danmaku.enabled': '0',
+      'dsh.playprefs.lastVolume': '0',
+    });
+    addTearDown(() {
+      CachePage.debugScanRootOverride = null;
+      ClipDownloader.debugSetDataDir(null);
+    });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_videoChannel, (call) async {
+          if (call.method == 'VideoOutputManager.Create') {
+            _createdHandles.add(call.arguments['handle'] as String);
+          } else if (call.method == 'VideoOutputManager.Dispose') {
+            _disposedHandles.add(call.arguments['handle'] as String);
+          }
+          return null;
+        });
+    RemoteBridge.instance.stop();
+    debugPlayerSkipOpenForProbe = true;
+    PlaybackDiskCache.debugTransport = (command, args) async {
+      _cacheCalls.add((command: command, arguments: args));
+      if (command == 'playback_cache_reopen') {
+        _events.add('reopen');
+        return _miss;
+      }
+      if (command == 'playback_cache_register') {
+        _events.add('register');
+        return {'cache_enabled': false};
+      }
+      throw StateError('Unexpected cache command: $command');
+    };
+    SourinApi.debugSkipMarkerFetcher = (_, __) async => null;
+    SourinCore.debugCallAsyncTransport = (command, args) async {
+      if (command == 'resolve_stream') {
+        // This callback may run in the health observer's zone while pump is
+        // active. Its assertion is synchronous, so it must not enter the
+        // widget test's asynchronous guard.
+        expectSync(args?['with_health_lease'], isTrue);
+        _resolveCalls.add((
+          provider: args!['provider'] as String,
+          id: args['id'] as String,
+          request: Map<String, dynamic>.from(args['req'] as Map),
+        ));
+        _events.add('resolve');
+        return _resolve == null ? <Object>[] : await _resolve!();
+      }
+
+      if (command == 'get_progress') return null;
+      if (command == 'list_favorites' ||
+          command == 'list_providers' ||
+          command == 'list_all_progress') {
+        return <dynamic>[];
+      }
+      if (command == 'get_episodes') {
+        return [
+          {'id': 'new-3', 'title': '第3集', 'flag': 'new-line', 'index': 0},
+          {'id': 'new-1', 'title': '第1集', 'flag': 'new-line', 'index': 1},
+          {'id': 'new-2', 'title': '第2集', 'flag': 'new-line', 'index': 2},
+        ];
+      }
+      if (command == 'save_progress') return <String, dynamic>{};
+      if (command == 'repoint_item') return <String, dynamic>{};
+      if (command == 'get_detail') {
+        throw StateError('Switch must reuse the already fetched detail');
+      }
+      if (command == 'pan_cleanup_temp' || command == 'end_yield_for_seek') {
+        return <String, dynamic>{};
+      }
+      throw SourinCoreException('Isolated player fixture has no data', 'other');
+    };
+  });
+
+  tearDown(() async {
+    await SourceHealthStore.instance.flush();
+    DiskCache.debugResetForTest();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_videoChannel, null);
+    RemoteBridge.instance.stop();
+    debugPlayerSkipOpenForProbe = false;
+    PlaybackDiskCache.debugTransport = null;
+    SourinApi.debugResolveStreamFetcher = null;
+    SourinApi.debugSkipMarkerFetcher = null;
+    SourinCore.debugCallAsyncTransport = null;
+    _resolve = null;
+  });
+
+  testWidgets(
+    'accepted player source switch updates actual detail without rebuilding player or resolving again',
+    (tester) async {
+      await _mount(tester);
+      final originalState = tester.state(find.byType(PlayerPage));
+      expect(
+        tester.widget<DetailPage>(find.byType(DetailPage)).provider,
+        _provider,
+      );
+      _resolve = () async => [
+        {'url': 'https://media.fixture.invalid/new.mp4', 'kind': 'mp4'},
+      ];
+      final pending = _Operation(
+        debugPlayerApplySwitchForProbe(
+          provider: 'new-provider',
+          id: 'new-work',
+          detail: const MediaDetail(
+            id: 'new-work',
+            title: 'New source title',
+            description: 'New source description',
+            episodes: [
+              Episode(id: 'new-1', title: '第1集', flag: 'new-line', index: 0),
+            ],
+            sources: [
+              PlaySource(code: 'new-line', title: 'New catalogue', count: 3),
+            ],
+          ),
+        ),
+      );
+      await pending.finish(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(debugPlayerSessionKeyForProbe(), 'new-provider:new-work');
+      expect(_openCalls, hasLength(1));
+      expect(_resolveCalls, hasLength(1));
+      expect(
+        identical(tester.state(find.byType(PlayerPage)), originalState),
+        isTrue,
+      );
+      final detail = tester.widget<DetailPage>(find.byType(DetailPage));
+      expect(
+        detail.provider,
+        'new-provider',
+        reason: 'Actual detail must follow the accepted player source.',
+      );
+      expect(detail.id, 'new-work');
+      expect(
+        debugPlayerEpisodeIndexForProbe(),
+        1,
+        reason: 'The full authoritative catalogue must survive detail loading.',
+      );
+      expect((originalState as MediaSession).currentEpisodeId, 'new-1');
+      expect(find.text('New source description'), findsOneWidget);
+      expect(find.text('第3集'), findsWidgets);
+      expect(find.text('第2集'), findsWidgets);
+      expect(tester.takeException(), isNull);
+      await _finishMounted[tester]!();
+    },
+  );
+
+  testWidgets(
+    'failed source keeps old detail and original retry adopts fetched catalogue',
+    (tester) async {
+      await _mount(tester);
+      final originalState = tester.state(find.byType(PlayerPage));
+      _resolve = () async => <Object>[];
+      final pending = _Operation(_switch('new-provider', 'new-work'));
+      await pending.finish(tester);
+      await tester.pump();
+      expect(debugPlayerSessionKeyForProbe(), '$_provider:$_contentId');
+      expect(
+        tester.widget<DetailPage>(find.byType(DetailPage)).provider,
+        _provider,
+      );
+      expect(_openCalls, isEmpty);
+      expect(debugPlayerErrorForProbe(), '新源没有可播放的地址');
+      expect(find.textContaining('新源没有可播放的地址'), findsOneWidget);
+      _resolve = () async => [
+        {'url': 'https://media.fixture.invalid/retry.mp4', 'kind': 'mp4'},
+      ];
+      await tester.tap(find.widgetWithText(ui.FilledButton, '重试'));
+      await _waitFor(tester, () => _openCalls.length == 1, 'original retry');
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(_resolveCalls, hasLength(2));
+      expect(
+        _resolveCalls.every(
+          (call) => call.provider == 'new-provider' && call.id == 'new-work',
+        ),
+        isTrue,
+      );
+      expect(
+        tester.widget<DetailPage>(find.byType(DetailPage)).provider,
+        'new-provider',
+      );
+      expect(find.text('New source description'), findsOneWidget);
+      expect(debugPlayerEpisodeIndexForProbe(), 1);
+      expect(
+        identical(tester.state(find.byType(PlayerPage)), originalState),
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+      await _finishMounted[tester]!();
+    },
+  );
+
+  for (final failed in [false, true]) {
+    testWidgets(
+      'late source ${failed ? 'failure' : 'success'} cannot replace a newer accepted sidebar',
+      (tester) async {
+        await _mount(tester);
+        final originalState = tester.state(find.byType(PlayerPage));
+        final held = Completer<dynamic>();
+        _resolve = () => held.future;
+        final previous = _Operation(
+          _switch('obsolete-provider', 'obsolete-work'),
+        );
+        await _waitFor(
+          tester,
+          () => _resolveCalls.length == 1,
+          'held old resolve',
+        );
+        expect(
+          tester.widget<DetailPage>(find.byType(DetailPage)).provider,
+          _provider,
+        );
+        _resolve = () async => [
+          {'url': 'https://media.fixture.invalid/current.mp4', 'kind': 'mp4'},
+        ];
+        await _Operation(_switch('current-provider', 'current-work'))
+            .finish(tester);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(
+          tester.widget<DetailPage>(find.byType(DetailPage)).provider,
+          'current-provider',
+        );
+        if (failed) {
+          held.completeError(SourinCoreException('old HTTP 503', 'network'));
+        } else {
+          held.complete([
+            {
+              'url': 'https://media.fixture.invalid/obsolete.mp4',
+              'kind': 'mp4',
+            },
+          ]);
+        }
+        await previous.finish(tester);
+        await tester.pump(const Duration(milliseconds: 300));
+        final detail = tester.widget<DetailPage>(find.byType(DetailPage));
+        expect(detail.provider, 'current-provider');
+        expect(detail.id, 'current-work');
+        expect(
+          debugPlayerSessionKeyForProbe(),
+          'current-provider:current-work',
+        );
+        expect(_openCalls, hasLength(1));
+        expect(
+          _openCalls.single.uri,
+          'https://media.fixture.invalid/current.mp4',
+        );
+        expect(_resolveCalls, hasLength(2));
+        expect(debugPlayerErrorForProbe(), isNull);
+        expect(
+          identical(tester.state(find.byType(PlayerPage)), originalState),
+          isTrue,
+        );
+        expect(tester.takeException(), isNull);
+        await _finishMounted[tester]!();
+      },
+    );
+  }
+}
+
+Future<bool> _switch(String provider, String id) =>
+    debugPlayerApplySwitchForProbe(
+      provider: provider,
+      id: id,
+      detail: MediaDetail(
+        id: id,
+        title: 'New source title',
+        description: 'New source description',
+        episodes: const [
+          Episode(id: 'new-1', title: '第1集', flag: 'new-line', index: 0),
+        ],
+        sources: const [
+          PlaySource(code: 'new-line', title: 'New catalogue', count: 3),
+        ],
+      ),
+    );

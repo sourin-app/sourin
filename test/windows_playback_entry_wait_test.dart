@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,7 @@ import 'package:sourin_spike/core/device.dart';
 import 'package:sourin_spike/core/disk_cache.dart';
 import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/playback_disk_cache.dart';
+import 'package:sourin_spike/core/playback_entry_timing.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/shell.dart';
 import 'package:sourin_spike/ui/media_page.dart';
@@ -25,6 +27,16 @@ void main() {
       DiskCache.debugResetForTest();
       PlaybackDiskCache.debugResetResumeMetadataForTest();
       Device.overrideKind(DeviceKind.desktop);
+      final timingRows = <Map<String, dynamic>>[];
+      final timing = PlaybackEntryTiming(
+        write: (line) =>
+            timingRows.add(jsonDecode(line) as Map<String, dynamic>),
+      )..start();
+      PlaybackEntryTiming.active = timing;
+      addTearDown(() {
+        timing.stop();
+        PlaybackEntryTiming.active = null;
+      });
       final pending = <Completer<dynamic>>[];
       var hold = false;
       final commandToHold = switch (stage) {
@@ -147,6 +159,19 @@ void main() {
         if (!request.isCompleted) request.complete(<Object>[]);
       }
       await tester.pump();
+      timing.stop();
+      final events = timingRows
+          .expand((row) => row['events'] as List)
+          .cast<Map>();
+      expect(events.where((event) => event['stage'] == 'entry'), hasLength(2));
+      expect(
+        events.where((event) => event['stage'] == 'waitingBuilt'),
+        hasLength(2),
+      );
+      expect(
+        events.where((event) => event['stage'] == 'routeClosed'),
+        hasLength(2),
+      );
       expect(
         immediateFeedback,
         isTrue,

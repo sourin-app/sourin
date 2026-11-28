@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/playback_entry_timing.dart';
 import 'app_scaffold.dart';
 import 'tokens.dart';
 import 'widgets/app_page_header.dart';
@@ -8,20 +9,27 @@ import 'widgets/miuix_controls.dart' as ui;
 
 /// Keeps one route alive from the first click through resume lookup and playback.
 class PlaybackEntryPage {
-  PlaybackEntryPage(this.navigator, {required VoidCallback onClosed}) {
+  PlaybackEntryPage(
+    this.navigator, {
+    required VoidCallback onClosed,
+    EntryTimingAttempt? timing,
+  }) {
     route = MaterialPageRoute<void>(
       builder: (context) => ValueListenableBuilder<WidgetBuilder?>(
         valueListenable: _content,
-        builder: (context, builder, _) =>
-            builder?.call(context) ??
-            _LoadingPage(
-              onCancel: () {
-                close();
-              },
-            ),
+        builder: (context, builder, _) {
+          if (builder != null) return builder(context);
+          final loading = _LoadingPage(
+            onCancel: () {
+              close();
+            },
+          );
+          return timing?.observeFrame('waitingBuilt', loading) ?? loading;
+        },
       ),
     );
     navigator.push(route).whenComplete(onClosed);
+    timing?.observeRoute(route);
     // The pop future completes before the outgoing animation is unmounted.
     route.completed.whenComplete(_content.dispose);
   }

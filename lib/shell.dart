@@ -83,6 +83,7 @@ import 'core/device.dart';
 import 'core/disk_cache.dart';
 import 'core/playback_disk_cache.dart';
 import 'core/playback_entry_snapshot.dart';
+import 'core/playback_entry_timing.dart';
 import 'ui/playback_entry_page.dart';
 import 'core/playback_resume.dart' show CachedPlaybackIdentity;
 import 'core/ffi.dart';
@@ -347,6 +348,15 @@ class ShellScope extends InheritedNotifier<ValueNotifier<AppTab>> {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  if (PlaybackEntryTiming.allowed(
+    Platform.environment,
+    windows: Platform.isWindows,
+  )) {
+    PlaybackEntryTiming.active = PlaybackEntryTiming(
+      write: (line) => AppLog.write('ENTRY_TIMING', line),
+    )..start();
+  }
 
   if (Platform.isWindows &&
       Platform.environment['SOURIN_KEYBOARD_DIAGNOSTICS'] == '1') {
@@ -5676,6 +5686,7 @@ class _ShellPageState extends State<ShellPage>
       return;
     }
     final attempt = Object();
+    final timing = PlaybackEntryTiming.active?.begin();
     if (!debugResumeDedupeOff) _resumeResolveInFlight[inFlightKey] = attempt;
     void releaseAttempt() {
       if (identical(_resumeResolveInFlight[inFlightKey], attempt)) {
@@ -5684,15 +5695,20 @@ class _ShellPageState extends State<ShellPage>
     }
     final navigator = Navigator.of(context);
     final entry = Platform.isWindows
-        ? PlaybackEntryPage(navigator, onClosed: releaseAttempt)
+        ? PlaybackEntryPage(navigator, onClosed: releaseAttempt, timing: timing)
         : null;
     bool entryActive() => mounted && (entry?.isActive ?? true);
     void showMedia(MaterialPageRoute<void> media) {
       if (!entryActive()) return;
+      timing?.mark('mediaReady');
       if (entry != null) {
-        entry.show(media.builder);
+        entry.show((context) {
+          final child = media.builder(context);
+          return timing?.observeFrame('mediaBuilt', child) ?? child;
+        });
       } else {
         navigator.push(media);
+        timing?.observeRoute(media);
       }
     }
 
@@ -5741,6 +5757,7 @@ class _ShellPageState extends State<ShellPage>
 
       if (!entryActive()) return;
       final rows = await SourinApi.listAllProgress();
+      timing?.mark('historyRead');
       if (!entryActive()) return;
       final mine = rows
           .where(
@@ -5760,6 +5777,7 @@ class _ShellPageState extends State<ShellPage>
         sourceId: provider, contentId: id, progress: mine,
         selectedEpisodeId: selectedEpisodeId,
       );
+      timing?.mark('cacheRead');
       if (pushed || !entryActive()) return;
       if (stopChangedConfiguration()) return;
       if (cachedIdentity != null &&
@@ -5782,6 +5800,7 @@ class _ShellPageState extends State<ShellPage>
       }
 
       final d = await SourinApi.getDetail(provider, id);
+      timing?.mark('detailRead');
       if (!entryActive()) return;
       var eps = d.episodes;
       String? sourceCode;
@@ -5819,6 +5838,7 @@ class _ShellPageState extends State<ShellPage>
         }
       }
 
+      timing?.mark('catalogueRead');
       if (!entryActive()) return;
       // A history card is an explicit episode selection. Work-only entries
       // retain the established furthest-episode policy.

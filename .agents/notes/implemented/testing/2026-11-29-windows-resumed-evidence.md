@@ -16,3 +16,11 @@ Relations: 补充[合并计划](../../proposed/feature/2026-11-24-windows-client
 `entry-benchmark-v312-old-1/result.json`与`entry-benchmark-v312-new-1/result.json`均完成一冷四热实际进入、960×540静音视频和正常退出。旧包首次反馈构建25.335～37.713ms，新包15.045～24.834ms；冷进入最大raster分别80.522/88.269ms，两边进入窗口均无超过100ms的raster帧。只是短2集场景及构建阶段计时，未测精确可见首帧或实际键盘可用时间；完整07继续开放。fixture经stop.request自然退出0。
 
 定时器调查见[实际工具链控制](2026-11-29-windows-engine-timer-investigation.md)。两套编译器下当前未修改的TimerThread六个控制均通过，未应用候选补丁、未重建引擎；不能将上游相似问题当作本地停帧根因。
+
+`guest-v1/playback-v318-followup-v320.json`保留v111高分辨率后继未通过：1440×900 guest、1280×800产品、960×540视频、系统动画On。快捷键面板严重延迟后出现，Esc最终关闭，不能称永久死锁。原X正常退出0、原生纹理释放和FFI回调分离，SQLite完整性OK，5张非播放表摘要不变；播放/历史及缓存按本次运行变化，不声称逐字节恢复。fixture自然退出0，guest暂停。
+
+`recovery-audit-v318.json`核验前次许可关机恢复：本次读取到系统事件1505由wlms.exe发起到期关机，七表摘要及22个审计文件SHA与基线一致。它不把v309中断改记为正常产品退出。
+
+v319诊断dump共1,426,839字节、SHA256 `B9C29EB920464A528C061794B5E59E18979C98C14FC47B27A9021B8BC60FC671`，4分片重组校验通过。第二次启动因文件已存在失败，没有覆盖首次dump。新间接引用内存可读取TimerThread：counter=156683、next_fire_time=0x7fffffffffffffff，说明此次暂停/失焦快照处于空闲等待，不能据24小时等待值判断漏唤醒，也不能外推旧dump。仍未改引擎。
+
+实际日志发现a36媒体被目录回填重新标成a1，已补[普通缺集身份修复](../bug-fix/2026-11-29-windows-unlisted-episode-backfill.md)。视频是120秒片段循环拼接；烧录1:41.125与页面3:41的差值本身不算续播错误。完整14/18和该新修复的候选后继继续。

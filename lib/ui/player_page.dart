@@ -13854,6 +13854,8 @@ class _PlayerPageState extends State<PlayerPage>
     final previousId = currentEpisodeId;
     final previousTitle = _currentEpisodeTitle ?? _unlistedEpisodeTitle;
     final pendingCache = _pendingCachePlayback;
+    final pendingCacheNeedsCatalogue = pendingCache != null &&
+        !pendingCache.openCompleted && _cacheOwnerIsCurrent(pendingCache);
     // An unlisted in-flight request already has a real line. Keep that line
     // when a detail list contains the same episode ID on multiple lines.
     final pendingLine = pendingCache != null && !pendingCache.retired &&
@@ -13878,6 +13880,11 @@ class _PlayerPageState extends State<PlayerPage>
         _current == null &&
         !oldFile &&
         _isConcretePanEpisode(episodes[selectedIndex].id);
+    // A pending cache-only open still needs the catalogue's identity check.
+    // Keep its existing cancellation path when the actual tuple is replaced.
+    final keepUnlistedEpisode = oldFile ||
+        (previousId != null && previousId.isNotEmpty && !shouldHandoff &&
+            !pendingCacheNeedsCatalogue);
     debugPrint(
       '[PLAYER] updateEpisodes：${_episodes.length} → ${episodes.length} 集'
       '（${shouldHandoff ? "分享请求接管到具体文件" : "保留当前播放"}）',
@@ -13888,8 +13895,9 @@ class _PlayerPageState extends State<PlayerPage>
       _unlistedEpisodeTitle = previousTitle;
       if (retainedIndex >= 0) {
         _epIndex = retainedIndex;
-      } else if (oldFile) {
-        // A disappeared selected file must not become another episode by position.
+      } else if (keepUnlistedEpisode) {
+        // Backfilling a catalogue does not switch media. Preserve an explicit
+        // playing/requested episode even when the new list no longer has it.
         _epIndex = _episodes.length;
       }
       // ★ 多线路：换了一批集后让"所选线路"落到合法值（默认第一条）
@@ -13897,7 +13905,7 @@ class _PlayerPageState extends State<PlayerPage>
        * ★ 下标要**夹取**：当前 `_epIndex` 是基于**旧**列表算的。
        * 若新列表更短，不夹取就会越界 ⇒ `_episodes[_epIndex]` 抛异常。
        */
-      if (!oldFile && _epIndex >= _episodes.length) {
+      if (!keepUnlistedEpisode && _epIndex >= _episodes.length) {
         _epIndex = _episodes.isEmpty ? 0 : _episodes.length - 1;
       }
       _syncSelectedFlag();

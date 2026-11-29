@@ -266,6 +266,64 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  for (final initiallyListed in [false, true]) {
+    testWidgets(
+      'missing ordinary episode retains identity after catalogue backfill '
+      '(initiallyListed=$initiallyListed)',
+      (t) async {
+        const current = Episode(
+          id: 'a36', title: 'Episode 36', index: 35, flag: 'A',
+        );
+        const other = Episode(
+          id: 'a1', title: 'Episode 1', index: 0, flag: 'A',
+        );
+        final session = await _mount(t);
+        await session.applySession(PlayRequestData(
+          provider: _newProvider,
+          id: _newContentId,
+          title: 'Ordinary series',
+          episodeId: current.id,
+          episodeTitle: current.title,
+          sourceCode: 'A',
+          episodes: initiallyListed ? const [current, other] : const [],
+        ));
+        await _advance(t);
+        final starts = debugPlayerStartPlaybackCallsForProbe();
+        final generation = debugPlayerSessionGenForProbe();
+        final requests = _requests.length;
+        final reported = <String?>[];
+        session.onEpisodeChanged = reported.add;
+
+        session.updateEpisodes(const [other]);
+        await _advance(t);
+        expect(session.currentEpisodeId, current.id);
+        expect(reported, [current.id]);
+        expect(_requests, hasLength(requests));
+        expect(debugPlayerStartPlaybackCallsForProbe(), starts);
+        expect(debugPlayerSessionGenForProbe(), generation);
+        final saved = await _saveCurrent();
+        expect(saved['episode_id'], current.id);
+        expect(saved['episode_title'], current.title);
+        expect(saved['position'], 123);
+        final topBar = find.byWidgetPredicate(
+          (widget) => widget.runtimeType.toString() == '_TopBar',
+        );
+        expect(find.descendant(of: topBar, matching: find.text(current.title)),
+            findsOneWidget);
+
+        // A later catalogue can restore the original row without reopening.
+        session.updateEpisodes(const [other, current]);
+        await _advance(t);
+        expect(session.currentEpisodeId, current.id);
+        expect(debugPlayerEpisodeIndexForProbe(), 1);
+        expect(_requests, hasLength(requests));
+        expect(debugPlayerStartPlaybackCallsForProbe(), starts);
+        await _dispose(t);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('listless replacement renders its file title in the top bar', (
     t,
   ) async {

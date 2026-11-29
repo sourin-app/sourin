@@ -6,7 +6,7 @@ Status: proposed
 范围：只修复并测试 Windows 客户端。  
 当前状态：本次 9 项反馈与上次未完成的 Windows 工作已逐项合并，共 18 个工作项，实施继续推进；本文件不代表全部问题已经修复或验收。
 
-15新增[v303明暗实际后继与侧栏Esc修复](../../implemented/bug-fix/2026-11-29-windows-sidebar-escape.md)：v110最小明暗窗口Tab滚入、ShiftTab返回同集、Enter选集不全屏均通过；新发现侧栏聚焦时Esc不返回，整体false保留。两项业务RED后接入原播放器返回链，14项不同页面回归通过、静态无新增；夹具失败另记。v303原X正常exit0、1280×800/system/动画On恢复及数据库完整性通过。新候选Esc实测、完整15及02/07/14/18继续。
+15新增[v303明暗实际后继与侧栏Esc修复](../../implemented/bug-fix/2026-11-29-windows-sidebar-escape.md)：v110最小明暗窗口Tab滚入、ShiftTab返回同集、Enter选集不全屏均通过；侧栏聚焦时Esc不返回的整体false保留。两项业务RED后接入原播放器返回链，14项不同页面回归通过、静态无新增；夹具失败另记。v111/v305的900×600浅色与深色Tab滚入a27后Esc均实际返回首页，原X正常exit0、1280×800/system/动画On恢复及数据库完整性通过。67文件与候选ZIP逐SHA一致；静音合成视频不证明声音或夸克。完整15及02/07/14/18继续。
 
 15新增[v300实际Enter后继与v301焦点可见性修复](../../implemented/bug-fix/2026-11-29-windows-sidebar-focus-visibility.md)：v109最小浅色窗口Tab/Enter正确选集且不进全屏，滚轮与固定头部通过；但滚动后Tab停在屏幕外a18，Enter后才滚入，整轮false保留。明暗业务RED后修复独立选集焦点滚入，46项目录/滚动加12项页面通过，静态无新增。原X正常exit0、数据库完整性与关键表摘要通过；937×600尚需恢复1280×800，候选明暗/ShiftTab及完整15/18继续。
 

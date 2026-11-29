@@ -52,7 +52,7 @@ void main() {
 
   Future<void> mount(
     WidgetTester tester, {
-    String episode = 'a2',
+    String? episode = 'a2',
     double width = 360,
     double height = 900,
     double textScale = 1,
@@ -110,6 +110,57 @@ void main() {
     await tester.pumpAndSettle();
     tester.view.reset();
   }
+
+  for (final brightness in [Brightness.light, Brightness.dark]) {
+    testWidgets('unlisted playing episode never highlights another row $brightness',
+        (tester) async {
+      try {
+        await mount(tester, count: 3, episode: 'a36', brightness: brightness);
+        final buttons = find.byWidgetPredicate(
+            (widget) => widget.runtimeType.toString() == '_EpisodeButton');
+        expect(buttons, findsNWidgets(3));
+        expect(tester.widgetList(buttons).where((widget) => (widget as dynamic).active),
+            isEmpty, reason: 'The player is still on a36, which is absent from this catalogue.');
+        final state = tester.state(find.byType(DetailPage)) as dynamic;
+        state.debugSetResume(const Progress(
+          key: 'owned-unlisted', provider: _provider, nativeId: 'work',
+          title: '长列表验收', episodeId: 'a2', episodeTitle: '第二集',
+          position: 40, duration: 600,
+        ));
+        await tester.pumpAndSettle();
+        expect(tester.widgetList(buttons).where((widget) => (widget as dynamic).active),
+            isEmpty, reason: 'Old progress must not override the playing identity.');
+        await tester.tap(find.text(_title(3)));
+        await tester.pumpAndSettle();
+        expect((played.single as PlayRequestData).episodeId, 'a3');
+        expect(tester.widgetList(buttons).where((widget) => (widget as dynamic).active),
+            isEmpty, reason: 'A requested row is not the playing episode until the player reports it.');
+        await mount(tester, count: 3, episode: 'a3', brightness: brightness);
+        final active = tester.widgetList(buttons)
+            .where((widget) => (widget as dynamic).active).toList();
+        expect(active, hasLength(1));
+        expect(find.descendant(of: find.byWidget(active.single),
+            matching: find.text(_title(3))), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await finish(tester);
+      }
+    });
+  }
+
+  testWidgets('unreported player keeps the original first-row selection', (tester) async {
+    try {
+      await mount(tester, count: 3, episode: null);
+      final active = tester.widgetList(find.byWidgetPredicate(
+          (widget) => widget.runtimeType.toString() == '_EpisodeButton'))
+          .where((widget) => (widget as dynamic).active).toList();
+      expect(active, hasLength(1));
+      expect(find.descendant(of: find.byWidget(active.single),
+          matching: find.text(_title(1))), findsOneWidget);
+    } finally {
+      await finish(tester);
+    }
+  });
 
   for (final brightness in [Brightness.light, Brightness.dark]) {
     testWidgets('wheel then Tab reveals the focused episode $brightness',

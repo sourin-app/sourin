@@ -1590,11 +1590,11 @@ class _DetailPageState extends State<DetailPage> {
   /// ⚠️ `widget.currentEpisodeId == null` 的语义是
   ///    「播放器**还没报告**」—— **不是**"没有当前集" ⇒ 必须回退到 ②/③。
   ///
-  /// ⚠️ 还要**校验它真的在这一集的列表里**：换源/换线路后剧集列表会变，
-  ///    旧 id 可能已不存在 ⇒ 直接拿来高亮会"一集都不亮"。
+  /// 当前目录可能暂时缺少正在播放的集。保留播放器身份，此时不高亮
+  /// 任何目录行；只有播放器尚未报告时才使用点击或历史的兜底。
   String? get _activeEpisodeId {
     final fromPlayer = widget.currentEpisodeId;
-    if (fromPlayer != null && _episodes.any((e) => e.id == fromPlayer)) {
+    if (fromPlayer != null) {
       return fromPlayer;
     }
     return _pickedEpisodeId ?? _selectedEpisodeId;

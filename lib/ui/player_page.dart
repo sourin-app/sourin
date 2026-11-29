@@ -5768,7 +5768,7 @@ class _PlayerPageState extends State<PlayerPage>
       debugPrint(
         '[PLAYER] mpv: demuxer-lavf-format='
         '${want.isEmpty ? "（清空）" : want}（kind=$kind '
-        'url=${url.length > 60 ? url.substring(url.length - 60) : url}）',
+        'url=${AppLog.redact(url)}）',
       );
     } catch (e) {
       debugPrint('[PLAYER] 下发 demuxer-lavf-format 失败: $e');

@@ -24,3 +24,9 @@ Relations: 补充[合并计划](../../proposed/feature/2026-11-24-windows-client
 v319诊断dump共1,426,839字节、SHA256 `B9C29EB920464A528C061794B5E59E18979C98C14FC47B27A9021B8BC60FC671`，4分片重组校验通过。第二次启动因文件已存在失败，没有覆盖首次dump。新间接引用内存可读取TimerThread：counter=156683、next_fire_time=0x7fffffffffffffff，说明此次暂停/失焦快照处于空闲等待，不能据24小时等待值判断漏唤醒，也不能外推旧dump。仍未改引擎。
 
 实际日志发现a36媒体被目录回填重新标成a1，已补[普通缺集身份修复](../bug-fix/2026-11-29-windows-unlisted-episode-backfill.md)。视频是120秒片段循环拼接；烧录1:41.125与页面3:41的差值本身不算续播错误。完整14/18和该新修复的候选后继继续。
+
+`entry-normal-long-summary-v322/result.json`补齐普通资源浅色500集同条件对比：旧v100diag-v247与新v112各一冷四热、31步骤，全部正常exit0、Job零8.028/8.045秒、七表与20文件恢复。旧/新首次反馈构建29.544–38.687/7.354–29.313ms，转场结束中位289.164/277.123ms，最大UI帧108.429/37.599ms；超过100ms的UI帧2/0。各次UI P95范围24.234–39.965/4.141–9.471ms，raster P95范围2.806–29.235/1.922–14.299ms。新包首末图已查看，500集和第2集高亮正确，fixture自然退出0。可见首帧及实际键盘ready仍未精确测量，深色/弹幕/慢网络普通资源后继继续，07不关闭。
+
+v112真实缓存缺集后继发现侧栏仍错误高亮第一集，详见[侧栏缺集修复](../bug-fix/2026-11-29-windows-unlisted-sidebar-selection.md)。顶栏/回调/媒体身份局部通过，整体false保留。
+
+宿主只读查询确认现有WHPX可用，`whpx-existing-capability-v324/result.json`的无磁盘无网络QEMU控制启动及退出通过。原TCG guest经虚拟ACPI电源按钮正常关机，50秒观察仍pending、后续确认已结束，未强制终止，未获取到退出码。原盘作为只读backing保留，v324–v327分别用新QCOW2覆盖层尝试现有WHPX；完整Windows都在产品启动前停止，v326/v327的QMP明确记录`guest-shutdown`。默认CPU及Hyper-V enlightenments兼容尝试未解决，不能据此归因产品或声称加速验收通过。没有修改宿主功能、安全设置、系统时间或许可。全部失败与覆盖层保留，当前guest已停止。

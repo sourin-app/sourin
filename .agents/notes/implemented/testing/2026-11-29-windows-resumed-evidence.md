@@ -1,8 +1,14 @@
-# Windows 接续证据与剩余边界
+# Agent Note: Windows 接续证据与剩余边界
 
-Status: 15展示验收通过；02/07/14/18保持开放。
+Status: implemented
 
 Relations: 补充[合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)、[侧栏Esc](../bug-fix/2026-11-29-windows-sidebar-escape.md)及[进入矩阵](2026-11-28-windows-entry-matrix-v104.md)。证据根为外置`windows-feedback-20261124-v1`。
+
+## Problem
+
+接续工作需要区分已有验收、真实失败和未完成边界，避免重复运行或误报完成。15展示验收通过；02/07/14/18保持开放。
+
+## Decision
 
 - `runtime-retention-result-v306.json`：18个冗余解压运行目录逐文件匹配原ZIP并再次验证后清理，保留v107～v111五份交付及诊断基线v100diag-v247。所有原ZIP和证据保留。
 - `random-quark-decode-v307/result.json`：v111相同核心SHA重新检查四个旧随机样本。两部当前有夸克线路，详情/线路/剧集解析成功，取流准确返回`unauthorized`、`login_kind=quark`与配置中心登录提示；另两部当前没有夸克线路。未使用个人凭据、未写云盘文件、未取得媒体地址。没有首帧/声音/seek验收，02继续开放。
@@ -30,3 +36,19 @@ v319诊断dump共1,426,839字节、SHA256 `B9C29EB920464A528C061794B5E59E18979C9
 v112真实缓存缺集后继发现侧栏仍错误高亮第一集，详见[侧栏缺集修复](../bug-fix/2026-11-29-windows-unlisted-sidebar-selection.md)。顶栏/回调/媒体身份局部通过，整体false保留。
 
 宿主只读查询确认现有WHPX可用，`whpx-existing-capability-v324/result.json`的无磁盘无网络QEMU控制启动及退出通过。原TCG guest经虚拟ACPI电源按钮正常关机，50秒观察仍pending、后续确认已结束，未强制终止，未获取到退出码。原盘作为只读backing保留，v324–v327分别用新QCOW2覆盖层尝试现有WHPX；完整Windows都在产品启动前停止，v326/v327的QMP明确记录`guest-shutdown`。默认CPU及Hyper-V enlightenments兼容尝试未解决，不能据此归因产品或声称加速验收通过。没有修改宿主功能、安全设置、系统时间或许可。全部失败与覆盖层保留，当前guest已停止。
+
+`entry-benchmark-v329-unlisted/result.json`补齐[侧栏缺集修复](../bug-fix/2026-11-29-windows-unlisted-sidebar-selection.md)的v113实际候选后继：缺集时保持第2集身份且不高亮第1/3集，恢复目录后第2集正确高亮，73/93秒真实暂停画面通过。此次缓存重开miss后网络回退成功，不称cache-only通过。19步、三次open/首帧、正常exit0、Job零8.045秒及七表/20文件恢复通过；853产品输入、67包文件与ZIP一致。完整02/07/14/18继续开放。
+
+v335以原TCG系统和只读v113介质恢复，启动画面停在Windows锁屏。`guest-v1/paused-v335.json`及`candidate-final-verification-v339.json`确认guest已暂停；v113只挂载，未部署或启动，下一条guest命令仍为243。没有自动登录、发送产品输入、改账号、改系统时间或许可。用户已说明不清楚前会话创建的测试环境，因此本次不再把排查测试账号的工作交给用户；但没有把锁屏视为产品运行成功，也没有扩展原private desktop允许模式去模拟键盘。
+
+`runtime-retention-result-v338.json`在逐文件匹配原ZIP、确认无进程使用后，仅移除v107/v108的冗余解压目录，保留v109～v113五份普通运行目录；诊断包、原ZIP和全部成功/失败证据保留。`candidate-final-verification-v339.json`核对853个工作区产品输入、67个运行文件和ZIP全部一致，候选仍为v113，49,340,933字节，SHA256 `FA1BA4B25CAC79A3FFA227FD1696D918B10519F76E4AC49C5BCFCE151AE392BC`。
+
+`notes-audit-v336/result.json`对比原HEAD记录的393条格式问题与本次379条：新增0条、修正14条，完整笔记树及相对链接通过。全局格式门禁仍失败，不能称为全部通过；不批量改写无关历史笔记。当前四份笔记的暂存关系与最终差异另做核验。
+
+## Alternatives considered
+
+不以组件通过覆盖实际失败，也不以无磁盘WHPX控制通过替代完整Windows启动；保留各自范围和原证据。
+
+## Consequences
+
+已验证部分可继续复用；真实夸克登录、精确显示/输入计时及旧帧等剩余边界仍需要对应证据。普通资源完整矩阵另见[后继记录](2026-11-29-windows-normal-entry-matrix.md)。

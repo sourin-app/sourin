@@ -127,6 +127,18 @@ class AppLog {
     caseSensitive: false,
   );
 
+  // Header values can contain spaces, commas and multiple cookies. Redact the
+  // rest of that diagnostic line rather than stopping at the first delimiter.
+  static final RegExp _credentialHeader = RegExp(
+    r'''\b(set-cookie|cookie|proxy-authorization|authorization|video-auth)\b["']?\s*(?:[=:]|,)\s*[^\r\n]*''',
+    caseSensitive: false,
+  );
+
+  static final RegExp _httpUrl = RegExp(
+    r'https?://[^\s<>]+',
+    caseSensitive: false,
+  );
+
   /// 脱敏命中次数（测试/探针用：证明脱敏**真的发生过**，不是写了没生效）
   static int redactedCount = 0;
 
@@ -137,7 +149,19 @@ class AppLog {
   ///   与剪贴板导出**都不含原文**（导出走的就是同一个 _lines）。
   static String redact(String s) {
     var n = 0;
-    var out = s.replaceAllMapped(_kvSecret, (m) {
+    var out = s.replaceAllMapped(_credentialHeader, (m) {
+      n++;
+      return '${m[1]}: <已脱敏>';
+    });
+    out = out.replaceAllMapped(_httpUrl, (m) {
+      n++;
+      // A private media identifier can be in the path as well as the query.
+      // Retain only the endpoint host to distinguish network failures.
+      final uri = Uri.tryParse(m[0]!);
+      final host = uri?.host ?? '';
+      return host.isEmpty ? '<地址已脱敏>' : '<地址已脱敏 host=$host>';
+    });
+    out = out.replaceAllMapped(_kvSecret, (m) {
       n++;
       return '${m[1]}${m[2]}<已脱敏>';
     });

@@ -12,6 +12,8 @@ Relations: 对应[合并计划](../../proposed/feature/2026-11-24-windows-client
 
 ## Decision
 
+v366真实播放发现 demuxer 调试仍截取原URL最后60字，可能留下签名尾部。该调用现直接使用完整URL脱敏结果；不再先截断。v367重复32项日志与错误隐私检查通过。
+
 播放器普通日志只记录 headerCount。计时日志也经过统一脱敏。AppLog 遇到认证头时隐藏该行剩余值，覆盖空格、多段 Cookie、map和二维列表；HTTP(S)媒体地址只保留主机，移除用户信息、路径和完整查询。控制台、内存和磁盘共用脱敏后的文本。
 
 - `playback-log-red-v360`：六项真实日志入口回归复现泄漏，原失败保留。
@@ -30,3 +32,5 @@ Relations: 对应[合并计划](../../proposed/feature/2026-11-24-windows-client
 v357/v358凭据导入器经原任务令牌认证和一次性loopback内存传输，已在专用guest凭据库写入并读回一致。源凭据不变，服务已关闭，光盘/普通文件不含夸克凭据。guest命令252恢复审计确认数据库完整、七表数量相同，只有history/progress及播放相关缓存变化；253部署相同v113的v1131别名并核对67成员。255启动后由原窗口X关闭，256确认exit0，257审计完成；本轮没有GUI夸克播放。系统动画On，guest现暂停用于串行构建。02、07、14、18继续开放。
 
 证据根为`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/`；真实解码为`authenticated-quark-v355/result.json`，凭据传输为`windows-full-session-isolation-v1/guest-v1/quark-credential-transfer-v357.json`。
+
+后继实测：v114第一文件的代理连接3116ms失败、尚无首帧；第二文件取流200/206并报告480×270首帧，但当前guest没有音频端点，出现音频初始化错误。截图未证明持续可见视频，不计02通过。原窗口X退出由263回执确认exit0，随后guest自行关机，264资料审计未完成，单独保留false。计划加入仅输出到任务WAV文件的虚拟声卡后继续验证；不改宿主输入或系统时间。

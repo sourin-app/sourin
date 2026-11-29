@@ -8139,44 +8139,16 @@ class _PlayerPageState extends State<PlayerPage>
        *    由【B】（`_loadSkipMarker` 完成后补判）兜住那一路。
        */
       _skipAfterCanplay();
-      /*
-       * ★ 打出**真实地址**（task-24 诊断必需）
-       *
-       * 要判断"是上游慢还是我们代理慢"，必须能拿同一个 URL 做
-       * 直连 vs 走代理 的对照实验（curl 计时）。不打出来就只能猜。
-       *
-       * ⚠️ 只在 `PLAYBACK_TIMING=true` 时输出 —— 地址带时效签名，
-       *    不该出现在正式日志里。
-       */
+      // Timing diagnostics use the same redaction as saved logs.
       if (kPlaybackTiming) {
-        debugPrint('[TIMING] 起播地址 = $playUrl');
+        debugPrint(AppLog.redact('[TIMING] 起播地址 = $playUrl'));
       }
       debugPrint(
         '[PLAYER] open: kind=${st.kind} drm=${st.drmProtected} '
-        'headers=${st.httpHeaders}',
+        'headerCount=${st.httpHeaders.length}',
       );
-      /*
-       * ★★ 落盘一行**起播现场**（★ 2026-10-08，Owner 第 9 条）
-       *
-       * # 为什么必须落盘
-       * ```text
-       * Owner 给的第 9 条证据只有一张截图：
-       *   播放失败 / Failed to open http://127.0.0.1:63534/s/18dc2c90fcf9b1f03f3446afdd80/.
-       * 那个端口由 streamproxy 随机分配、**随进程退出就失效**
-       *   ⇒ 事后无法回连、无法复现，只能靠当时留下的字。
-       * ```
-       *
-       * # 为什么这里可以打完整地址（而 debugPrint 那行不行）
-       * ```text
-       * 上面 `[TIMING]` 那行**故意**受 `kPlaybackTiming` 门控 ——
-       * 它的用途是给人做 curl 对照实验，不需要长期留档。
-       * 这一行不同：它是**故障现场**，落盘才有意义（AppLog 会按天滚），
-       * 而且 Owner 要诊断的就是这条地址。
-       *
-       * ⚠️ 只打地址与 kind：**不打** `st.httpHeaders` ——
-       *    那是防盗链头，可能含 cookie/token（产品日志要能安全地交出去）。
-       * ```
-       */
+      // Preserve the playback stage and endpoint host, never media signatures
+      // or authentication header values, in console and exported logs.
       AppLog.write(
         'PLAY',
         // ★ T4-I：playUrl 可能是预检换出来的直链（解析接口信封/页里刮的 m3u8），

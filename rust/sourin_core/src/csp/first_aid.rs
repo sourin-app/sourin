@@ -31,7 +31,7 @@
 // 复用的原因不是省代码，而是**同一条纪律只能有一个实现**（本仓铁律），
 // 否则"两个 HTML 源的失败文案/镜像策略"迟早漂成两套。
 //
-// # ⚠️ 当前状态（2026-10-26）：**已实现但未注册（未通电）**
+// # 历史状态（2026-10-26）：**已实现但未注册（未通电）**
 // ```text
 // 真网络实测（.probe/firstaid-live4.log）：
 //   home   ✅ 8 分类 / 60 条目（首条"人工呼吸"）
@@ -45,6 +45,9 @@
 // `/jijiu/0`、`/jijiu/0/`、`/jijiu/0.html` 全 404。
 // ```
 
+// 2026-12-05: the catalogue is available again. Category anchors, local
+// pagination and the current search/detail templates are handled below.
+
 // # 空即 Err（与 App99 / PanWebShare 同一条）
 // ```text
 // 列表解析出 0 条 ⇒ Err（"页面能打开但没解析出条目"）
@@ -53,6 +56,8 @@
 // 站点 200 但模板改版时，**不能**返回 Ok(空) —— 那会让用户看到"这个源没内容"。
 
 use async_trait::async_trait;
+use regex::Regex;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use super::pan_web_share::{summarize_failures, PanWebShare};
@@ -68,6 +73,7 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 const GET_TIMEOUT: Duration = Duration::from_secs(8);
 /// 一次调用里最多试几个镜像
 const MAX_MIRRORS: usize = 3;
+const PAGE_SIZE: usize = 20;
 
 /// 分类表（DEX 的 homeContent 里**写死**的 8 个）
 ///
@@ -85,20 +91,19 @@ pub const CATEGORIES: &[(&str, &str)] = &[
 ];
 
 pub struct FirstAid {
-    client: reqwest::Client,
+    client: super::http_context::CspHttpContext,
 }
 
 impl FirstAid {
     pub const CLASS: &'static str = "FirstAid";
 
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .user_agent(UA)
-            .timeout(GET_TIMEOUT)
-            // 与其它 csp 源同一条纪律：不读系统代理（代理会把"站点可用"测成"全宕"）
-            .no_proxy()
-            .build()
-            .expect("build firstaid http client");
+        let client = super::http_context::CspHttpContext::new(|| {
+            reqwest::Client::builder()
+                .user_agent(UA)
+                .timeout(GET_TIMEOUT)
+                .no_proxy()
+        });
         Self { client }
     }
 
@@ -112,20 +117,26 @@ impl FirstAid {
     }
 
     async fn get_html(&self, url: &str) -> Result<String, String> {
-        let resp = self
+        let mut resp = self
             .client
+            .client()?
             .get(url)
             .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
             .send()
             .await
-            .map_err(|e| format!("请求 {url} 失败：{e}"))?;
+            .map_err(|_| "急救源请求未完成，请检查连接或代理".to_string())?;
         let status = resp.status();
-        let text = resp.text().await.map_err(|e| format!("读取 {url} 失败：{e}"))?;
         if !status.is_success() {
-            let head: String = text.chars().take(120).collect();
-            return Err(format!("HTTP {}（{url}）：{head}", status.as_u16()));
+            return Err(format!("急救源返回 HTTP {}", status.as_u16()));
         }
-        Ok(text)
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|_| "急救源页面接收未完成")? {
+            if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
+                return Err("急救源页面超过读取上限".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        String::from_utf8(bytes).map_err(|_| "急救源页面编码无效".into())
     }
 
     /// 依次试镜像（最多 MAX_MIRRORS 个），全失败时用统一的失败汇总
@@ -133,10 +144,21 @@ impl FirstAid {
         let mut failures: Vec<String> = Vec::new();
         let n = sites.len().min(MAX_MIRRORS);
         for base in sites.iter().take(n) {
-            let url = format!("{base}{path}");
-            match self.get_html(&url).await {
+            let base = reqwest::Url::parse(base).map_err(|_| "急救源站点地址无效")?;
+            if !matches!(base.scheme(), "http" | "https")
+                || base.host_str().is_none()
+                || !base.username().is_empty()
+                || base.password().is_some()
+            {
+                return Err("急救源站点地址无效".into());
+            }
+            let url = base.join(path).map_err(|_| "急救源页面地址无效")?;
+            if url.origin() != base.origin() {
+                return Err("急救源页面超出站点范围".into());
+            }
+            match self.get_html(url.as_str()).await {
                 Ok(html) => return Ok(html),
-                Err(e) => failures.push(format!("{base}：{e}")),
+                Err(e) => failures.push(e),
             }
         }
         Err(summarize_failures(&failures, n))
@@ -164,13 +186,10 @@ impl Default for FirstAid {
 /// ```
 /// ⇒ `jijiu|0` → `/jijiu`；后半段（0…7）是**子分类序号**，原版也没拼进路径（这里同样不用）。
 pub fn path_of_cate(cate_id: &str) -> Option<String> {
-    let mut it = cate_id.split('|');
-    let a = it.next().unwrap_or("").trim();
-    let b = it.next().unwrap_or("").trim();
-    if a.is_empty() || b.is_empty() {
-        return None;
-    }
-    Some(format!("/{a}"))
+    CATEGORIES
+        .iter()
+        .any(|(id, _)| *id == cate_id)
+        .then(|| "/jijiu".into())
 }
 
 /// 搜索路径（DEX 里的完整 URL 前缀，这里只取 path+query 以便换镜像）
@@ -178,21 +197,56 @@ pub fn search_path(kw: &str) -> String {
     format!("/cse/search?q={}", urlencoding::encode(kw))
 }
 
-fn attr_before(seg: &str, needle: &str, attr: &str) -> Option<String> {
-    // 在 needle 之前最近的 attr="…"
-    let at = seg.find(needle)?;
-    let head = &seg[..at];
-    let idx = head.rfind(&format!("{attr}=\""))?;
-    let rest = &head[idx + attr.len() + 2..];
-    let end = rest.find('"')?;
-    let v = rest[..end].trim().to_string();
-    if v.is_empty() {
-        None
-    } else {
-        Some(v)
+fn has_class(tag: &str, name: &str) -> bool {
+    super::sao_huo::attr_of(tag, "class")
+        .is_some_and(|classes| classes.split_whitespace().any(|class| class == name))
+}
+
+fn page_of(items: Vec<CspItem>, page: u32) -> CspList {
+    let total = items.len();
+    let page = page.max(1);
+    CspList {
+        items: items
+            .into_iter()
+            .skip((page as usize - 1).saturating_mul(PAGE_SIZE))
+            .take(PAGE_SIZE)
+            .collect(),
+        page,
+        page_count: Some(total.div_ceil(PAGE_SIZE).max(1) as u32),
+        total: Some(total as u64),
     }
 }
 
+fn article_id(tag: &str) -> Option<String> {
+    let href = crate::tvbox::decode_entities(&super::sao_huo::attr_of(tag, "href")?);
+    (href.starts_with("/jijiu/article/") || href.starts_with("/video/article/")).then_some(href)
+}
+
+fn category_html<'a>(html: &'a str, tid: &str) -> Result<&'a str, String> {
+    let index = CATEGORIES
+        .iter()
+        .position(|(id, _)| *id == tid)
+        .ok_or("急救源分类不存在")?;
+    static DIVS: OnceLock<Regex> = OnceLock::new();
+    let divs = DIVS.get_or_init(|| Regex::new(r"(?is)<div\b[^>]*>").unwrap());
+    let anchors: Vec<_> = divs
+        .find_iter(html)
+        .filter_map(|tag| {
+            let id = super::sao_huo::attr_of(tag.as_str(), "id")?;
+            let number = id.strip_prefix("b-")?.parse::<usize>().ok()?;
+            Some((number, tag.start()))
+        })
+        .collect();
+    let start = anchors
+        .iter()
+        .position(|(number, _)| *number == index + 1)
+        .ok_or("急救源分类结构已变化，未找到分类内容")?;
+    let end = anchors
+        .get(start + 1)
+        .map(|(_, offset)| *offset)
+        .unwrap_or(html.len());
+    Ok(&html[anchors[start].1..end])
+}
 
 /// 列表页解析：真实结构是 `li.list-br3 > a[href] > div.line-clamp1`
 ///
@@ -205,76 +259,96 @@ fn attr_before(seg: &str, needle: &str, attr: &str) -> Option<String> {
 ///    条目在它下面的 `<ul>` 里。这条错判是靠"两条被并成一条"的断言抓出来的。
 /// `.jj-title-li` 现在是**分节**信息（可用于副标题），不参与条目识别。
 pub fn list_from_html(html: &str, page: u32, path: &str) -> Result<CspList, String> {
+    let html = super::sao_huo::strip_script_style(html);
+    static ITEMS: OnceLock<Regex> = OnceLock::new();
+    static LINKS: OnceLock<Regex> = OnceLock::new();
+    static TITLES: OnceLock<Regex> = OnceLock::new();
+    let entries = ITEMS.get_or_init(|| Regex::new(r"(?is)<li\b([^>]*)>(.*?)</li\s*>").unwrap());
+    let links = LINKS.get_or_init(|| Regex::new(r"(?is)<a\b[^>]*>").unwrap());
+    let titles = TITLES.get_or_init(|| Regex::new(r"(?is)<div\b([^>]*)>(.*?)</div\s*>").unwrap());
     let mut items: Vec<CspItem> = Vec::new();
-    let mut from = 0usize;
-    while let Some(rel) = html[from..].find("list-br3") {
-        let at = from + rel;
-        from = at + "list-br3".len();
-        /*
-         * ⚠️ 不能直接 `&html[at..at+400]`：中文是多字节，切在字符中间会 panic
-         *    （实测：`end byte index 8493 is not a char boundary; inside '骨'`）。
-         *    按**字符**前进 400 个，再取字节偏移 —— 这样切片一定落在边界上。
-         */
-        let seg_end = at
-            + html[at..]
-                .chars()
-                .take(400)
-                .map(|c| c.len_utf8())
-                .sum::<usize>();
-        let seg = &html[at..seg_end.min(html.len())];
-        let href = seg.find("href=\"").and_then(|i| {
-            let r = &seg[i + 6..];
-            r.find('"').map(|e| r[..e].trim().to_string())
-        });
-        let id = match href {
-            Some(h) if h.starts_with('/') => h,
-            _ => continue,
-        };
-        let title = seg
-            .find("line-clamp1")
-            .and_then(|i| {
-                let r = &seg[i..];
-                r.find('>').and_then(|gt| {
-                    let tail = &r[gt + 1..];
-                    tail.find('<')
-                        .map(|lt| crate::tvbox::decode_entities(&tail[..lt]).trim().to_string())
-                })
-            })
-            .unwrap_or_default();
-        if title.is_empty() {
+    for entry in entries.captures_iter(&html) {
+        if !has_class(&entry[1], "list-br3") {
             continue;
         }
-        let cover = seg
-            .find("src=\"")
-            .and_then(|i| {
-                let r = &seg[i + 5..];
-                r.find('"').map(|e| r[..e].trim().to_string())
-            })
-            .filter(|s| s.starts_with("http"));
-        if items.iter().any(|x| x.id == id) {
+        let Some(id) = links
+            .find_iter(&entry[2])
+            .find_map(|tag| article_id(tag.as_str()))
+        else {
+            continue;
+        };
+        let title = titles
+            .captures_iter(&entry[2])
+            .find(|tag| has_class(&tag[1], "line-clamp1"))
+            .map(|tag| super::libvio::strip_tags(&tag[2]))
+            .unwrap_or_default();
+        if title.is_empty() || items.iter().any(|item| item.id == id) {
             continue;
         }
         items.push(CspItem {
             id,
             title,
-            cover,
+            cover: None,
             subtitle: None,
         });
-        if items.len() >= 60 {
-            break;
-        }
     }
     if items.is_empty() {
         return Err(format!(
             "{path} 页面能打开但没解析出任何条目（站点模板可能已改版，或被风控页替换）"
         ));
     }
-    Ok(CspList {
-        items,
-        page,
-        page_count: None,
-        total: None,
-    })
+    Ok(page_of(items, page))
+}
+
+pub fn search_from_html(html: &str, page: u32) -> Result<CspList, String> {
+    let html = super::sao_huo::strip_script_style(html);
+    static CARDS: OnceLock<Regex> = OnceLock::new();
+    static LINKS: OnceLock<Regex> = OnceLock::new();
+    static TITLES: OnceLock<Regex> = OnceLock::new();
+    static IMAGES: OnceLock<Regex> = OnceLock::new();
+    let cards = CARDS.get_or_init(|| Regex::new(r"(?is)<div\b[^>]*>").unwrap());
+    let links = LINKS.get_or_init(|| Regex::new(r"(?is)<a\b([^>]*)>(.*?)</a\s*>").unwrap());
+    let titles = TITLES.get_or_init(|| Regex::new(r"(?is)<h5\b([^>]*)>(.*?)</h5\s*>").unwrap());
+    let images = IMAGES.get_or_init(|| Regex::new(r"(?is)<img\b[^>]*>").unwrap());
+    let mut items: Vec<CspItem> = Vec::new();
+    for card in cards
+        .find_iter(&html)
+        .filter(|tag| has_class(tag.as_str(), "search-video-li"))
+    {
+        let Some(link) = links.captures(&html[card.end()..]) else {
+            continue;
+        };
+        let Some(id) = article_id(&link[1]) else {
+            continue;
+        };
+        let title = titles
+            .captures_iter(&link[2])
+            .find(|tag| has_class(&tag[1], "line-clamp1"))
+            .map(|tag| super::libvio::strip_tags(&tag[2]))
+            .unwrap_or_default();
+        if title.is_empty() || items.iter().any(|item| item.id == id) {
+            continue;
+        }
+        let cover = images.find_iter(&link[2]).find_map(|tag| {
+            let raw = crate::tvbox::decode_entities(&super::sao_huo::attr_of(tag.as_str(), "src")?);
+            let raw = if raw.starts_with("//") {
+                format!("https:{raw}")
+            } else {
+                raw
+            };
+            crate::tvbox::starts_http(&raw).then_some(raw)
+        });
+        items.push(CspItem {
+            id,
+            title,
+            cover,
+            subtitle: None,
+        });
+    }
+    if items.is_empty() && !html.contains("暂无") && !html.contains("没有找到") {
+        return Err("急救源搜索页没有可识别视频，页面结构可能已变化".into());
+    }
+    Ok(page_of(items, page))
 }
 
 /// 详情：标题（h1-title）/ 封面（video 的 poster 或列表封面）/ **直链**
@@ -293,34 +367,45 @@ pub fn list_from_html(html: &str, page: u32, path: &str) -> Result<CspList, Stri
 ///    ⇒ 我们不拿它当简介（宁可不给简介，也不把 CSS 当文案）
 /// ```
 pub fn detail_from_html(html: &str, id: &str) -> Result<CspDetail, String> {
-    let text_after = |marker: &str| -> Option<String> {
-        let at = html.find(marker)?;
-        let after = &html[at + marker.len()..];
-        let gt = after.find('>')?;
-        let tail = &after[gt + 1..];
-        let lt = tail.find('<')?;
-        let t = crate::tvbox::decode_entities(&tail[..lt]).trim().to_string();
-        if t.is_empty() {
-            None
-        } else {
-            Some(t)
-        }
-    };
-    let title = text_after("h1-title")
-        .or_else(|| text_after("video-title"))
+    let body = super::sao_huo::strip_script_style(html);
+    static HEADINGS: OnceLock<Regex> = OnceLock::new();
+    let headings =
+        HEADINGS.get_or_init(|| Regex::new(r"(?is)<h[1-6]\b([^>]*)>(.*?)</h[1-6]\s*>").unwrap());
+    let title = headings
+        .captures_iter(&body)
+        .find_map(|heading| {
+            let classes = super::sao_huo::attr_of(&heading[1], "class")?;
+            if !classes
+                .split_whitespace()
+                .any(|name| matches!(name, "h1-title" | "video-title"))
+            {
+                return None;
+            }
+            let text = super::libvio::strip_tags(&heading[2]);
+            (!text.is_empty()).then_some(text)
+        })
+        .or_else(|| {
+            // Current video pages use a generated CSS class; accept one real h1
+            // only when the same page contains the primary video element.
+            video_element(&body)?;
+            let mut titles = headings.captures_iter(&body).filter(|tag| {
+                tag[0]
+                    .get(..3)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("<h1"))
+            });
+            let title = super::libvio::strip_tags(&titles.next()?[2]);
+            (!title.is_empty() && titles.next().is_none()).then_some(title)
+        })
         .ok_or_else(|| "详情页没解析出标题（模板可能改版）".to_string())?;
 
-    // 封面：优先 video 的 poster，其次 <img src>（列表封面形态）
-    let cover = html
-        .find("poster=\"")
-        .and_then(|i| {
-            let r = &html[i + 8..];
-            r.find('"').map(|e| r[..e].trim().to_string())
-        })
-        .filter(|s| s.starts_with("http"));
+    let cover = video_element(&body)
+        .and_then(|video| super::sao_huo::attr_of(&video[1], "poster"))
+        .map(|url| crate::tvbox::decode_entities(&url))
+        .filter(|url| crate::tvbox::starts_http(url));
 
-    let src = find_video_source(html)
-        .ok_or_else(|| format!("详情页没找到直链（#video source / #video 两级都没命中；id={id}）"))?;
+    let src = find_video_source(html).ok_or_else(|| {
+        format!("详情页没找到直链（#video source / #video 两级都没命中；id={id}）")
+    })?;
 
     Ok(CspDetail {
         id: id.to_string(),
@@ -343,33 +428,27 @@ pub fn detail_from_html(html: &str, id: &str) -> Result<CspDetail, String> {
 /// ② <video id="video" src="…m3u8" …>
 /// ```
 pub fn find_video_source(html: &str) -> Option<String> {
-    // ① source 标签
-    if let Some(vpos) = html.find("id=\"video\"") {
-        let rest = &html[vpos..];
-        if let Some(spos) = rest.find("<source") {
-            let seg = &rest[spos..];
-            if let Some(s) = seg.find("src=\"") {
-                let r2 = &seg[s + 5..];
-                if let Some(e) = r2.find('"') {
-                    let u = r2[..e].trim().to_string();
-                    if u.starts_with("http") {
-                        return Some(u);
-                    }
-                }
-            }
-        }
-        // ② video 标签自己的 src
-        if let Some(s) = rest.find("src=\"") {
-            let r2 = &rest[s + 5..];
-            if let Some(e) = r2.find('"') {
-                let u = r2[..e].trim().to_string();
-                if u.starts_with("http") {
-                    return Some(u);
-                }
-            }
-        }
-    }
-    None
+    let body = super::sao_huo::strip_script_style(html);
+    let video = video_element(&body)?;
+    static SOURCES: OnceLock<Regex> = OnceLock::new();
+    let sources = SOURCES.get_or_init(|| Regex::new(r"(?is)<source\b[^>]*>").unwrap());
+    let http_src = |tag: &str| {
+        let url = crate::tvbox::decode_entities(&super::sao_huo::attr_of(tag, "src")?);
+        crate::tvbox::starts_http(&url).then_some(url)
+    };
+    sources
+        .find_iter(&video[2])
+        .find_map(|tag| http_src(tag.as_str()))
+        .or_else(|| http_src(&video[1]))
+}
+
+fn video_element(html: &str) -> Option<regex::Captures<'_>> {
+    static VIDEOS: OnceLock<Regex> = OnceLock::new();
+    let videos =
+        VIDEOS.get_or_init(|| Regex::new(r"(?is)<video\b([^>]*)>(.*?)</video\s*>").unwrap());
+    videos
+        .captures_iter(html)
+        .find(|video| super::sao_huo::attr_of(&video[1], "id").as_deref() == Some("video"))
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -380,6 +459,17 @@ pub fn find_video_source(html: &str) -> Option<String> {
 impl CspSite for FirstAid {
     fn class(&self) -> &'static str {
         Self::CLASS
+    }
+
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy {
+            self.client.set_discovery_proxy(proxy);
+        }
+        true
+    }
+
+    fn set_http_context(&self, proxy: Arc<crate::proxy::ProxyStore>, provider: &str) {
+        self.client.set_proxy(proxy, provider);
     }
 
     /// 首页：分类写死 8 个（DEX 行为），首屏条目真抓第一个分类
@@ -395,7 +485,7 @@ impl CspSite for FirstAid {
         let path = path_of_cate(&categories[0].id)
             .ok_or_else(|| "内置分类表里的 id 形态不对（应有 '|'）".to_string())?;
         let html = self.fetch_first(&sites, &path).await?;
-        let first = list_from_html(&html, 1, &path)?;
+        let first = list_from_html(category_html(&html, &categories[0].id)?, 1, &path)?;
         Ok(CspHome {
             categories,
             items: first.items,
@@ -407,29 +497,31 @@ impl CspSite for FirstAid {
             .ok_or_else(|| format!("分类 id 形态不对（应为 '名字|序号'）：{tid}"))?;
         let sites = Self::sites_of(ext);
         let html = self.fetch_first(&sites, &path).await?;
-        list_from_html(&html, if page == 0 { 1 } else { page }, &path)
+        list_from_html(category_html(&html, tid)?, page, &path)
     }
 
     async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
         let id = id.trim();
-        if id.is_empty() {
-            return Err("条目 id 为空".to_string());
+        if !(id.starts_with("/jijiu/article/") || id.starts_with("/video/article/")) {
+            return Err("急救源条目地址无效".to_string());
         }
         let sites = Self::sites_of(ext);
         let html = self.fetch_first(&sites, id).await?;
         detail_from_html(&html, id)
     }
 
-    /// 取流：**零解析** —— 详情里拿到的 m3u8 就是播放地址（DEX 的 playerContent 无常量）
-    /// ★ 搜索能力声明（`capabilities.search` 直接用它的值）
-    ///
-    /// `该类是占位 Err（且当前未通电）`
     fn supports_search(&self) -> bool {
-        false
+        true
     }
 
-    async fn search(&self, _kw: &str, _page: u32, _ext: &str) -> Result<CspList, String> {
-        Err("FirstAid 不支持搜索（该类目前是撤注册状态（未通电），搜索一并未验）".to_string())
+    async fn search(&self, kw: &str, page: u32, ext: &str) -> Result<CspList, String> {
+        if kw.trim().is_empty() {
+            return Err("搜索词为空".into());
+        }
+        let html = self
+            .fetch_first(&Self::sites_of(ext), &search_path(kw.trim()))
+            .await?;
+        search_from_html(&html, page)
     }
 
     async fn play(&self, _flag: &str, id: &str, _ext: &str) -> Result<Vec<CspPlay>, String> {
@@ -437,7 +529,14 @@ impl CspSite for FirstAid {
         if !crate::tvbox::starts_http(url) {
             return Err(format!("播放 id 不是 http 地址：{url}"));
         }
-        if !url.to_ascii_lowercase().contains(".m3u8") && !url.to_ascii_lowercase().contains(".mp4") {
+        let parsed = reqwest::Url::parse(url).map_err(|_| "急救源媒体地址无效")?;
+        let path = parsed.path().to_ascii_lowercase();
+        if !matches!(parsed.scheme(), "http" | "https")
+            || parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || (!path.ends_with(".m3u8") && !path.ends_with(".mp4"))
+        {
             return Err(format!(
                 "这条不是可直接播放的媒体地址（详情页可能给了网页地址）：{url}"
             ));
@@ -449,6 +548,8 @@ impl CspSite for FirstAid {
         }])
     }
 }
+
+crate::csp::register_site!(FirstAid);
 
 // ═══════════════════════════════════════════════════════════════════════
 //  测试
@@ -487,7 +588,8 @@ mod tests {
         // 实测：/jijiu 200、/jijiu/0 404 ⇒ **只拼前半段**
         assert_eq!(path_of_cate("jijiu|0").as_deref(), Some("/jijiu"));
         assert_eq!(path_of_cate("jijiu|7").as_deref(), Some("/jijiu"));
-        assert_eq!(path_of_cate("a|7").as_deref(), Some("/a"));
+        assert!(path_of_cate("a|7").is_none());
+        assert!(path_of_cate("jijiu|8").is_none());
         assert!(path_of_cate("jijiu").is_none(), "没有 | 必须 None（不猜）");
         assert!(path_of_cate("jijiu|").is_none());
     }
@@ -518,13 +620,111 @@ mod tests {
     }
 
     #[test]
+    fn category_boundaries_and_pages_do_not_repeat_other_sections() {
+        let items: String = (0..23).map(|index| format!(
+            "<li class='list-br3'><a href='/jijiu/article/Case{index}.html'><div class='line-clamp1'>Item {index}</div></a></li>"
+        )).collect();
+        let html = format!("<div id='b-1'></div>{items}<div id='b-2'></div>{LIST_HTML}");
+        let first = list_from_html(category_html(&html, "jijiu|0").unwrap(), 1, "/jijiu").unwrap();
+        let second = list_from_html(category_html(&html, "jijiu|0").unwrap(), 2, "/jijiu").unwrap();
+        assert_eq!(first.items.len(), 20);
+        assert_eq!(second.items.len(), 3);
+        assert_eq!(first.total, Some(23));
+        assert_eq!(second.page_count, Some(2));
+        assert_eq!(second.items[0].id, "/jijiu/article/Case20.html");
+        let family = list_from_html(category_html(&html, "jijiu|1").unwrap(), 1, "/jijiu").unwrap();
+        assert_eq!(family.items.len(), 2);
+        assert_eq!(family.items[0].title, "人工呼吸");
+        assert!(category_html(&html, "jijiu|7").is_err());
+        assert!(list_from_html(&items, u32::MAX, "/jijiu")
+            .unwrap()
+            .items
+            .is_empty());
+    }
+
+    #[test]
+    fn search_only_returns_video_cards_and_preserves_cover_case() {
+        let html = r#"<script>search-video-li</script>
+            <a href='/ask/example.html'><h5 class='line-clamp1'>Not a video</h5></a>
+            <div class='search-video-li list-br2'><a href='/video/article/AbC.html'>
+              <dt><img src='//file.example/Cover.JPG?Token=AbC&amp;x=1'></dt>
+              <dd><h5 class='line-clamp1'>Video &amp; demo</h5><p class='line-clamp1'>Doctor</p></dd>
+            </a></div>"#;
+        let result = search_from_html(html, 1).unwrap();
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].id, "/video/article/AbC.html");
+        assert_eq!(result.items[0].title, "Video & demo");
+        assert_eq!(
+            result.items[0].cover.as_deref(),
+            Some("https://file.example/Cover.JPG?Token=AbC&x=1")
+        );
+        assert_eq!(result.page_count, Some(1));
+        assert!(search_from_html(html, 2).unwrap().items.is_empty());
+        assert!(search_from_html("<html>challenge</html>", 1).is_err());
+        assert!(search_from_html("<html>暂无相关视频</html>", 1)
+            .unwrap()
+            .items
+            .is_empty());
+    }
+
+    #[test]
+    fn current_video_heading_requires_primary_video_and_unique_h1() {
+        let html = r#"<h1 class='title--fssZN'>什么是人工呼吸</h1>
+            <video id='video' src='https://vod.example/Case.mp4' poster='https://file.example/Cover.png'></video>"#;
+        assert_eq!(
+            detail_from_html(html, "/video/article/AbC.html")
+                .unwrap()
+                .title,
+            "什么是人工呼吸"
+        );
+        assert!(detail_from_html(&format!("<h1>Unrelated</h1>{html}"), "x").is_err());
+    }
+
+    #[test]
+    #[ignore = "Requires explicitly supplied public catalogue and search fixtures"]
+    fn recorded_current_catalogue_and_search() {
+        let fixture = |key| std::fs::read_to_string(std::env::var(key).unwrap()).unwrap();
+        let html = fixture("SOURIN_FIRSTAID_HOME_FIXTURE");
+        let mut first_ids = std::collections::HashSet::new();
+        for (id, _) in CATEGORIES {
+            let list = list_from_html(category_html(&html, id).unwrap(), 1, "/jijiu").unwrap();
+            assert!(!list.items.is_empty());
+            assert!(
+                first_ids.insert(list.items[0].id.clone()),
+                "Repeated section: {id}"
+            );
+            eprintln!(
+                "[FIXTURE] {id}: total={:?}, first={}",
+                list.total, list.items[0].title
+            );
+        }
+        let search = search_from_html(&fixture("SOURIN_FIRSTAID_SEARCH_FIXTURE"), 1).unwrap();
+        assert_eq!(search.items.len(), 4);
+        assert_eq!(search.items[0].title, "人工呼吸法");
+        assert!(search.items.iter().all(|item| item.cover.is_some()));
+        let detail = detail_from_html(
+            &fixture("SOURIN_FIRSTAID_SEARCH_DETAIL_FIXTURE"),
+            &search.items[1].id,
+        )
+        .unwrap();
+        assert_eq!(detail.title, search.items[1].title);
+        assert!(detail.episodes[0].id.starts_with("https://vod.youlai.cn/"));
+    }
+
+    #[test]
     fn detail_extracts_m3u8_from_video_source() {
         let d = detail_from_html(DETAIL_HTML, "x1").expect("应解析成功");
         assert_eq!(d.title, "人工呼吸法");
         assert_eq!(d.cover.as_deref(), Some("https://file.example/poster.jpeg"));
-        assert_eq!(d.description, None, "真页面里 img-text-con 命中 CSS ⇒ 宁可不给简介");
+        assert_eq!(
+            d.description, None,
+            "真页面里 img-text-con 命中 CSS ⇒ 宁可不给简介"
+        );
         assert_eq!(d.episodes.len(), 1);
-        assert_eq!(d.episodes[0].id, "https://vod.example/abc/sd.mp4", "真站点给的是 mp4");
+        assert_eq!(
+            d.episodes[0].id, "https://vod.example/abc/sd.mp4",
+            "真站点给的是 mp4"
+        );
     }
 
     #[test]
@@ -533,6 +733,49 @@ mod tests {
                       <video id="video" src="https://cdn.example/x.m3u8"></video>"#;
         let d = detail_from_html(html, "x2").expect("二级兜底应命中");
         assert_eq!(d.episodes[0].id, "https://cdn.example/x.m3u8");
+    }
+
+    #[test]
+    fn detail_ignores_script_titles_and_unrelated_media() {
+        let html = r#"<style>.video-title { color: red }</style>
+            <script>$('.h1-title').text(); if (titleTop) { var x = '>'; }</script>
+            <video id='advert' poster='https://cdn.example/ad.jpg'>
+              <source src='https://cdn.example/ad.mp4'></video>
+            <h2 class='video-title h1-title'><span>人工呼吸</span>法 &amp; 演示</h2>
+            <video id='video' poster='https://cdn.example/Cover.JPG?Token=AbC&amp;x=1'>
+              <source src='https://cdn.example/Main.MP4?Token=AbC&amp;x=1'></video>"#;
+        let detail = detail_from_html(html, "example").unwrap();
+        assert_eq!(detail.title, "人工呼吸 法 & 演示");
+        assert_eq!(
+            detail.cover.as_deref(),
+            Some("https://cdn.example/Cover.JPG?Token=AbC&x=1")
+        );
+        assert_eq!(
+            detail.episodes[0].id,
+            "https://cdn.example/Main.MP4?Token=AbC&x=1"
+        );
+        assert!(find_video_source(
+            r#"<video id="video"></video>
+            <img src="https://cdn.example/poster.jpg">
+            <video id="advert"><source src="https://cdn.example/ad.mp4"></video>"#
+        )
+        .is_none());
+    }
+
+    #[test]
+    #[ignore = "Requires the explicitly supplied public HTML fixture"]
+    fn recorded_current_detail() {
+        let path = std::env::var("SOURIN_FIRSTAID_DETAIL_FIXTURE").expect("fixture path required");
+        let html = std::fs::read_to_string(path).unwrap();
+        let detail = detail_from_html(&html, "/jijiu/article/944A17mma.html").unwrap();
+        assert_eq!(detail.title, "人工呼吸法");
+        assert!(detail
+            .cover
+            .as_ref()
+            .unwrap()
+            .starts_with("https://file.youlai.cn/"));
+        assert!(detail.episodes[0].id.starts_with("https://vod.youlai.cn/"));
+        assert!(detail.episodes[0].id.ends_with(".mp4"));
     }
 
     #[test]
@@ -555,10 +798,20 @@ mod tests {
             .await
             .expect("m3u8 应直接可用");
         assert_eq!(ok[0].url, "https://cdn.example/a.m3u8");
-        let err = s.play("", "https://m.youlai.cn/jijiu/0/1.html", "").await.expect_err("网页地址不该当直链");
+        let err = s
+            .play("", "https://m.youlai.cn/jijiu/0/1.html", "")
+            .await
+            .expect_err("网页地址不该当直链");
         assert!(err.contains("不是可直接播放"), "{err}");
-        let err2 = s.play("", "/jijiu/0/1.html", "").await.expect_err("相对路径不该当直链");
+        let err2 = s
+            .play("", "/jijiu/0/1.html", "")
+            .await
+            .expect_err("相对路径不该当直链");
         assert!(err2.contains("不是 http"), "{err2}");
+        assert!(s
+            .play("", "https://example.org/page?url=clip.mp4", "")
+            .await
+            .is_err());
     }
 
     // ── 真网络（CSP_LIVE=1 + --ignored 才跑；B10 纪律：不给环境变量就 fail）──
@@ -578,7 +831,10 @@ mod tests {
             "[LIVE] home: 分类 {} 个，首屏条目 {} 个；首条 = {}",
             home.categories.len(),
             home.items.len(),
-            home.items.first().map(|i| i.title.clone()).unwrap_or_default()
+            home.items
+                .first()
+                .map(|i| i.title.clone())
+                .unwrap_or_default()
         );
 
         let list = s.list("jijiu|0", 1, ext).await.expect("list 应成功");
@@ -591,12 +847,32 @@ mod tests {
             "[LIVE] detail({id}): 标题={} 集数={} 直链={}",
             det.title,
             det.episodes.len(),
-            det.episodes.first().map(|e| e.id.clone()).unwrap_or_default()
+            det.episodes
+                .first()
+                .map(|e| e.id.clone())
+                .unwrap_or_default()
         );
 
         let ep = det.episodes[0].id.clone();
         let plays = s.play("", &ep, ext).await.expect("play 应成功");
         eprintln!("[LIVE] play: {} 条，首条={}", plays.len(), plays[0].url);
         assert!(plays[0].url.starts_with("http"));
+        let family = s.list("jijiu|1", 1, ext).await.unwrap();
+        assert_ne!(family.items[0].id, list.items[0].id);
+        let search = s.search("人工呼吸", 1, ext).await.unwrap();
+        assert!(!search.items.is_empty());
+        eprintln!("[LIVE] search: {} videos", search.items.len());
+        let video = search
+            .items
+            .iter()
+            .find(|item| item.id.starts_with("/video/article/"))
+            .unwrap();
+        let detail = s.detail(&video.id, ext).await.unwrap();
+        assert_eq!(detail.title, video.title);
+        assert!(!s
+            .play("", &detail.episodes[0].id, ext)
+            .await
+            .unwrap()
+            .is_empty());
     }
 }

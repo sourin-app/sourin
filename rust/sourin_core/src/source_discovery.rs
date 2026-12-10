@@ -1,10 +1,15 @@
 //! Public GitHub discovery has an explicit proxy boundary and a manual install boundary.
-use crate::{model::PersistedProvider, state::AppState, tvbox};
+use crate::{
+    csp::{xbpq::Xbpq, SubscriptionTool},
+    model::PersistedProvider,
+    state::AppState,
+    tvbox,
+};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -14,11 +19,20 @@ use std::{
 };
 
 const FILE: &str = "github-discovery.json";
+#[path = "source_discovery_token.rs"]
+mod token;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REPOSITORIES: usize = 12;
 const MAX_CONFIGS: usize = 48;
+const MAX_INDEX_CHILDREN: usize = 12;
+const MAX_XBPQ_RULES: usize = 12;
+const XBPQ_RULE_CONCURRENCY: usize = 4;
 const MAX_NATIVE_CANDIDATES: usize = 36;
+const RESERVED_CSP_CANDIDATES: usize = 8;
+const RESERVED_CMS_CANDIDATES: usize = 8;
+const MAX_CONFIGURATION_CANDIDATES: usize = 12;
 const MAX_UNSUPPORTED_CANDIDATES: usize = 12;
+const MAX_CSP_PROBE_CATEGORIES: usize = 3;
 static STORE_LOCK: Mutex<()> = Mutex::new(());
 static RUN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -40,6 +54,7 @@ pub struct Discovery {
 pub struct Coverage {
     pub repositories: usize,
     pub configurations: usize,
+    pub skipped_configurations: usize,
     pub native_candidates: usize,
     pub unsupported_candidates: usize,
     pub duplicate_candidates: usize,
@@ -52,10 +67,14 @@ pub struct Candidate {
     pub name: String,
     pub repository: String,
     pub config_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_url: Option<String>,
     pub api: String,
     pub key: String,
     pub kind: Option<i64>,
     pub searchable: Option<i64>,
+    pub ext: String,
+    pub parsers: Vec<String>,
     pub status: String,
     pub message: String,
     pub checked_at: i64,
@@ -105,8 +124,22 @@ fn edit<T>(dir: &Path, f: impl FnOnce(&mut Discovery) -> T) -> Result<T, String>
 }
 pub fn status(state: &AppState) -> Result<Value, String> {
     let _guard = STORE_LOCK.lock().map_err(|_| "源发现存储忙")?;
-    let mut value =
-        serde_json::to_value(read(&state.data_dir)?).map_err(|_| "无法读取源发现状态")?;
+    let mut stored = read(&state.data_dir)?;
+    for candidate in &mut stored.candidates {
+        if let Some(tool) = candidate_tool(candidate) {
+            mark_tool(candidate, tool);
+        } else if personal_baidu(candidate) && candidate.status != "ready" {
+            mark_personal_baidu(candidate);
+        } else if candidate.status == "failed"
+            && candidate.provider_id.is_none()
+            && !unresolved_remote_xbpq(candidate)
+        {
+            mark_missing_configuration(candidate);
+        } else if candidate.status == "unsupported" {
+            candidate.message = unsupported_reason(candidate);
+        }
+    }
+    let mut value = serde_json::to_value(stored).map_err(|_| "无法读取源发现状态")?;
     if let Some(candidates) = value["candidates"].as_array_mut() {
         for c in candidates {
             c["installed"] = json!(
@@ -118,7 +151,38 @@ pub fn status(state: &AppState) -> Result<Value, String> {
         }
     }
     value["running"] = json!(RUNNING.load(Ordering::Acquire));
+    match token::load() {
+        Ok(token) => value["tokenConfigured"] = json!(token.is_some()),
+        Err(error) => {
+            value["tokenConfigured"] = json!(false);
+            value["tokenError"] = json!(error);
+        }
+    }
     Ok(value)
+}
+
+pub(crate) fn reserved_provider_ids(state: &AppState) -> Result<HashSet<String>, String> {
+    let _guard = STORE_LOCK.lock().map_err(|_| "源发现存储忙")?;
+    let stored = read(&state.data_dir)?;
+    Ok(stored.candidates.into_iter().filter_map(|candidate| {
+        candidate.provider_id.or_else(|| candidate.install_pending.then(|| format!("github-{}", candidate.id)))
+    }).collect())
+}
+
+pub async fn save_token(state: &AppState, raw: &str) -> Result<Value, String> {
+    let authorization = token::authorization(raw.trim())?;
+    let client = strict_global_client(state)?;
+    let body = text_with_token(&client, "https://api.github.com/user", Some(&authorization)).await?;
+    let user: Value = serde_json::from_str(&body).map_err(|_| "GitHub 授权响应无法识别")?;
+    if user["id"].as_u64().is_none() || user["login"].as_str().is_none_or(str::is_empty) {
+        return Err("GitHub 授权未通过，原 Token 保留".into());
+    }
+    token::save(raw.trim())?;
+    status(state)
+}
+pub fn clear_token(state: &AppState) -> Result<Value, String> {
+    token::clear()?;
+    status(state)
 }
 fn proxy_url(raw: &str) -> Result<String, String> {
     let mut u = reqwest::Url::parse(raw.trim()).map_err(|_| "请先填写有效代理地址")?;
@@ -160,7 +224,7 @@ pub fn mark_read(state: &AppState) -> Result<Value, String> {
     })?;
     status(state)
 }
-fn public_url(u: &reqwest::Url) -> bool {
+pub(crate) fn public_url(u: &reqwest::Url) -> bool {
     if !matches!(u.scheme(), "http" | "https") || !u.username().is_empty() || u.password().is_some()
     {
         return false;
@@ -210,7 +274,8 @@ fn strict_client_with_proxy(proxy: reqwest::Proxy) -> Result<reqwest::Client, St
         .timeout(Duration::from_secs(12))
         .user_agent("Sourin-Source-Discovery/1.0")
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 3 || !public_url(attempt.url()) {
+            if attempt.previous().len() >= 3 || !public_url(attempt.url())
+                || !token::redirect_allowed(attempt.previous(), attempt.url()) {
                 attempt.stop()
             } else {
                 attempt.follow()
@@ -220,17 +285,19 @@ fn strict_client_with_proxy(proxy: reqwest::Proxy) -> Result<reqwest::Client, St
         .map_err(|_| "无法建立代理连接".into())
 }
 async fn text(client: &reqwest::Client, raw: &str) -> Result<String, String> {
+    text_with_token(client, raw, None).await
+}
+async fn text_with_token(client: &reqwest::Client, raw: &str, authorization: Option<&reqwest::header::HeaderValue>) -> Result<String, String> {
     let url = reqwest::Url::parse(raw).map_err(|_| "地址格式不正确")?;
     if !public_url(&url) {
         return Err("仅校验公开 HTTP/HTTPS 地址".into());
     }
-    let mut response = client
-        .get(url)
+    let mut response = token::request(client, url, authorization)
         .send()
         .await
         .map_err(|_| "代理请求失败或超时")?;
     if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status().as_u16()));
+        return Err(token::http_error(response.url(), response.status(), response.headers()));
     }
     if response.content_length().unwrap_or(0) > MAX_BYTES as u64 {
         return Err("响应超过大小限制".into());
@@ -246,7 +313,7 @@ async fn text(client: &reqwest::Client, raw: &str) -> Result<String, String> {
 }
 async fn validate(client: &reqwest::Client, c: &Candidate) -> Result<tvbox::ProbeOk, String> {
     if !matches!(c.kind, Some(0 | 1)) {
-        return Err("此类型无法在强制代理通道内校验，暂不启用".into());
+        return Err(unsupported_reason(c));
     }
     // Validate exactly the URL the installed native provider will request.
     let base = tvbox::normalize_api_url(&c.api);
@@ -297,6 +364,161 @@ async fn validate(client: &reqwest::Client, c: &Candidate) -> Result<tvbox::Prob
         classes: categories,
         total: listing.get("total").and_then(Value::as_u64).unwrap_or(0),
     })
+}
+
+fn discoverable_csp(c: &Candidate) -> bool {
+    c.kind == Some(3) && crate::csp::route(&c.api)
+        .is_some_and(|site| site.discovery_proxy(None))
+}
+
+fn public_ext(value: &Value) -> bool {
+    match value {
+        Value::String(text) => {
+            let text = text.trim();
+            if text.starts_with("http:") || text.starts_with("https:") {
+                reqwest::Url::parse(text).is_ok_and(|url| public_url(&url))
+            } else {
+                true
+            }
+        }
+        Value::Array(values) => values.iter().all(public_ext),
+        Value::Object(values) => values.values().all(public_ext),
+        _ => true,
+    }
+}
+
+const PRIVATE_CSP_CONFIG: &str = "CSP 配置包含非公开地址，未自动请求";
+const XBPQ_RULE_BUDGET: &str = "本轮规则文件请求额度已用完，请重新发现";
+const XBPQ_RULE_TIMEOUT: &str = "本轮规则文件请求超时，请重新发现";
+
+async fn read_public_xbpq_rule(client: &reqwest::Client, url: &str) -> Result<Value, String> {
+    if !reqwest::Url::parse(url).is_ok_and(|url| public_url(&url)) {
+        return Err(PRIVATE_CSP_CONFIG.into());
+    }
+    let rule = Xbpq::with_client(client.clone()).read_remote_rule(url).await
+        .map_err(|error| xbpq_rule_http_error(&error)
+            .unwrap_or_else(|| "CSP 规则文件读取或解析失败".into()))?;
+    if !public_ext(&rule) {
+        return Err(PRIVATE_CSP_CONFIG.into());
+    }
+    Ok(rule)
+}
+
+fn unresolved_remote_xbpq(candidate: &Candidate) -> bool {
+    candidate.kind == Some(3) && crate::csp::class_of(&candidate.api) == Some(Xbpq::CLASS)
+        && tvbox::starts_http(candidate.ext.trim())
+}
+
+fn xbpq_rule_http_error(error: &str) -> Option<String> {
+    error.strip_prefix(Xbpq::RULE_HTTP_ERROR)
+        .and_then(|text| text.parse::<u16>().ok())
+        .filter(|status| (300..=599).contains(status))
+        .map(|status| format!("CSP 规则文件请求失败（HTTP {status}）"))
+}
+
+fn csp_catalogue_error(class: &str, error: &str) -> String {
+    const GENERIC: &str = "CSP 分类请求失败，请检查代理或源配置";
+    let verification = crate::csp::kanya::Kanya::VERIFICATION_MESSAGE;
+    if class == crate::csp::kanya::Kanya::CLASS
+        && error.strip_prefix("network: ") == Some(verification)
+    {
+        return verification.to_owned();
+    }
+
+    // Only accept numeric fields from known adapter errors, never upstream text.
+    if class == Xbpq::CLASS {
+        if let Some(message) = xbpq_rule_http_error(error) {
+            return message;
+        }
+    }
+    let http = match class {
+        crate::csp::xbpq::Xbpq::CLASS => error.strip_prefix(crate::csp::xbpq::Xbpq::PAGE_HTTP_ERROR),
+        crate::csp::sports_feiqiu::SportsFeiqiu::CLASS => error
+            .strip_prefix("network: 飞球")
+            .and_then(|message| message.split_once(" HTTP "))
+            .filter(|(stage, _)| matches!(*stage, "域名下发" | "赛事目录"))
+            .map(|(_, status)| status),
+        crate::csp::short_hema::ShortHema::CLASS => error.strip_prefix("network: 河马返回 HTTP "),
+        _ => None,
+    };
+    if let Some(status) = http.and_then(|text| text.parse::<u16>().ok()).filter(|status| (300..=599).contains(status)) {
+        return format!("CSP 分类请求失败（HTTP {status}）");
+    }
+    if class == crate::csp::short_hema::ShortHema::CLASS {
+        if let Some(code) = error.strip_prefix("network: 河马上游拒绝请求（code=")
+            .and_then(|text| text.strip_suffix("），请稍后重试"))
+            .and_then(|text| text.parse::<i64>().ok())
+            .filter(|code| *code != 0)
+        {
+            return format!("CSP 分类请求被上游拒绝（业务码 {code}）");
+        }
+    }
+    GENERIC.to_owned()
+}
+
+async fn validate_candidate(
+    client: &reqwest::Client, proxy: Option<reqwest::Proxy>, c: &Candidate,
+) -> Result<tvbox::ProbeOk, String> {
+    if !discoverable_csp(c) { return validate(client, c).await; }
+    let site = crate::csp::route(&c.api).ok_or_else(|| unsupported_reason(c))?;
+    validate_csp_configuration(site.as_ref(), &c.ext)?;
+    let proxy = proxy.ok_or("CSP 校验需要有效代理")?;
+    let ext = if site.class() == crate::csp::app_get::AppGet::CLASS {
+        json!(crate::csp::app_get::Cfg::parse(&c.ext)?.site)
+    } else { serde_json::from_str(&c.ext).unwrap_or_else(|_| json!(c.ext)) };
+    if !public_ext(&ext) { return Err(PRIVATE_CSP_CONFIG.into()); }
+    if !site.discovery_proxy(Some(proxy)) { return Err(unsupported_reason(c)); }
+    if site.is_search_only() {
+        let found = site.search("电影", 1, &c.ext).await
+            .map_err(|_| "CSP 搜索请求失败，请检查代理或源配置".to_string())?;
+        if !found.items.iter().any(|item| !item.id.is_empty() && !item.title.trim().is_empty()) {
+            return Err("CSP 搜索未返回有效条目".into());
+        }
+        return Ok(tvbox::ProbeOk { classes: Vec::new(), total: found.total.unwrap_or(0) });
+    }
+    let home = site.home(&c.ext).await.map_err(|error| csp_catalogue_error(site.class(), &error))?;
+    if home.categories.is_empty() { return Err("CSP 没有返回可浏览分类".into()); }
+    let total = tokio::time::timeout(Duration::from_secs(12), async {
+        let mut request_failed = false;
+        for category in home.categories.iter().take(MAX_CSP_PROBE_CATEGORIES) {
+            match site.list(&category.id, 1, &c.ext).await {
+                Ok(listed) if listed.items.iter().any(|item| !item.id.is_empty() && !item.title.trim().is_empty()) => {
+                    return Ok(listed.total.unwrap_or(0));
+                }
+                Ok(_) => (),
+                Err(_) => request_failed = true,
+            }
+        }
+        if request_failed {
+            Err("CSP 内容请求失败，请检查代理或源配置".to_string())
+        } else {
+            Err("CSP 分类没有返回有效条目".to_string())
+        }
+    }).await.map_err(|_| "CSP 内容请求超时，请稍后重试".to_string())??;
+    Ok(tvbox::ProbeOk {
+        classes: home.categories.into_iter().map(|category| crate::model::TvboxCategoryEntry {
+            id: category.id, name: category.name, pid: None,
+        }).collect(),
+        total,
+    })
+}
+
+fn validate_csp_configuration(site: &dyn crate::csp::CspSite, ext: &str) -> Result<(), String> {
+    site.validate_config(ext)?;
+    if site.needs_ext() && ext.trim().is_empty() {
+        return Err("订阅缺少此 CSP 的配置，请选择含完整 ext 的订阅".into());
+    }
+    Ok(())
+}
+
+fn mark_missing_configuration(candidate: &mut Candidate) -> bool {
+    if candidate.kind != Some(3) { return false; }
+    let Some(site) = crate::csp::route(&candidate.api) else { return false; };
+    if !site.discovery_proxy(None) { return false; }
+    let Err(reason) = validate_csp_configuration(site.as_ref(), &candidate.ext) else { return false; };
+    candidate.status = "needsConfiguration".into();
+    candidate.message = reason;
+    true
 }
 fn scalar_id(value: &Value) -> Option<String> {
     let id = match value {
@@ -351,18 +573,17 @@ struct Collection {
     warning: String,
     coverage: Coverage,
 }
-async fn bounded_text(
-    client: &reqwest::Client,
-    url: &str,
-    deadline: tokio::time::Instant,
-) -> Result<String, String> {
-    tokio::time::timeout_at(deadline, text(client, url))
-        .await
-        .unwrap_or_else(|_| Err("本轮请求时间已用完".into()))
-}
 // Match the installed provider's request identity, including query/fragment removal.
 // Config mirrors and renamed keys must not consume repeated validation slots.
 fn native_identity(c: &Candidate) -> Option<String> {
+    if personal_baidu(c) {
+        return Some(format!("{}|{:x}", c.api, Md5::digest(c.ext.as_bytes())));
+    }
+    if discoverable_csp(c) {
+        return Some(format!("{}|{}|{:x}|{:x}", tvbox::normalize_api_url(&c.api),
+            c.rule_url.as_deref().unwrap_or_default(),
+            Md5::digest(c.ext.as_bytes()), Md5::digest(serde_json::to_vec(&c.parsers).unwrap_or_default())));
+    }
     matches!(c.kind, Some(0 | 1)).then(|| {
         let base = tvbox::normalize_api_url(&c.api);
         reqwest::Url::parse(&base)
@@ -371,10 +592,96 @@ fn native_identity(c: &Candidate) -> Option<String> {
     })
 }
 
+fn legacy_candidate_id(candidate: &Candidate) -> String {
+    format!("{:x}", Md5::digest(format!(
+        "{}|{}|{}", candidate.config_url, candidate.key, candidate.api
+    )))
+}
+
+fn matches_legacy_rule_candidate(old: &Candidate, incoming: &Candidate) -> bool {
+    let Some(rule_url) = incoming.rule_url.as_deref() else {
+        return false;
+    };
+    if old.provider_id.is_none() || old.id != legacy_candidate_id(incoming) {
+        return false;
+    }
+    if let Some(old_rule_url) = old.rule_url.as_deref() {
+        return old_rule_url == rule_url;
+    }
+    if let Some(old_rule_url) = tvbox::norm_tvbox_rule_url(Some(&old.ext)) {
+        return old_rule_url == rule_url;
+    }
+    // Old installs can contain only the expanded rule. Empty or different
+    // bodies do not establish that a scan found the same installed source.
+    !old.ext.trim().is_empty()
+        && old.ext == incoming.ext
+        && old.parsers == incoming.parsers
+}
+
+fn legacy_rule_candidates(saved: &[Candidate], incoming: &[Candidate]) -> HashMap<String, String> {
+    let mut migrations = HashMap::new();
+    for old in saved {
+        let mut matches = incoming
+            .iter()
+            .filter(|candidate| matches_legacy_rule_candidate(old, candidate));
+        if let Some(candidate) = matches.next() {
+            if matches.next().is_none() {
+                migrations.insert(old.id.clone(), candidate.id.clone());
+            }
+        }
+    }
+    migrations
+}
+
+fn personal_baidu(candidate: &Candidate) -> bool {
+    candidate.kind == Some(3)
+        && crate::csp::class_of(&candidate.api) == Some(crate::csp::pan_baidu::PanBaidu::CLASS)
+}
+
+fn mark_personal_baidu(candidate: &mut Candidate) {
+    candidate.status = "manualAuthorization".into();
+    candidate.message = "启用时会校验本机保存的百度开放平台授权和目录".into();
+}
+
+fn candidate_tool(candidate: &Candidate) -> Option<SubscriptionTool> {
+    SubscriptionTool::from_site(candidate.kind, &candidate.api)
+}
+
+fn mark_tool(candidate: &mut Candidate, tool: SubscriptionTool) {
+    candidate.status = tool.action().into();
+    candidate.message = tool.label().into();
+    candidate.provider_id = None;
+    candidate.install_pending = false;
+}
+
+fn unsupported_reason(candidate: &Candidate) -> String {
+    if candidate.api.starts_with("csp_") {
+        if crate::csp::is_implemented(&candidate.api) {
+            if discoverable_csp(candidate) {
+                "此 CSP 已支持，请重新发现以取得完整订阅配置并校验".into()
+            } else {
+                "此 CSP 可通过完整 TVBox 订阅导入；该适配器的自动发现校验尚未接入".into()
+            }
+        } else {
+            format!("需要 {} 插件，当前 Windows 客户端尚未实现，不能标为可用", candidate.api)
+        }
+    } else {
+        "这是外部脚本源；自动发现目前只校验采集接口，尚未验证该脚本能否运行".into()
+    }
+}
+
 async fn fetch_batch(
     client: &reqwest::Client,
     urls: &[String],
     deadline: tokio::time::Instant,
+) -> Vec<Result<String, String>> {
+    fetch_batch_with_token(client, urls, deadline, None).await
+}
+async fn fetch_batch_with_token(
+    client: &reqwest::Client,
+    urls: &[String],
+    deadline: tokio::time::Instant,
+    authorization: Option<&reqwest::header::HeaderValue>,
 ) -> Vec<Result<String, String>> {
     let mut results = vec![Err("本轮请求时间已用完".into()); urls.len()];
     let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
@@ -382,9 +689,13 @@ async fn fetch_batch(
     for (index, url) in urls.iter().cloned().enumerate() {
         let client = client.clone();
         let semaphore = semaphore.clone();
+        let authorization = authorization.cloned();
         tasks.spawn(async move {
             let _permit = semaphore.acquire_owned().await;
-            (index, bounded_text(&client, &url, deadline).await)
+            let result = tokio::time::timeout_at(deadline,
+                text_with_token(&client, &url, authorization.as_ref())).await
+                .unwrap_or_else(|_| Err("本轮请求时间已用完".into()));
+            (index, result)
         });
     }
     while !tasks.is_empty() {
@@ -399,6 +710,118 @@ async fn fetch_batch(
         }
     }
     results
+}
+
+type DiscoveryRules = HashMap<String, Result<Value, String>>;
+
+fn ordered_xbpq_rule_urls(configurations: &[(String, String, Value)], rules: &DiscoveryRules) -> Vec<String> {
+    let mut repository_indices = HashMap::new();
+    let mut by_repository: Vec<Vec<_>> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut ordered = Vec::new();
+    for (repository, url, config) in configurations {
+        let index = *repository_indices.entry(repository).or_insert_with(|| {
+            by_repository.push(Vec::new());
+            by_repository.len() - 1
+        });
+        by_repository[index].push((url, config));
+    }
+    // Give registered XBPQ entries first use of the rule budget.
+    for explicit in [true, false] {
+        let mut repositories: Vec<_> = by_repository.iter().map(|configs| {
+            configs.iter().flat_map(|(url, config)| {
+                config["sites"].as_array().into_iter().flatten().map(move |site| (url, site))
+            }).filter_map(move |(url, site)| {
+                let api = site.get("api").and_then(Value::as_str).unwrap_or_default();
+                if (crate::csp::class_of(api) == Some(Xbpq::CLASS)) != explicit {
+                    return None;
+                }
+                tvbox::remote_xbpq_rule_url(site, url)
+            })
+        }).collect();
+        while ordered.len() < MAX_XBPQ_RULES {
+            let before = ordered.len();
+            for candidates in &mut repositories {
+                if ordered.len() >= MAX_XBPQ_RULES { break; }
+                let Some(rule_url) = candidates.find(|rule_url| {
+                    reqwest::Url::parse(rule_url).is_ok_and(|url| public_url(&url))
+                        && !rules.contains_key(rule_url)
+                        && seen.insert(rule_url.clone())
+                }) else {
+                    continue;
+                };
+                ordered.push(rule_url);
+            }
+            if ordered.len() == before { break; }
+        }
+    }
+    ordered
+}
+
+async fn fetch_xbpq_rules(
+    client: &reqwest::Client, urls: &[String], deadline: tokio::time::Instant,
+    limit: usize, rules: &mut DiscoveryRules,
+) {
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(XBPQ_RULE_CONCURRENCY));
+    let mut tasks = tokio::task::JoinSet::new();
+    for rule_url in urls {
+        if rules.len() >= limit || tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        if rules.contains_key(rule_url) {
+            continue;
+        }
+        let rule_url = rule_url.clone();
+        rules.insert(rule_url.clone(), Err(XBPQ_RULE_TIMEOUT.into()));
+        let client = client.clone();
+        let semaphore = semaphore.clone();
+        tasks.spawn(async move {
+            let _permit = semaphore.acquire_owned().await;
+            let result = if tokio::time::Instant::now() >= deadline {
+                Err(XBPQ_RULE_TIMEOUT.into())
+            } else {
+                read_public_xbpq_rule(&client, &rule_url).await
+            };
+            (rule_url, result)
+        });
+    }
+    while !tasks.is_empty() {
+        match tokio::time::timeout_at(deadline, tasks.join_next()).await {
+            Ok(Some(Ok((url, result)))) => { rules.insert(url, result); }
+            Ok(Some(Err(_))) => (),
+            Ok(None) => break,
+            Err(_) => {
+                tasks.abort_all();
+                break;
+            }
+        }
+    }
+}
+
+// Retain the leading result and alternate with the tail before applying a quota.
+// This keeps a small shared quota from visiting only the most popular prefixes.
+fn edge_order<T>(items: Vec<T>) -> Vec<T> {
+    let mut iter = items.into_iter();
+    let mut result = Vec::new();
+    while let Some(first) = iter.next() {
+        result.push(first);
+        if let Some(last) = iter.next_back() { result.push(last); }
+    }
+    result
+}
+
+fn configuration_rank(p: &str) -> (bool, usize, bool, bool, usize, String) {
+    let lower = p.to_ascii_lowercase();
+    let filename = lower.rsplit('/').next().unwrap_or(&lower);
+    let development = lower.split('/').any(|part| {
+        matches!(part, ".github" | ".vscode" | ".idea" | "node_modules")
+    }) || matches!(filename, "package.json" | "package-lock.json" | "npm-shrinkwrap.json"
+        | "cmakelists.txt" | "cmakecache.txt")
+        || ["tsconfig.", "jsconfig.", "ci-"].iter().any(|prefix| filename.starts_with(prefix));
+    (development, p.matches('/').count(),
+        !["catalog", "vod", "采集"].iter().any(|k| filename.contains(k)),
+        !["tvbox", "config", "source", "tv.json"].iter().any(|k| filename.contains(k)),
+        p.len(), p.to_owned())
 }
 
 fn config_paths(tree: &Value) -> Option<Vec<String>> {
@@ -418,45 +841,163 @@ fn config_paths(tree: &Value) -> Option<Vec<String>> {
         })
         .map(str::to_owned)
         .collect();
-    paths.sort_by_key(|p| {
-        let lower = p.to_ascii_lowercase();
-        (
-            !(["catalog", "vod", "采集"].iter().any(|k| lower.contains(k))),
-            !(["tvbox", "config", "source", "tv.json"]
-                .iter()
-                .any(|k| lower.contains(k))),
-            p.matches('/').count(),
-            p.len(),
-            p.clone(),
-        )
-    });
-    paths.truncate(6);
-    Some(paths)
+    paths.sort_by_key(|p| configuration_rank(p));
+    paths.dedup();
+    let shallow = paths.iter().map(|p| configuration_rank(p))
+        .filter(|rank| !rank.0 && rank.1 > 0 && (!rank.2 || !rank.3))
+        .map(|rank| rank.1).min();
+    let mut directories = HashSet::new();
+    let primary: Vec<_> = paths.iter().filter(|p| {
+        let rank = configuration_rank(p);
+        !rank.0 && (rank.1 == 0 || (Some(rank.1) == shallow && (!rank.2 || !rank.3)
+            && directories.insert(p.rsplit_once('/').unwrap().0.to_string())))
+    }).cloned().collect();
+    // Spread the six slots across shallow directory representatives. Keep the
+    // first (normally the root index), and fill spare slots with the old ranking.
+    let count = primary.len().min(6);
+    let mut selected: Vec<_> = (0..count).map(|i| {
+        primary[if count <= 1 { 0 } else { i * (primary.len() - 1) / (count - 1) }].clone()
+    }).collect();
+    let is_json = |path: &str| path.to_ascii_lowercase().ends_with(".json");
+    if selected.len() == 6 && selected.iter().filter(|path| !is_json(path)).count() >= 3 {
+        // Keep the leading file and give a later JSON catalogue a slot when
+        // text files take half or more of the sample.
+        let alternate = primary.iter().rev().find(|path| {
+            !path.contains('/') && is_json(path) && !selected.contains(path)
+        });
+        if let Some(path) = alternate {
+            if let Some(slot) = selected.iter_mut().skip(1).find(|path| !is_json(path)) {
+                *slot = path.clone();
+            }
+        }
+    }
+    for path in paths {
+        if selected.len() == 6 { break; }
+        if !selected.contains(&path) { selected.push(path); }
+    }
+    Some(selected)
 }
 
+fn index_children(config: &Value, url: &str, repo_root: &reqwest::Url) -> Vec<String> {
+    tvbox::multi_repo_repos(config, url)
+        .into_iter()
+        .filter_map(|entry| {
+            let mut child = reqwest::Url::parse(entry["url"].as_str()?).ok()?;
+            if repo_root.scheme() == "https" && repo_root.host_str() == Some("raw.githubusercontent.com") {
+                if child.host_str() == Some("gh-proxy.org") {
+                    if child.scheme() != "https" || child.port().is_some()
+                        || !public_url(&child) || child.query().is_some()
+                    {
+                        return None;
+                    }
+                    // The mirror encodes the raw URL in its path. Fetch from GitHub directly.
+                    let raw = child.path().strip_prefix("/https://raw.githubusercontent.com/")?;
+                    child = reqwest::Url::parse(&format!("https://raw.githubusercontent.com/{raw}")).ok()?;
+                }
+                if child.origin() == repo_root.origin() {
+                    let (repository, branch) = repo_root.path().trim_end_matches('/').rsplit_once('/')?;
+                    let explicit_ref = format!("{repository}/refs/heads/{branch}/");
+                    if let Some(path) = child.path().strip_prefix(&explicit_ref) {
+                        let canonical_path = format!("{}{path}", repo_root.path());
+                        child.set_path(&canonical_path);
+                    }
+                }
+            }
+            // Discover only configurations in this public repository and branch.
+            if !public_url(&child)
+                || child.origin() != repo_root.origin()
+                || !child.path().starts_with(repo_root.path())
+                || child.path() == repo_root.path()
+            {
+                return None;
+            }
+            child.set_fragment(None);
+            Some(child.to_string())
+        })
+        .collect()
+}
+
+#[cfg(test)]
 fn config_candidates(config: &Value, repository: &str, url: &str) -> Vec<Candidate> {
+    candidates_with_rules(config, repository, url, None, XBPQ_RULE_BUDGET)
+}
+
+fn candidates_with_rules(
+    config: &Value, repository: &str, url: &str, rules: Option<&DiscoveryRules>,
+    missing_rule_message: &str,
+) -> Vec<Candidate> {
     let mut native_apis = HashSet::new();
+    let mut csp_apis = HashSet::new();
+    let mut missing_csp_configs = HashSet::new();
     let mut unsupported = 0;
+    let mut tools = HashSet::new();
+    let (jobs, _, _) = tvbox::collect_sites(config, url);
+    let parsers = tvbox::collect_parsers(config);
     config
         .get("sites")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|site| {
-            let api = site.get("api")?.as_str()?;
-            let api = tvbox::resolve_api(api, url).unwrap_or_else(|| api.to_string());
+        .enumerate()
+        .filter_map(|(index, site)| {
+            let rule_url = tvbox::remote_xbpq_rule_url(site, url);
+            let mut hydrated = None;
+            let mut rule_error = None;
+            if let Some((rules, rule_url)) = rules.zip(rule_url.as_deref()) {
+                match rules.get(rule_url) {
+                    Some(Ok(rule)) => {
+                        let mut updated = site.clone();
+                        if tvbox::apply_remote_xbpq_rule(&mut updated, rule) {
+                            hydrated = Some(updated);
+                        } else {
+                            rule_error = Some("CSP 规则文件未返回可用配置");
+                        }
+                    }
+                    Some(Err(error)) => rule_error = Some(error.as_str()),
+                    None if !reqwest::Url::parse(&rule_url).is_ok_and(|url| public_url(&url)) => {
+                        rule_error = Some(PRIVATE_CSP_CONFIG);
+                    }
+                    None => rule_error = Some(missing_rule_message),
+                }
+            }
+            let site = hydrated.as_ref().unwrap_or(site);
+            let raw_api = tvbox::site_api(site, url);
+            if raw_api.trim().is_empty() {
+                return None;
+            }
+            let api = if crate::csp::is_csp(&raw_api) { tvbox::normalize_api_url(&raw_api) }
+                else { tvbox::resolve_api(&raw_api, url).unwrap_or(raw_api) };
             let key = site.get("key").and_then(Value::as_str).unwrap_or("");
-            let kind = site
-                .get("type")
-                .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()));
+            let kind = tvbox::site_type(site);
+            let baidu = kind == Some(3) && crate::csp::class_of(&api) == Some(crate::csp::pan_baidu::PanBaidu::CLASS);
+            let ext = if baidu {
+                let ext = crate::csp::ext_text(site.get("ext"));
+                crate::csp::pan_baidu::PanBaidu::check_subscription_config(&ext).ok()?;
+                ext
+            } else if hydrated.is_some() {
+                crate::csp::ext_text(site.get("ext"))
+            } else if let Some(job) = jobs.iter().find(|job| job.index == index) {
+                job.ext.clone()
+            } else if kind == Some(3) && crate::csp::is_implemented(&api) {
+                tvbox::resolve_ext_resource(&crate::csp::ext_text(site.get("ext")), url)
+            } else {
+                String::new()
+            };
+            let identity = match rule_url.as_deref() {
+                Some(rule_url) => format!("{url}|{key}|{api}|{rule_url}"),
+                None => format!("{url}|{key}|{api}"),
+            };
             Some(Candidate {
-                id: format!("{:x}", Md5::digest(format!("{url}|{key}|{api}"))),
+                id: format!("{:x}", Md5::digest(identity)),
                 repository: repository.into(),
                 config_url: url.into(),
+                rule_url: rule_url.clone(),
                 api,
                 key: key.into(),
                 kind,
                 searchable: tvbox::site_searchable(site),
+                ext,
+                parsers: if baidu { Vec::new() } else { parsers.clone() },
                 name: site
                     .get("name")
                     .and_then(Value::as_str)
@@ -465,36 +1006,89 @@ fn config_candidates(config: &Value, repository: &str, url: &str) -> Vec<Candida
                     .take(100)
                     .collect(),
                 status: "failed".into(),
-                message: "本轮未完成校验，请重新发现".into(),
+                message: rule_error.unwrap_or("本轮未完成校验，请重新发现").into(),
                 checked_at: now(),
                 ..Default::default()
             })
         })
         // Bound retained allocations per response without stopping before native
         // entries near the end of a large script or duplicated catalog.
-        .filter(|candidate| {
-            if let Some(api) = native_identity(candidate) {
-                native_apis.len() < MAX_NATIVE_CANDIDATES && native_apis.insert(api)
+        .filter_map(|mut candidate| {
+            let keep = if let Some(tool) = candidate_tool(&candidate) {
+                tools.insert(tool)
+            } else if let Some(identity) = native_identity(&candidate) {
+                if unresolved_remote_xbpq(&candidate) || mark_missing_configuration(&mut candidate) {
+                    missing_csp_configs.len() < MAX_CONFIGURATION_CANDIDATES
+                        && missing_csp_configs.insert(identity)
+                } else {
+                    let identities = if crate::csp::is_csp(&candidate.api) {
+                        &mut csp_apis
+                    } else {
+                        &mut native_apis
+                    };
+                    identities.len() < MAX_NATIVE_CANDIDATES && identities.insert(identity)
+                }
             } else if unsupported < MAX_UNSUPPORTED_CANDIDATES {
                 unsupported += 1;
                 true
             } else {
                 false
-            }
+            };
+            keep.then_some(candidate)
         })
         .collect()
 }
 
+fn round_robin_candidates<'a, I>(
+    pools: &mut [I],
+    limit: usize,
+    seen: &mut HashSet<String>,
+    duplicates: &mut usize,
+    found: &mut Vec<Candidate>,
+) where
+    I: Iterator<Item = &'a Candidate>,
+{
+    while found.len() < limit {
+        let start = found.len();
+        for candidates in &mut *pools {
+            for candidate in candidates.by_ref() {
+                let identity = native_identity(candidate).unwrap_or_else(|| candidate.id.clone());
+                if !seen.insert(identity) {
+                    *duplicates += 1;
+                    continue;
+                }
+                found.push(candidate.clone());
+                break;
+            }
+            if found.len() == limit {
+                break;
+            }
+        }
+        if found.len() == start {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
 async fn collect(client: &reqwest::Client, api: &str, raw: &str) -> Result<Collection, String> {
+    collect_with_proxy(client, None, api, raw).await
+}
+
+#[cfg(test)]
+async fn collect_with_proxy(client: &reqwest::Client, probe_proxy: Option<reqwest::Proxy>, api: &str, raw: &str) -> Result<Collection, String> {
+    collect_authenticated(client, probe_proxy, api, raw, None).await
+}
+async fn collect_authenticated(client: &reqwest::Client, probe_proxy: Option<reqwest::Proxy>, api: &str, raw: &str, authorization: Option<&reqwest::header::HeaderValue>) -> Result<Collection, String> {
     // Leave validation its own time share; collection must not consume its deadline.
     let started = tokio::time::Instant::now();
     let collection_deadline = started + Duration::from_secs(55);
     let deadline = started + Duration::from_secs(95);
     let mut searches = Vec::new();
     for (query, sort) in [
-        ("topic:tvbox archived:false", "updated"),
-        ("tvbox in:name,description archived:false", "stars"),
-        ("tvbox 采集 in:readme archived:false", "updated"),
+        ("topic:tvbox archived:false is:public", "updated"),
+        ("tvbox in:name,description archived:false is:public", "stars"),
+        ("tvbox in:name archived:false is:public size:>=100000 stars:>=20 language:Python", "stars"),
     ] {
         let mut url = reqwest::Url::parse(&format!("{api}/search/repositories"))
             .map_err(|_| "GitHub 地址无效")?;
@@ -505,16 +1099,26 @@ async fn collect(client: &reqwest::Client, api: &str, raw: &str) -> Result<Colle
         searches.push(url.to_string());
     }
     let mut failures = 0;
+    let mut request_error = None;
     let mut groups = Vec::new();
-    for result in fetch_batch(client, &searches, collection_deadline).await {
-        match result.and_then(|body| serde_json::from_str::<Value>(&body).map_err(|_| "".into())) {
+    for (cohort, result) in fetch_batch_with_token(client, &searches, collection_deadline, authorization)
+        .await.into_iter().enumerate() {
+        match result.and_then(|body| serde_json::from_str::<Value>(&body).map_err(|_| "GitHub 搜索响应无法识别".into())) {
             Ok(value) if value.get("items").and_then(Value::as_array).is_some() => {
                 if value["incomplete_results"] == true {
                     failures += 1;
                 }
-                groups.push(value["items"].as_array().unwrap().clone());
+                let mut group = edge_order(value["items"].as_array().unwrap().clone());
+                if cohort == 1 && group.len() >= 5 {
+                    // Sample the midpoint of the broad star-ranked query before
+                    // the shared repository cap fills with results near the ends.
+                    let midpoint = (group.len() - 1) / 2;
+                    group.swap(2, midpoint * 2);
+                }
+                groups.push(group);
             }
-            _ => failures += 1,
+            Err(error) => { failures += 1; request_error.get_or_insert(error); }
+            _ => { failures += 1; request_error.get_or_insert("GitHub 搜索响应缺少仓库列表".into()); }
         }
     }
     // Interleave cohorts before the repository cap, so recent topic updates cannot
@@ -533,6 +1137,7 @@ async fn collect(client: &reqwest::Client, api: &str, raw: &str) -> Result<Colle
                 continue;
             };
             if repos.len() >= MAX_REPOSITORIES
+                || repo["private"] == true
                 || name.split('/').count() != 2
                 || name
                     .split('/')
@@ -562,9 +1167,9 @@ async fn collect(client: &reqwest::Client, api: &str, raw: &str) -> Result<Colle
     let mut paths_by_repo = Vec::new();
     for ((name, branch), result) in repos
         .into_iter()
-        .zip(fetch_batch(client, &tree_urls, collection_deadline).await)
+        .zip(fetch_batch_with_token(client, &tree_urls, collection_deadline, authorization).await)
     {
-        match result.and_then(|body| serde_json::from_str::<Value>(&body).map_err(|_| "".into())) {
+        match result.and_then(|body| serde_json::from_str::<Value>(&body).map_err(|_| "GitHub 目录响应无法识别".into())) {
             Ok(tree) if config_paths(&tree).is_some() => {
                 coverage.repositories += 1;
                 if tree["truncated"] == true {
@@ -572,7 +1177,8 @@ async fn collect(client: &reqwest::Client, api: &str, raw: &str) -> Result<Colle
                 }
                 paths_by_repo.push((name, branch, config_paths(&tree).unwrap()));
             }
-            _ => failures += 1,
+            Err(error) => { failures += 1; request_error.get_or_insert(error); }
+            _ => { failures += 1; request_error.get_or_insert("GitHub 目录响应缺少文件列表".into()); }
         }
     }
     let mut configurations = Vec::new();
@@ -584,93 +1190,193 @@ async fn collect(client: &reqwest::Client, api: &str, raw: &str) -> Result<Colle
             if configurations.len() >= MAX_CONFIGS {
                 break;
             }
-            let mut url = reqwest::Url::parse(raw).map_err(|_| "GitHub 地址无效")?;
-            url.path_segments_mut()
+            let mut repo_root = reqwest::Url::parse(raw).map_err(|_| "GitHub 地址无效")?;
+            repo_root.path_segments_mut()
                 .map_err(|_| "GitHub 地址无效")?
                 .extend(name.split('/'))
                 .push(branch)
+                .push("");
+            let mut url = repo_root.clone();
+            url.path_segments_mut()
+                .map_err(|_| "GitHub 地址无效")?
+                .pop_if_empty()
                 .extend(path.split('/'));
-            configurations.push((name.clone(), url.to_string()));
+            configurations.push((name.clone(), repo_root, url.to_string()));
         }
     }
-    let urls: Vec<_> = configurations.iter().map(|(_, url)| url.clone()).collect();
-    let mut pools = Vec::new();
-    for ((name, url), result) in configurations
-        .into_iter()
-        .zip(fetch_batch(client, &urls, collection_deadline).await)
-    {
-        match result
-            .and_then(|body| tvbox::unwrap_tvbox_config_text(&body))
-            .and_then(|body| tvbox::parse_loose_json(&body))
+    let mut seen_configs: HashSet<_> = configurations.iter().map(|(_, _, url)| url.clone()).collect();
+    let mut parent_site_configs = Vec::new();
+    let mut child_site_configs = Vec::new();
+    let mut parent_rule_urls = Vec::new();
+    let mut xbpq_rules = DiscoveryRules::new();
+    for follow_indexes in [true, false] {
+        if configurations.is_empty() {
+            break;
+        }
+        let urls: Vec<_> = configurations.iter().map(|(_, _, url)| url.clone()).collect();
+        let mut indexes = Vec::new();
+        let mut site_configs = Vec::new();
+        for ((name, repo_root, url), result) in std::mem::take(&mut configurations)
+            .into_iter()
+            .zip(fetch_batch(client, &urls, collection_deadline).await)
         {
-            Ok(config) => {
+            let body = match result {
+                Ok(body) => body,
+                Err(error) => {
+                    failures += 1;
+                    request_error.get_or_insert(format!("配置下载失败：{error}"));
+                    continue;
+                }
+            };
+            let Ok(config) = tvbox::unwrap_tvbox_config_text(&body)
+                .and_then(|body| tvbox::parse_loose_json(&body))
+            else {
+                coverage.skipped_configurations += 1;
+                continue;
+            };
+            let has_sites = config.get("sites").is_some_and(Value::is_array);
+            let children = if follow_indexes {
+                index_children(&config, &url, &repo_root)
+            } else {
+                Vec::new()
+            };
+            if has_sites {
                 coverage.configurations += 1;
-                pools.push(config_candidates(&config, &name, &url));
+                site_configs.push((name.clone(), url, config));
             }
-            Err(_) => failures += 1,
+            if !children.is_empty() {
+                let mut unique = HashSet::new();
+                let children = children.into_iter().filter(|url| unique.insert(url.clone())).collect();
+                indexes.push((name, repo_root, edge_order(children).into_iter()));
+            } else if !has_sites {
+                coverage.skipped_configurations += 1;
+            }
         }
-    }
-    let mut found = Vec::new();
-    // Native and unsupported entries have independent caps. Round-robin each
-    // configuration within each kind so a single large catalog cannot monopolize it.
-    for native in [true, false] {
-        let mut iterators: Vec<_> = pools
-            .iter()
-            .map(|pool| {
-                pool.iter()
-                    .filter(move |c| native_identity(c).is_some() == native)
-            })
-            .collect();
-        let mut seen = HashSet::new();
-        let limit = if native {
-            MAX_NATIVE_CANDIDATES
-        } else {
-            MAX_UNSUPPORTED_CANDIDATES
-        };
-        let mut count = 0;
-        loop {
-            let mut progressed = false;
-            for candidates in &mut iterators {
-                for candidate in candidates.by_ref() {
-                    progressed = true;
-                    let identity =
-                        native_identity(candidate).unwrap_or_else(|| candidate.id.clone());
-                    if !seen.insert(identity) {
-                        coverage.duplicate_candidates += 1;
-                        continue;
+        // Allocate the shared child budget across indexes, once per URL and one level deep.
+        while configurations.len() < MAX_INDEX_CHILDREN {
+            let start = configurations.len();
+            for (name, repo_root, children) in &mut indexes {
+                if let Some(url) = children.find(|url| seen_configs.insert(url.clone())) {
+                    configurations.push((name.clone(), repo_root.clone(), url));
+                    if configurations.len() == MAX_INDEX_CHILDREN {
+                        break;
                     }
-                    found.push(candidate.clone());
-                    count += 1;
-                    break;
-                }
-                if count >= limit {
-                    break;
                 }
             }
-            if !progressed || count >= limit {
+            if configurations.len() == start {
                 break;
             }
         }
-        if native {
-            coverage.native_candidates = count;
+        if follow_indexes {
+            // Reserve one batch for indexed configurations without delaying all parent rules.
+            let parent_limit = if configurations.is_empty() {
+                MAX_XBPQ_RULES
+            } else {
+                MAX_XBPQ_RULES - XBPQ_RULE_CONCURRENCY
+            };
+            parent_rule_urls = ordered_xbpq_rule_urls(&site_configs, &xbpq_rules);
+            fetch_xbpq_rules(client, &parent_rule_urls, collection_deadline, parent_limit, &mut xbpq_rules).await;
+            parent_site_configs = site_configs;
         } else {
-            coverage.unsupported_candidates = count;
+            let child_rule_urls = ordered_xbpq_rule_urls(&site_configs, &xbpq_rules);
+            fetch_xbpq_rules(client, &child_rule_urls, collection_deadline, MAX_XBPQ_RULES, &mut xbpq_rules).await;
+            fetch_xbpq_rules(client, &parent_rule_urls, collection_deadline, MAX_XBPQ_RULES, &mut xbpq_rules).await;
+            child_site_configs = site_configs;
         }
     }
+    let missing_rule_message = if xbpq_rules.len() < MAX_XBPQ_RULES {
+        XBPQ_RULE_TIMEOUT
+    } else {
+        XBPQ_RULE_BUDGET
+    };
+    let pools: Vec<_> = parent_site_configs.into_iter().chain(child_site_configs)
+        .map(|(name, url, config)| candidates_with_rules(
+            &config, &name, &url, Some(&xbpq_rules), missing_rule_message,
+        ))
+        .collect();
+    let mut found = Vec::new();
+    // Round-robin by configuration in each group. CSPs also get a first pass
+    // across adapter classes so mirrors and variants cannot crowd out other types.
+    let mut csp = Vec::new();
+    let mut cms = Vec::new();
+    let mut needs_configuration = Vec::new();
+    let mut unsupported = Vec::new();
+    let mut tool_entries = Vec::new();
+    let mut seen_tools = HashSet::new();
+    for pool in &pools {
+        let (mut csp_entries, mut cms_entries, mut config_entries, mut unsupported_entries) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for candidate in pool {
+            if let Some(tool) = candidate_tool(candidate) {
+                if seen_tools.insert(tool) {
+                    let mut entry = candidate.clone();
+                    mark_tool(&mut entry, tool);
+                    tool_entries.push(entry);
+                }
+            } else if native_identity(candidate).is_none() {
+                unsupported_entries.push(candidate);
+            } else if candidate.status == "needsConfiguration" || unresolved_remote_xbpq(candidate) {
+                config_entries.push(candidate);
+            } else if crate::csp::is_csp(&candidate.api) {
+                csp_entries.push(candidate);
+            } else {
+                cms_entries.push(candidate);
+            }
+        }
+        csp.push(csp_entries);
+        cms.push(cms_entries.into_iter());
+        needs_configuration.push(config_entries.into_iter());
+        unsupported.push(unsupported_entries.into_iter());
+    }
+    let mut class_indices = HashMap::new();
+    let mut csp_classes: Vec<Vec<_>> = Vec::new();
+    let csp_depth = csp.iter().map(Vec::len).max().unwrap_or(0);
+    for index in 0..csp_depth {
+        for pool in &csp {
+            let Some(&candidate) = pool.get(index) else { continue; };
+            let class_index = *class_indices.entry(candidate.api.as_str()).or_insert_with(|| {
+                csp_classes.push(Vec::new());
+                csp_classes.len() - 1
+            });
+            csp_classes[class_index].push(candidate);
+        }
+    }
+    let csp_priority = csp_classes.len().clamp(
+        RESERVED_CSP_CANDIDATES,
+        MAX_NATIVE_CANDIDATES - RESERVED_CMS_CANDIDATES,
+    );
+    let mut csp = csp_classes.into_iter().map(Vec::into_iter).collect::<Vec<_>>();
+    let mut seen = HashSet::new();
+    let duplicates = &mut coverage.duplicate_candidates;
+    round_robin_candidates(&mut csp, csp_priority, &mut seen, duplicates, &mut found);
+    round_robin_candidates(&mut cms, MAX_NATIVE_CANDIDATES, &mut seen, duplicates, &mut found);
+    round_robin_candidates(&mut csp, MAX_NATIVE_CANDIDATES, &mut seen, duplicates, &mut found);
+    round_robin_candidates(&mut needs_configuration, found.len() + MAX_CONFIGURATION_CANDIDATES,
+        &mut seen, duplicates, &mut found);
+    coverage.native_candidates = found.len();
+    round_robin_candidates(&mut unsupported, found.len() + MAX_UNSUPPORTED_CANDIDATES,
+        &mut HashSet::new(), duplicates, &mut found);
+    coverage.unsupported_candidates = found.len() - coverage.native_candidates;
     let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
     let mut tasks = tokio::task::JoinSet::new();
     for (index, candidate) in found.iter_mut().enumerate() {
+        if personal_baidu(candidate) {
+            mark_personal_baidu(candidate);
+            continue;
+        }
+        if candidate.status == "needsConfiguration" || unresolved_remote_xbpq(candidate) { continue; }
         if native_identity(candidate).is_none() {
             candidate.status = "unsupported".into();
-            candidate.message = "此类型无法在强制代理通道内校验，暂不启用".into();
+            candidate.message = unsupported_reason(candidate);
             continue;
         }
         let c = candidate.clone();
         let client = client.clone();
         let semaphore = semaphore.clone();
+        let probe_proxy = probe_proxy.clone();
         tasks.spawn(async move {
             let _permit = semaphore.acquire_owned().await;
-            (index, validate(&client, &c).await)
+            (index, validate_candidate(&client, probe_proxy, &c).await)
         });
     }
     while !tasks.is_empty() {
@@ -680,10 +1386,12 @@ async fn collect(client: &reqwest::Client, api: &str, raw: &str) -> Result<Colle
                 match result {
                     Ok(_) => {
                         candidate.status = "ready".into();
-                        candidate.message = "分类与内容接口校验通过；播放需启用后确认".into();
+                        candidate.message = if discoverable_csp(candidate) && crate::csp::route(&candidate.api).is_some_and(|site| site.is_search_only()) {
+                            "CSP 搜索校验通过；播放需启用后确认".into()
+                        } else { "分类与内容接口校验通过；播放需启用后确认".into() };
                     }
                     Err(e) => {
-                        candidate.status = if matches!(candidate.kind, Some(0 | 1)) {
+                        candidate.status = if native_identity(candidate).is_some() {
                             "failed"
                         } else {
                             "unsupported"
@@ -702,16 +1410,21 @@ async fn collect(client: &reqwest::Client, api: &str, raw: &str) -> Result<Colle
             }
         }
     }
+    found.extend(tool_entries);
     if found.is_empty() && failures > 0 {
-        return Err("仓库或配置请求未完成，请检查代理后重试".into());
+        return Err(request_error.unwrap_or_else(|| "仓库或配置请求未完成，请稍后重试".into()));
+    }
+    let mut warnings = Vec::new();
+    if failures > 0 {
+        warnings.push(format!("有 {failures} 个请求未完成，已保留本轮结果，可稍后重试"));
+        if let Some(error) = request_error { warnings.push(error); }
+    }
+    if coverage.skipped_configurations > 0 {
+        warnings.push(format!("已跳过 {} 份无法识别为片源配置的文件", coverage.skipped_configurations));
     }
     Ok(Collection {
         candidates: found,
-        warning: if failures > 0 {
-            format!("有 {failures} 个请求未完成，已保留本轮结果，可稍后重试")
-        } else {
-            String::new()
-        },
+        warning: warnings.join("。"),
         coverage,
     })
 }
@@ -728,7 +1441,9 @@ async fn scan_at(state: &AppState, api: &str, raw: &str) -> Result<Value, String
     let client = strict_global_client(state)?; // No proxy means no search request is sent.
     RUNNING.store(true, Ordering::Release);
     let _running = RunFlag;
-    let result = tokio::time::timeout(Duration::from_secs(105), collect(&client, api, raw))
+    let probe_proxy = state.proxy.required_global_proxy()?;
+    let authorization = token::load()?.map(|value| token::authorization(&value)).transpose()?;
+    let result = tokio::time::timeout(Duration::from_secs(105), collect_authenticated(&client, Some(probe_proxy), api, raw, authorization.as_ref()))
         .await
         .unwrap_or_else(|_| Err("本轮发现超时，请稍后重试".into()));
     edit(&state.data_dir, |s| {
@@ -737,22 +1452,31 @@ async fn scan_at(state: &AppState, api: &str, raw: &str) -> Result<Value, String
             Ok(collection) => {
                 let candidates = collection.candidates;
                 let ready = candidates.iter().filter(|c| c.status == "ready").count();
-                let count = candidates.len();
+                let configuration = candidates.iter().filter(|c| c.status == "needsConfiguration").count();
+                let tools = candidates.iter().filter(|c| candidate_tool(c).is_some()).count();
+                let count = candidates.len() - tools;
+                let rule_migrations = legacy_rule_candidates(&s.candidates, &candidates);
                 for mut c in candidates {
                     let identity = native_identity(&c);
+                    let tool = candidate_tool(&c);
                     let existing = s
                         .candidates
                         .iter()
                         .enumerate()
                         .filter(|(_, old)| {
-                            old.id == c.id
+                            old.id == c.id || tool.is_some_and(|tool| candidate_tool(old) == Some(tool))
+                                || rule_migrations.get(&old.id) == Some(&c.id)
                                 || identity
                                     .as_ref()
                                     .is_some_and(|api| native_identity(old).as_ref() == Some(api))
                         })
                         // Older scans may have stored an uninstalled mirror before
                         // its installed original. Refresh the durable record first.
-                        .min_by_key(|(_, old)| (old.provider_id.is_none(), old.id != c.id))
+                        .min_by_key(|(_, old)| (
+                            old.provider_id.is_none(),
+                            old.id != c.id,
+                            rule_migrations.get(&old.id) != Some(&c.id),
+                        ))
                         .map(|(index, _)| index);
                     if let Some(index) = existing {
                         let old = &mut s.candidates[index];
@@ -768,6 +1492,8 @@ async fn scan_at(state: &AppState, api: &str, raw: &str) -> Result<Value, String
                             c.name = old.name.clone();
                             c.api = old.api.clone();
                             c.searchable = old.searchable;
+                            c.ext = old.ext.clone();
+                            c.parsers = old.parsers.clone();
                         }
                         *old = c;
                     } else {
@@ -780,7 +1506,9 @@ async fn scan_at(state: &AppState, api: &str, raw: &str) -> Result<Value, String
                 s.coverage = collection.coverage;
                 notice(
                     s,
-                    format!("GitHub 发现完成：读取 {} 个仓库、{} 份配置，检查 {count} 个候选，{ready} 个可手动启用", s.coverage.repositories, s.coverage.configurations),
+                    format!("GitHub 发现完成：读取 {} 个仓库、{} 份配置；{count} 个候选中，{ready} 个通过，{} 个类型不支持自动校验{}{}", s.coverage.repositories, s.coverage.configurations, s.coverage.unsupported_candidates,
+                        if configuration > 0 { format!("，{configuration} 个待配置") } else { String::new() },
+                        if tools > 0 { format!("，发现 {tools} 个工具入口") } else { String::new() }),
                 );
             }
             Err(e) => {
@@ -801,30 +1529,58 @@ pub async fn enable(state: &AppState, id: &str) -> Result<Value, String> {
         let _g = STORE_LOCK.lock().map_err(|_| "源发现存储忙")?;
         read(&state.data_dir)?
     };
-    let candidate = data
+    let mut candidate = data
         .candidates
-        .iter()
+        .into_iter()
         .find(|c| c.id == id)
         .ok_or("候选已不存在")?;
-    if candidate.status != "ready" {
+    if let Some(tool) = candidate_tool(&candidate) {
+        return Err(format!("请从发现页选择「{}」", tool.label()));
+    }
+    let baidu = personal_baidu(&candidate);
+    if candidate.status != "ready" && !(baidu && matches!(candidate.status.as_str(), "manualAuthorization" | "unsupported")) {
         return Err("此候选尚未通过校验".into());
     }
-    let client = strict_global_client(state)?;
-    let checked = validate(&client, candidate).await?;
     let provider_id = format!("github-{}", candidate.id);
+    let already_registered = state.registry.get(&provider_id).is_some();
+    let hydrated_legacy_rule = unresolved_remote_xbpq(&candidate);
+    if hydrated_legacy_rule && already_registered && !candidate.install_pending {
+        return status(state);
+    }
+    let classes = if baidu {
+        use crate::csp::CspSite;
+        let site = crate::csp::pan_baidu::PanBaidu::new();
+        site.set_http_context(state.proxy.clone(), &provider_id);
+        site.home(&candidate.ext).await?.categories.into_iter().map(|category| crate::model::TvboxCategoryEntry {
+            id: category.id, name: category.name, pid: None,
+        }).collect()
+    } else {
+        let client = strict_global_client(state)?;
+        if hydrated_legacy_rule {
+            let mut site = json!({"type": 3, "api": candidate.api, "ext": candidate.ext});
+            let url = tvbox::remote_xbpq_rule_url(&site, &candidate.config_url)
+                .ok_or("CSP 规则文件地址无效")?;
+            let rule = read_public_xbpq_rule(&client, &url).await?;
+            if !tvbox::apply_remote_xbpq_rule(&mut site, &rule) {
+                return Err("CSP 规则文件未返回可用配置".into());
+            }
+            candidate.ext = crate::csp::ext_text(site.get("ext"));
+            candidate.rule_url = Some(url);
+        }
+        validate_candidate(&client, Some(state.proxy.required_global_proxy()?), &candidate).await?.classes
+    };
     // Explicit enable and restart construct the same persisted request policy.
     let persisted = PersistedProvider::Tvbox {
         id: provider_id.clone(),
         name: candidate.name.clone(),
         api: tvbox::normalize_api_url(&candidate.api),
-        categories: checked.classes,
+        categories: classes,
         searchable: candidate.searchable,
-        parsers: Vec::new(),
-        ext: None,
+        parsers: candidate.parsers.clone(),
+        ext: (!candidate.ext.is_empty()).then(|| candidate.ext.clone()),
     };
     let (provider, tag) = tvbox::build_persisted_site_provider(&persisted, state.proxy.clone())?;
     // Repeat calls must not overwrite a source the user already installed or edited.
-    let already_registered = state.registry.get(&provider_id).is_some();
     if already_registered && !candidate.install_pending {
         return status(state);
     }
@@ -841,6 +1597,7 @@ pub async fn enable(state: &AppState, id: &str) -> Result<Value, String> {
         disabled.push(provider_id.clone());
     }
     crate::commands::save_disabled(&state.data_dir, &disabled)?;
+    let rule_url = candidate.rule_url.clone();
     tvbox::write_tvbox_meta(
         &state.data_dir,
         &provider_id,
@@ -850,10 +1607,12 @@ pub async fn enable(state: &AppState, id: &str) -> Result<Value, String> {
             site_name: candidate.name.clone(),
             api: tvbox::normalize_api_url(&candidate.api),
             installed_at: now(),
+            rule_url: rule_url.clone(),
+            group_id: rule_url.as_deref().map(|url| tvbox::tvbox_rule_group_id(url, &candidate.key, &candidate.api)),
             ..Default::default()
         },
     )?;
-    {
+    let saved_new_source = {
         let mut sources = state.third_party.write().map_err(|_| "源列表忙")?;
         // A previous interrupted installation is already safely disabled. Reuse
         // its record; never restore a stale snapshot over unrelated source edits.
@@ -863,8 +1622,11 @@ pub async fn enable(state: &AppState, id: &str) -> Result<Value, String> {
                 sources.retain(|p| p.id() != provider_id);
                 return Err(e);
             }
+            true
+        } else {
+            false
         }
-    }
+    };
     let mut aggregate = crate::tvbox_aggregate::load(&state.data_dir);
     if !aggregate.enabled_site_ids.contains(&provider_id) {
         aggregate.enabled_site_ids.push(provider_id.clone());
@@ -883,6 +1645,14 @@ pub async fn enable(state: &AppState, id: &str) -> Result<Value, String> {
     edit(&state.data_dir, |s| {
         if let Some(c) = s.candidates.iter_mut().find(|c| c.id == id) {
             c.install_pending = false;
+            if hydrated_legacy_rule && saved_new_source {
+                c.ext = candidate.ext.clone();
+                c.rule_url = candidate.rule_url.clone();
+            }
+            if baidu {
+                c.status = "ready".into();
+                c.message = "已校验本机授权和目录".into();
+            }
         }
         notice(s, format!("已启用来自 GitHub 的源：{}", candidate.name))
     })?;
@@ -936,6 +1706,10 @@ mod scheduler_tests;
 mod coverage_tests;
 
 #[cfg(test)]
+#[path = "source_discovery_csp_tests.rs"]
+mod csp_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
@@ -955,7 +1729,7 @@ mod tests {
         assert_eq!(saved[2]["searchable"], Value::Null);
     }
 
-    async fn fixture() -> Arc<AppState> {
+    pub(super) async fn fixture() -> Arc<AppState> {
         let dir = std::env::temp_dir().join(format!(
             "sourin-discovery-{}-{}",
             std::process::id(),
@@ -964,6 +1738,21 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("remote-pref.json"), r#"{"auto_start":false}"#).unwrap();
         AppState::bootstrap(dir).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn old_unsupported_candidates_show_current_compatibility_reason() {
+        let state = fixture().await;
+        edit(&state.data_dir, |stored| {
+            stored.candidates.push(Candidate {
+                id: "old-csp".into(), api: "csp_AppGet".into(),
+                kind: Some(3), status: "unsupported".into(),
+                message: "old generic reason".into(), ..Default::default()
+            });
+        }).unwrap();
+        let shown = status(&state).unwrap();
+        assert!(shown["candidates"][0]["message"].as_str().unwrap().contains("重新发现"));
+        assert_eq!(read(&state.data_dir).unwrap().candidates[0].message, "old generic reason");
     }
     async fn fake_proxy() -> (
         String,
@@ -1010,7 +1799,10 @@ mod tests {
                             200,
                             json!({"sites":[
                                 {"key":"native","name":"Synthetic catalog","type":1,"api":"http://content.invalid/api"},
-                                {"key":"script","name":"Synthetic script","type":3,"api":"csp_Synthetic"}
+                                {"key":"script","name":"Synthetic script","type":3,"api":"csp_Synthetic"},
+                                {"key":"settings","name":"网盘丨配置中心","type":3,"api":"csp_Config","searchable":0},
+                                {"key":"push_agent","name":"⚓手机｜推送视频","type":3,"api":"csp_Push","searchable":0},
+                                {"key":"push_duplicate","name":"手机推送","type":3,"api":"csp_Push","searchable":0}
                             ]}),
                         )
                     } else if target.contains("content.invalid") && healthy.load(Ordering::SeqCst) {
@@ -1044,9 +1836,22 @@ mod tests {
         let response = scan_at(&state, "http://github.invalid", "http://raw.invalid")
             .await
             .unwrap();
-        assert_eq!(response["candidates"].as_array().unwrap().len(), 2);
+        assert_eq!(response["candidates"].as_array().unwrap().len(), 4);
         assert_eq!(response["candidates"][0]["status"], "ready");
         assert_eq!(response["candidates"][1]["status"], "unsupported");
+        let tool = &response["candidates"][2];
+        assert_eq!(tool["status"], "panAccounts");
+        assert_eq!(tool["installed"], false);
+        let id = tool["id"].as_str().unwrap();
+        assert!(enable(&state, id).await.unwrap_err().contains("网盘账号设置"));
+        let push = &response["candidates"][3];
+        assert_eq!(push["status"], "pushLink");
+        assert_eq!(push["installed"], false);
+        let id = push["id"].as_str().unwrap();
+        assert!(enable(&state, id).await.unwrap_err().contains("打开推送链接"));
+        let stored = status(&state).unwrap();
+        assert_eq!(stored["candidates"][2]["status"], "panAccounts");
+        assert_eq!(stored["candidates"][3]["status"], "pushLink");
         assert_eq!(state.registry.manifests().len(), before);
         let targets = hits.lock().unwrap();
         assert_eq!(targets.len(), 7);
@@ -1287,5 +2092,42 @@ mod tests {
         assert_eq!(candidates[0].id, "205");
         assert!(!candidates.iter().any(|c| c.id == "5"));
         assert!(candidates.iter().any(|c| c.id == "installed"));
+    }
+
+    #[test]
+    fn subscription_tool_priority_excludes_rules_and_preserves_cached_candidates() {
+        let base = "https://config.invalid/feed.json";
+        let rule_url = "https://config.invalid/price$$$tag.json";
+        let rule = json!({
+            "分类":"Fixture$1", "分类url":"https://catalogue.invalid/items/{cateId}/{catePg}",
+            "数组":"<entry>&&</entry>", "标题":"<title>&&</title>",
+            "链接":"<id>&&</id>", "播放链接":"<media>&&</media>"
+        });
+        for ext in [rule.clone(), json!(rule_url)] {
+            let config = json!({"sites":[
+                {"key":"config", "type":3, "api":"csp_Config", "ext":ext},
+                {"key":"push", "type":3, "api":"csp_Push", "ext":ext},
+                {"key":"config-duplicate", "type":3, "api":"csp_Config", "ext":ext},
+            ]});
+            let configs = vec![("fixture/repo".to_owned(), base.to_owned(), config.clone())];
+            assert!(ordered_xbpq_rule_urls(&configs, &DiscoveryRules::new()).is_empty());
+            let mut cache = DiscoveryRules::new();
+            cache.insert(rule_url.to_owned(), Ok(rule.clone()));
+            let candidates = candidates_with_rules(&config, "fixture/repo", base, Some(&cache), XBPQ_RULE_BUDGET);
+            assert_eq!(candidates.len(), 2);
+            for (mut candidate, expected) in candidates.into_iter().zip([SubscriptionTool::PanAccounts, SubscriptionTool::PushLink]) {
+                assert_eq!(candidate_tool(&candidate), Some(expected));
+                mark_tool(&mut candidate, expected);
+                assert_eq!(candidate.status, expected.action());
+                assert_eq!(candidate.provider_id, None);
+                assert!(!candidate.install_pending);
+            }
+        }
+        let controls = json!({"sites":[
+            {"key":"literal", "type":3, "api":"csp_UnseenBoundary", "ext":rule_url},
+            {"key":"encoded", "type":3, "api":"csp_UnseenBoundary", "ext":"https://config.invalid/price%24%24%24tag.json"},
+        ]});
+        let configs = vec![("fixture/repo".to_owned(), base.to_owned(), controls)];
+        assert_eq!(ordered_xbpq_rule_urls(&configs, &DiscoveryRules::new()).len(), 2);
     }
 }

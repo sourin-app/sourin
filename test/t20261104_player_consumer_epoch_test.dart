@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -22,6 +23,37 @@ typedef _Call = ({String cmd, Map<String, dynamic> args});
 
 final _calls = <_Call>[];
 Future<dynamic> Function(Map<String, dynamic>)? _resolve;
+final _videoOutputs = <int>{};
+const _videoChannel = MethodChannel('com.alexmercerind/media_kit_video');
+
+Future<void> _pumpUntil(WidgetTester t, bool Function() ready) async {
+  final elapsed = Stopwatch()..start();
+  while (!ready()) {
+    if (elapsed.elapsed > const Duration(seconds: 10)) {
+      throw TimeoutException('Native test task did not finish');
+    }
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await t.pump(const Duration(milliseconds: 40));
+  }
+}
+
+Future<T> _complete<T>(WidgetTester t, Future<T> pending) async {
+  var done = false;
+  late T value;
+  Object? failure;
+  StackTrace? trace;
+  unawaited(pending.then<void>((result) {
+    value = result;
+    done = true;
+  }, onError: (Object error, StackTrace stack) {
+    failure = error;
+    trace = stack;
+    done = true;
+  }));
+  await _pumpUntil(t, () => done);
+  if (failure != null) Error.throwWithStackTrace(failure!, trace!);
+  return value;
+}
 
 Map<String, dynamic> _extra(_Call call) =>
     (call.args['req'] as Map)['extra'] as Map<String, dynamic>;
@@ -61,6 +93,7 @@ Future<void> _mount(
     ),
   ));
   await t.pump();
+  await _pumpUntil(t, () => _videoOutputs.isNotEmpty);
 }
 
 Future<void> _dispose(WidgetTester t) async {
@@ -68,6 +101,10 @@ Future<void> _dispose(WidgetTester t) async {
   for (var i = 0; i < 60; i++) {
     await t.pump(const Duration(seconds: 3));
   }
+  await _pumpUntil(t, () => _videoOutputs.isEmpty);
+  // NativePlayer schedules its final C destruction after releasing the video
+  // output. Advance only after that asynchronous disposal has actually run.
+  await t.pump(const Duration(seconds: 6));
 }
 
 Future<bool> _source() => debugPlayerResolveAndPlayForProbe(
@@ -90,6 +127,28 @@ void main() {
     }
   });
   setUp(() {
+    _videoOutputs.clear();
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    // A zero-size adapter allows native lifecycle/worker work without claiming
+    // a real video surface or first frame in this command-ownership test.
+    messenger.setMockMethodCallHandler(_videoChannel, (call) async {
+      final handle = int.parse((call.arguments as Map)['handle'] as String);
+      if (call.method == 'VideoOutputManager.Create') {
+        _videoOutputs.add(handle);
+        final replied = Completer<void>();
+        messenger.handlePlatformMessage(_videoChannel.name,
+            const StandardMethodCodec().encodeMethodCall(MethodCall('VideoOutput.Resize', {
+              'handle': handle, 'id': 19001,
+              'rect': const {'left': 0, 'top': 0, 'width': 0, 'height': 0},
+            })), (_) => replied.complete());
+        await replied.future;
+      } else if (call.method == 'VideoOutputManager.Dispose') {
+        _videoOutputs.remove(handle);
+      } else if (call.method != 'VideoOutputManager.SetSize') {
+        throw StateError('Unexpected video adapter call: ${call.method}');
+      }
+      return null;
+    });
     _calls.clear();
     _resolve = null;
     RemoteBridge.instance.stop();
@@ -109,6 +168,8 @@ void main() {
     };
   });
   tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_videoChannel, null);
     RemoteBridge.instance.stop();
     debugPlayerSkipOpenForProbe = false;
     SourinApi.debugResolveStreamFetcher = null;
@@ -122,11 +183,11 @@ void main() {
     addTearDown(() => t.binding.setSurfaceSize(null));
     await _mount(t);
     expect(_requests, hasLength(1));
-    await debugPlayerGotoEpisodeForProbe(_episodes[1]);
+    await _complete(t, debugPlayerGotoEpisodeForProbe(_episodes[1]));
     await t.pump();
-    await debugPlayerLoadForProbe();
+    await _complete(t, debugPlayerLoadForProbe());
     await t.pump();
-    await _source();
+    await _complete(t, _source());
     await t.pump();
     expect(_requests, hasLength(4));
     final consumers = _requests.map((c) => _extra(c)['play_consumer']).toList();
@@ -166,7 +227,7 @@ void main() {
         await t.pump();
         expect(started, 2);
         current.complete(_currentStream);
-        await latest;
+        await _complete(t, latest);
         await t.pump();
         expect(debugPlayerErrorForProbe(), isNull,
             reason: 'The latest real API response must reach playback.');
@@ -178,7 +239,7 @@ void main() {
         } else {
           stale.complete(_staleStream);
         }
-        await old;
+        await _complete(t, old);
         await t.pump();
         expect(debugPlayerStreamUrlsForProbe(),
             ['https://fixture.invalid/current.m3u8']);
@@ -203,12 +264,12 @@ void main() {
       await t.pump();
       final path = File('.probe/local-epoch-fixture.mp4').absolute.path;
       expect(
-        await debugPlayerApplySessionForProbe(PlayRequestData(
+        await _complete(t, debugPlayerApplySessionForProbe(PlayRequestData(
           provider: 'local',
           id: path,
           title: '本地剧集',
           localPath: path,
-        )),
+        ))),
         isTrue,
       );
       await t.pump();
@@ -220,7 +281,7 @@ void main() {
       } else {
         stale.complete(_staleStream);
       }
-      await old;
+      await _complete(t, old);
       await t.pump();
       expect(debugPlayerSessionKeyForProbe(), 'local:$path');
       expect(debugPlayerStreamUrlsForProbe(), urls);

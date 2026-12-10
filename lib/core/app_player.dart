@@ -2,6 +2,10 @@ import 'dart:async';
 
 import 'package:media_kit/media_kit.dart';
 
+import 'app_player_platform_stub.dart'
+    if (dart.library.ffi) 'app_player_platform_native.dart'
+    as implementation;
+
 /// Keeps asynchronous native disposal alive until the desktop engine can close.
 /// Normal route disposal also stays registered until its Future completes.
 class PlayerDisposalRegistry {
@@ -65,7 +69,10 @@ class AppPlayer extends Player {
   AppPlayer._(
     PlayerConfiguration configuration,
     FutureOr<void> Function()? beforeDispose,
-  ) : super(configuration: configuration) {
+  ) : super(
+        configuration: configuration,
+        platformPlayer: implementation.createAppPlayerPlatform(configuration),
+      ) {
     lifecycle.register(this, () async {
       await beforeDispose?.call();
       await super.dispose();

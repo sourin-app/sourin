@@ -881,10 +881,14 @@ class SectionSource {
 /// ⚠⚠ 默认全 false、全 null —— 老插件不传时行为逐字不变。
 class StreamFlags {
   const StreamFlags({
+    this.coreLocalFile = false,
     this.drm = false,
     this.hdr = false,
     this.codec,
   });
+
+  /// The core verified this candidate through the registered local directory source.
+  final bool coreLocalFile;
 
   /// ★ 这条流受 DRM 保护
   ///
@@ -914,9 +918,10 @@ class StreamFlags {
   /// 宿主提前拦截只会造成「本来能播却被拦」。
   final String? codec;
 
-  bool get isEmpty => !drm && !hdr && codec == null;
+  bool get isEmpty => !coreLocalFile && !drm && !hdr && codec == null;
 
   factory StreamFlags.fromJson(Map<String, dynamic> j) => StreamFlags(
+        coreLocalFile: j['core_local_file'] == true,
         drm: j['drm'] as bool? ?? false,
         hdr: j['hdr'] as bool? ?? false,
         codec: j['codec'] as String?,
@@ -925,7 +930,7 @@ class StreamFlags {
   @override
   String toString() => isEmpty
       ? 'StreamFlags()'
-      : 'StreamFlags(drm: $drm, hdr: $hdr, codec: $codec)';
+      : 'StreamFlags(coreLocalFile: $coreLocalFile, drm: $drm, hdr: $hdr, codec: $codec)';
 }
 
 /// 流候选项（一条线路）
@@ -1256,6 +1261,20 @@ class MediaDetail {
 
   final List<Episode> episodes;
   final List<PlaySource> sources;
+
+  /// Episodes belonging to this detail response, including a partial directory scan.
+  List<Episode>? catalogueFromDetail(String sourceCode) {
+    if (meta['episode_catalogue_in_detail'] != true) return null;
+    final line = sources
+        .expand((source) => source.flattened)
+        .where((source) => source.code == sourceCode)
+        .firstOrNull;
+    if (line == null || line.count == 0) return null;
+    final catalogue = episodes
+        .where((episode) => episode.flag == sourceCode)
+        .toList();
+    return catalogue.length == line.count ? catalogue : null;
+  }
 
   factory MediaDetail.fromJson(Map<String, dynamic> j) => MediaDetail(
         /*
@@ -1612,11 +1631,14 @@ class LiveGroup {
     required this.provider,
     required this.providerName,
     this.channels = const [],
+    this.probeLiveOnly,
   });
 
   final String provider;
   final String providerName;
   final List<LiveChannel> channels;
+  // Null preserves compatibility with snapshots from older cores.
+  final bool? probeLiveOnly;
 
   factory LiveGroup.fromJson(Map<String, dynamic> j) => LiveGroup(
         provider: jstr(j, 'provider'),
@@ -1625,6 +1647,7 @@ class LiveGroup {
             j['provider_name'] as String? ??
             jstr(j, 'provider'),
         channels: jlist<LiveChannel>(j['channels'], LiveChannel.fromJson),
+        probeLiveOnly: j['probeLiveOnly'] as bool?,
       );
 }
 

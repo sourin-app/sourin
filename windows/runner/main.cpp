@@ -184,19 +184,14 @@ bool ActivateExistingInstance() {
   ::EnumWindows(FindExistingProc, reinterpret_cast<LPARAM>(&ctx));
   if (ctx.found == nullptr) return false;
 
-  // SW_RESTORE handles both "minimized" and "maximized but covered".
-  // ShowWindow(SW_SHOW) alone would NOT un-minimize - the user would think
-  // nothing happened.
-  //
-  // SetForegroundWindow is subject to the foreground-lock policy (Windows
-  // does not let background processes steal focus at will). Here it is
-  // triggered by the user clicking the icon, which is an allowed case.
-  // If it is refused anyway, correctness is unaffected: the window is
-  // already restored, it just may not be on top.
-  ::ShowWindow(ctx.found, SW_RESTORE);
-  ::SetForegroundWindow(ctx.found);
-  ::BringWindowToTop(ctx.found);
-  return true;
+  // Restoring only the HWND leaves window_manager's skip-taskbar state set
+  // after close-to-tray. Let the owner restore visibility, taskbar and focus
+  // together. Posting also avoids blocking this process on a busy UI thread.
+  DWORD owner_pid = 0;
+  ::GetWindowThreadProcessId(ctx.found, &owner_pid);
+  if (owner_pid) ::AllowSetForegroundWindow(owner_pid);
+  const UINT restore = SourinRestoreMessage();
+  return restore && ::PostMessageW(ctx.found, restore, 0, 0);
 }
 
 }  // namespace

@@ -118,6 +118,14 @@ LiveAvailability classifyStreams(List<StreamCandidate> list) {
 bool shouldShowByDefault(LiveAvailability a) =>
     a == LiveAvailability.playable || a == LiveAvailability.unknown;
 
+bool shouldProbeLiveChannel(LiveGroup group, LiveChannel? channel) {
+  // Only old snapshots need the ID fallback; explicit core flags take priority.
+  final liveOnly = group.probeLiveOnly ??
+      (group.provider == 'csp-sports-feiqiu' ||
+          group.provider.startsWith('csp-sportsfeiqiu-'));
+  return !liveOnly || channel?.nowPlaying == '直播中';
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 //  播放结果驱动的可用性（N15）
 // ═══════════════════════════════════════════════════════════════════════
@@ -545,15 +553,18 @@ class LiveAvailabilityProbe {
   Future<int> probe(
     List<LiveGroup> groups, {
     bool force = false,
+    void Function(int total)? onStart,
     void Function()? onProgress,
   }) async {
     final todo = <(String, String)>[];
     for (final g in groups) {
       for (final c in g.channels) {
+        if (!shouldProbeLiveChannel(g, c)) continue;
         if (!force && cached(g.provider, c.id) != null) continue;
         todo.add((g.provider, c.id));
       }
     }
+    onStart?.call(todo.length);
     if (todo.isEmpty) return 0;
 
     var done = 0;

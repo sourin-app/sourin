@@ -40,13 +40,18 @@ void main() {
       const expected = <PlaybackFailureKind, PlaybackFailureOwner>{
         PlaybackFailureKind.configurationChanged: PlaybackFailureOwner.configuration,
         PlaybackFailureKind.missingEpisode: PlaybackFailureOwner.catalogue,
+        PlaybackFailureKind.accountSignIn: PlaybackFailureOwner.account,
+        PlaybackFailureKind.cloudDownloadLimit: PlaybackFailureOwner.cloud,
+        PlaybackFailureKind.cloudPlaybackRejected: PlaybackFailureOwner.cloud,
         PlaybackFailureKind.source: PlaybackFailureOwner.plugin,
         PlaybackFailureKind.proxy: PlaybackFailureOwner.service,
         PlaybackFailureKind.timeout: PlaybackFailureOwner.service,
         PlaybackFailureKind.decode: PlaybackFailureOwner.player,
         PlaybackFailureKind.unreadableMedia: PlaybackFailureOwner.unknown,
         PlaybackFailureKind.permission: PlaybackFailureOwner.unknown,
+        PlaybackFailureKind.alistAccessDenied: PlaybackFailureOwner.remote,
         PlaybackFailureKind.network: PlaybackFailureOwner.remote,
+        PlaybackFailureKind.mediaDns: PlaybackFailureOwner.unknown,
         // N-23018：分享的文件已不存在 = 网盘/分享侧的内容现实（插件如实转述）
         PlaybackFailureKind.shareFileGone: PlaybackFailureOwner.unknown,
         // N-23018 v2：临时转存副本被去重卡住 = 我们发起的清理与网盘处理的交互
@@ -183,6 +188,8 @@ void main() {
       final subjects = <RegExp>[
         RegExp(r'内容源配置'),
         RegExp(r'线路目录'),
+        RegExp(r'网盘账号'),
+        RegExp(r'网盘取流'),
         RegExp(r'插件'),
         RegExp(r'播放器'),
         RegExp(r'服务|网络'),

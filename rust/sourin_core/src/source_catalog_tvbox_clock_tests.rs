@@ -99,6 +99,62 @@ impl Env {
     }
 }
 
+#[tokio::test]
+async fn tools_are_reported_without_becoming_subscription_members() {
+    let env = Env::new("config-tool").await;
+    let state = env.state().await;
+    let initial_providers = state.registry.manifests().len();
+    let tool = serde_json::json!({
+        "key":"配置中心", "name":"网盘丨配置中心", "type":3, "api":"csp_Config",
+        "searchable":0, "changeable":0, "indexs":0,
+        "ext":{"url":"http://fixture.invalid/should-not-request"},
+    });
+    let push = serde_json::json!({
+        "key":"push_agent", "name":"⚓手机｜推送视频", "type":3, "api":"csp_Push",
+        "searchable":0, "filterable":0, "changeable":0,
+    });
+    let tools = serde_json::json!([
+        {"name":"网盘丨配置中心", "stage":"tool", "action":"panAccounts"},
+        {"name":"⚓手机｜推送视频", "stage":"tool", "action":"pushLink"},
+    ]);
+    let config = serde_json::json!({"sites":[tool.clone(), push.clone()]});
+    let text = config.to_string();
+    let pasted = crate::tvbox::import_tvbox_config(&state, &text).await.unwrap();
+    assert_eq!(pasted["tools"], tools);
+    assert_eq!(pasted["imported"], serde_json::json!([]));
+    assert_eq!(pasted["skipped"], serde_json::json!([]));
+    assert_eq!(state.registry.manifests().len(), initial_providers);
+    assert!(env.observed_requests().is_empty());
+
+    env.put("/config-tool.json", config);
+    let url = format!("{BASE}/config-tool.json");
+    let imported = crate::tvbox::import_tvbox_config(&state, &url).await.unwrap();
+    assert_eq!(imported["tools"], tools);
+    let id = imported["originId"].as_str().unwrap();
+    let checked = crate::tvbox::check_tvbox_updates(&state, Some(id)).await.unwrap();
+    assert_eq!(checked["items"][0]["tools"], tools);
+    assert_eq!(checked["items"][0]["remoteUnsupported"], 0);
+    assert_eq!(checked["items"][0]["remoteConvertible"], 0);
+    let no_change = crate::tvbox::update_tvbox_source(&state, id, true, false).await.unwrap();
+    assert_eq!(no_change["updated"], false);
+    assert_eq!(no_change["tools"], tools);
+    assert_eq!(no_change["skippedByType"], 0);
+
+    env.put("/config-tool.json", serde_json::json!({"sites":[tool, push,
+        {"key":"movies", "name":"Movies", "type":1, "api":format!("{BASE}/cms-fixture")}
+    ]}));
+    let updated = crate::tvbox::update_tvbox_source(&state, id, true, false).await.unwrap();
+    assert_eq!(updated["updated"], true);
+    assert_eq!(updated["tools"], tools);
+    let child_id = updated["added"][0]["id"].as_str().unwrap();
+    let catalog = catalog(&state).unwrap();
+    let origin = catalog.origins.iter().find(|origin| origin.id == id).unwrap();
+    assert_eq!(origin.provider_ids, vec![child_id.to_owned()]);
+    assert!(state.registry.get(child_id).is_some());
+    assert!(!env.observed_requests().iter().any(|url| url.contains("should-not-request")));
+    env.server.abort();
+}
+
 impl Drop for Env {
     fn drop(&mut self) {
         self.server.abort();
@@ -435,7 +491,20 @@ async fn tvbox_parent_clock_bootstrap_scheduler_updates_same_url_pure_live_paren
         "startup delay must remain intact"
     );
     tokio::time::advance(Duration::from_secs(1)).await;
-    drive_runtime().await;
+    // The scheduler updates parents sequentially. Wait for both durable
+    // outcomes while leaving Tokio time paused for the loopback requests.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let stamped = [a, b].iter().all(|id| {
+            raw_parent(&env.dir, id)["lastUpdateAt"]
+                .as_i64()
+                .is_some_and(|at| at > 0)
+        });
+        if stamped || std::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
     assert!(
         state.registry.get(&live_id("/new-a.m3u")).is_some(),
         "the actual bootstrap scheduler omits due pure-live parents: {:?}",
@@ -443,7 +512,8 @@ async fn tvbox_parent_clock_bootstrap_scheduler_updates_same_url_pure_live_paren
     );
     assert!(
         state.registry.get(&live_id("/new-b.m3u")).is_some(),
-        "same primary URL cannot collapse distinct parent backup chains"
+        "same primary URL cannot collapse distinct parent backup chains: {:?}",
+        env.observed_requests()
     );
     let requests = env.observed_requests();
     assert_eq!(
@@ -561,7 +631,11 @@ async fn tvbox_parent_clock_partial_probe_failure_cannot_be_a_success_stamp() {
     env.put(
         "/partial.json",
         direct(
-            vec![site("failed-later", "Failed later", "/reject")],
+            vec![
+                site("failed-later", "Failed later", "/reject"),
+                serde_json::json!({"key":"not-implemented", "name":"Unsupported fixture",
+                    "type":3, "api":"csp_NotImplementedFixture"}),
+            ],
             vec![live("A", "/a.m3u")],
         ),
     );
@@ -576,6 +650,15 @@ async fn tvbox_parent_clock_partial_probe_failure_cannot_be_a_success_stamp() {
         "Result::Ok with an actual failed probe cannot be recorded as a successful parent update");
     assert!(saved["lastUpdateAt"].as_i64().is_some_and(|at| at > 1234));
     assert!(saved["lastUpdateError"].as_str().is_some_and(|error| !error.trim().is_empty()));
+    assert_eq!(saved["lastUpdateSummary"]["failed"], 1);
+    assert_eq!(saved["lastUpdateSummary"]["unsupported"], 1);
+    let restored = env.state().await;
+    assert_eq!(catalog(&restored).unwrap().origins.iter().find(|o| o.id == id)
+        .unwrap().last_update_summary.as_ref().unwrap().failed, 1);
+    // A later download failure must not retain a previous successful-read summary.
+    env.configs.lock().unwrap().remove("/partial.json");
+    assert!(crate::tvbox::update_tvbox_source(&restored, id, true, false).await.is_err());
+    assert!(raw_parent(&env.dir, id).get("lastUpdateSummary").is_none());
 }
 
 #[path = "source_catalog_tvbox_clock_additional_tests.rs"]

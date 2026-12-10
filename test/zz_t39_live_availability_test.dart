@@ -109,6 +109,93 @@ void main() {
     });
 
     group('LiveAvailabilityProbe 缓存与失败处理', () {
+      test('GitHub live groups use the core probe rule without changing IDs', () async {
+        final groups = [
+          LiveGroup.fromJson({
+            'provider': 'github-90533e9f0d5e34ac9abc1a6c89388d8a',
+            'providerName': 'Renamed source',
+            'probeLiveOnly': true,
+            'channels': [
+              {'id': 'live', 'name': 'Live', 'now_playing': '直播中'},
+              {'id': 'upcoming', 'name': 'Upcoming', 'now_playing': '未开赛'},
+              {'id': 'unknown', 'name': 'Unknown'},
+            ],
+          }),
+          LiveGroup.fromJson({
+            'provider': 'csp-sportsfeiqiu-unrelated',
+            'providerName': 'Ordinary station',
+            'probeLiveOnly': false,
+            'channels': [{'id': 'ordinary', 'name': 'Ordinary'}],
+          }),
+        ];
+        final requested = <String>[];
+        final probe = LiveAvailabilityProbe(fetch: (_, id) async {
+          requested.add(id);
+          return [_cand()];
+        });
+        expect(await probe.probe(groups), 2);
+        expect(requested, unorderedEquals(['live', 'ordinary']));
+        expect(probe.cached(groups.first.provider, 'upcoming'), isNull);
+        expect(groups.first.channels, hasLength(3));
+        requested.clear();
+        expect(await probe.probe(groups, force: true), 2);
+        expect(requested, unorderedEquals(['live', 'ordinary']));
+        requested.clear();
+        final refreshed = LiveGroup.fromJson({
+          'provider': groups.first.provider,
+          'providerName': groups.first.providerName,
+          'probeLiveOnly': true,
+          'channels': [
+            {'id': 'live', 'name': 'Live', 'now_playing': '直播中'},
+            {'id': 'upcoming', 'name': 'Started', 'now_playing': '直播中'},
+            {'id': 'unknown', 'name': 'Unknown'},
+          ],
+        });
+        expect(await probe.probe([refreshed]), 1);
+        expect(requested, ['upcoming']);
+      });
+
+      test('飞球只自动检查直播中的赛事，其他源照常检查', () async {
+        const groups = [
+          LiveGroup(
+            provider: 'csp-sportsfeiqiu-b34d0358',
+            providerName: '飞球',
+            channels: [
+              LiveChannel(id: 'live', name: '在播', nowPlaying: '直播中'),
+              LiveChannel(id: 'upcoming', name: '未开赛', nowPlaying: '未开赛'),
+              LiveChannel(id: 'unknown', name: '状态未知'),
+            ],
+          ),
+          LiveGroup(
+            provider: 'csp-sports-feiqiu',
+            providerName: '飞球',
+            channels: [LiveChannel(id: 'built-in', name: '未开赛')],
+          ),
+          LiveGroup(
+            provider: 'iptv',
+            providerName: 'IPTV',
+            channels: [LiveChannel(id: 'tv', name: '电视台')],
+          ),
+        ];
+        final requested = <String>[];
+        final probe = LiveAvailabilityProbe(
+          fetch: (_, id) async {
+            requested.add(id);
+            return [_cand()];
+          },
+        );
+        final totals = <int>[];
+        expect(await probe.probe(groups, onStart: totals.add), 2);
+        expect(requested, unorderedEquals(['live', 'tv']));
+        expect(probe.cached(groups.first.provider, 'upcoming'), isNull);
+        expect(shouldShowByDefault(LiveAvailability.unknown), isTrue);
+        expect(await probe.probe(groups, onStart: totals.add), 0);
+        requested.clear();
+        expect(await probe.probe(groups, force: true, onStart: totals.add), 2);
+        expect(requested, unorderedEquals(['live', 'tv']));
+        expect(totals, [2, 0, 2]);
+      });
+
       test('★★ 探测**失败**必须记 unknown（不是 unavailable）', () async {
         /*
          * # 这是本模块最重要的一条

@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/ui/player_page.dart';
 
@@ -79,6 +80,63 @@ Future<void> _capture(WidgetTester tester, String name) async {
 }
 
 void main() {
+  testWidgets('typed AList network failure hides the internal category prefix', (
+    tester,
+  ) async {
+    const message = 'AList 请求未完成，请检查源连接或代理';
+    const raw = 'network: $message';
+    final failure = PlaybackErrorText.classify(raw, kindHint: 'network');
+    expect(failure.kind, PlaybackFailureKind.unknown);
+    expect(failure.owner, PlaybackFailureOwner.unknown);
+    expect(failure.canRetry, isTrue);
+    expect(failure.detail, message);
+    expect(
+      PlaybackErrorText.classify(SourinCoreException(raw, 'network')).detail,
+      message,
+    );
+    expect(PlaybackErrorText.forDisplay(raw), raw);
+
+    await tester.pumpWidget(_errorCard(failure));
+    expect(find.text(message), findsOneWidget);
+    expect(find.text(raw), findsNothing);
+    expect(find.text('播放失败'), findsOneWidget);
+    expect(find.text('说不清是哪一侧'), findsOneWidget);
+    expect(find.text('源站暂时连不上'), findsNothing);
+    expect(find.text('源站问题'), findsNothing);
+    expect(find.text('重试'), findsOneWidget);
+  });
+
+  testWidgets('Xingya connection failure cannot blame the remote site', (tester) async {
+    const message = '星芽内容请求未完成';
+    final failure = PlaybackErrorText.classify(
+      SourinCoreException(message, 'network'),
+      kindHint: 'network',
+    );
+    await tester.pumpWidget(_errorCard(failure));
+    expect(find.text('播放失败'), findsOneWidget);
+    expect(find.text(message), findsOneWidget);
+    expect(find.text('说不清是哪一侧'), findsOneWidget);
+    expect(find.text('源站问题'), findsNothing);
+    expect(find.text('插件侧问题'), findsNothing);
+    expect(find.text('重试'), findsOneWidget);
+  });
+
+  test('typed Quark sign-in failure does not suggest membership or region limits', () {
+    final error = SourinCoreException(
+      '还未登录夸克网盘账号，请前往配置中心登录',
+      'unauthorized',
+      loginKind: 'quark',
+    );
+    final failure = PlaybackErrorText.classify(error);
+    expect(failure.headline, '请先登录网盘账号');
+    expect(failure.owner.label, '网盘账号');
+    expect(failure.detail, contains('夸克'));
+    expect(failure.nextStep, contains('点「登录」'));
+    expect(failure.canRetry, isFalse);
+    expect(PlaybackErrorText.classify('HTTP 403 Forbidden').kind,
+        PlaybackFailureKind.permission);
+  });
+
   group('relative playback reference privacy', () {
     for (final path in <String>[
       _relativeMediaPath,

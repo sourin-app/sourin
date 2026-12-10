@@ -174,7 +174,7 @@ import 'widgets/motion_prefs.dart';
 import 'widgets/overlay_motion.dart';
 import 'widgets/player_settings_sheet.dart';
 import 'widgets/provider_login_panel.dart';
-import 'widgets/pan_qr_login_dialog.dart' show showPanQrLoginDialog;
+import 'widgets/pan_qr_login_dialog.dart' show panKindOfProvider, showPanQrLoginDialog;
 import 'widgets/provider_name.dart';
 import 'widgets/skip_marker_dialog.dart';
 import '../core/skip_window.dart' show SkipWindow, skipTarget, windowsOf;
@@ -807,6 +807,7 @@ class PlayerPage extends StatefulWidget {
      *    再经 `media_page.dart:874` 逐字转发上来。本页**不再重判**。
      */
     this.localPath,
+    this.pushedStream,
     /*
      * ★★★ OPS-13（反馈 C）：这一集**原本来自哪个站点**（provider + 站点内容 id）。
      *
@@ -986,6 +987,7 @@ class PlayerPage extends StatefulWidget {
   /// ⚠️ 与 `isTv` / `isTouchOnly` 一样是**可选**的 ——
   ///    不传即 null，所有既有构造点走的字节完全不变。
   final String? localPath;
+  final StreamCandidate? pushedStream;
 
   /// ★★★ OPS-13（反馈 C）：原来源（见构造参数处的完整说明）。
   ///
@@ -1040,6 +1042,7 @@ class _PlayerPageState extends State<PlayerPage>
         MediaSession,
         MediaProgressSession,
         MediaLineSession,
+        MediaSourceSession,
         MediaDetailKeyboardSession,
         LivePlaybackTarget {
   late final Player _player;
@@ -1128,9 +1131,15 @@ class _PlayerPageState extends State<PlayerPage>
   Completer<Object>? _attemptAbort;
   int? _attemptTimeoutGeneration;
   bool _attemptPaused = false;
+  String? _transferHandle;
+  bool _transferPollBusy = false;
+  int _transferPollEpoch = 0;
   Future<void> Function()? _attemptRetry;
   int? _nativeOpenAttempt;
   bool _nativeOpenCompleted = false;
+  String? _nativeOpenUri;
+  String? _retiredNativeOpenUri;
+  (String, Duration)? _nativeOpenFailure;
   // Display duration may come from playlist metadata before native loading.
   // Keep the latest raw observation separate; zero revokes native readiness.
   Duration _nativeDuration = Duration.zero;
@@ -1138,6 +1147,10 @@ class _PlayerPageState extends State<PlayerPage>
   // A rejected resume command cannot be acknowledged by native frame/position
   // broadcasts. Retain its error until an explicit new playback attempt.
   int? _resumeFailureAttempt;
+  bool _resumeFailedWithoutSeeking = false;
+  // EOF retires this decoder. Late broadcasts cannot confirm recovery;
+  // only an explicit retry/new open can replace its final position and error.
+  int? _earlyEndAttempt;
 
   String get _attemptContext => [
     _liveTitle,
@@ -1146,12 +1159,18 @@ class _PlayerPageState extends State<PlayerPage>
   ].whereType<String>().where((s) => s.trim().isNotEmpty).join(' · ');
 
   int _beginAttempt(PlaybackAttemptPhase phase, {String? contextLabel}) {
+    _transferHandle = null;
+    _transferPollEpoch++;
     _resumeFailureAttempt = null;
+    _resumeFailedWithoutSeeking = false;
+    _earlyEndAttempt = null;
     // A recovery attempt retains the already opened media. Every new resolve
     // or candidate must wait for its own native-open boundary before widths
     // can establish a frame.
     final recoveringOpen =
         phase == PlaybackAttemptPhase.firstFrame && _nativeOpenCompleted;
+    _nativeOpenFailure = null;
+    if (!recoveringOpen) _retireNativeOpen();
     _nativeOpenAttempt = null;
     _nativeOpenCompleted = recoveringOpen;
     if (!recoveringOpen) _nativeDuration = Duration.zero;
@@ -1178,10 +1197,16 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   void _cancelAttempt() {
+    _transferHandle = null;
+    _transferPollEpoch++;
     _resumeFailureAttempt = null;
+    _resumeFailedWithoutSeeking = false;
+    _earlyEndAttempt = null;
     _dropPendingCacheOwner();
     _nativeOpenAttempt = null;
     _nativeOpenCompleted = false;
+    _retireNativeOpen();
+    _nativeOpenFailure = null;
     _nativeDuration = Duration.zero;
     _pendingNativeWidth = null;
     _attemptTimer?.cancel();
@@ -1214,6 +1239,7 @@ class _PlayerPageState extends State<PlayerPage>
         _attempt.waiting &&
         !_attemptPaused;
     if (!waiting) {
+      _transferPollEpoch++;
       _attemptTimer?.cancel();
       _attemptTimer = null;
       return;
@@ -1236,6 +1262,7 @@ class _PlayerPageState extends State<PlayerPage>
         _cancelAttempt();
         return;
       }
+      unawaited(_pollTransferProgress(token, session));
       final failure = _attempt.check(token, _attemptNow);
       if (failure == null) return;
       _attemptTimer?.cancel();
@@ -1260,6 +1287,30 @@ class _PlayerPageState extends State<PlayerPage>
     });
   }
 
+  Future<void> _pollTransferProgress(int token, int session) async {
+    final handle = _transferHandle;
+    if (_transferPollBusy || handle == null || _attemptPaused ||
+        !_attempt.accepts(token) || _attempt.hasFrame ||
+        _attempt.phase != PlaybackAttemptPhase.firstFrame) return;
+    _transferPollBusy = true;
+    final epoch = _transferPollEpoch;
+    final dispatchedAt = _attemptNow;
+    try {
+      final progress = await PlaybackDiskCache.transferProgress(handle);
+      if (progress == null || !mounted || _playClosed ||
+          AppPlayer.lifecycle.isClosing || session != _playSessionGen ||
+          epoch != _transferPollEpoch || handle != _transferHandle ||
+          _attemptPaused) return;
+      // Use the dispatch time and native idle age, not the late reply time.
+      if (_attempt.observeTransfer(token, handle, progress.bytes,
+          dispatchedAt - progress.idle)) {
+        _attemptView.value++;
+      }
+    } finally {
+      _transferPollBusy = false;
+    }
+  }
+
   void _attemptPhase(PlaybackAttemptPhase phase) {
     if (_attempt.transition(_attempt.token, phase, _attemptNow)) {
       _attemptView.value++;
@@ -1276,6 +1327,10 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   Future<void> _retryCurrentAttempt() async {
+    if (_earlyEndAttempt == _attempt.token) {
+      _pendingSeek = _position;
+      _resumedThisSession = true;
+    }
     final retry = _attemptRetry;
     if (retry != null) {
       await retry();
@@ -1295,15 +1350,11 @@ class _PlayerPageState extends State<PlayerPage>
               (!_loading && (_attemptPaused || !_attempt.waiting))) {
             return const SizedBox.shrink();
           }
-          final percent = _attempt.bufferPercent;
           return _LoadingOverlay(
             label: _attempt.waitingForResume
                 ? '正在恢复播放位置…'
                 : _attempt.phase.label,
             contextLabel: _attempt.contextLabel,
-            progress: (_buffering || _attempt.waitingForResume) && percent != null
-                ? '缓冲读数 ${percent.toStringAsFixed(0)}%'
-                : null,
           );
         },
       );
@@ -2386,6 +2437,19 @@ class _PlayerPageState extends State<PlayerPage>
   // Selecting another candidate can supersede an open within the same episode.
   int _candidateOpenGeneration = 0;
   bool _playClosed = false;
+  final Object _panCleanupOwner = Object();
+
+  Future<void> _cleanupPlaybackTemp() async {
+    try {
+      await SourinCore.callAsync('pan_cleanup_temp', <String, dynamic>{
+        'play_consumer': _playConsumer,
+        'play_generation': _playGeneration,
+        'invalidate': true,
+      });
+    } catch (_) {
+      AppLog.write('PLAYER', '临时转存清理未完成，结束本次清理等待');
+    }
+  }
 
   int _beginPlayResolve() {
     _playGeneration = ++_globalPlayGeneration;
@@ -2408,6 +2472,9 @@ class _PlayerPageState extends State<PlayerPage>
 
   Future<void> _retireNativePlayer() async {
     if (!AppPlayer.lifecycle.isClosing || !mounted) return;
+    // Invalidate the current cloud resolve before advancing its generation.
+    // The registry also waits for this task independently of native disposal.
+    unawaited(AppPlayer.lifecycle.dispose(_panCleanupOwner));
     _playClosed = true;
     _cancelAttempt();
     _playGeneration = ++_globalPlayGeneration;
@@ -2595,7 +2662,10 @@ class _PlayerPageState extends State<PlayerPage>
         ? _episodes[_epIndex]
         : null;
     final line = _episodes.where((e) => e.flag == flag).toList();
-    final target = matchingEpisodeOnLine(cur, line);
+    final oldLine = _episodes.where((e) => e.flag == cur?.flag).toList();
+    final target = episodeNearPosition(
+      cur, line, currentLineIndex: cur == null ? 0 : oldLine.indexOf(cur),
+    );
     final position = _pendingSeek ?? _position;
     _rewatchToken++;
     _seekToken++;
@@ -2939,6 +3009,7 @@ class _PlayerPageState extends State<PlayerPage>
   ///    「找不到 Provider: local」，用户会以为发送功能坏了。
   ///    判据复用 [providerNameLookupId]（与顶栏站名**同一个**函数）。
   String? _danmakuSendProvider;
+  String? _loginEnabledProvider;
 
   // ── ★★★ 2026-10-14（Owner）：手动搜索番剧的状态 ────────────────────
   //
@@ -4421,6 +4492,7 @@ class _PlayerPageState extends State<PlayerPage>
   @override
   void initState() {
     super.initState();
+    if (_isLive) ProxyCache.revision.addListener(_onLiveStreamProxyChanged);
     UiPrefs.addDanmakuConnectionListener(_onDanmakuConnectionChanged);
     /*
      * ★ 2026-09-26 第二轮：封面初值取自构造参数
@@ -4639,9 +4711,13 @@ class _PlayerPageState extends State<PlayerPage>
      * 不设置的话 Android 上默认**不开硬解** ——
      * 表现是 HEVC 软解，CPU 跑满、4K 卡顿。
      */
+    // Navigation can return immediately while cloud cleanup finishes. Keeping
+    // its own registry entry also covers a quit after this page has unmounted.
+    AppPlayer.lifecycle.register(_panCleanupOwner, _cleanupPlaybackTemp);
     _player = AppPlayer(
       beforeDispose: _retireNativePlayer,
-      configuration: const PlayerConfiguration(
+      configuration: PlayerConfiguration(
+        logLevel: Platform.isWindows ? MPVLogLevel.warn : MPVLogLevel.error,
         /*
          * ★ `libass: true` 是 ASS 字幕开关
          *
@@ -4923,6 +4999,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// ⚠️ 调用点与 [_loadProviderName] **完全一致**（换源/换集/首帧），
   ///    否则会出现「顶栏已经显示新站名，发送入口却还是旧源的能力」。
   Future<void> _loadDanmakuSendCapability() async {
+    final playbackProvider = _provider;
     final id = providerNameLookupId(
       provider: _provider,
       originProvider: widget.originProvider,
@@ -4930,17 +5007,24 @@ class _PlayerPageState extends State<PlayerPage>
     // 没有真站点（本地会话且认不回来）⇒ 一定不能发
     if (id == null || id.isEmpty) {
       if (!mounted) return;
-      if (_danmakuCanSend || _danmakuSendProvider != null) {
+      if (_danmakuCanSend || _danmakuSendProvider != null ||
+          _loginEnabledProvider != null) {
         setState(() {
           _danmakuCanSend = false;
           _danmakuSendProvider = null;
+          _loginEnabledProvider = null;
         });
       }
       return;
     }
     var canSend = false;
+    String? loginEnabledProvider;
     try {
       final list = await SourinApi.listProviders();
+      if (list.any((p) =>
+          p.id == playbackProvider && p.capabilities.showLoginEntry)) {
+        loginEnabledProvider = playbackProvider;
+      }
       /*
        * ★★★ 判据走**顶层函数** danmakuSendAllowed —— 与单测读同一份实现。
        *   不在这里内联写一遍：那样测试只能重写一份同样的逻辑，
@@ -4963,7 +5047,7 @@ class _PlayerPageState extends State<PlayerPage>
       debugPrint('[PLAYER] 取源能力失败（按不可发送处理）: $e');
       canSend = false;
     }
-    if (!mounted) return;
+    if (!mounted || _provider != playbackProvider) return;
     /*
      * ★ 代次保护：换源是异步的，两次查询可能乱序返回。
      *   判据与 _loadProviderName 相同 —— 「发起时的 id 是否仍是当前 id」。
@@ -4975,10 +5059,14 @@ class _PlayerPageState extends State<PlayerPage>
         )) {
       return;
     }
-    if (_danmakuCanSend == canSend && _danmakuSendProvider == id) return;
+    if (_danmakuCanSend == canSend && _danmakuSendProvider == id &&
+        _loginEnabledProvider == loginEnabledProvider) {
+      return;
+    }
     setState(() {
       _danmakuCanSend = canSend;
       _danmakuSendProvider = id;
+      _loginEnabledProvider = loginEnabledProvider;
     });
   }
 
@@ -5115,6 +5203,10 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   Future<void> _loadProviderName() async {
+    if (_provider == 'push-link') {
+      if (mounted) setState(() => _providerName = '推送链接');
+      return;
+    }
     /*
      * 判据在**发起时**算一次，并且与代次保护用**同一个**值 ——
      * 否则「本地页里换到在线源」这类切换会让两次比较的基准不一致。
@@ -5575,18 +5667,15 @@ class _PlayerPageState extends State<PlayerPage>
          * ⇒ 默认值住在**第三方**，归因那边（PlaybackErrorText.classify）
          *   却要用同一个数字算窗口 ⇒ 两边迟早不一致。
          * 本仓唯一设过这条的是直播组件（`live_embedded_player.dart` 设 3）。
-         * ⇒ 点播这条路现在显式设成 kPlaybackNetworkTimeoutSeconds，
-         *   "mpv 等多久"与"判据窗口多宽"从此是**同一个常量**。
+         * ⇒ 播放器与失败归因共用本次播放的等待时间。
          * ```
          *
-         * # ⚠️ 为什么保持 5 秒（没有放大到计划里曾提的 15 秒）
-         * 计划「实施前证据纠偏」已取消"先改成 15"的预设：没有证据证明放大
-         * 能救回那些流，而放大只会让**真正坏掉的流**让用户多等 10 秒。
-         * 等真实源/真机拿到对照数据再决定 —— 换值只需改这个常量。
+         * 普通点播仍为 5 秒；核心确认的 WebDAV 文件缓存使用 50 秒，
+         * 留出代理 45 秒的等头预算。切换候选时恢复默认值。
          */
         await native.setProperty(
           'network-timeout',
-          '$kPlaybackNetworkTimeoutSeconds',
+          '$_networkTimeoutSeconds',
         );
         if (!_ownsPlayer(player)) return;
 
@@ -6186,7 +6275,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// ⚠️ 边界契约：只更新时长状态 + 写线路时长缓存；**不许**在这里做
   /// 选线/重解析/跳集（见订阅处的边界注释与对应门禁）。
   void _onDurationTick(Duration d) {
-    if (!mounted) return;
+    if (!mounted || _earlyEndAttempt == _attempt.token) return;
     if (_nativeOpenAttempt == _attempt.token) _nativeDuration = d;
     /*
      * ★★★ task-9（2026-10-30）：清单事实覆盖不可靠的 duration 读数
@@ -6430,6 +6519,7 @@ class _PlayerPageState extends State<PlayerPage>
      * 用户报的"看着看着突然播放失败"。
      * 反之（从未出过画面）该给全屏错误 —— 用户什么都没看到，必须解释。
      */
+    _player.stream.log.listen(_observeNativeOpenFailure);
     _player.stream.error.listen((e) {
       if (!mounted) return;
       _handleStreamError(e);
@@ -6469,12 +6559,68 @@ class _PlayerPageState extends State<PlayerPage>
     _syncAttemptWatchdog();
   }
 
+  static final _ffmpegHttpError = RegExp(
+    r'^https?: HTTP error ([45]\d{2})(?:\s|$)',
+  );
+  static final _ffmpegDnsError = RegExp(r'^tcp: Failed to resolve hostname \S+:');
+  static const _nativeOpenFailureWindow = Duration(seconds: 2);
+
+  void _retireNativeOpen() {
+    _retiredNativeOpenUri = _nativeOpenUri ?? _retiredNativeOpenUri;
+    _nativeOpenUri = null;
+  }
+
+  bool _isOpenFailureFor(String message, String uri) {
+    final plain = 'Failed to open $uri';
+    return message == plain || message == '$plain.';
+  }
+
+  void _observeNativeOpenFailure(PlayerLog log) {
+    // A redirect or segment can fail without ending playback. Keep the clue
+    // until mpv reports an open failure for the current media URL.
+    if (log.prefix != 'ffmpeg' ||
+        (log.level != 'error' && log.level != 'warn') ||
+        !mounted ||
+        _playClosed ||
+        AppPlayer.lifecycle.isClosing ||
+        _nativeOpenAttempt != _attempt.token ||
+        !_attempt.accepts(_attempt.token) ||
+        _nativeOpenUri == null) {
+      return;
+    }
+    if (_ffmpegDnsError.hasMatch(log.text)) {
+      _nativeOpenFailure = (PlaybackErrorText.mediaDnsMessage, _attemptNow);
+      return;
+    }
+    final code = _ffmpegHttpError.firstMatch(log.text)?.group(1);
+    if (code == null) return;
+    final status = int.parse(code);
+    _nativeOpenFailure =
+        status >= 500 || const {401, 403, 404, 410, 429}.contains(status)
+        ? ('HTTP $status', _attemptNow)
+        : null;
+  }
+
+  String _attributeNativeOpenError(String error) {
+    final failure = _nativeOpenFailure;
+    _nativeOpenFailure = null;
+    final uri = _nativeOpenUri;
+    if (failure == null ||
+        uri == null ||
+        _nativeOpenAttempt != _attempt.token ||
+        !_attempt.accepts(_attempt.token) ||
+        _attemptNow - failure.$2 > _nativeOpenFailureWindow) {
+      return error;
+    }
+    return _isOpenFailureFor(error.trim(), uri) ? failure.$1 : error;
+  }
+
   void _onVideoWidth(int? w) {
     if (!mounted ||
         _playClosed ||
         w == null ||
         w <= 0 ||
-        _attempt.timeout != null ||
+        AppPlayer.lifecycle.isClosing ||
         _attempt.phase == PlaybackAttemptPhase.resolving ||
         _attempt.phase == PlaybackAttemptPhase.details) {
       return;
@@ -6508,10 +6654,21 @@ class _PlayerPageState extends State<PlayerPage>
   void _handleFirstFrame(int w) {
     if (!mounted ||
         _playClosed ||
+        AppPlayer.lifecycle.isClosing ||
         w <= 0 ||
-        _attempt.timeout != null ||
-        _resumeFailureAttempt == _attempt.token) {
+        _resumeFailureAttempt == _attempt.token ||
+        _earlyEndAttempt == _attempt.token) {
       return;
+    }
+    if (_attempt.timeout != null) {
+      if (!_nativeOpenCompleted ||
+          _nativeOpenAttempt != _attempt.token ||
+          !_attempt.recoverFirstFrameWait(_attempt.token, _attemptNow)) {
+        return;
+      }
+      // This file made it to video after its deadline. Keep the old resolve
+      // generation invalid and the same native seek/position owner.
+      _attempt.buffering(_attempt.token, _buffering, _attemptNow);
     }
     if (_attempt.phase == PlaybackAttemptPhase.failed) {
       _beginAttempt(PlaybackAttemptPhase.firstFrame);
@@ -6523,6 +6680,7 @@ class _PlayerPageState extends State<PlayerPage>
     // false can mean either rejected or already playing. Repeated accepted
     // frames must still be able to clear an earlier recoverable error.
     if (!_attempt.hasFrame) return;
+    _nativeOpenFailure = null;
     /*
      * 只有"已经是正常播放中"这一种情况才早退（避免每帧都重建）。
      * ⚠️ 判据里**必须**带上 `_error` 与 `!_videoOutputDead`（理由见历史注释，
@@ -6573,7 +6731,21 @@ class _PlayerPageState extends State<PlayerPage>
     final had = _sawFirstFrame;
     if (_attempt.timeout != null ||
         _playClosed ||
-        _resumeFailureAttempt == _attempt.token) {
+        AppPlayer.lifecycle.isClosing ||
+        _resumeFailureAttempt == _attempt.token ||
+        _earlyEndAttempt == _attempt.token) {
+      return had;
+    }
+    // media_kit also sends this ffmpeg log through stream.error. It can
+    // name a redirected host and carries no identity for the original open.
+    if (_ffmpegDnsError.hasMatch(e.trim())) return had;
+    final retiredUri = _retiredNativeOpenUri;
+    if (retiredUri != null &&
+        retiredUri != _nativeOpenUri &&
+        _isOpenFailureFor(e.trim(), retiredUri)) {
+      // This error names the previous file explicitly. Any status logged
+      // just before it must not be carried over to the current file.
+      _nativeOpenFailure = null;
       return had;
     }
     // media_kit forwards vd error-level probe logs as stream errors. With
@@ -6588,6 +6760,7 @@ class _PlayerPageState extends State<PlayerPage>
       AppLog.write('PLAY', '硬件解码设备初始化失败，继续等待自动解码回退；保留续播位置和原超时');
       return had;
     }
+    e = _attributeNativeOpenError(e);
     if (!had) _failAttempt();
     /*
      * ★ 落盘：这条错误**必须**能在事后看到。
@@ -6632,7 +6805,7 @@ class _PlayerPageState extends State<PlayerPage>
       AppLog.write(
         'PLAY',
         '起播失败耗时 ${(elapsed.inMilliseconds / 1000.0).toStringAsFixed(2)}s'
-            '（network-timeout=${kPlaybackNetworkTimeoutSeconds}s，'
+            '（network-timeout=${_networkTimeoutSeconds}s，'
             '判据窗口 ±${kPlaybackTimeoutWindowSlack.inMilliseconds}ms）',
       );
     }
@@ -6769,9 +6942,21 @@ class _PlayerPageState extends State<PlayerPage>
   /// ⇒ seek / 续播 / 片头片尾判定 / 快退 读到的仍是**最新值**，
   ///   不存在"为了省重建而让状态变旧"的代价。
   void _onPositionTick(Duration p) {
-    if (!mounted || _playClosed || AppPlayer.lifecycle.isClosing) return;
+    if (!mounted || _playClosed || AppPlayer.lifecycle.isClosing ||
+        _earlyEndAttempt == _attempt.token) return;
+    // Before the replacement reaches native open, the clock still belongs to
+    // the previous file. It cannot supply a history position for the new one.
+    if (_nativeOpenAttempt != _attempt.token &&
+        (_attempt.phase == PlaybackAttemptPhase.resolving ||
+            _attempt.phase == PlaybackAttemptPhase.details ||
+            _attempt.phase == PlaybackAttemptPhase.connecting)) {
+      return;
+    }
     debugPlayerPositionTicks++; // ★ 仅探针计数（task-72 ④ 量化）
     final secChanged = p.inSeconds != _position.inSeconds;
+    if (_sawFirstFrame && _playing && !_buffering && p > _position) {
+      _nativeOpenFailure = null;
+    }
     /*
      * ★★★ 缺陷②（2026-10-25）：**正向恢复判据** —— 横幅必须能自己消失
      *
@@ -6795,8 +6980,14 @@ class _PlayerPageState extends State<PlayerPage>
      *    `_playing` 本身就是 `stream.playing` 的镜像，语义相同、读数免费。
      * ⚠️ 阈值 3 秒：要能过 `t72_jank` 这类掉帧场景（掉帧 ≠ 暂停）。
      */
-    if (_resumeFailureAttempt != _attempt.token &&
-        _playbackFailure != null &&
+    final rejectedResumeTarget = _attempt.unconfirmedResumePosition;
+    final resumeFailureRecovered =
+        _resumeFailureAttempt != _attempt.token ||
+        (_resumeFailedWithoutSeeking &&
+            rejectedResumeTarget != null &&
+            _position > rejectedResumeTarget);
+    if (_playbackFailure != null &&
+        resumeFailureRecovered &&
         _sawFirstFrame &&
         _playing &&
         // ★ 缓冲中不算"在放"（`zz_t1023_player_recovery_contract_test` ③ 钉着这一条）：
@@ -6807,9 +6998,17 @@ class _PlayerPageState extends State<PlayerPage>
       _recoveryProgress += p - _position;
       if (_recoveryProgress >= const Duration(seconds: 3)) {
         final advanced = _recoveryProgress.inMilliseconds / 1000.0;
+        final needsAttemptRecovery =
+            _attempt.timeout != null ||
+            (_resumeFailureAttempt == _attempt.token &&
+                _resumeFailedWithoutSeeking);
+        final recoveringUnsupportedResume =
+            _resumeFailureAttempt == _attempt.token &&
+            _resumeFailedWithoutSeeking;
         setState(() => _playbackFailure = null);
         _recoveryProgress = Duration.zero;
-        if (_attempt.timeout != null) {
+        if (needsAttemptRecovery) {
+          if (recoveringUnsupportedResume) _pendingSeek = null;
           _beginAttempt(PlaybackAttemptPhase.firstFrame);
           _attempt.firstFrame(_attempt.token, _attemptNow);
           _syncAttemptWatchdog();
@@ -7024,7 +7223,7 @@ class _PlayerPageState extends State<PlayerPage>
         (_resumeFailureAttempt == _attempt.token ? _pendingSeek : null);
     if (rejectedResume != null) _pendingSeek = rejectedResume;
     final networkRetry =
-        _error != null &&
+        (_error != null || _earlyEndAttempt == _attempt.token) &&
         _current != null &&
         _cacheOnlyCandidates[_current!] != null;
     // Cancel the previous resume waiter before resolving a replacement stream.
@@ -7103,7 +7302,9 @@ class _PlayerPageState extends State<PlayerPage>
 
     try {
       final List<StreamCandidate> list;
-      if (_isLive) {
+      if (widget.pushedStream case final stream?) {
+        list = [stream];
+      } else if (_isLive) {
         list = await _awaitAttempt(
           SourinApi.getLiveStream(_provider, _liveChannelId!),
           attemptToken,
@@ -7349,8 +7550,7 @@ class _PlayerPageState extends State<PlayerPage>
       _resumedThisSession = true;
       return;
     }
-    // ① 直播没有进度概念
-    if (_isLive) return;
+    if (_isLive || _provider == 'push-link') return;
     /*
      * ★★★ task-26（2026-10-25）：本次加载是**换集**触发的 ⇒ 自动续播让位。
      *
@@ -7808,6 +8008,36 @@ class _PlayerPageState extends State<PlayerPage>
   /// 每次切集自增一次，显示前比对 —— 只要中间又切过集，旧调用就**沉默退出**。
   /// 与「当前集是不是目标集」双重把关（代次管时序，集号管身份）。
   int _rewatchToken = 0;
+  int _networkTimeoutSeconds = kPlaybackNetworkTimeoutSeconds;
+
+  void _onLiveStreamProxyChanged() {
+    final stream = _current;
+    if (stream == null || !StreamPreparer.isLiveRtmp(stream.url)) return;
+    final provider = _provider;
+    final candidate = _candidateOpenGeneration;
+    unawaited(() async {
+      var blocked = true;
+      try {
+        blocked = await SourinApi.liveRtmpBlockedByProxy(provider);
+      } catch (error) {
+        AppLog.write('PLAY', '直播代理配置读取失败：$error');
+      }
+      if (!blocked || !mounted || _playClosed ||
+          !identical(_current, stream) || candidate != _candidateOpenGeneration) {
+        return;
+      }
+      ++_candidateOpenGeneration;
+      _failAttempt();
+      setState(() {
+        _error = SourinApi.liveRtmpProxyMessage;
+        _errorKind = null;
+        _loading = false;
+      });
+      await _player.stop();
+    }().catchError((Object error) {
+      AppLog.write('PLAY', '停止直播失败：$error');
+    }));
+  }
 
   Future<void> _startPlayback(StreamCandidate st) async {
     final cacheOnly = _cacheOnlyCandidates[st];
@@ -7846,7 +8076,33 @@ class _PlayerPageState extends State<PlayerPage>
       _pendingCachePlayback = cacheOwner;
     }
     _startPlaybackCalls++;
-    _attemptRetry = cacheOnly != null ? _load : () => _startPlayback(st);
+    final addressScheme = Uri.tryParse(st.url)?.scheme;
+    _attemptRetry = cacheOnly != null
+        ? _load
+        : () {
+            // A VOD address can expire before or during playback. Resolve
+            // the current episode and line again, keeping the resume intent.
+            if (!_isLive &&
+                widget.localPath == null &&
+                (addressScheme == 'http' || addressScheme == 'https')) {
+              final pending = _pendingSeek;
+              // An unsupported resume sent no seek to the decoder. If the
+              // current picture has passed that old target, keep the newer
+              // position. Other unconfirmed seeks retain their explicit target.
+              final passedUnsupportedTarget = pending != null &&
+                  _resumeFailureAttempt == _attempt.token &&
+                  _resumeFailedWithoutSeeking &&
+                  _position > pending;
+              if (_sawFirstFrame &&
+                  _position > Duration.zero &&
+                  (pending == null || passedUnsupportedTarget)) {
+                _pendingSeek = _position;
+                _resumedThisSession = true;
+              }
+              return widget.pushedStream != null ? _load() : _reload();
+            }
+            return _startPlayback(st);
+          };
     setState(() {
       _current = st;
       _duration = st.authoritativeDuration ?? Duration.zero;
@@ -7862,6 +8118,7 @@ class _PlayerPageState extends State<PlayerPage>
       _sawFirstFrame = false;
       // ★ 缺陷⑧：本次起播的失败耗时重新计
       _startFailureElapsed = null;
+      _networkTimeoutSeconds = kPlaybackNetworkTimeoutSeconds;
       // ★ T9-P1：分段④的时间锚点跟着新一轮起播重置
       _openDoneAtMs = null;
     });
@@ -7886,7 +8143,11 @@ class _PlayerPageState extends State<PlayerPage>
       final NonMediaCheck precheck = cacheOnly != null
           ? const NonMediaCheck.keep()
           : await _awaitAttempt(
-              precheckNonMedia(st.url, st.httpHeaders),
+              precheckNonMedia(
+                st.url,
+                st.httpHeaders,
+                declaredPlaybackPage: isDeclaredPlaybackPage(st.url, st.label),
+              ),
               attemptToken,
             );
       if (!isCurrentOpen()) {
@@ -7961,6 +8222,15 @@ class _PlayerPageState extends State<PlayerPage>
             headers: st.httpHeaders,
             isLive: _isLive,
             drmProtected: st.drmProtected,
+            onNetworkTimeout: (seconds) {
+              if (isCurrentOpen()) _networkTimeoutSeconds = seconds;
+            },
+            onTransferHandle: (handle) {
+              if (isCurrentOpen() && _attempt.accepts(attemptToken)) {
+                _transferHandle = handle;
+                _attempt.bindTransfer(attemptToken, handle);
+              }
+            },
           ),
           attemptToken,
         );
@@ -8046,6 +8316,24 @@ class _PlayerPageState extends State<PlayerPage>
         return;
       }
       if (!debugPlayerSkipOpenForProbe || _openForProbe != null) {
+        final nativeTransport = _player.platform;
+        if (nativeTransport is NativePlayer) {
+          await _awaitAttempt(
+            nativeTransport.setProperty('network-timeout', '$_networkTimeoutSeconds'),
+            attemptToken,
+          );
+          if (!isCurrentOpen()) return;
+        }
+        if (Uri.tryParse(playUrl)?.scheme == 'rtmp') {
+          if (!_isLive || !StreamPreparer.isLiveRtmp(playUrl)) {
+            throw StateError('这条媒体地址不适用于当前播放方式');
+          }
+          final blocked = await _awaitAttempt(
+            SourinApi.liveRtmpBlockedByProxy(_provider), attemptToken,
+          );
+          if (!isCurrentOpen()) return;
+          if (blocked) throw StateError(SourinApi.liveRtmpProxyMessage);
+        }
         final media = Media(
           playUrl,
           httpHeaders: cacheOnly == null
@@ -8055,6 +8343,10 @@ class _PlayerPageState extends State<PlayerPage>
         final play = !_isLive || (widget.initialLivePlayback?.playing ?? true);
         _nativeOpenAttempt = attemptToken;
         _nativeOpenCompleted = false;
+        final scheme = Uri.tryParse(media.uri)?.scheme;
+        _nativeOpenUri = scheme == 'http' || scheme == 'https'
+            ? media.uri
+            : null;
         _nativeDuration = Duration.zero;
         _pendingNativeWidth = null;
         if (debugPlayerSkipOpenForProbe) {
@@ -8351,6 +8643,8 @@ class _PlayerPageState extends State<PlayerPage>
     } catch (e) {
       if (_nativeOpenAttempt == attemptToken && !_nativeOpenCompleted) {
         _nativeOpenAttempt = null;
+        _retireNativeOpen();
+        _nativeOpenFailure = null;
         _nativeDuration = Duration.zero;
         _pendingNativeWidth = null;
       }
@@ -8456,13 +8750,15 @@ class _PlayerPageState extends State<PlayerPage>
      * ⚠️ 等待期间用户可能换了线路/切了集 —— 那时这次 seek 已经**过期**，
      *    必须放弃（否则会把上一集的秒数 seek 到新流上 = 串集）。
      */
-    if (token != _seekToken || !_attempt.accepts(attemptToken)) {
+    bool ownsSeek() =>
+        token == _seekToken && _attempt.ownsResumeSeek(attemptToken, resumeWait);
+    if (!ownsSeek()) {
       debugPrint('[PLAYER] 续播 seek 已过期（播放已切换或结束），放弃');
       return;
     }
 
     final support = await _readResumeSeekSupport();
-    if (!mounted || token != _seekToken || !_attempt.accepts(attemptToken)) return;
+    if (!mounted || !ownsSeek()) return;
     final dur = _realDuration > Duration.zero ? _realDuration : _duration;
     /*
      * 夹取到真实时长内。
@@ -8501,8 +8797,9 @@ class _PlayerPageState extends State<PlayerPage>
       );
     } catch (e) {
       debugPrint('[PLAYER] 续播 seek 失败: $e');
-      if (mounted && token == _seekToken && _attempt.accepts(attemptToken)) {
+      if (mounted && ownsSeek()) {
         _resumeFailureAttempt = attemptToken;
+        _resumeFailedWithoutSeeking = e is UnsupportedResumeSeek;
         _failAttempt();
         setState(() {
           final message = '恢复播放位置失败：$e';
@@ -8519,7 +8816,9 @@ class _PlayerPageState extends State<PlayerPage>
       }
     } finally {
       // 旧会话的异步完成不得清掉新会话的续播意图。
-      if (mounted && token == _seekToken && _attempt.accepts(attemptToken)) {
+      if (mounted && token == _seekToken &&
+          (_attempt.accepts(attemptToken) ||
+              _attempt.ownsResumeSeek(attemptToken, resumeWait))) {
         _pendingSeek = null;
         _publishPlaybackProgress();
       }
@@ -12451,6 +12750,7 @@ class _PlayerPageState extends State<PlayerPage>
     // after a cache-tuple cancellation. The next guarded open re-enables saving.
     if (_cacheTupleCancelled) return;
     _publishPlaybackProgress();
+    if (_provider == 'push-link') return;
     // A frame near the start is not the user's resumed position. This also
     // protects the original row on explicit failure, retry and final disposal.
     if (_pendingSeek != null || _attempt.resumePositionUnconfirmed) return;
@@ -12544,7 +12844,7 @@ class _PlayerPageState extends State<PlayerPage>
   // ═══════════════════════════════════════════════════════════════════
 
   Future<void> _loadSkipMarker() async {
-    if (_isLive) return;
+    if (_isLive || _provider == 'push-link') return;
     /*
      * ★ 记下发请求那一刻的会话代次 —— 返回后要先核对它。
      *   ⚠️ 必须在 `await` **之前**读，否则读到的已经是别人 bump 过的值。
@@ -12868,20 +13168,47 @@ class _PlayerPageState extends State<PlayerPage>
   /// media_kit 没有"重播"API，`seek(Duration.zero)` 就是它的等价物。
   void _onEnded() {
     if (!mounted || _playClosed || AppPlayer.lifecycle.isClosing) return;
-    debugPrint('[PLAYER] 播放结束（endAction=${_endAction.wire}）');
 
     // 直播没有"播完"这回事（原版 `onEnded` 第一行就是 `if (isLive.value) return;`）
     if (_isLive) return;
+    // Completion broadcasts have no media identity. Reject retired opens and
+    // queued EOF events after the native player has already started a new file.
+    if (!_nativeOpenCompleted || _nativeOpenAttempt != _attempt.token ||
+        !_player.state.completed || !_attempt.accepts(_attempt.token) ||
+        _attempt.phase == PlaybackAttemptPhase.ended) return;
+
+    final position = _player.state.position;
+    if (_sawFirstFrame && _attempt.hasFrame &&
+        !_attempt.resumePositionUnconfirmed && !_attempt.waitingForResume &&
+        _current?.playlistDiscontinuous != true &&
+        _nativeDuration > Duration.zero && position >= Duration.zero &&
+        _nativeDuration - position > const Duration(seconds: 2)) {
+      _earlyEndAttempt = _attempt.token;
+      _position = position;
+      _positionNotifier.value = position;
+      _recoveryProgress = Duration.zero;
+      _failAttempt();
+      setState(() {
+        _loading = false;
+        _buffering = false;
+        _playbackFailure = '视频尚未播完就停止了，请重试本集或更换线路。';
+      });
+      _attemptView.value++;
+      unawaited(_saveProgress(immediate: true));
+      AppLog.write('PLAY', '视频提前结束，保留本集和进度'
+          '（position=${position.inMilliseconds}ms, duration=${_nativeDuration.inMilliseconds}ms）');
+      return;
+    }
 
     // Note: .agents/notes/implemented/bug-fix/2026-11-25-windows-resume-eof-replay.md
     // A clamped resume may reach EOF before one second of confirmation. Retire
     // that request so replay cannot keep waiting for the previous end position.
-    if (_attempt.endPlayback(_attempt.token, _attemptNow)) {
-      _seekToken++;
-      _pendingSeek = null;
-      _attemptView.value++;
-      _syncAttemptWatchdog();
-    }
+    if (!_attempt.endPlayback(_attempt.token, _attemptNow)) return;
+    _seekToken++;
+    _pendingSeek = null;
+    _attemptView.value++;
+    _syncAttemptWatchdog();
+    debugPrint('[PLAYER] 播放结束（endAction=${_endAction.wire}）');
 
     switch (_endAction) {
       case PlayEndAction.singleLoop:
@@ -13174,6 +13501,21 @@ class _PlayerPageState extends State<PlayerPage>
   Future<MediaDetail> Function(String, String)? _switchDetailForProbe;
   Future<void> Function(SwitchPick)? _switchRepointForProbe;
 
+  @override
+  Future<void> switchSource({
+    required String provider,
+    required String id,
+    required String title,
+    Duration? resumeFrom,
+    int? episodeIndex,
+  }) => _applySwitch(SwitchPick(
+    provider: provider,
+    id: id,
+    title: title,
+    position: resumeFrom?.inSeconds ?? 0,
+    episodeIndex: episodeIndex ?? 0,
+  ));
+
   Future<void> _applySwitch(SwitchPick p) async {
     // Invalidate the old waiter before detail lookup or record migration.
     ++_seekToken;
@@ -13192,10 +13534,12 @@ class _PlayerPageState extends State<PlayerPage>
     final nowPos = _position.inSeconds;
     final position = nowPos > 3 ? nowPos : p.position;
 
-    // ★ 按**集号**匹配（不是下标）
-    final curOrder =
-        _epOrder(_currentEpisodeTitle) ??
-        (p.episodeIndex > 0 ? p.episodeIndex : null);
+    final currentEpisode = _epIndex >= 0 && _epIndex < _episodes.length
+        ? _episodes[_epIndex]
+        : Episode(id: '', title: _currentEpisodeTitle ?? '');
+    final currentLine = _episodes
+        .where((episode) => episode.flag == currentEpisode.flag).toList();
+    final lineIndex = currentLine.indexOf(currentEpisode);
 
     _flash('正在切换到「${p.title}」…');
 
@@ -13211,34 +13555,67 @@ class _PlayerPageState extends State<PlayerPage>
         attemptToken,
       );
       if (!_isCurrentPlayResolve(generation)) return;
-      final srcCode = d.sources.isNotEmpty ? d.sources.first.code : null;
+      final lines = d.sources
+          .expand((source) => source.flattened)
+          .map((source) => source.code)
+          .where((code) => code.isNotEmpty)
+          .toSet();
+      final episodesByLine = <String, List<Episode>>{};
+      for (final episode in d.episodes) {
+        final code = episode.flag;
+        if (code != null) (episodesByLine[code] ??= []).add(episode);
+      }
 
-      var eps = d.episodes;
-      if (srcCode != null && srcCode.isNotEmpty) {
+      Future<List<Episode>> loadLine(String code, List<Episode> fallback) async {
         try {
-          final more = await _awaitAttempt(
-            SourinApi.getEpisodes(p.provider, p.id, srcCode),
-            attemptToken,
-          );
-          if (more.isNotEmpty) eps = more;
+          final more = d.catalogueFromDetail(code) ??
+              await _awaitAttempt<List<Episode>>(
+                SourinApi.getEpisodes(p.provider, p.id, code),
+                attemptToken,
+              );
+          return more.isNotEmpty ? more : fallback;
+        } on PlaybackAttemptCancelled {
+          rethrow;
         } catch (e) {
           debugPrint('[PLAYER] 取新源剧集失败（沿用详情的）: $e');
+          return fallback;
         }
       }
 
+      var srcCode = lines.firstOrNull;
+      var eps = srcCode == null
+          ? d.episodes
+          : await loadLine(srcCode, episodesByLine[srcCode] ?? d.episodes);
       if (!_isCurrentPlayResolve(generation)) return;
-      // ★ 按集号匹配
-      Episode? keep;
-      if (curOrder != null) {
-        keep = eps.where((e) => _epOrder(e.title) == curOrder).firstOrNull;
+      var exact = matchingEpisodeOnLine(currentEpisode, eps);
+      if (exact == null) {
+        // The detail can already identify the same episode on another line.
+        // Verify that line's catalogue before selecting an adjacent episode.
+        for (final code in lines.skip(1)) {
+          final listed = episodesByLine[code];
+          if (listed == null ||
+              matchingEpisodeOnLine(currentEpisode, listed) == null) {
+            continue;
+          }
+          final catalogue = await loadLine(code, listed);
+          if (!_isCurrentPlayResolve(generation)) return;
+          exact = matchingEpisodeOnLine(currentEpisode, catalogue);
+          if (exact == null) continue;
+          srcCode = code;
+          eps = catalogue;
+          break;
+        }
       }
-      final fellBack = curOrder != null && keep == null;
-      keep ??= eps.isNotEmpty ? eps.first : null;
-
-      if (fellBack) {
-        // ★ 不静默 —— 明确告诉用户换到哪一集了
-        _flash('新源没有「第 $curOrder 集」，已从第 1 集开始');
+      final keep = exact ??
+          episodeNearPosition(
+            currentEpisode,
+            eps,
+            currentLineIndex: lineIndex >= 0 ? lineIndex : p.episodeIndex - 1,
+          );
+      if (keep == null) {
+        throw SourinCoreException('新源没有可对应的剧集，请选择其他源', 'missing_episode');
       }
+      if (exact == null) _flash('新源没有同名集，已选择「${keep.title}」');
 
       if (!mounted) return;
 
@@ -13247,7 +13624,7 @@ class _PlayerPageState extends State<PlayerPage>
       await _resolveAndPlay(
         p.provider,
         p.id,
-        keep?.id,
+        keep.id,
         srcCode,
         sourceResumePosition: position > 3 ? Duration(seconds: position) : null,
         beforeSourceAdopt: () async {
@@ -14660,7 +15037,7 @@ class _PlayerPageState extends State<PlayerPage>
   Future<void> _reload() async {
     if (!mounted || _playClosed) return;
     final networkRetry =
-        _error != null &&
+        (_error != null || _earlyEndAttempt == _attempt.token) &&
         _current != null &&
         _cacheOnlyCandidates[_current!] != null;
     final generation = _beginPlayResolve();
@@ -15300,6 +15677,12 @@ class _PlayerPageState extends State<PlayerPage>
       'seekByCalls=$_seekByCalls  playing=$_playing',
     );
     if (_playing) {
+      if (_transferHandle != null && !_attempt.hasFrame &&
+          _attempt.phase == PlaybackAttemptPhase.firstFrame) {
+        _attemptPaused = true;
+        _attempt.pause(_attempt.token, true, _attemptNow);
+        _syncAttemptWatchdog();
+      }
       _player.pause();
       /*
        * ★★★ 2026-10-18（N-PAUSE）：记下**用户的意图**，不是"当前在不在播"
@@ -18122,11 +18505,18 @@ class _PlayerPageState extends State<PlayerPage>
   ///    看到一个无关的登录按钮。所以**不做**「包含『登录』二字」这种宽泛匹配 ——
   ///    「该源需要登录后才能播放」也含「登录」，但它不是失效。
   bool get _isAuthError {
+    if (_errorLoginKind?.trim().isNotEmpty ?? false) return true;
+    // A refusal alone does not establish that our login panel has a form.
+    if (_loginEnabledProvider != _provider && panKindOfProvider(_provider) == null) {
+      return false;
+    }
     /*
      * ① ★ 结构化优先：kind 直接来自 FFI，与文案措辞**完全无关**。
      *    ⇒ 以后插件把 'unauthorized: …' 改成任何说法，这里都不会漏判。
      */
-    if (_errorKind == 'unauthorized') return true;
+    if (_errorKind == 'unauthorized') {
+      return true;
+    }
 
     // ② 兜底：没有 kind 的老路径（见上面注释）
     final e = _error;
@@ -18458,12 +18848,7 @@ class _PlayerPageState extends State<PlayerPage>
     // time is real data progress, even when that range cannot be drawn
     // relative to the echoed position. Keep the drawing validation below.
     if (_attempt.waitingForResume &&
-        _attempt.observeBuffer(
-          _attempt.token,
-          end,
-          _attemptNow,
-          percent: statePercent,
-        )) {
+        _attempt.observeBuffer(_attempt.token, end, _attemptNow)) {
       _attemptView.value++;
     }
     if (spanSec != null) {
@@ -18482,13 +18867,9 @@ class _PlayerPageState extends State<PlayerPage>
     final startMs = spanSec == null
         ? null
         : (end.inMilliseconds - (spanSec * 1000).round()).clamp(0, 1 << 40);
-    if (_attempt.observeBuffer(
-      _attempt.token,
-      end,
-      _attemptNow,
-      percent: statePercent,
-    ))
+    if (_attempt.observeBuffer(_attempt.token, end, _attemptNow)) {
       _attemptView.value++;
+    }
     _setBufferedRange(
       BufferedRange(
         end: end,
@@ -18519,6 +18900,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   @override
   void dispose() {
+    ProxyCache.revision.removeListener(_onLiveStreamProxyChanged);
     UiPrefs.removeDanmakuConnectionListener(_onDanmakuConnectionChanged);
     _clearInitialCachedIdentity();
     _playClosed = true;
@@ -18526,25 +18908,10 @@ class _PlayerPageState extends State<PlayerPage>
     _attemptView.dispose();
     _hwdecToken++;
     _reportLivePlaybackExit();
-    /*
-     * ★★★ 2026-10-29（Owner 问的"播一次存一次、不复用不删除吗"）：**播完即删**。
-     * ```text
-     * 原版行为（dex: QuarkTempDelete / UCTempDelete + file/delete action_type:2）：
-     *   每次播都转存一份到网盘 → 播完删掉（进回收站，可恢复）。
-     * 我们原来只在"下一次解析前"清（每盘最多留 1 份）；这里补上播放结束这一跳。
-     *
-     * ⚠️ **fire-and-forget**：播放器 dispose 不能被网络阻塞（那是 UI 线程的收尾路径）；
-     *    失败只会让文件多留一会儿（下次解析前还有一次清理兜底），不影响任何功能。
-     * The consumer scope closes pending resolves before cleaning this page only.
-     * ```
-     */
-    unawaited(
-      SourinCore.callAsync('pan_cleanup_temp', <String, dynamic>{
-        'play_consumer': _playConsumer,
-        'play_generation': _playGeneration,
-        'invalidate': true,
-      }).catchError((Object _) => <String, dynamic>{}),
-    );
+    // The same scoped cleanup runs once for navigation and application quit.
+    // This synchronous widget teardown never waits for the network; the app
+    // lifecycle retains the pending task until native callbacks may detach.
+    unawaited(AppPlayer.lifecycle.dispose(_panCleanupOwner));
     /*
      * ★ 2026-10-08（Owner 第 9 条）：控制条动画控制器必须跟着本页销毁 ——
      *   否则 flutter_test 会判红（AnimationController 泄漏）。
@@ -19478,6 +19845,7 @@ class _PlayerPageState extends State<PlayerPage>
                             : PlaybackErrorText.classify(
                                 _error,
                                 kindHint: _errorKind,
+                                loginKind: _errorLoginKind,
                                 hadCandidates: _streams.isNotEmpty,
                                 /*
                            * ★★★ 缺陷⑧（2026-10-25）：把**播放器自己测到的耗时**
@@ -19489,6 +19857,7 @@ class _PlayerPageState extends State<PlayerPage>
                            * 拿到 `null` 时归因退回保守的 proxy 判断 —— 不猜。
                            */
                                 elapsed: _startFailureElapsed,
+                                networkTimeoutSeconds: _networkTimeoutSeconds,
                               ),
                       ),
 
@@ -21250,14 +21619,9 @@ class _CursorRegion extends StatelessWidget {
 }
 
 class _LoadingOverlay extends StatelessWidget {
-  const _LoadingOverlay({
-    this.label = '正在加载…',
-    this.contextLabel = '',
-    this.progress,
-  });
+  const _LoadingOverlay({this.label = '正在加载…', this.contextLabel = ''});
   final String label;
   final String contextLabel;
-  final String? progress;
 
   /// ★ OPS-14：原来这里是裸的 CircularProgressIndicator，颜色写死为纯白，
   ///   （不写出参名，避免撞上测试里那条按字面量匹配的源码门禁；下面三行是真实改动）
@@ -21282,14 +21646,6 @@ class _LoadingOverlay extends StatelessWidget {
                   color: Colors.white70,
                   fontSize: FontSizes.cap,
                 ),
-              ),
-            ),
-          if (progress != null)
-            Text(
-              progress!,
-              style: const TextStyle(
-                color: Colors.white70,
-                fontSize: FontSizes.cap,
               ),
             ),
         ],
@@ -22192,6 +22548,7 @@ String playerErrorJitterKey(String e) {
 /// ⇒ 这类错误**必须**如实弹横幅，并且不进抑制账。
 /// ```
 bool playerErrorIsSevere(String e) {
+  if (e == PlaybackErrorText.mediaDnsMessage) return true;
   final s = e.toLowerCase();
   // HTTP 状态码：4xx / 5xx（含 "http 404"、"HTTP/1.1 503" 等形态）
   if (RegExp(r'\b(4\d\d|5\d\d)\b').hasMatch(s) &&
@@ -23535,6 +23892,7 @@ String debugPlayerFailureAttributionForProbe() {
     kindHint: s._errorKind,
     hadCandidates: s._streams.isNotEmpty,
     elapsed: s._startFailureElapsed,
+    networkTimeoutSeconds: s._networkTimeoutSeconds,
   );
   return 'kind=${f.kind.name} elapsedMs=${s._startFailureElapsed?.inMilliseconds ?? "-"}';
 }

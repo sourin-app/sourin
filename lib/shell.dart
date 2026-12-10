@@ -1680,7 +1680,8 @@ class _SourinAppState extends State<SourinApp> with WidgetsBindingObserver {
        */
       if (srcCode != null && srcCode.isNotEmpty) {
         try {
-          final more = await SourinApi.getEpisodes(provider, nativeId, srcCode);
+          final more = d.catalogueFromDetail(srcCode) ??
+              await SourinApi.getEpisodes(provider, nativeId, srcCode);
           if (more.isNotEmpty) eps = more;
         } catch (e) {
           debugPrint('[REMOTE] play_item 取剧集失败（沿用详情的）: $e');
@@ -5818,7 +5819,8 @@ class _ShellPageState extends State<ShellPage>
       if (!selectedInDetail && remembered.isNotEmpty && rememberedSource != null) {
         sourceCode = rememberedSource.code;
         try {
-          eps = await SourinApi.getEpisodes(provider, id, sourceCode);
+          eps = d.catalogueFromDetail(sourceCode) ??
+              await SourinApi.getEpisodes(provider, id, sourceCode);
           fetchedCatalogueSource = sourceCode;
         } catch (e) {
           debugPrint('[NAV] 记住的播放源目录加载失败：$e');

@@ -1,48 +1,13 @@
-// ═══════════════════════════════════════════════════════════════════════
-//  csp_PanSou —— 「盘搜」网盘聚合搜索（**纯搜索源**）的 Rust 重写
-// ═══════════════════════════════════════════════════════════════════════
-//
-// # 这个类为什么**没有** `register_site!`（三条判据缺第 ②条）
-// ```text
-// ① 订阅里这 1 站   ✓（{"key":"盘搜","api":"csp_PanSou","searchable":1}）
-// ② 有可用 host     ✗ ★ 缺的是这一条
-// ③ 真网取到数据     ✗（②不成立 ⇒ 无从取数）
-// ```
-// host 从哪来（DEX `[E]` / `[F]` 逐字）：
-// ```text
-//   "/peizhi.json"   →  键 "pansouUrl"  →  {pansouUrl}/api/search?kw=…&cloud_types=…
-// ```
-// ★ `/peizhi.json` 是 **TVBox 配置目录下的本地文件**（与 douban.rs 里记的那条同源：
-//   "DEX 是读本地文件，不是网络请求"）。本仓 Rust 侧没有那个文件、也不该去猜宿主目录
-//   ⇒ 只能从 **ext** 的 `pansouUrl`（或 `site`）拿。而订阅这条 **没有 ext**：
-// ```json
-// {"key":"盘搜","name":"🔍盘搜｜网盘搜索","api":"csp_PanSou","searchable":1,
-//  "quickSearch":0,"filterable":0,"timeout":60}      ← 没有 ext ⇒ 没有 pansouUrl
-// ```
-// ⇒ 按本批纪律：**做实现、不注册**。
-//
-// # 协议（DEX 常量逐字 + 形状）
-// ```text
-// search  GET {pansouUrl}/api/search?kw=<urlencode(kw)>&cloud_types=<9 家逗号串>
-//         请求头只要 User-Agent（DEX 里没有 Referer / Origin）
-//   响应  { "code": 200, "data": { "merged_by_type": { "aliyun":[...], "quark":[...], … } } }
-//         条目字段（DEX `[F]` 逐字读的键）：vod_id / url / vod_name / note /
-//         vod_remarks / source / vod_pic
-// ★ DEX 里还有 `_json`：某些部署把 `merged_by_type` 塞成**一段 JSON 字符串**
-//   ⇒ 这里两种形态都认（对象直接用，字符串先再解析一次）。
-// ```
-//
-// # ⚠️ 取证局限（如实写）
-// ```text
-// 本类**没有真网样本**：没有 pansouUrl ⇒ 取不到响应。
-// tests 里的 fixture 是**由 DEX 常量还原的形状**（分层与字段名），不是真网 body。
-// ```
+//! Configured PanSou search. The reference adapter gets `pansouUrl` from its local
+//! `/peizhi.json`; Sourin accepts an explicit subscription `ext` instead.
 
 use async_trait::async_trait;
 use serde_json::Value;
 use std::time::Duration;
 
-use super::{CspDetail, CspHome, CspItem, CspList, CspPlay, CspSite};
+use super::http_context::CspHttpContext;
+use super::{CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPlay, CspSite};
+use crate::pan::{self, PanKind};
 
 /// DEX 里的 UA（`[E]` / `[F]` 逐字）
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
@@ -74,45 +39,26 @@ const ICON_MOBILE: &str =
 const ICON_115: &str = "https://img.meituan.net/content/d7da8a8163ebca219968a6f88f5a49097860.webp";
 
 pub struct PanSou {
-    client: reqwest::Client,
+    http: CspHttpContext,
 }
 
 impl PanSou {
     pub const CLASS: &'static str = "PanSou";
 
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .user_agent(UA)
-            .timeout(TIMEOUT)
-            // 与 pan_web_share / zhinan 同一条纪律：不读系统代理
-            //（代理会把"站点可用"测成"全宕"，且错误文本不含真因）
-            .no_proxy()
-            .build()
-            .expect("build pan_sou http client");
-        Self { client }
+        Self {
+            http: CspHttpContext::new(|| reqwest::Client::builder().user_agent(UA).timeout(TIMEOUT)),
+        }
     }
 
     /// host：ext 的 `pansouUrl` 优先（DEX 里这个键名逐字），退到 `site`/`host`
     pub fn host_of(ext: &str) -> Option<String> {
-        let j = crate::tvbox::parse_loose_json(ext).ok()?;
-        let pick = |k: &str| -> Option<String> {
-            j.get(k)
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().trim_end_matches('/').to_string())
-                .filter(|s| s.starts_with("http"))
-        };
-        pick("pansouUrl")
-            .or_else(|| pick("site"))
-            .or_else(|| pick("host"))
+        configured_host(ext, &["pansouUrl", "site", "host"])
     }
 
-    fn need_host(ext: &str) -> Result<String, String> {
+    pub(crate) fn need_host(ext: &str) -> Result<String, String> {
         Self::host_of(ext).ok_or_else(|| {
-            "PanSou 需要 ext 里的 `pansouUrl`（形如 {\"pansouUrl\":\"https://…\"}）—— \
-             DEX 是从「本地文件」 `/peizhi.json` 的 `pansouUrl` 拿的，\
-             本仓没有那个文件也不该去猜宿主目录；而订阅这条 `csp_PanSou` 没有 ext \
-             ⇒ 「没有可用 host」，故本类为「做实现、不注册」状态"
-                .to_string()
+            "盘搜待配置：请在订阅的 ext 中填写有效的 pansouUrl（HTTP 或 HTTPS 地址）".into()
         })
     }
 
@@ -129,10 +75,6 @@ impl Default for PanSou {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn head(s: &str) -> String {
-    s.chars().take(120).collect::<String>().replace('\n', " ")
 }
 
 fn icon_of(cloud: &str) -> Option<&'static str> {
@@ -167,6 +109,7 @@ pub fn parse_merged(v: &Value) -> Vec<CspItem> {
         return Vec::new();
     };
     let mut out: Vec<CspItem> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     // 顺序按 DEX 的 cloud_types 串（用户看到的顺序稳定）
     for cloud in CLOUD_TYPES.split(',') {
         let Some(arr) = map.get(cloud).and_then(|a| a.as_array()) else {
@@ -176,14 +119,18 @@ pub fn parse_merged(v: &Value) -> Vec<CspItem> {
             if out.len() >= MAX_ITEMS {
                 return out;
             }
-            let Some(url) = it
-                .get("url")
-                .and_then(|u| u.as_str())
-                .map(|s| s.trim())
-                .filter(|s| s.starts_with("http"))
-            else {
+            let Some((mut url, _)) = it.get("url").and_then(Value::as_str).and_then(share_url) else {
                 continue;
             };
+            if pan::parse_share(url.as_str()).pwd_in_url.is_none() {
+                if let Some(password) = it.get("password").and_then(Value::as_str)
+                    .map(str::trim).filter(|password| !password.is_empty()) {
+                    url.query_pairs_mut().append_pair("pwd", password);
+                }
+            }
+            if !seen.insert(url.to_string()) {
+                continue;
+            }
             let title = it
                 .get("note")
                 .and_then(|n| n.as_str())
@@ -208,7 +155,7 @@ pub fn parse_merged(v: &Value) -> Vec<CspItem> {
                         .filter(|s| !s.is_empty())
                 });
             out.push(CspItem {
-                id: url.to_string(),
+                id: format!("pansou:{}", serde_json::json!([url.as_str(), &title, cloud])),
                 title,
                 cover: icon_of(cloud).map(|s| s.to_string()),
                 subtitle,
@@ -218,34 +165,103 @@ pub fn parse_merged(v: &Value) -> Vec<CspItem> {
     out
 }
 
-/// 是不是网盘分享页（play 的自证）
-pub fn is_pan_share(url: &str) -> bool {
-    const HOSTS: &[&str] = &[
-        "pan.quark.cn",
-        "pan.baidu.com",
-        "drive.uc.cn",
-        "aliyundrive.com",
-        "alipan.com",
-        "cloud.189.cn",
-        "cloud.189.com",
-        "115.com",
-        "115cdn.com",
-        "anxia.com",
-        "guangyapan.com",
-        "pan.xunlei.com",
-        "123pan.com",
-        "123684.com",
-        "123865.com",
-    ];
-    HOSTS.iter().any(|h| url.contains(h))
+pub(super) fn configured_host(ext: &str, keys: &[&str]) -> Option<String> {
+    let config = crate::tvbox::parse_loose_json(ext).ok()?;
+    keys.iter().find_map(|key| {
+        let url = reqwest::Url::parse(config.get(*key)?.as_str()?.trim()).ok()?;
+        (matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
+            && url.username().is_empty() && url.password().is_none()
+            && url.query().is_none() && url.fragment().is_none())
+            .then(|| url.as_str().trim_end_matches('/').to_string())
+    })
 }
 
-// ══ ⚠️ **没有 `register_site!`**：订阅 ①有站、②无 pansouUrl、③无从取数 ══
+pub(super) fn share_url(text: &str) -> Option<(reqwest::Url, PanKind)> {
+    let url = reqwest::Url::parse(text.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty()
+        || url.password().is_some() {
+        return None;
+    }
+    let path = url.path();
+    if !(path.starts_with("/s/") || path.starts_with("/t/")) {
+        return None;
+    }
+    let mut share_target = url.clone();
+    share_target.set_query(None);
+    share_target.set_fragment(None);
+    let share = pan::parse_share(share_target.as_str());
+    if share.kind == PanKind::Unknown || share.share_id.is_empty() {
+        return None;
+    }
+    if matches!(share.kind, PanKind::Quark | PanKind::Uc)
+        && super::pan_share_play::parse_share_page(url.as_str()).is_none() {
+        return None;
+    }
+    Some((url, share.kind))
+}
+
+pub(super) fn share_detail(
+    id: &str, prefix: &str, cover_for: impl Fn(&str) -> Option<&'static str>,
+) -> Result<CspDetail, String> {
+    let (raw_url, title, cloud) = if let Some(metadata) = id.strip_prefix(prefix) {
+        serde_json::from_str::<(String, String, String)>(metadata)
+            .map_err(|_| "parse: 网盘搜索条目无效，请重新搜索".to_string())?
+    } else {
+        (id.to_string(), String::new(), String::new())
+    };
+    let (url, kind) = share_url(&raw_url).ok_or("条目缺少有效的网盘分享地址")?;
+    let title = if title.is_empty() { kind.display().to_string() } else { title };
+    Ok(CspDetail {
+        id: id.to_string(),
+        title,
+        cover: cover_for(&cloud).map(str::to_owned),
+        episodes: vec![CspEpisode {
+            id: url.to_string(),
+            title: "查看分享文件".into(),
+            flag: kind.display().into(),
+        }],
+        ..Default::default()
+    })
+}
+
+pub(super) fn share_play(flag: &str, id: &str) -> Result<Vec<CspPlay>, String> {
+    let (url, kind) = share_url(id).ok_or("剧集缺少有效的网盘分享地址")?;
+    if !matches!(kind, PanKind::Quark | PanKind::Uc | PanKind::Baidu | PanKind::Xunlei) {
+        return Err(format!("unsupported: {}的分享播放尚未接入", kind.display()));
+    }
+    // CspProvider resolves the share using its selected episode and account context.
+    Ok(vec![CspPlay {
+        url: url.to_string(),
+        headers: Vec::new(),
+        label: (!flag.is_empty()).then(|| flag.to_string()),
+    }])
+}
+
+crate::csp::register_site!(PanSou);
 
 #[async_trait]
 impl CspSite for PanSou {
     fn class(&self) -> &'static str {
         Self::CLASS
+    }
+
+    fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
+        self.http.set_proxy(proxy, provider);
+    }
+
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy {
+            self.http.set_discovery_proxy(proxy);
+        }
+        true
+    }
+
+    fn needs_ext(&self) -> bool { true }
+
+    fn is_search_only(&self) -> bool { true }
+
+    fn validate_config(&self, ext: &str) -> Result<(), String> {
+        Self::need_host(ext).map(drop)
     }
 
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
@@ -264,74 +280,55 @@ impl CspSite for PanSou {
             return Err("搜索关键词为空".to_string());
         }
         let host = Self::need_host(ext)?;
-        let _ = page; // DEX 的 URL 里没有分页参数
+        if page > 1 {
+            return Ok(CspList { page, page_count: Some(1), ..Default::default() });
+        }
         let url = Self::search_url(&host, kw);
+        self.http.check_url(&url)?;
         let resp = self
-            .client
+            .http.client().map_err(|e| format!("network: 盘搜 {e}"))?
             .get(&url)
             .send()
             .await
-            .map_err(|e| format!("请求失败（{url}）：{e}"))?;
+            .map_err(|e| format!("network: 盘搜搜索请求失败：{}", e.without_url()))?;
         let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| format!("读取失败（{url}）：{e}"))?;
         if !status.is_success() {
-            return Err(format!("HTTP {status}（{url}）：{}", head(&text)));
+            return Err(format!("network: 盘搜搜索返回 HTTP {}", status.as_u16()));
         }
+        let text = resp.text().await
+            .map_err(|e| format!("network: 读取盘搜搜索结果失败：{}", e.without_url()))?;
         let v = crate::tvbox::parse_loose_json(&text)
-            .map_err(|e| format!("响应不是 JSON：{e}（前 120 字：{}）", head(&text)))?;
+            .map_err(|_| "parse: 盘搜搜索结果不是有效 JSON".to_string())?;
         let code = v.get("code").and_then(|c| c.as_i64()).unwrap_or(200);
         if code != 200 {
-            return Err(format!(
-                "接口 code={code}（kw={kw}）—— 可能接口改版/风控"
-            ));
+            return Err(format!("network: 盘搜搜索接口返回 code={code}"));
         }
         let items = parse_merged(&v);
         if items.is_empty() && merged_map(&v).is_none() {
             // ★ 容器不在 ⇒ 接口改版（不是"没这个片"）
-            return Err(format!(
-                "响应里没有 data.merged_by_type（kw={kw}）—— 可能接口改版/风控壳页\
-                 （前 120 字：{}）",
-                head(&text)
-            ));
+            return Err("parse: 盘搜搜索结果缺少 data.merged_by_type".into());
         }
+        let total = items.len() as u64;
         Ok(CspList {
             items,
             page: 1,
-            page_count: None,
-            total: None,
+            page_count: Some(1),
+            total: Some(total),
         })
     }
 
     fn supports_search(&self) -> bool {
-        // 实现完整，但**没有 pansouUrl ⇒ 未实测**
         true
     }
 
     async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
-        let _ = Self::need_host(ext)?;
-        Err(format!(
-            "PanSou 没有详情页：搜索结果本身就是网盘分享页（id={}）",
-            id.chars().take(48).collect::<String>()
-        ))
+        Self::need_host(ext)?;
+        share_detail(id, "pansou:", icon_of)
     }
 
     async fn play(&self, flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
-        let host = Self::need_host(ext)?;
-        let url = id.trim();
-        if !is_pan_share(url) {
-            return Err(format!(
-                "PanSou 的剧集 id 必须是网盘分享页 URL，实际：{}（线路={flag}）",
-                url.chars().take(48).collect::<String>()
-            ));
-        }
-        Ok(vec![CspPlay {
-            url: url.to_string(),
-            headers: vec![("Referer".to_string(), format!("{host}/"))],
-            label: Some(format!("{flag}（分享页）")),
-        }])
+        Self::need_host(ext)?;
+        share_play(flag, id)
     }
 }
 
@@ -352,16 +349,11 @@ mod tests {
     }
 
     #[test]
-    fn must_not_be_registered_this_batch() {
-        let flat = crate::csp::shared::impl_src_only(include_str!("pan_sou.rs"));
-        assert!(
-            !flat.contains("register_site!(PanSou)"),
-            "★ 缺 pansouUrl ⇒ 本批不许注册"
-        );
-        assert!(
-            !crate::csp::is_implemented("csp_PanSou"),
-            "★ 不许进注册表（订阅里那 1 站没有 ext）"
-        );
+    fn registers_only_as_a_configured_search_source() {
+        let site = crate::csp::route("csp_PanSou").unwrap();
+        assert!(site.needs_ext());
+        assert!(site.is_search_only());
+        assert!(site.validate_config("").is_err());
     }
 
     #[test]
@@ -382,6 +374,8 @@ mod tests {
         );
         assert_eq!(PanSou::host_of(""), None);
         assert_eq!(PanSou::host_of("{}"), None);
+        assert_eq!(PanSou::host_of(r#"{"pansouUrl":"https://x.invalid/?key=a"}"#), None);
+        assert_eq!(PanSou::host_of(r#"{"pansouUrl":"https://user@x.invalid"}"#), None);
     }
 
     #[test]
@@ -399,11 +393,10 @@ mod tests {
         let items = parse_merged(&v);
         assert_eq!(items.len(), 3);
         // DEX 的 cloud_types 顺序：aliyun 在 quark 之前，115 在最后
-        assert_eq!(items[0].id, "https://www.alipan.com/s/abc");
         assert_eq!(items[0].title, "三体 4K 阿里");
         assert_eq!(items[0].subtitle.as_deref(), Some("源A"));
-        assert_eq!(items[1].id, "https://pan.quark.cn/s/90e6");
-        assert_eq!(items[2].id, "https://115.com/s/xyz");
+        assert_eq!(items[1].title, "三体 1080P");
+        assert_eq!(items[2].title, "三体 原盘");
         assert!(items[1].cover.as_deref().unwrap_or_default().contains("quark.jpg"));
     }
 
@@ -416,7 +409,7 @@ mod tests {
         let v = crate::tvbox::parse_loose_json(&outer).unwrap();
         let items = parse_merged(&v);
         assert_eq!(items.len(), 1, "★ 字符串形态必须也认（DEX 的 `_json`）");
-        assert_eq!(items[0].id, "https://pan.quark.cn/s/str");
+        assert_eq!(items[0].title, "字符串形态");
     }
 
     #[test]
@@ -441,8 +434,7 @@ mod tests {
         ] {
             let msg = e.expect("无 host 必须 Err");
             assert!(msg.contains("pansouUrl"), "{msg}");
-            assert!(msg.contains("/peizhi.json"), "{msg}");
-            assert!(msg.contains("不注册"), "{msg}");
+            assert!(msg.contains("待配置"), "{msg}");
         }
     }
 
@@ -457,16 +449,20 @@ mod tests {
             )
             .await
             .expect_err("★ 非分享页必须 Err");
-        assert!(e.contains("必须是网盘分享页"), "{e}");
+        assert!(e.contains("有效的网盘分享地址"), "{e}");
     }
 
-    /// ★ 结构性判据：`.no_proxy()` 必须在 `.timeout(…)` 之后、`.build()` 之前
     #[test]
-    fn client_disables_proxy_between_timeout_and_build() {
-        let flat = crate::csp::shared::impl_src_only(include_str!("pan_sou.rs"));
-        let t = flat.find(".timeout(TIMEOUT)").expect("必须有 .timeout");
-        let n = flat.find(".no_proxy()").expect("★ 必须 .no_proxy()");
-        let b = flat.find(".build()").expect("必须有 .build()");
-        assert!(t < n && n < b, "★ 位置必须是 timeout → no_proxy → build");
+    fn share_links_are_validated_on_the_actual_host_and_path() {
+        assert!(share_url("https://pan.quark.cn/s/valid").is_some());
+        for bad in [
+            "https://pan.quark.cn.invalid/s/no",
+            "https://unrelated.invalid/?u=https://pan.quark.cn/s/no",
+            "https://pan.quark.cn@unrelated.invalid/s/no",
+            "https://pan.quark.cn/redirect/s/no",
+            "https://pan.quark.cn/s/",
+        ] {
+            assert!(share_url(bad).is_none(), "{bad}");
+        }
     }
 }

@@ -105,6 +105,9 @@ use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPl
  */
 use super::app99::{b64_decode, b64_encode};
 
+#[path = "app_get_compact.rs"]
+mod compact;
+
 /// 取流用的路径（DEX `c()`）
 const P_VOD_PARSE: &str = "/api.php/getappapi.index/vodParse";
 const P_INIT: &str = "/api.php/getappapi.index/initV119";
@@ -129,6 +132,7 @@ pub struct Cfg {
     pub version: String,
     pub ua: String,
     pub token: String,
+    pub compact: bool,
 }
 
 /// 从 ext 文本里取 `key` 的值（对象/字符串两种形态都认；剥引号）
@@ -136,6 +140,13 @@ pub fn key_of(ext: &str, key: &str) -> Option<String> {
     let t = ext.trim();
     if t.is_empty() {
         return None;
+    }
+    if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(t) {
+        return object.get(key).and_then(|value| match value {
+            Value::String(text) => Some(text.trim().to_string()),
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        }).filter(|text| !text.is_empty());
     }
     // ① 直接找 `"key"` 后跟 `:` 的形态（对象形态：`{"url":"https://…"}`）
     let pat = format!("\"{key}\"");
@@ -189,6 +200,7 @@ impl Cfg {
     /// ⇒ 缺任一 ⇒ 直接 Err 并在文案里点名是哪个键。
     /// ```
     pub fn parse(ext: &str) -> Result<Self, String> {
+        if let Some(cfg) = compact::parse_config(ext)? { return Ok(cfg); }
         let site = key_of(ext, "url")
             .or_else(|| key_of(ext, "site"))
             .map(|s| s.trim_end_matches('/').to_string())
@@ -207,6 +219,7 @@ impl Cfg {
             version: key_of(ext, "version").unwrap_or_default(),
             ua: key_of(ext, "ua").unwrap_or_else(|| "okhttp/3.14.9".to_string()),
             token: key_of(ext, "token").unwrap_or_default(),
+            compact: false,
         })
     }
 }
@@ -275,12 +288,7 @@ pub fn aes_cbc_decrypt(b64: &str, key: &str, iv: &str) -> Result<Vec<u8>, String
 pub fn decode_body(v: &Value, cfg: &Cfg, what: &str) -> Result<Value, String> {
     match v.get("code").and_then(|c| c.as_i64()) {
         Some(1) => {}
-        Some(c) => {
-            return Err(format!(
-                "上游 {what} 返回 code={c}（msg={}）",
-                v.get("msg").and_then(|m| m.as_str()).unwrap_or("")
-            ))
-        }
+        Some(c) => return Err(format!("上游 {what} 返回 code={c}")),
         None => {
             return Err(format!(
                 "上游 {what} 响应里没有 code 字段（可能被拦或改协议了）"
@@ -303,12 +311,8 @@ pub fn decode_body(v: &Value, cfg: &Cfg, what: &str) -> Result<Value, String> {
     let pt = aes_cbc_decrypt(s, &cfg.data_key, &cfg.data_iv)
         .map_err(|e| format!("上游 {what} 的 data 解密失败：{e}"))?;
     let txt = String::from_utf8_lossy(&pt).to_string();
-    serde_json::from_str(&txt).map_err(|e| {
-        format!(
-            "上游 {what} 解密后不是合法 JSON：{e}；明文前 100 字：{}",
-            txt.chars().take(100).collect::<String>()
-        )
-    })
+    serde_json::from_str(&txt)
+        .map_err(|_| format!("上游 {what} 解密后不是合法 JSON"))
 }
 
 /// `type_list[]` → 分类；显式空数组是当前空目录，非空但无法解析仍报错。
@@ -693,23 +697,29 @@ impl AppGet {
         let resp = req
             .send()
             .await
-            .map_err(|e| format!("network: 请求上游失败（{url}）：{e}"))?;
+            .map_err(|e| Self::request_failure(what, &e))?;
         let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("network: AppGet {what}返回 HTTP {status}"));
+        }
         let body = resp
             .text()
             .await
-            .map_err(|e| format!("network: 读取上游响应失败（{url}）：{e}"))?;
-        if !status.is_success() {
-            let head = body.chars().take(80).collect::<String>();
-            return Err(format!("network: 上游返回 HTTP {status}（{url}）：{head}"));
-        }
-        let v: Value = serde_json::from_str(&body).map_err(|e| {
-            format!(
-                "parse: 上游 {what} 响应不是合法 JSON（{e}）；前 100 字：{}",
-                body.chars().take(100).collect::<String>()
-            )
-        })?;
+            .map_err(|_| format!("network: AppGet {what}读取上游响应失败"))?;
+        let v: Value = serde_json::from_str(&body)
+            .map_err(|_| format!("parse: AppGet {what}响应不是合法 JSON"))?;
         decode_body(&v, cfg, what).map_err(|e| format!("parse: {e}"))
+    }
+
+    fn request_failure(stage: &str, error: &reqwest::Error) -> String {
+        let reason = if error.is_timeout() {
+            "请求上游超时"
+        } else if error.is_connect() {
+            "连接上游失败"
+        } else {
+            "请求上游失败"
+        };
+        format!("network: AppGet {stage}{reason}")
     }
 }
 
@@ -721,6 +731,17 @@ impl Default for AppGet {
 
 #[async_trait]
 impl CspSite for AppGet {
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy { self.client.set_discovery_proxy(proxy); }
+        true
+    }
+    fn needs_ext(&self) -> bool { true }
+
+    fn validate_config(&self, ext: &str) -> Result<(), String> {
+        let cfg = Cfg::parse(ext).map_err(|error| format!("AppGet 待配置：{error}"))?;
+        compact::validate_key(&cfg).map_err(|error| format!("AppGet 待配置：{error}"))
+    }
+
     fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
         self.client.set_proxy(proxy, provider);
     }
@@ -730,8 +751,10 @@ impl CspSite for AppGet {
     }
 
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
-        let cfg = Cfg::parse(ext).map_err(|e| format!("parse: {e}"))?;
-        let d = self.get_decoded(&cfg, P_INIT, "首页").await?;
+        let cfg = self.config(ext).await?;
+        let d = if cfg.compact {
+            self.compact_post(&cfg, P_INIT, "{}".into(), false).await?
+        } else { self.get_decoded(&cfg, P_INIT, "首页").await? };
         let categories = cats_of(&d).map_err(|e| format!("parse: {e}"))?;
         // 首页预取（`recommend_list`）；取不到 ⇒ 空（分类已可用，不是错）
         let items = items_of(&d, "recommend_list", "首页").unwrap_or_default();
@@ -739,8 +762,10 @@ impl CspSite for AppGet {
     }
 
     async fn categories(&self, ext: &str) -> Result<Vec<crate::model::Category>, String> {
-        let cfg = Cfg::parse(ext).map_err(|e| format!("parse: {e}"))?;
-        let data = self.get_decoded(&cfg, P_INIT, "分类").await?;
+        let cfg = self.config(ext).await?;
+        let data = if cfg.compact {
+            self.compact_post(&cfg, P_INIT, "{}".into(), false).await?
+        } else { self.get_decoded(&cfg, P_INIT, "分类").await? };
         categories_with_filters(&data).map_err(|e| format!("parse: {e}"))
     }
 
@@ -752,7 +777,15 @@ impl CspSite for AppGet {
         if filters.keys().any(|key| filter_label(key).is_none()) {
             return Err("unsupported: AppGet 不支持该筛选维度".into());
         }
-        let cfg = Cfg::parse(ext).map_err(|e| format!("parse: {e}"))?;
+        let cfg = self.config(ext).await?;
+        if cfg.compact {
+            let mut body = serde_json::json!({"type_id":tid});
+            for (key, value) in filters { body[key] = Value::String(value.clone()); }
+            let data = self.compact_post(&cfg, &format!("{P_FILTER}?page={page}"), body.to_string(), false).await?;
+            return Ok(CspList { items: items_of(&data, "recommend_list", "分类")
+                .map_err(|error| format!("parse: {error}"))?, page, page_count: None,
+                total: data.get("total").and_then(Value::as_u64) });
+        }
         // ★ 实测键名：`page`（分类维度 `type_id` 作为路径参数）
         let mut path = if tid.trim().is_empty() {
             format!("{P_FILTER}?page={page}")
@@ -778,12 +811,15 @@ impl CspSite for AppGet {
     }
 
     async fn search(&self, kw: &str, page: u32, ext: &str) -> Result<CspList, String> {
-        let cfg = Cfg::parse(ext).map_err(|e| format!("parse: {e}"))?;
+        let cfg = self.config(ext).await?;
         let path = format!(
             "{P_SEARCH}?keywords={}&page={page}",
             urlencoding::encode(kw)
         );
-        let d = self.get_decoded(&cfg, &path, "搜索").await?;
+        let d = if cfg.compact {
+            self.compact_post(&cfg, P_SEARCH,
+                serde_json::json!({"type_id":0,"keywords":kw,"page":page}).to_string(), false).await?
+        } else { self.get_decoded(&cfg, &path, "搜索").await? };
         let items = items_of(&d, "search_list", "搜索").map_err(|e| format!("parse: {e}"))?;
         Ok(CspList {
             items,
@@ -798,7 +834,12 @@ impl CspSite for AppGet {
     }
 
     async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
-        let cfg = Cfg::parse(ext)?;
+        let cfg = self.config(ext).await?;
+        if cfg.compact {
+            let data = self.compact_post(&cfg, P_DETAIL,
+                serde_json::json!({"vod_id":id}).to_string(), false).await?;
+            return compact::detail(data, id, &cfg);
+        }
         // ★ 实测：详情参数是 `vod_id`（`id=` 会得到 313 字节的错响应）
         let path = format!("{P_DETAIL}?vod_id={id}");
         let d = self
@@ -814,7 +855,8 @@ impl CspSite for AppGet {
     ///    （`Proxy.getUrl() + "?do=appdanmu&…"`）。本仓没有那个能力位、本批契约也不做
     ///    `mProxy` ⇒ **不拼**（拼了也没服务接，会给用户一个必然失败的地址）。
     async fn play(&self, flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
-        let cfg = Cfg::parse(ext)?;
+        let cfg = self.config(ext).await?;
+        if cfg.compact { return self.compact_play(&cfg, flag, id).await; }
         if let Some((vid, f, _idx, url)) = split_ep_id(id) {
             if !url.trim().is_empty() {
                 let u = url.trim().to_string();
@@ -856,18 +898,18 @@ impl AppGet {
         let resp = req
             .send()
             .await
-            .map_err(|e| format!("请求取流失败（{url}）：{e}"))?;
+            .map_err(|e| Self::request_failure("取流", &e))?;
         let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("network: AppGet 取流返回 HTTP {status}"));
+        }
         let body = resp
             .text()
             .await
-            .map_err(|e| format!("读取取流响应失败（{url}）：{e}"))?;
-        if !status.is_success() {
-            return Err(format!("取流返回 HTTP {status}（{url}）"));
-        }
+            .map_err(|_| "network: AppGet 读取取流响应失败".to_string())?;
         let v: Value = serde_json::from_str(&body)
-            .map_err(|e| format!("取流响应不是合法 JSON（{e}）：{}", body.chars().take(100).collect::<String>()))?;
-        let u = parse_url_of(&v)?;
+            .map_err(|_| "parse: AppGet 取流响应不是合法 JSON".to_string())?;
+        let u = parse_url_of(&v).map_err(|e| format!("parse: {e}"))?;
         Ok(vec![CspPlay {
             label: Some(label_with_parse_hint(flag, &u)),
             url: u,
@@ -1036,6 +1078,7 @@ mod tests {
             version: "1.0.0".into(),
             ua: "okhttp/3.14.9".into(),
             token: String::new(),
+            compact: false,
         };
         let h = s.headers(&base);
         let has = |k: &str| h.iter().any(|(kk, _)| kk == k);

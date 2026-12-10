@@ -420,6 +420,12 @@ fn clean_text(s: &str) -> String {
 
 #[async_trait]
 impl CspSite for HJZhenCai {
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy { self.client.set_discovery_proxy(proxy); }
+        true
+    }
+    fn needs_ext(&self) -> bool { true }
+
     fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
         self.client.set_proxy(proxy, provider);
     }

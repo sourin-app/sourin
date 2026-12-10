@@ -1,0 +1,1608 @@
+{
+  "capturedAt": "2026-12-08T11:35:52+08:00",
+  "provenance": {
+    "query-1": {
+      "sha256": "cdff346587caabcdbefc147ee120c039ae0d7c1d86a7d30c8968e71d4f1edc4c",
+      "bytes": 44338
+    },
+    "query-2": {
+      "sha256": "de97cfa6c32dcd251f7c9497f7e2de022941de88727fad774481b9cdfdabfeca",
+      "bytes": 40253
+    },
+    "query-4": {
+      "sha256": "e161244b3c07c6b42fe9560a0af9337e65f21b9997310be80e390c44253520ee",
+      "bytes": 36449
+    },
+    "tree": {
+      "sha256": "78094993e33a7dcbd2e3af7168d4e2c9e2e4ea91da28575f866b3b886e944020",
+      "bytes": 359212
+    },
+    "index": {
+      "sha256": "5602849b25ac28557360a3a12f950f696f4bbfef674c5f59acb93342dbb3cc33",
+      "bytes": 3364
+    }
+  },
+  "queries": [
+    {
+      "items": [
+        {
+          "full_name": "jovian-zhibai/tvbox-sync-config",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "upchr/meow",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "huangj17/StreamBox-APP",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "Inliang/tvbox",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "mytv-android/mytv-android",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "sktk55526-del/PrismCine",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "laoma528/awesome-zhuiju-free",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "dexterchock/101movies",
+          "default_branch": "main",
+          "private": false
+        }
+      ]
+    },
+    {
+      "items": [
+        {
+          "full_name": "youhunwl/TVAPP",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "j4Uq/TVBoxOSC",
+          "default_branch": "master",
+          "private": false
+        },
+        {
+          "full_name": "laoma528/awesome-zhuiju-free",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "qist/tvbox",
+          "default_branch": "master",
+          "private": false
+        },
+        {
+          "full_name": "liu673cn/bug",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "joevess/IPTV",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "gaotianliuyun/gao",
+          "default_branch": "master",
+          "private": false
+        },
+        {
+          "full_name": "ngo5/IPTV",
+          "default_branch": "main",
+          "private": false
+        }
+      ]
+    },
+    {
+      "items": [
+        {
+          "full_name": "Dong-learn9/TVBox-zyjk",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "Supprise0901/TVBox_live",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "cluntop/tvbox",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "yangxiaoge/tvbox_cust",
+          "default_branch": "master",
+          "private": false
+        },
+        {
+          "full_name": "hebijunge/tvbox-config",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "DodgeZhang/tvbox",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "zzq1234567890/tvbox1",
+          "default_branch": "main",
+          "private": false
+        }
+      ]
+    }
+  ],
+  "tree": {
+    "tree": [
+      {
+        "path": "aowu/aw.json",
+        "type": "blob",
+        "size": 27516
+      },
+      {
+        "path": "aowu/config.json",
+        "type": "blob",
+        "size": 27516
+      },
+      {
+        "path": "fantaiying/config.json",
+        "type": "blob",
+        "size": 19790
+      },
+      {
+        "path": "fantaiying/fty.json",
+        "type": "blob",
+        "size": 19790
+      },
+      {
+        "path": "feimao/config.json",
+        "type": "blob",
+        "size": 23678
+      },
+      {
+        "path": "feimao/ext/6.json",
+        "type": "blob",
+        "size": 48
+      },
+      {
+        "path": "feimao/fm.json",
+        "type": "blob",
+        "size": 23678
+      },
+      {
+        "path": "guodaxia/ext/555.json",
+        "type": "blob",
+        "size": 16245
+      },
+      {
+        "path": "guodaxia/ext/PG推送.json",
+        "type": "blob",
+        "size": 1655
+      },
+      {
+        "path": "guodaxia/ext/bilibili.json",
+        "type": "blob",
+        "size": 89373
+      },
+      {
+        "path": "guodaxia/ext/biliych.json",
+        "type": "blob",
+        "size": 17130
+      },
+      {
+        "path": "guodaxia/ext/dashixong.json",
+        "type": "blob",
+        "size": 24182
+      },
+      {
+        "path": "guodaxia/ext/feitu.json",
+        "type": "blob",
+        "size": 16241
+      },
+      {
+        "path": "guodaxia/ext/feitucr.json",
+        "type": "blob",
+        "size": 3855
+      },
+      {
+        "path": "guodaxia/ext/haitu.json",
+        "type": "blob",
+        "size": 5435
+      },
+      {
+        "path": "guodaxia/ext/saohuo.json",
+        "type": "blob",
+        "size": 1864
+      },
+      {
+        "path": "guodaxia/gdx.json",
+        "type": "blob",
+        "size": 27752
+      },
+      {
+        "path": "guodaxia/old.json",
+        "type": "blob",
+        "size": 27724
+      },
+      {
+        "path": "haitun/config.json",
+        "type": "blob",
+        "size": 40744
+      },
+      {
+        "path": "haitun/ext/4gtv.txt",
+        "type": "blob",
+        "size": 30015
+      },
+      {
+        "path": "haitun/ext/Music1.json",
+        "type": "blob",
+        "size": 3038
+      },
+      {
+        "path": "haitun/ext/bf5e9607ff407fcdd71f63928ea5bc79.txt",
+        "type": "blob",
+        "size": 143
+      },
+      {
+        "path": "haitun/ext/douban.json",
+        "type": "blob",
+        "size": 14
+      },
+      {
+        "path": "haitun/ext/dsjcs.txt",
+        "type": "blob",
+        "size": 739
+      },
+      {
+        "path": "haitun/ext/interface.txt",
+        "type": "blob",
+        "size": 469
+      },
+      {
+        "path": "haitun/ext/iptv.txt",
+        "type": "blob",
+        "size": 210585
+      },
+      {
+        "path": "haitun/ext/migu.txt",
+        "type": "blob",
+        "size": 100753
+      },
+      {
+        "path": "haitun/ext/sese.txt",
+        "type": "blob",
+        "size": 62455
+      },
+      {
+        "path": "haitun/ext/yins.json",
+        "type": "blob",
+        "size": 1185
+      },
+      {
+        "path": "haitun/ext/黄蚂蚁先锋推流源.txt",
+        "type": "blob",
+        "size": 131462
+      },
+      {
+        "path": "haitun/ht.json",
+        "type": "blob",
+        "size": 40744
+      },
+      {
+        "path": "huangju/config.json",
+        "type": "blob",
+        "size": 44044
+      },
+      {
+        "path": "huangju/ext/181818.txt",
+        "type": "blob",
+        "size": 518714
+      },
+      {
+        "path": "huangju/ext/18pan.json",
+        "type": "blob",
+        "size": 4711
+      },
+      {
+        "path": "huangju/ext/18资源丰富.txt",
+        "type": "blob",
+        "size": 513042
+      },
+      {
+        "path": "huangju/ext/Jable嗅探.txt",
+        "type": "blob",
+        "size": 14
+      },
+      {
+        "path": "huangju/ext/aHR0cHM6Ly8xZHJ2Lm1zL3UvcyFBb3d0QlVrR3NRUExwRmRvQzB6bUdZek5GN1Ry.txt",
+        "type": "blob",
+        "size": 970
+      },
+      {
+        "path": "huangju/ext/live18.txt",
+        "type": "blob",
+        "size": 889928
+      },
+      {
+        "path": "huangju/ext/pornhub.json",
+        "type": "blob",
+        "size": 1991
+      },
+      {
+        "path": "huangju/ext/tokenm.json",
+        "type": "blob",
+        "size": 2752
+      },
+      {
+        "path": "huangju/ext/vip源.txt",
+        "type": "blob",
+        "size": 1311089
+      },
+      {
+        "path": "huangju/ext/全球.txt",
+        "type": "blob",
+        "size": 60991
+      },
+      {
+        "path": "huangju/ext/几个传媒.txt",
+        "type": "blob",
+        "size": 332215
+      },
+      {
+        "path": "huangju/ext/天美传媒816.txt",
+        "type": "blob",
+        "size": 2446
+      },
+      {
+        "path": "huangju/ext/成人传媒.txt",
+        "type": "blob",
+        "size": 304573
+      },
+      {
+        "path": "huangju/ext/成人电影.txt",
+        "type": "blob",
+        "size": 632724
+      },
+      {
+        "path": "huangju/ext/星空传媒816.txt",
+        "type": "blob",
+        "size": 4798
+      },
+      {
+        "path": "huangju/ext/果冻传媒816.txt",
+        "type": "blob",
+        "size": 6538
+      },
+      {
+        "path": "huangju/ext/精东影业816.txt",
+        "type": "blob",
+        "size": 2546
+      },
+      {
+        "path": "huangju/ext/终极.txt",
+        "type": "blob",
+        "size": 304586
+      },
+      {
+        "path": "huangju/ext/维护成人.txt",
+        "type": "blob",
+        "size": 78178
+      },
+      {
+        "path": "huangju/ext/美腿丝袜.txt",
+        "type": "blob",
+        "size": 56907
+      },
+      {
+        "path": "huangju/ext/花活.txt",
+        "type": "blob",
+        "size": 217996
+      },
+      {
+        "path": "huangju/ext/麻豆传媒816.txt",
+        "type": "blob",
+        "size": 1306
+      },
+      {
+        "path": "huangju/hj.json",
+        "type": "blob",
+        "size": 44156
+      },
+      {
+        "path": "huban/config.json",
+        "type": "blob",
+        "size": 45036
+      },
+      {
+        "path": "huban/ext/11.json",
+        "type": "blob",
+        "size": 9032
+      },
+      {
+        "path": "huban/ext/12.json",
+        "type": "blob",
+        "size": 5971
+      },
+      {
+        "path": "huban/ext/13.json",
+        "type": "blob",
+        "size": 252
+      },
+      {
+        "path": "huban/ext/14.json",
+        "type": "blob",
+        "size": 198
+      },
+      {
+        "path": "huban/ext/15.json",
+        "type": "blob",
+        "size": 266
+      },
+      {
+        "path": "huban/ext/16.json",
+        "type": "blob",
+        "size": 789
+      },
+      {
+        "path": "huban/ext/2.json",
+        "type": "blob",
+        "size": 13861
+      },
+      {
+        "path": "huban/ext/24.json",
+        "type": "blob",
+        "size": 6395
+      },
+      {
+        "path": "huban/ext/9.json",
+        "type": "blob",
+        "size": 6900
+      },
+      {
+        "path": "huban/hb.json",
+        "type": "blob",
+        "size": 45036
+      },
+      {
+        "path": "hudie/config.json",
+        "type": "blob",
+        "size": 69432
+      },
+      {
+        "path": "hudie/hd.json",
+        "type": "blob",
+        "size": 69432
+      },
+      {
+        "path": "hudie/lib/20260922-142609.json",
+        "type": "blob",
+        "size": 14
+      },
+      {
+        "path": "kulao/config.json",
+        "type": "blob",
+        "size": 6152
+      },
+      {
+        "path": "kulao/ext/paomadeng.txt",
+        "type": "blob",
+        "size": 256
+      },
+      {
+        "path": "kulao/ext/t4.json",
+        "type": "blob",
+        "size": 2812
+      },
+      {
+        "path": "kulao/ext/yiyifafa.txt",
+        "type": "blob",
+        "size": 756199
+      },
+      {
+        "path": "kulao/kl.json",
+        "type": "blob",
+        "size": 6152
+      },
+      {
+        "path": "laozhang/config.json",
+        "type": "blob",
+        "size": 10067
+      },
+      {
+        "path": "laozhang/ext/jdyy.json",
+        "type": "blob",
+        "size": 3038
+      },
+      {
+        "path": "laozhang/ext/sources.json",
+        "type": "blob",
+        "size": 41533
+      },
+      {
+        "path": "laozhang/ext/youtube0418.txt",
+        "type": "blob",
+        "size": 68072
+      },
+      {
+        "path": "laozhang/ext/虎牙全集.txt",
+        "type": "blob",
+        "size": 50285
+      },
+      {
+        "path": "laozhang/ext/野火改.txt",
+        "type": "blob",
+        "size": 2645
+      },
+      {
+        "path": "laozhang/lz.json",
+        "type": "blob",
+        "size": 10067
+      },
+      {
+        "path": "moyu/config.json",
+        "type": "blob",
+        "size": 41831
+      },
+      {
+        "path": "moyu/ext/2.json",
+        "type": "blob",
+        "size": 23953
+      },
+      {
+        "path": "moyu/ext/9.json",
+        "type": "blob",
+        "size": 1537
+      },
+      {
+        "path": "moyu/my.json",
+        "type": "blob",
+        "size": 33397
+      },
+      {
+        "path": "moyu/old.json",
+        "type": "blob",
+        "size": 41831
+      },
+      {
+        "path": "pangmao/ext/bili_edu_high.json",
+        "type": "blob",
+        "size": 46427
+      },
+      {
+        "path": "pangmao/ext/bili_edu_middle.json",
+        "type": "blob",
+        "size": 41230
+      },
+      {
+        "path": "pangmao/ext/bili_edu_primary.json",
+        "type": "blob",
+        "size": 30934
+      },
+      {
+        "path": "pangmao/ext/bili_home.json",
+        "type": "blob",
+        "size": 60365
+      },
+      {
+        "path": "pangmao/ext/bili_music.json",
+        "type": "blob",
+        "size": 24271
+      },
+      {
+        "path": "pangmao/ext/douban.json",
+        "type": "blob",
+        "size": 14442
+      },
+      {
+        "path": "pangmao/ext/lab.json",
+        "type": "blob",
+        "size": 121611
+      },
+      {
+        "path": "pangmao/ext/legado_sources.json",
+        "type": "blob",
+        "size": 39172
+      },
+      {
+        "path": "pangmao/ext/share.json",
+        "type": "blob",
+        "size": 18645
+      },
+      {
+        "path": "pangmao/ext/wogg.json",
+        "type": "blob",
+        "size": 13956
+      },
+      {
+        "path": "pangmao/ext/youtube_home.json",
+        "type": "blob",
+        "size": 39071
+      },
+      {
+        "path": "pangmao/fm.json",
+        "type": "blob",
+        "size": 36766
+      },
+      {
+        "path": "pangmao/ntv/ntv-native.json",
+        "type": "blob",
+        "size": 733
+      },
+      {
+        "path": "pangmao/pm.json",
+        "type": "blob",
+        "size": 36766
+      },
+      {
+        "path": "pg/README.txt",
+        "type": "blob",
+        "size": 8068
+      },
+      {
+        "path": "pg/jsm.json",
+        "type": "blob",
+        "size": 40213
+      },
+      {
+        "path": "pg/lib/115share.txt",
+        "type": "blob",
+        "size": 57745
+      },
+      {
+        "path": "pg/lib/123share.txt",
+        "type": "blob",
+        "size": 979
+      },
+      {
+        "path": "pg/lib/189share.txt",
+        "type": "blob",
+        "size": 7645
+      },
+      {
+        "path": "pg/lib/alishare.ebook.txt",
+        "type": "blob",
+        "size": 2556
+      },
+      {
+        "path": "pg/lib/alishare.txt",
+        "type": "blob",
+        "size": 727
+      },
+      {
+        "path": "pg/lib/alistjar.example.json",
+        "type": "blob",
+        "size": 168
+      },
+      {
+        "path": "pg/lib/biptv.txt",
+        "type": "blob",
+        "size": 21475
+      },
+      {
+        "path": "pg/lib/bttt.json",
+        "type": "blob",
+        "size": 3547
+      },
+      {
+        "path": "pg/lib/douban.json",
+        "type": "blob",
+        "size": 20775
+      },
+      {
+        "path": "pg/lib/duboku.json",
+        "type": "blob",
+        "size": 15730
+      },
+      {
+        "path": "pg/lib/feimaolive.json",
+        "type": "blob",
+        "size": 2050
+      },
+      {
+        "path": "pg/lib/jianpian.json",
+        "type": "blob",
+        "size": 7548
+      },
+      {
+        "path": "pg/lib/moli.json",
+        "type": "blob",
+        "size": 12442
+      },
+      {
+        "path": "pg/lib/pikpakclass.json",
+        "type": "blob",
+        "size": 9888
+      },
+      {
+        "path": "pg/lib/pikpakclass.template.json",
+        "type": "blob",
+        "size": 135
+      },
+      {
+        "path": "pg/lib/pushshare.txt",
+        "type": "blob",
+        "size": 955
+      },
+      {
+        "path": "pg/lib/quarkshare.txt",
+        "type": "blob",
+        "size": 1600
+      },
+      {
+        "path": "pg/lib/sambashare.template.txt",
+        "type": "blob",
+        "size": 58
+      },
+      {
+        "path": "pg/lib/singbox.json",
+        "type": "blob",
+        "size": 4192
+      },
+      {
+        "path": "pg/lib/tgsearch.json",
+        "type": "blob",
+        "size": 794
+      },
+      {
+        "path": "pg/lib/thundershare.txt",
+        "type": "blob",
+        "size": 912
+      },
+      {
+        "path": "pg/lib/tokentemplate.json",
+        "type": "blob",
+        "size": 2772
+      },
+      {
+        "path": "pg/lib/ucshare.txt",
+        "type": "blob",
+        "size": 408
+      },
+      {
+        "path": "pg/lib/webdav.example.json",
+        "type": "blob",
+        "size": 230
+      },
+      {
+        "path": "pg/lib/wgcf.json",
+        "type": "blob",
+        "size": 4459
+      },
+      {
+        "path": "pg/lib/wogg.json",
+        "type": "blob",
+        "size": 24975
+      },
+      {
+        "path": "pg/lib/youtube.json",
+        "type": "blob",
+        "size": 39234
+      },
+      {
+        "path": "pg/lib/yt.json",
+        "type": "blob",
+        "size": 16953
+      },
+      {
+        "path": "pg/pg.json",
+        "type": "blob",
+        "size": 40213
+      },
+      {
+        "path": "tvboxdx.json",
+        "type": "blob",
+        "size": 3364
+      },
+      {
+        "path": "vox/README.txt",
+        "type": "blob",
+        "size": 19926
+      },
+      {
+        "path": "vox/demo.json",
+        "type": "blob",
+        "size": 19157
+      },
+      {
+        "path": "vox/json/115share.txt",
+        "type": "blob",
+        "size": 7304
+      },
+      {
+        "path": "vox/json/123share.txt",
+        "type": "blob",
+        "size": 356
+      },
+      {
+        "path": "vox/json/189share.txt",
+        "type": "blob",
+        "size": 7645
+      },
+      {
+        "path": "vox/json/alishare.txt",
+        "type": "blob",
+        "size": 180
+      },
+      {
+        "path": "vox/json/alist.json",
+        "type": "blob",
+        "size": 953
+      },
+      {
+        "path": "vox/json/baidushare.txt",
+        "type": "blob",
+        "size": 63
+      },
+      {
+        "path": "vox/json/bili.json",
+        "type": "blob",
+        "size": 32417
+      },
+      {
+        "path": "vox/json/bilims.json",
+        "type": "blob",
+        "size": 5601
+      },
+      {
+        "path": "vox/json/bilirt.json",
+        "type": "blob",
+        "size": 15669
+      },
+      {
+        "path": "vox/json/biliyy.json",
+        "type": "blob",
+        "size": 16307
+      },
+      {
+        "path": "vox/json/config.json",
+        "type": "blob",
+        "size": 73
+      },
+      {
+        "path": "vox/json/douban.json",
+        "type": "blob",
+        "size": 14001
+      },
+      {
+        "path": "vox/json/duanjucen.json",
+        "type": "blob",
+        "size": 2983
+      },
+      {
+        "path": "vox/json/feimaolive.json",
+        "type": "blob",
+        "size": 866
+      },
+      {
+        "path": "vox/json/guangyashare.txt",
+        "type": "blob",
+        "size": 108
+      },
+      {
+        "path": "vox/json/guanying.json",
+        "type": "blob",
+        "size": 10241
+      },
+      {
+        "path": "vox/json/jianpian.json",
+        "type": "blob",
+        "size": 2617
+      },
+      {
+        "path": "vox/json/leijing.json",
+        "type": "blob",
+        "size": 575
+      },
+      {
+        "path": "vox/json/mtv.json",
+        "type": "blob",
+        "size": 32372
+      },
+      {
+        "path": "vox/json/pan123fx.json",
+        "type": "blob",
+        "size": 5020
+      },
+      {
+        "path": "vox/json/panta.json",
+        "type": "blob",
+        "size": 565
+      },
+      {
+        "path": "vox/json/pinglian.json",
+        "type": "blob",
+        "size": 22364
+      },
+      {
+        "path": "vox/json/quarkshare.txt",
+        "type": "blob",
+        "size": 2279
+      },
+      {
+        "path": "vox/json/samba.json",
+        "type": "blob",
+        "size": 212
+      },
+      {
+        "path": "vox/json/thundershare.txt",
+        "type": "blob",
+        "size": 2195
+      },
+      {
+        "path": "vox/json/ucshare.txt",
+        "type": "blob",
+        "size": 117
+      },
+      {
+        "path": "vox/json/webdav.json",
+        "type": "blob",
+        "size": 422
+      },
+      {
+        "path": "vox/json/wogg.json",
+        "type": "blob",
+        "size": 15555
+      },
+      {
+        "path": "vox/json/wogg2.json",
+        "type": "blob",
+        "size": 15674
+      },
+      {
+        "path": "vox/json/xxzn.json",
+        "type": "blob",
+        "size": 533
+      },
+      {
+        "path": "vox/vox.json",
+        "type": "blob",
+        "size": 19157
+      },
+      {
+        "path": "vox/vox_webhome/ext.json",
+        "type": "blob",
+        "size": 2052
+      },
+      {
+        "path": "vox/vox_webhome/html/game.json",
+        "type": "blob",
+        "size": 1285
+      },
+      {
+        "path": "vox/xb/啊哈DJ网.json",
+        "type": "blob",
+        "size": 2461
+      },
+      {
+        "path": "vox/xb/旺旺影视.json",
+        "type": "blob",
+        "size": 2140
+      },
+      {
+        "path": "vox/xb/韩剧在线.json",
+        "type": "blob",
+        "size": 1749
+      },
+      {
+        "path": "vox/xb/韩剧看看.json",
+        "type": "blob",
+        "size": 1674
+      },
+      {
+        "path": "wangerxiao/config.json",
+        "type": "blob",
+        "size": 32517
+      },
+      {
+        "path": "wangerxiao/ext/2.txt",
+        "type": "blob",
+        "size": 6160
+      },
+      {
+        "path": "wangerxiao/wex.json",
+        "type": "blob",
+        "size": 32517
+      },
+      {
+        "path": "xiaosa/JSON/初中课堂.json",
+        "type": "blob",
+        "size": 41230
+      },
+      {
+        "path": "xiaosa/JSON/小学课堂.json",
+        "type": "blob",
+        "size": 30934
+      },
+      {
+        "path": "xiaosa/JSON/少儿教育.json",
+        "type": "blob",
+        "size": 12537
+      },
+      {
+        "path": "xiaosa/JSON/高中课堂.json",
+        "type": "blob",
+        "size": 46427
+      },
+      {
+        "path": "xiaosa/XYQHiker/剧圈影视.json",
+        "type": "blob",
+        "size": 3445
+      },
+      {
+        "path": "xiaosa/XYQHiker/电影港.json",
+        "type": "blob",
+        "size": 6626
+      },
+      {
+        "path": "xiaosa/api.json",
+        "type": "blob",
+        "size": 50639
+      },
+      {
+        "path": "xiaosa/xs.json",
+        "type": "blob",
+        "size": 50639
+      },
+      {
+        "path": "yuanwang/config.json",
+        "type": "blob",
+        "size": 95634
+      },
+      {
+        "path": "yuanwang/lib/18XXX.json",
+        "type": "blob",
+        "size": 671
+      },
+      {
+        "path": "yuanwang/lib/18j.json",
+        "type": "blob",
+        "size": 576
+      },
+      {
+        "path": "yuanwang/lib/3Q.json",
+        "type": "blob",
+        "size": 1165
+      },
+      {
+        "path": "yuanwang/lib/404xav.json",
+        "type": "blob",
+        "size": 3180
+      },
+      {
+        "path": "yuanwang/lib/51短剧.json",
+        "type": "blob",
+        "size": 798
+      },
+      {
+        "path": "yuanwang/lib/55视频.json",
+        "type": "blob",
+        "size": 711
+      },
+      {
+        "path": "yuanwang/lib/69超级影院.json",
+        "type": "blob",
+        "size": 2672
+      },
+      {
+        "path": "yuanwang/lib/83视频.json",
+        "type": "blob",
+        "size": 754
+      },
+      {
+        "path": "yuanwang/lib/91视频.json",
+        "type": "blob",
+        "size": 3093
+      },
+      {
+        "path": "yuanwang/lib/91速播.json",
+        "type": "blob",
+        "size": 514
+      },
+      {
+        "path": "yuanwang/lib/941c.json",
+        "type": "blob",
+        "size": 2527
+      },
+      {
+        "path": "yuanwang/lib/AV帝国.json",
+        "type": "blob",
+        "size": 1328
+      },
+      {
+        "path": "yuanwang/lib/Aress.json",
+        "type": "blob",
+        "size": 619
+      },
+      {
+        "path": "yuanwang/lib/Aries.json",
+        "type": "blob",
+        "size": 758
+      },
+      {
+        "path": "yuanwang/lib/Free.json",
+        "type": "blob",
+        "size": 746
+      },
+      {
+        "path": "yuanwang/lib/GDD视频.json",
+        "type": "blob",
+        "size": 760
+      },
+      {
+        "path": "yuanwang/lib/JAVSB.json",
+        "type": "blob",
+        "size": 609
+      },
+      {
+        "path": "yuanwang/lib/KISSAV.json",
+        "type": "blob",
+        "size": 606
+      },
+      {
+        "path": "yuanwang/lib/NOWAV.json",
+        "type": "blob",
+        "size": 573
+      },
+      {
+        "path": "yuanwang/lib/PandaAV.json",
+        "type": "blob",
+        "size": 1027
+      },
+      {
+        "path": "yuanwang/lib/PornLuLu.json",
+        "type": "blob",
+        "size": 5640
+      },
+      {
+        "path": "yuanwang/lib/SAOO.json",
+        "type": "blob",
+        "size": 573
+      },
+      {
+        "path": "yuanwang/lib/SOAV.json",
+        "type": "blob",
+        "size": 1087
+      },
+      {
+        "path": "yuanwang/lib/douban.json",
+        "type": "blob",
+        "size": 20775
+      },
+      {
+        "path": "yuanwang/lib/insta直播.json",
+        "type": "blob",
+        "size": 1618
+      },
+      {
+        "path": "yuanwang/lib/jav.json",
+        "type": "blob",
+        "size": 1303
+      },
+      {
+        "path": "yuanwang/lib/一个纯粹的x站.json",
+        "type": "blob",
+        "size": 826
+      },
+      {
+        "path": "yuanwang/lib/一区.json",
+        "type": "blob",
+        "size": 809
+      },
+      {
+        "path": "yuanwang/lib/一根逼毛.json",
+        "type": "blob",
+        "size": 558
+      },
+      {
+        "path": "yuanwang/lib/七色谷.json",
+        "type": "blob",
+        "size": 1409
+      },
+      {
+        "path": "yuanwang/lib/三区.json",
+        "type": "blob",
+        "size": 534
+      },
+      {
+        "path": "yuanwang/lib/偷拍自拍.json",
+        "type": "blob",
+        "size": 716
+      },
+      {
+        "path": "yuanwang/lib/免费影院.json",
+        "type": "blob",
+        "size": 3301
+      },
+      {
+        "path": "yuanwang/lib/公子别走.json",
+        "type": "blob",
+        "size": 781
+      },
+      {
+        "path": "yuanwang/lib/农夫与少妇.json",
+        "type": "blob",
+        "size": 493
+      },
+      {
+        "path": "yuanwang/lib/初の体验.json",
+        "type": "blob",
+        "size": 570
+      },
+      {
+        "path": "yuanwang/lib/咪咪女孩.json",
+        "type": "blob",
+        "size": 874
+      },
+      {
+        "path": "yuanwang/lib/四区.json",
+        "type": "blob",
+        "size": 519
+      },
+      {
+        "path": "yuanwang/lib/四虎新网.json",
+        "type": "blob",
+        "size": 1343
+      },
+      {
+        "path": "yuanwang/lib/国产麻豆.json",
+        "type": "blob",
+        "size": 542
+      },
+      {
+        "path": "yuanwang/lib/奶妃.json",
+        "type": "blob",
+        "size": 2035
+      },
+      {
+        "path": "yuanwang/lib/成鸡思汉.json",
+        "type": "blob",
+        "size": 709
+      },
+      {
+        "path": "yuanwang/lib/文件夹.json",
+        "type": "blob",
+        "size": 4278
+      },
+      {
+        "path": "yuanwang/lib/旺仔小乔.json",
+        "type": "blob",
+        "size": 633
+      },
+      {
+        "path": "yuanwang/lib/果冻.json",
+        "type": "blob",
+        "size": 743
+      },
+      {
+        "path": "yuanwang/lib/桃花.json",
+        "type": "blob",
+        "size": 705
+      },
+      {
+        "path": "yuanwang/lib/桃花浪.json",
+        "type": "blob",
+        "size": 745
+      },
+      {
+        "path": "yuanwang/lib/樱樱女子.json",
+        "type": "blob",
+        "size": 653
+      },
+      {
+        "path": "yuanwang/lib/比卡.json",
+        "type": "blob",
+        "size": 664
+      },
+      {
+        "path": "yuanwang/lib/水果派.json",
+        "type": "blob",
+        "size": 913
+      },
+      {
+        "path": "yuanwang/lib/淘精岁月.json",
+        "type": "blob",
+        "size": 754
+      },
+      {
+        "path": "yuanwang/lib/淫妻录.json",
+        "type": "blob",
+        "size": 969
+      },
+      {
+        "path": "yuanwang/lib/溏心次元.json",
+        "type": "blob",
+        "size": 1965
+      },
+      {
+        "path": "yuanwang/lib/激动网.json",
+        "type": "blob",
+        "size": 789
+      },
+      {
+        "path": "yuanwang/lib/爱污传媒.json",
+        "type": "blob",
+        "size": 879
+      },
+      {
+        "path": "yuanwang/lib/爱色吧.json",
+        "type": "blob",
+        "size": 1227
+      },
+      {
+        "path": "yuanwang/lib/玫瑰TV.json",
+        "type": "blob",
+        "size": 698
+      },
+      {
+        "path": "yuanwang/lib/百灵鸟在线.json",
+        "type": "blob",
+        "size": 805
+      },
+      {
+        "path": "yuanwang/lib/百草.json",
+        "type": "blob",
+        "size": 592
+      },
+      {
+        "path": "yuanwang/lib/窜天猴.json",
+        "type": "blob",
+        "size": 757
+      },
+      {
+        "path": "yuanwang/lib/精工厂.json",
+        "type": "blob",
+        "size": 1012
+      },
+      {
+        "path": "yuanwang/lib/线上看女优.json",
+        "type": "blob",
+        "size": 49415
+      },
+      {
+        "path": "yuanwang/lib/美人吹箫.json",
+        "type": "blob",
+        "size": 737
+      },
+      {
+        "path": "yuanwang/lib/肉视频.json",
+        "type": "blob",
+        "size": 80
+      },
+      {
+        "path": "yuanwang/lib/自排偷拍.json",
+        "type": "blob",
+        "size": 724
+      },
+      {
+        "path": "yuanwang/lib/色岛.json",
+        "type": "blob",
+        "size": 1870
+      },
+      {
+        "path": "yuanwang/lib/超级精品.json",
+        "type": "blob",
+        "size": 1076
+      },
+      {
+        "path": "yuanwang/lib/路漫漫动漫.json",
+        "type": "blob",
+        "size": 1992
+      },
+      {
+        "path": "yuanwang/lib/醉奶吧.json",
+        "type": "blob",
+        "size": 604
+      },
+      {
+        "path": "yuanwang/lib/醉奶吧_2.json",
+        "type": "blob",
+        "size": 730
+      },
+      {
+        "path": "yuanwang/lib/金陵撸铁汉.json",
+        "type": "blob",
+        "size": 824
+      },
+      {
+        "path": "yuanwang/lib/风流.json",
+        "type": "blob",
+        "size": 625
+      },
+      {
+        "path": "yuanwang/lib/高端外泄.json",
+        "type": "blob",
+        "size": 15858
+      },
+      {
+        "path": "yuanwang/lib/魔法少女.json",
+        "type": "blob",
+        "size": 731
+      },
+      {
+        "path": "yuanwang/lib/麦田.json",
+        "type": "blob",
+        "size": 2037
+      },
+      {
+        "path": "yuanwang/lib/麻豆视频.json",
+        "type": "blob",
+        "size": 877
+      },
+      {
+        "path": "yuanwang/yw.json",
+        "type": "blob",
+        "size": 95634
+      },
+      {
+        "path": "zhenxin/FongMi.json",
+        "type": "blob",
+        "size": 18158
+      },
+      {
+        "path": "zhenxin/json/alist.json",
+        "type": "blob",
+        "size": 1132
+      },
+      {
+        "path": "zhenxin/json/bilibili.json",
+        "type": "blob",
+        "size": 1251
+      },
+      {
+        "path": "zhenxin/json/douban.json",
+        "type": "blob",
+        "size": 20675
+      },
+      {
+        "path": "zhenxin/json/jianpian.json",
+        "type": "blob",
+        "size": 6730
+      },
+      {
+        "path": "zhenxin/json/lf_live.json",
+        "type": "blob",
+        "size": 600
+      },
+      {
+        "path": "zhenxin/json/peizhi.json",
+        "type": "blob",
+        "size": 601
+      },
+      {
+        "path": "zhenxin/json/services.json",
+        "type": "blob",
+        "size": 1676
+      },
+      {
+        "path": "zhenxin/json/wogg.json",
+        "type": "blob",
+        "size": 14976
+      },
+      {
+        "path": "zhenxin/json/youtube.json",
+        "type": "blob",
+        "size": 44473
+      },
+      {
+        "path": "zhenxin/json/网盘集合.json",
+        "type": "blob",
+        "size": 980
+      },
+      {
+        "path": "zhenxin/readme-tg.txt",
+        "type": "blob",
+        "size": 847
+      },
+      {
+        "path": "zhenxin/readme.txt",
+        "type": "blob",
+        "size": 15317
+      },
+      {
+        "path": "zhenxin/zx.json",
+        "type": "blob",
+        "size": 18158
+      }
+    ]
+  },
+  "index": {
+    "urls": [
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/fantaiying/fty.json",
+        "name": "饭太硬"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/feimao/fm.json",
+        "name": "肥猫"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/moyu/my.json",
+        "name": "摸鱼"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/wangerxiao/wex.json",
+        "name": "王二小"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/pangmao/pm.json",
+        "name": "胖猫"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/xiaosa/xs.json",
+        "name": "潇洒"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/huban/hb.json",
+        "name": "虎斑"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/aowu/aw.json",
+        "name": "嗷呜"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/kulao/kl.json",
+        "name": "裤佬"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/laozhang/lz.json",
+        "name": "老张"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/vox/vox.json",
+        "name": "vox"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/pg/pg.json",
+        "name": "PG"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/zhenxin/zx.json",
+        "name": "真心"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/haitun/ht.json",
+        "name": "海豚"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/hudie/hd.json",
+        "name": "蝴蝶🔞"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/yuanwang/yw.json",
+        "name": "愿望🔞"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/huangju/hj.json",
+        "name": "黄聚🔞"
+      },
+      {
+        "url": "https://gh-proxy.org/https://raw.githubusercontent.com/DodgeZhang/tvbox/refs/heads/main/guodaxia/gdx.json",
+        "name": "锅大侠🔞"
+      },
+      {
+        "url": "https://ghfast.top/https://raw.githubusercontent.com/goodcommunication/mydm/main/dm.json",
+        "name": "小白弹幕"
+      }
+    ]
+  }
+}

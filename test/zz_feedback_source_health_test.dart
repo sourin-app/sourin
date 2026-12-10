@@ -108,6 +108,40 @@ void main() {
     expect(SourceFailure.fromError(StateError('parse: class:null')).kind, 'other');
   });
 
+  test('parenthesized source business codes remain visible after reopening', () async {
+    for (final delimiters in [('（', '）'), ('(', ')')]) {
+      final failure = SourceFailure.fromError(SourinCoreException(
+        '星芽上游拒绝请求${delimiters.$1}code=2010007${delimiters.$2}，请稍后重试',
+        'network',
+      ));
+      expect(failure.businessCode, '2010007');
+      expect(failure.safeSummary, '源返回错误码 2010007');
+    }
+    await expectLater(
+      store.track<void>('xingya-fixture', SourceOperation.detail, () async {
+        throw SourinCoreException('星芽上游拒绝请求（code=2010007），请稍后重试', 'network');
+      }, resource: '26557'),
+      throwsA(isA<SourinCoreException>()),
+    );
+    await store.flush();
+    final reopened = SourceHealthStore();
+    await reopened.load();
+    expect(reopened.snapshot('xingya-fixture').latestFailure!.failure!.safeSummary,
+        '源返回错误码 2010007');
+    reopened.dispose();
+    for (final raw in [
+      'GET https://fixture.invalid/(code=2010007)',
+      'Cookie: session=fixture-private（code=2010007）',
+      'Authorization: Bearer fixture-private(code=2010007)',
+      'source_code=2010007',
+      '(code=2010007suffix)',
+      '(code=1234567890123)',
+    ]) {
+      expect(SourceFailure.fromError(SourinCoreException(raw, 'network')).businessCode,
+          isNull, reason: raw);
+    }
+  });
+
   test(
     'another category success cannot erase an unresolved category failure',
     () async {

@@ -10,6 +10,7 @@ import '../tokens.dart';
 import '../widgets/miuix_controls.dart' as ui;
 import '../widgets/settings_kit.dart';
 import '../widgets/settings_sub_page.dart';
+import '../widgets/tvbox_tool_entries.dart';
 import 'global_proxy_settings_page.dart';
 
 class SourceDiscoveryPage extends StatefulWidget {
@@ -24,6 +25,8 @@ class _SourceDiscoveryPageState extends State<SourceDiscoveryPage> {
   bool _busy = false;
   int _actionRevision = 0;
   String? _error;
+  final _token = TextEditingController();
+  bool _tokenEditorOpen = false;
   Timer? _poll;
   @override
   void initState() {
@@ -59,6 +62,16 @@ class _SourceDiscoveryPageState extends State<SourceDiscoveryPage> {
     }
   }
 
+  Future<void> _saveToken() async {
+    if (_token.text.trim().isEmpty) {
+      setState(() => _error = '请输入 GitHub Token');
+      return;
+    }
+    await SourceDiscoveryService.saveToken(_token.text.trim());
+    _token.clear();
+    if (mounted) setState(() => _tokenEditorOpen = false);
+  }
+
   Future<void> _run(Future<void> Function() work) async {
     if (_busy) return;
     _actionRevision++;
@@ -79,6 +92,7 @@ class _SourceDiscoveryPageState extends State<SourceDiscoveryPage> {
   @override
   void dispose() {
     _poll?.cancel();
+    _token.dispose();
     super.dispose();
   }
 
@@ -105,6 +119,59 @@ class _SourceDiscoveryPageState extends State<SourceDiscoveryPage> {
             ),
             const SizedBox(height: Sp.x3),
             const Text('跟随全局代理。所有发现与校验请求必须经过代理，代理不可用时停止。'),
+            const SizedBox(height: Sp.x2),
+            Wrap(
+              spacing: Sp.x2,
+              runSpacing: Sp.x2,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                ui.OutlinedButton.icon(
+                  key: const ValueKey('github-token-configure'),
+                  onPressed: _busy ? null : () => setState(() {
+                    _tokenEditorOpen = !_tokenEditorOpen;
+                    if (!_tokenEditorOpen) _token.clear();
+                  }),
+                  icon: const Icon(Icons.key_outlined),
+                  label: const Text('GitHub Token'),
+                ),
+                Text(data?.tokenConfigured == true ? '已配置 Token' : '未配置 Token'),
+                if (data?.tokenConfigured == true)
+                  IconButton(
+                    key: const ValueKey('github-token-clear'),
+                    tooltip: '移除 GitHub Token',
+                    onPressed: _busy ? null : () => _run(() async {
+                      await SourceDiscoveryService.clearToken();
+                      _token.clear();
+                    }),
+                    icon: const Icon(Icons.delete_outline),
+                  ),
+              ],
+            ),
+            if (_tokenEditorOpen) ...[
+              const SizedBox(height: Sp.x2),
+              Material(
+                type: MaterialType.transparency,
+                child: ui.TextField(
+                  key: const ValueKey('github-token-input'),
+                  controller: _token,
+                  enabled: !_busy,
+                  obscureText: true,
+                  keyboardType: TextInputType.visiblePassword,
+                  decoration: const InputDecoration(labelText: 'GitHub Token', isDense: true),
+                  onSubmitted: (_) => _run(_saveToken),
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ui.TextButton(
+                  key: const ValueKey('github-token-save'),
+                  onPressed: _busy ? null : () => _run(_saveToken),
+                  child: const Text('验证并保存 Token'),
+                ),
+              ),
+            ],
+            if (data?.tokenError.isNotEmpty ?? false)
+              Text(data!.tokenError, style: TextStyle(color: Theme.of(context).colorScheme.error)),
             miuix.MiuixSwitchPreference(
               title: '每天自动发现',
               summary: '应用运行时检查，发现结果先进入候选列表',
@@ -177,45 +244,53 @@ class _SourceDiscoveryPageState extends State<SourceDiscoveryPage> {
             ],
           ),
         Text(
-          '候选源 · ${data?.candidates.length ?? 0}',
+          '候选源 · ${data == null ? 0 : data.candidates.length - data.toolCount}',
           style: const TextStyle(
             fontSize: FontSizes.lg,
             fontWeight: FontWeight.w600,
           ),
         ),
         const SizedBox(height: Sp.x3),
-        const Text('分类与内容接口通过校验才可启用。此检查不代表所有影片都能播放；需要执行专用脚本的源暂不自动校验。'),
+        const Text('采集接口和已支持的 CSP 源通过分类、内容或搜索校验后可启用。播放仍需单独确认。'),
+        if (data != null && data.candidates.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: Sp.x2),
+            child: Text(
+              '通过 ${data.readyCount} · 类型不支持 ${data.unsupportedCount} · 校验失败 ${data.failedCount}'
+              '${data.configurationCount > 0 ? ' · 待配置 ${data.configurationCount}' : ''}'
+              '${data.authorizationCount > 0 ? ' · 需授权 ${data.authorizationCount}' : ''}'
+              '${data.toolCount > 0 ? ' · 工具入口 ${data.toolCount}' : ''}',
+            ),
+          ),
         const SizedBox(height: Sp.x3),
         if (data?.candidates.isEmpty ?? true) const Text('尚无候选。设置全局代理后开始发现。'),
         for (final c in data?.candidates ?? <DiscoveredSource>[])
           SettingsBlock(
             title: c.name,
-            trailing: ui.FilledButton(
+            trailing: c.opensPanAccounts ? const PanAccountsToolButton()
+                : c.opensPushLink ? const PushLinkToolButton() : ui.FilledButton(
               onPressed: !_busy && c.canEnable
                   ? () => _run(() async {
                       await SourceDiscoveryService.enable(c.id);
                       widget.onSourcesChanged?.call();
                     })
                   : null,
-              child: Text(
-                c.installed
-                    ? '已加入源页面'
-                    : c.canEnable
-                    ? '启用'
-                    : '暂不可用',
-              ),
+              child: Text(c.statusLabel),
             ),
             children: [
               Text('来自 GitHub · ${c.repository}'),
               const SizedBox(height: Sp.x2),
-              Text(c.message),
-              Text(
-                '校验时间：${_date(c.checkedAt)}',
-                style: TextStyle(
-                  fontSize: FontSizes.cap,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+              if (!c.isTool) ...[
+                Text(c.message),
+                if (c.requiresAuthorization) const PanAccountsToolButton(),
+                Text(
+                  '校验时间：${_date(c.checkedAt)}',
+                  style: TextStyle(
+                    fontSize: FontSizes.cap,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
       ],

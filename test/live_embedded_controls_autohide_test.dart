@@ -24,10 +24,27 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
 
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/widgets/live_embedded_player.dart';
+
+class _ControlPlayer extends Fake implements Player {
+  PlayerState _state = const PlayerState();
+  int playCalls = 0;
+  @override
+  PlayerState get state => _state;
+  @override
+  Future<void> setVolume(double value) async {}
+  @override
+  Future<void> play() async {
+    playCalls++;
+    _state = _state.copyWith(playing: true);
+  }
+  @override
+  Future<void> dispose() async {}
+}
 
 Widget _host(Widget child) {
   final theme = AppTheme.themeFor(Brightness.dark);
@@ -247,6 +264,9 @@ void main() {
     await t.pump();
     final state =
         t.state<LiveEmbeddedPlayerState>(find.byType(LiveEmbeddedPlayer));
+    final player = _ControlPlayer();
+    state.attachPlayerForTest(player);
+    debugForcePlaying = null;
 
     // ① 暂停态：装计时器（hover）→ 到点**被挡**、且一次性计时器已烧掉
     final mouse = await _mousePointer(t);
@@ -256,8 +276,8 @@ void main() {
     expect(state.controlsVisibleForProbe, isTrue, reason: '前提：暂停时不收');
 
     // ② 恢复播放（生产路径：`resume()` 必须**重新装**计时器）
-    debugForcePlaying = true;
     await state.resume();
+    expect(player.playCalls, 1);
     await t.pump();
     expect(state.controlsVisibleForProbe, isTrue,
         reason: '刚恢复播放时控件还在（3s 还没到）');

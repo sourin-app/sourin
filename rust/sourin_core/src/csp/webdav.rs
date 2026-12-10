@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════════════
-//  csp_WebDAV —— 「把 WebDAV 挂成片源」的 Rust 实现（**本批不注册**）
+//  csp_WebDAV —— 配置驱动的 WebDAV 片源
 // ═══════════════════════════════════════════════════════════════════════
 //
 // # 取证（DEX 常量逐字，`.probe/csp-parity/WebDAV.txt` + `dex_const_strings.py`）
@@ -25,7 +25,7 @@
 //   认证头是 `Basic ` + base64(`user:pass`)；`webdav_user.json` 是原版的本机凭据缓存
 //   （本实现不落盘密码 —— 凭据只从 ext 读，见下）。
 //
-// # ★ 为什么**没有** `register_site!`（三条判据逐条对照）
+// # 历史未注册原因（现由 needs_ext 和远程配置加载解决）
 // ```text
 // ① 订阅（100 站）里 `csp_WebDAV` = **0 站**（私人网盘不可能写进公共订阅）❌
 // ② host/账号：**只能来自 ext** —— DEX 的 `load` 只从 ext（或本机缓存文件）取
@@ -63,6 +63,8 @@
 // ```
 
 use async_trait::async_trait;
+use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::csp::shared::b64_encode;
@@ -74,6 +76,8 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                   (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+const FILE_PROBE_TIMEOUT: Duration = Duration::from_secs(12);
+const FILE_PROBE_RETRY_DELAY: Duration = Duration::from_millis(300);
 
 /// 一页多少条（DEX 有 limit/total 分页）
 const PAGE_SIZE: usize = 100;
@@ -105,30 +109,28 @@ pub struct DavServer {
 }
 
 pub struct WebDAV {
-    client: reqwest::Client,
+    client: super::http_context::CspHttpContext,
 }
 
 impl WebDAV {
     pub const CLASS: &'static str = "WebDAV";
 
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
+        let client = super::http_context::CspHttpContext::new(|| reqwest::Client::builder()
             .user_agent(UA)
             .timeout(TIMEOUT)
             // ★ 直连（真发 HTTP 的类必须关代理；判据会按 Client::builder() 扫）
-            .no_proxy()
-            .build()
-            .expect("build webdav http client");
+            .no_proxy());
         Self { client }
     }
 
     /// ext → 盘列表（drives 数组 / 单盘对象 / site 数组）
     pub fn servers_of(ext: &str) -> Vec<DavServer> {
         let mut out: Vec<DavServer> = Vec::new();
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(ext.trim()) else {
+        let Ok(v) = crate::tvbox::parse_loose_json(ext.trim()) else {
             return out;
         };
-        if let Some(arr) = v.get("drives").and_then(|x| x.as_array()) {
+        if let Some(arr) = v.get("drives").and_then(|x| x.as_array()).or_else(|| v.as_array()) {
             for d in arr {
                 if let Some(s) = server_of_value(d) {
                     out.push(s);
@@ -158,7 +160,18 @@ impl WebDAV {
         out
     }
 
-    fn need_servers(ext: &str) -> Result<Vec<DavServer>, String> {
+    async fn need_servers(&self, ext: &str) -> Result<Vec<DavServer>, String> {
+        let loaded;
+        let ext = if ext.trim().starts_with("http://") || ext.trim().starts_with("https://") {
+            self.client.check_url(ext.trim())?;
+            let response = self.client.client()?.get(ext.trim()).send().await
+                .map_err(|error| request_error("配置请求", &error))?;
+            if !response.status().is_success() {
+                return Err(status_error("配置读取", response.status()));
+            }
+            loaded = read_body(response).await?;
+            loaded.as_str()
+        } else { ext };
         let list = Self::servers_of(ext);
         if list.is_empty() {
             return Err("WebDAV 需要 ext 里的服务地址与账号（形如 \
@@ -166,6 +179,7 @@ impl WebDAV {
                         \"user\":\"…\",\"pass\":\"…\"}]}）——当前配置没给，无法列目录"
                 .to_string());
         }
+        for server in &list { self.client.check_url(&server.server)?; }
         Ok(list)
     }
 
@@ -193,6 +207,7 @@ impl WebDAV {
     /// 服务根 + href → 可请求的 URL
     pub fn url_of(server: &str, href: &str) -> String {
         let h = href.trim();
+        if h.is_empty() || h == "/" { return format!("{}/", server.trim_end_matches('/')); }
         if h.starts_with("http://") || h.starts_with("https://") {
             return h.to_string();
         }
@@ -202,6 +217,17 @@ impl WebDAV {
         } else {
             format!("{origin}/{h}")
         }
+    }
+
+    fn target(&self, srv: &DavServer, path: &str) -> Result<reqwest::Url, String> {
+        let base = reqwest::Url::parse(&srv.server).map_err(|_| "WebDAV 服务地址无效")?;
+        let url = reqwest::Url::parse(&Self::url_of(&srv.server, path)).map_err(|_| "WebDAV 文件地址无效")?;
+        self.client.check_url(url.as_str())?;
+        let root = base.path().trim_end_matches('/');
+        if url.origin() != base.origin() || !(url.path() == root || url.path().starts_with(&format!("{root}/"))) {
+            return Err("WebDAV 文件地址超出配置的服务目录".into());
+        }
+        Ok(url)
     }
 
     fn make_tid(idx: usize, path: &str) -> String {
@@ -237,10 +263,10 @@ impl WebDAV {
     }
 
     async fn propfind(&self, srv: &DavServer, path: &str) -> Result<String, String> {
-        let url = Self::url_of(&srv.server, path);
+        let url = self.target(srv, path)?;
         let mut req = self
-            .client
-            .request(reqwest::Method::from_bytes(b"PROPFIND").expect("PROPFIND 是合法方法名"), &url)
+            .client.client()?
+            .request(reqwest::Method::from_bytes(b"PROPFIND").expect("PROPFIND 是合法方法名"), url)
             // ★ `reqwest::header` 没有 DEPTH 常量（DAV 的自定义头不在那套表里）；
             //   用**小写字面量**：http 的 HeaderName::from_static 要求小写，否则运行期 panic。
             .header("depth", "1")
@@ -250,30 +276,21 @@ impl WebDAV {
         if let Some(a) = Self::auth_header(srv) {
             req = req.header(reqwest::header::AUTHORIZATION, a);
         }
-        let resp = req.send().await.map_err(|e| format!("请求失败（{url}）：{e}"))?;
+        let resp = req.send().await.map_err(|error| request_error("目录请求", &error))?;
         let status = resp.status();
-        let text = resp.text().await.map_err(|e| format!("读取失败（{url}）：{e}"))?;
-        if status.as_u16() == 401 || status.as_u16() == 403 {
-            return Err(format!(
-                "HTTP {}（{url}）：账号/密码不对，或该盘不允许这个账号读目录",
-                status.as_u16()
-            ));
-        }
         if !status.is_success() {
-            return Err(format!(
-                "HTTP {}（{url}）：{}",
-                status.as_u16(),
-                text.chars().take(140).collect::<String>().replace('\n', " ")
-            ));
+            return Err(status_error("目录读取", status));
         }
-        Ok(text)
+        read_body(resp).await
     }
 
     async fn listing(&self, srv: &DavServer, idx: usize, path: &str) -> Result<DavListing, String> {
         let xml = self.propfind(srv, path).await?;
-        let (self_is_dir, items) = parse_multistatus(&xml, path);
+        let target = self.target(srv, path)?;
+        let (self_is_dir, items) = parse_multistatus_checked(&xml, target.path())?;
         let items: Vec<CspItem> = items
             .into_iter()
+            .filter(|it| self.target(srv, &it.id).is_ok())
             .map(|mut it| {
                 it.id = Self::make_tid(idx, &it.id);
                 it
@@ -284,6 +301,84 @@ impl WebDAV {
             items,
         })
     }
+
+    async fn walk(
+        &self,
+        srv: &DavServer,
+        idx: usize,
+        path: &str,
+        mut first_listing: Option<DavListing>,
+    ) -> Result<(Vec<CspItem>, bool), String> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+        let mut queue = VecDeque::from([(path.to_owned(), 0)]);
+        let mut seen = HashSet::new();
+        let mut files = Vec::new();
+        let mut partial = false;
+        while let Some((folder, depth)) = queue.pop_front() {
+            if seen.len() >= 32 || files.len() >= 1000 { partial = true; break; }
+            if !seen.insert(folder.clone()) { continue; }
+            let listing = if let Some(listing) = first_listing.take() {
+                listing
+            } else {
+                match tokio::time::timeout_at(deadline, self.listing(srv, idx, &folder)).await {
+                    Ok(Ok(listing)) => listing,
+                    result => {
+                        if files.is_empty() {
+                            return Err(match result {
+                                Ok(Err(error)) => error,
+                                _ => "network: WebDAV 目录读取超时".into(),
+                            });
+                        }
+                        partial = true;
+                        break;
+                    }
+                }
+            };
+            for item in listing.items {
+                if is_folder(&item) {
+                    if depth < 4 {
+                        let (_, path) = Self::parse_tid(&item.id)?;
+                        queue.push_back((path, depth + 1));
+                    } else { partial = true; }
+                } else {
+                    if files.len() >= 1000 { partial = true; break; }
+                    files.push(item);
+                }
+            }
+        }
+        Ok((files, partial))
+    }
+}
+
+fn is_folder(item: &CspItem) -> bool { item.subtitle.as_deref() == Some("文件夹") }
+
+fn request_error(operation: &str, error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        format!("network: WebDAV {operation}超时，请重试或检查源连接")
+    } else {
+        format!("network: WebDAV {operation}未完成，请检查源连接或代理")
+    }
+}
+
+fn status_error(operation: &str, status: reqwest::StatusCode) -> String {
+    let code = status.as_u16();
+    let (kind, reason) = match code {
+        401 | 403 => ("unauthorized", "，请检查源配置中的账号和访问权限"),
+        404 | 410 => ("not_found", "，请检查地址或目录是否仍存在"),
+        429 => ("network", "，服务器限制了请求频率，请稍后重试"),
+        500..=599 => ("network", "，服务器未能完成请求"),
+        _ => ("network", ""),
+    };
+    format!("{kind}: WebDAV {operation}失败（HTTP {code}）{reason}")
+}
+
+async fn read_body(mut response: reqwest::Response) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| request_error("响应读取", &error))? {
+        if bytes.len() + chunk.len() > 2 * 1024 * 1024 { return Err("parse: WebDAV 响应超过读取上限".into()); }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|_| "parse: WebDAV 响应编码无效".into())
 }
 
 /// 一次 PROPFIND 的结果
@@ -322,98 +417,52 @@ fn server_of_value(v: &serde_json::Value) -> Option<DavServer> {
 
 /// 多状态 XML → (自身是否文件夹, 子项)
 ///
-/// # 为什么用正则切 `<…:response` 而不是 XML 解析器
-/// ```text
-/// 本仓不新增运行时依赖（诚实契约第 4 条），而 PROPFIND 的响应形状非常固定：
-/// 每个条目都在一个 `<前缀:response>` 里，含 `<前缀:href>`、可选 `<前缀:collection/>`、
-/// `<前缀:getcontentlength>`、`<前缀:getlastmodified>`。
-/// ⇒ 按前缀**通配**（`[A-Za-z0-9]+`）切块，避免绑定 `D:` / `d:` / `lp1:` 某一种前缀。
-/// ```
-pub fn parse_multistatus(xml: &str, requested_path: &str) -> (bool, Vec<CspItem>) {
-    let re_start = regex::Regex::new(r"(?is)<[a-z0-9]+:response\b").expect("dav response");
-    let re_href = regex::Regex::new(r"(?is)<[a-z0-9]+:href[^>]*>([^<]*)<").expect("dav href");
-    let re_coll =
-        regex::Regex::new(r"(?is)<[a-z0-9]+:resourcetype[^>]*>\s*<[a-z0-9]+:collection")
-            .expect("dav collection");
-    let re_len = regex::Regex::new(r"(?is)<[a-z0-9]+:getcontentlength[^>]*>(\d+)<")
-        .expect("dav len");
-    let re_time = regex::Regex::new(r"(?is)<[a-z0-9]+:getlastmodified[^>]*>([^<]*)<")
-        .expect("dav time");
-
-    let starts: Vec<usize> = re_start.find_iter(xml).map(|m| m.start()).collect();
-    let norm = |p: &str| p.trim().trim_end_matches('/').to_string();
-    let want = norm(requested_path);
-
+/// Namespace-aware parsing also handles default namespaces, entities, and a
+/// server that puts the requested resource after its children.
+fn parse_multistatus_checked(xml: &str, requested_path: &str) -> Result<(bool, Vec<CspItem>), String> {
+    let doc = roxmltree::Document::parse_with_options(xml, roxmltree::ParsingOptions {
+        nodes_limit: 100_000, ..Default::default()
+    }).map_err(|_| "parse: WebDAV 目录响应不是有效 XML")?;
+    if !doc.root_element().has_tag_name(("DAV:", "multistatus")) {
+        return Err("parse: WebDAV 响应缺少目录结果".into());
+    }
+    let normalized = |raw: &str| {
+        let path = reqwest::Url::parse(raw).map(|url| url.path().to_owned()).unwrap_or_else(|_| raw.to_owned());
+        urlencoding::decode(&path).map(|s| s.trim_end_matches('/').to_owned()).unwrap_or(path)
+    };
+    let want = normalized(requested_path);
     let mut self_is_dir = false;
-    let mut items: Vec<CspItem> = Vec::new();
-    for (i, &start) in starts.iter().enumerate() {
-        let end = starts.get(i + 1).copied().unwrap_or(xml.len());
-        let seg = &xml[start..end.min(xml.len())];
-        let Some(href) = re_href.captures(seg).map(|c| c[1].trim().to_string()) else {
-            continue;
-        };
-        let is_dir = re_coll.is_match(seg);
-        /*
-         * ★ 自身条目的两种形态：
-         *   ① href 与请求路径逐字相同（子目录/文件）；
-         *   ② 请求的是盘根（`/`）—— 此时服务端回的 href 是**服务自身的路径前缀**
-         *      （如 `/dav/`），与我们请求的 `/` 不同 ⇒ 若只按字符串比，会把根目录自己
-         *      当成一个名为 `dav` 的子文件夹列出来（真缺陷，空目录因此变成"1 条"）。
-         * ⇒ 根请求时**第一条必是自身**（DAV 规范：multistatus 的第一条就是请求的资源）。
-         */
-        if norm(&href) == want || (want.is_empty() && i == 0) {
+    let mut found_self = false;
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    for response in doc.root_element().children().filter(|n| n.has_tag_name(("DAV:", "response"))) {
+        let Some(href) = response.children().find(|n| n.has_tag_name(("DAV:", "href"))).and_then(|n| n.text()) else { continue; };
+        let properties: Vec<_> = response.children().filter(|n| n.has_tag_name(("DAV:", "propstat")))
+            .filter(|n| n.children().find(|s| s.has_tag_name(("DAV:", "status"))).and_then(|n| n.text())
+                .and_then(|s| s.split_whitespace().nth(1)).is_some_and(|status| status == "200"))
+            .filter_map(|n| n.children().find(|s| s.has_tag_name(("DAV:", "prop")))).collect();
+        if properties.is_empty() { continue; }
+        let is_dir = properties.iter().any(|n| n.descendants().any(|p| p.has_tag_name(("DAV:", "collection"))));
+        if normalized(href) == want {
+            found_self = true;
             self_is_dir = is_dir;
             continue;
         }
-        let name = href
-            .trim_end_matches('/')
-            .rsplit('/')
-            .next()
-            .map(|s| urlencoding::decode(s).map(|c| c.into_owned()).unwrap_or_else(|_| s.to_string()))
-            .unwrap_or_default();
-        if name.is_empty() || name.starts_with('.') {
-            continue;
-        }
-        if !is_dir && !is_media_name(&name) {
-            // 非媒体的普通文件（字幕/封面/nfo）不列 —— 点了也放不了
-            continue;
-        }
-        let subtitle = if is_dir {
-            "文件夹".to_string()
-        } else {
-            let size = re_len
-                .captures(seg)
-                .and_then(|c| c[1].parse::<u64>().ok())
-                .map(human_size)
-                .unwrap_or_else(|| "文件".to_string());
-            let when = re_time
-                .captures(seg)
-                .map(|c| c[1].trim().to_string())
-                .unwrap_or_default();
-            if when.is_empty() {
-                size
-            } else {
-                format!("{size} · {when}")
-            }
+        if !seen.insert(href.to_owned()) { continue; }
+        let href_path = reqwest::Url::parse(href).map(|url| url.path().to_owned()).unwrap_or_else(|_| href.to_owned());
+        let name = href_path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+        let name = urlencoding::decode(name).map(|s| s.into_owned()).unwrap_or_else(|_| name.to_owned());
+        if name.is_empty() || name.starts_with('.') || (!is_dir && !is_media_name(&name)) { continue; }
+        let property = |key| properties.iter().flat_map(|n| n.children()).find(|n| n.has_tag_name(("DAV:", key))).and_then(|n| n.text());
+        let subtitle = if is_dir { "文件夹".into() } else {
+            let size = property("getcontentlength").and_then(|s| s.parse().ok()).map(human_size).unwrap_or_else(|| "文件".into());
+            property("getlastmodified").filter(|s| !s.is_empty()).map(|when| format!("{size} · {when}")).unwrap_or(size)
         };
-        items.push(CspItem {
-            id: href,
-            title: name,
-            cover: None,
-            subtitle: Some(subtitle),
-        });
-        if items.len() >= 500 {
-            break;
-        }
+        items.push(CspItem { id:href.into(), title:name, cover:None, subtitle:Some(subtitle) });
     }
-    // 文件夹在前，同类按名字
-    items.sort_by(|a, b| {
-        let af = a.subtitle.as_deref().unwrap_or("").starts_with("文件夹");
-        let bf = b.subtitle.as_deref().unwrap_or("").starts_with("文件夹");
-        bf.cmp(&af)
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-    });
-    (self_is_dir, items)
+    if !found_self { return Err("parse: WebDAV 响应缺少所请求的文件或目录，可能无权访问".into()); }
+    items.sort_by(|a,b| is_folder(b).cmp(&is_folder(a)).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+    Ok((self_is_dir, items))
 }
 
 /// 媒体扩展名（与 LocalFile 的 DEX 列表同源，独立一份避免跨类依赖）
@@ -438,7 +487,11 @@ fn human_size(n: u64) -> String {
     }
 }
 
-// ══ ⚠️ **没有 `register_site!`**（原因见文件头：缺 ①②③）══
+crate::csp::register_site!(WebDAV);
+
+#[cfg(test)]
+#[path = "webdav_configured_tests.rs"]
+mod configured_tests;
 
 #[async_trait]
 impl CspSite for WebDAV {
@@ -446,8 +499,28 @@ impl CspSite for WebDAV {
         Self::CLASS
     }
 
+    fn needs_ext(&self) -> bool { true }
+
+    fn detail_owns_episode_catalogue(&self) -> bool { true }
+
+    fn requires_detail_for_play(&self, id: &str) -> bool {
+        Self::parse_tid(id).map_or(true, |(_, path)| {
+            let decoded = urlencoding::decode(&path).unwrap_or_else(|_| path.clone().into());
+            path.ends_with('/') || !is_media_name(&decoded)
+        })
+    }
+
+    fn set_http_context(&self, proxy: Arc<crate::proxy::ProxyStore>, provider: &str) {
+        self.client.set_proxy(proxy, provider);
+    }
+
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy { self.client.set_discovery_proxy(proxy); }
+        true
+    }
+
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
-        let servers = Self::need_servers(ext)?;
+        let servers = self.need_servers(ext).await?;
         let categories: Vec<CspCategory> = servers
             .iter()
             .enumerate()
@@ -471,17 +544,12 @@ impl CspSite for WebDAV {
     }
 
     async fn list(&self, tid: &str, page: u32, ext: &str) -> Result<CspList, String> {
-        let servers = Self::need_servers(ext)?;
+        let servers = self.need_servers(ext).await?;
         let (idx, path) = Self::parse_tid(tid)?;
         let srv = servers
             .get(idx)
             .ok_or_else(|| format!("盘序号 {idx} 超出范围（共 {} 个盘）", servers.len()))?;
         let l = self.listing(srv, idx, &path).await?;
-        if l.items.is_empty() {
-            return Err(format!(
-                "WebDAV 路径「{path}」能打开，但没列出任何文件夹或媒体文件（空目录，或该账号没有读权限）"
-            ));
-        }
         let page = if page == 0 { 1 } else { page };
         let start = ((page as usize) - 1) * PAGE_SIZE;
         if start >= l.items.len() {
@@ -493,7 +561,7 @@ impl CspSite for WebDAV {
                     total: Some(l.items.len() as u64),
                 });
             }
-            return Err(format!("WebDAV 路径「{path}」里没有可列出的条目"));
+            return Ok(CspList { items:Vec::new(), page, page_count:Some(1), total:Some(0) });
         }
         let items: Vec<CspItem> = l.items.iter().skip(start).take(PAGE_SIZE).cloned().collect();
         let page_count = ((l.items.len() + PAGE_SIZE - 1) / PAGE_SIZE).max(1) as u32;
@@ -506,7 +574,7 @@ impl CspSite for WebDAV {
     }
 
     async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
-        let servers = Self::need_servers(ext)?;
+        let servers = self.need_servers(ext).await?;
         let (idx, path) = Self::parse_tid(id)?;
         let srv = servers
             .get(idx)
@@ -521,8 +589,10 @@ impl CspSite for WebDAV {
             .unwrap_or_else(|| srv.name.clone());
 
         if l.self_is_dir {
-            let episodes: Vec<CspEpisode> = l
-                .items
+            let (files, partial) = if l.items.iter().any(is_folder) {
+                self.walk(srv, idx, &path, Some(l)).await?
+            } else { (l.items, false) };
+            let episodes: Vec<CspEpisode> = files
                 .iter()
                 .filter(|it| it.subtitle.as_deref().unwrap_or("").starts_with("文件夹") == false)
                 .map(|it| CspEpisode {
@@ -532,13 +602,17 @@ impl CspSite for WebDAV {
                 })
                 .collect();
             if episodes.is_empty() {
+                if partial {
+                    return Err(format!("文件夹「{name}」只扫描了部分目录，尚未找到可播放的媒体文件"));
+                }
                 return Err(format!("文件夹「{name}」里没有可播放的媒体文件"));
             }
             return Ok(CspDetail {
                 id: id.to_string(),
                 title: name,
                 cover: None,
-                description: Some(format!("WebDAV 文件夹，共 {} 个媒体文件", episodes.len())),
+                description: Some(format!("WebDAV 文件夹，共 {} 个媒体文件{}", episodes.len(),
+                    if partial { "；目录较大或部分请求未完成，当前只显示已读取的内容" } else { "" })),
                 episodes,
             });
         }
@@ -560,13 +634,41 @@ impl CspSite for WebDAV {
         })
     }
 
-    /// 搜索：DAV 没有统一的搜索协议 ⇒ 明确不支持（DEX 也没有 searchContent）
+    /// DAV has no universal search endpoint; search filenames in bounded
+    /// directory listings and label partial results instead of claiming all.
     fn supports_search(&self) -> bool {
-        false
+        true
     }
 
-    async fn search(&self, _kw: &str, _page: u32, _ext: &str) -> Result<CspList, String> {
-        Err("WebDAV 不支持搜索：DAV 协议没有统一的全文检索，请在分类里逐级浏览".to_string())
+    async fn search(&self, kw: &str, page: u32, ext: &str) -> Result<CspList, String> {
+        let keyword = kw.trim().to_lowercase();
+        if keyword.is_empty() { return Err("搜索关键词为空".into()); }
+        let servers = self.need_servers(ext).await?;
+        let mut items = Vec::new();
+        let mut partial = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        for (idx, server) in servers.iter().enumerate() {
+            match tokio::time::timeout_at(deadline, self.walk(server, idx, "/", None)).await {
+                Ok(Ok((files, incomplete))) => {
+                    partial |= incomplete;
+                    items.extend(files.into_iter().filter(|item| item.title.to_lowercase().contains(&keyword)));
+                }
+                result => {
+                    if items.is_empty() { return Err(match result {
+                        Ok(Err(error)) => error, _ => "network: WebDAV 搜索目录超时，请缩小服务根目录后重试".into()
+                    }); }
+                    partial = true;
+                    break;
+                }
+            }
+        }
+        if partial && items.is_empty() { return Err("WebDAV 仅搜索了部分目录，尚未找到匹配文件".into()); }
+        if partial { for item in &mut items { item.subtitle = Some("局部搜索结果".into()); } }
+        let total = items.len();
+        let page = page.max(1);
+        let start = (page as usize - 1).saturating_mul(PAGE_SIZE);
+        Ok(CspList { items:items.into_iter().skip(start).take(PAGE_SIZE).collect(), page,
+            total:Some(total as u64), page_count:Some(total.div_ceil(PAGE_SIZE).max(1) as u32) })
     }
 
     /// 取流：媒体文件 → 直链 + `Authorization: Basic …`
@@ -574,7 +676,7 @@ impl CspSite for WebDAV {
     /// ★ 这不是「分享页当直链」：WebDAV 的文件 URL 本身就是可播的媒体所在，
     ///   认证走请求头（`CspPlay.headers` 会被 provider 带进播放器）。
     async fn play(&self, _flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
-        let servers = Self::need_servers(ext)?;
+        let servers = self.need_servers(ext).await?;
         let (idx, path) = Self::parse_tid(id)?;
         let srv = servers
             .get(idx)
@@ -591,13 +693,56 @@ impl CspSite for WebDAV {
         if !is_media_name(&name) {
             return Err(format!("「{name}」不是可识别的媒体文件（按扩展名判断）"));
         }
-        let url = Self::url_of(&srv.server, &path);
+        let original = self.target(srv, &path)?;
+        // Some DAV gateways reject open-ended Range requests before redirecting.
+        // Resolve with one bounded byte; never buffer the response body here.
+        let client = self.client.client()?;
+        let auth = Self::auth_header(srv);
+        let deadline = tokio::time::Instant::now() + FILE_PROBE_TIMEOUT;
+        let probe = || {
+            let mut request = client.get(original.clone())
+                .header(reqwest::header::RANGE, "bytes=0-0")
+                .timeout(deadline.saturating_duration_since(tokio::time::Instant::now()));
+            if let Some(auth) = &auth {
+                request = request.header(reqwest::header::AUTHORIZATION, auth);
+            }
+            request.send()
+        };
+        let mut response = probe().await.map_err(|error| request_error("文件地址请求", &error))?;
+        let retry_at = tokio::time::Instant::now() + FILE_PROBE_RETRY_DELAY;
+        if matches!(response.status().as_u16(), 500 | 502 | 503 | 504)
+            && !response.headers().contains_key(reqwest::header::RETRY_AFTER)
+            && retry_at < deadline
+        {
+            let first_status = response.status();
+            drop(response);
+            tokio::time::sleep_until(retry_at).await;
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!("HTTP {}：WebDAV 服务器读取文件失败", first_status.as_u16()));
+            }
+            response = probe().await.map_err(|_| format!(
+                "HTTP {}：WebDAV 服务器读取文件失败，重试未完成", first_status.as_u16()
+            ))?;
+        }
+        let status = response.status();
+        if !status.is_success() {
+            return Err(status_error("文件读取", status));
+        }
+        let content_type = response.headers().get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+        if ["html", "json", "xml", "text/plain"].iter().any(|kind| content_type.contains(kind)) {
+            return Err("parse: WebDAV 文件地址返回了网页或错误信息，没有返回媒体数据".into());
+        }
+        let resolved = response.url().clone();
+        self.client.check_url(resolved.as_str())?;
         let mut headers: Vec<(String, String)> = vec![("User-Agent".to_string(), UA.to_string())];
-        if let Some(a) = Self::auth_header(srv) {
-            headers.push(("Authorization".to_string(), a));
+        if resolved.origin() == original.origin() {
+            if let Some(a) = auth {
+                headers.push(("Authorization".to_string(), a));
+            }
         }
         Ok(vec![CspPlay {
-            url,
+            url: resolved.to_string(),
             headers,
             label: Some("WebDAV".to_string()),
         }])
@@ -885,17 +1030,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn detail_reuses_first_listing_and_keeps_media_when_a_child_fails() {
+        use axum::{http::StatusCode, response::IntoResponse};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let root_reads = AtomicUsize::new(0);
+        let stub = super::super::http_context::test_support::serve(move |request| {
+            if request.uri.path() == "/dav/" && root_reads.fetch_add(1, Ordering::Relaxed) == 0 {
+                (StatusCode::MULTI_STATUS, ROOT_XML).into_response()
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            }
+        }).await;
+        let ext = serde_json::json!({"server": format!("{}/dav", stub.url)}).to_string();
+        let detail = WebDAV::new()
+            .detail("0", &ext)
+            .await
+            .expect("子目录失败时应保留已读到的视频");
+        assert_eq!(detail.episodes.len(), 1);
+        assert_eq!(detail.episodes[0].title, "a.mp4");
+        assert!(detail.description.unwrap().contains("只显示已读取的内容"));
+        let hits = stub.hits.lock().unwrap();
+        let paths: Vec<_> = hits.iter().map(|hit| hit.uri.path()).collect();
+        assert_eq!(paths, ["/dav/", "/dav/%E7%94%B5%E5%BD%B1/"]);
+    }
+
+    #[tokio::test]
     async fn play_returns_direct_url_with_authorization_header() {
-        let stub = start_stub(body_for);
-        let run = |port: u16| async move {
-            let ext = format!(
-                r#"{{"drives":[{{"name":"测试盘","server":"http://127.0.0.1:{port}/dav","user":"u","pass":"p"}}]}}"#
-            );
-            WebDAV::new().play("WebDAV", "0|/dav/a.mp4", &ext).await
-        };
-        let got = run(stub.port).await.expect("取流应成功");
+        use axum::response::IntoResponse;
+        let stub = super::super::http_context::test_support::serve(|request| {
+            assert_eq!(request.method.as_str(), "GET");
+            assert_eq!(request.headers["range"], "bytes=0-0");
+            assert_eq!(request.headers["authorization"], format!("Basic {}", b64_encode(b"u:p")));
+            (axum::http::StatusCode::PARTIAL_CONTENT, [("content-type", "video/mp4")], "x").into_response()
+        }).await;
+        let ext = serde_json::json!({"server":format!("{}/dav", stub.url), "user":"u", "pass":"p"}).to_string();
+        let got = WebDAV::new().play("WebDAV", "0|/dav/a.mp4", &ext).await.expect("取流应成功");
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].url, format!("http://127.0.0.1:{}/dav/a.mp4", stub.port));
+        assert_eq!(got[0].url, format!("{}/dav/a.mp4", stub.url));
         assert_eq!(got[0].label.as_deref(), Some("WebDAV"));
         assert!(
             got[0]
@@ -907,7 +1079,7 @@ mod tests {
         );
         // 文件夹不可播
         let dir = WebDAV::new()
-            .play("WebDAV", "0|/dav/%E7%94%B5%E5%BD%B1/", &stub.ext())
+            .play("WebDAV", "0|/dav/%E7%94%B5%E5%BD%B1/", &ext)
             .await
             .expect_err("文件夹不可播");
         assert!(dir.contains("文件夹"), "{dir}");
@@ -927,8 +1099,9 @@ mod tests {
             .list("0", 1, &stub.ext())
             .await
             .expect_err("401 必须 Err");
-        assert!(e.contains("401"), "{e}");
-        assert!(e.contains("账号/密码不对"), "{e}");
+        assert!(e.starts_with("unauthorized:"), "{e}");
+        assert!(e.contains("HTTP 401"), "{e}");
+        assert!(e.contains("账号和访问权限"), "{e}");
     }
 
     #[tokio::test]
@@ -943,14 +1116,10 @@ mod tests {
 
     /// ★ 判据三条缺 ①②③ ⇒ 必须**不注册**
     #[test]
-    fn webdav_must_not_be_registered_without_ext() {
-        let flat = crate::csp::shared::impl_src_only(include_str!("webdav.rs"));
-        assert!(!flat.contains("register_site!(WebDAV)"), "★ 无 ext 不许注册");
-        assert!(
-            !crate::csp::is_implemented("csp_WebDAV"),
-            "★ 不许进注册表（否则会暴露一条只有「请填地址」的空源）"
-        );
-        assert!(!WebDAV::new().supports_search(), "★ DAV 无统一搜索 ⇒ 不许假能力位");
+    fn webdav_is_registered_only_for_configured_imports() {
+        assert!(crate::csp::is_implemented("csp_WebDAV"));
+        assert!(crate::csp::class_needs_ext("WebDAV"));
+        assert!(WebDAV::new().supports_search());
     }
 
     #[test]
@@ -958,7 +1127,6 @@ mod tests {
         let flat = crate::csp::shared::impl_src_only(include_str!("webdav.rs"));
         let t = flat.find(".timeout(TIMEOUT)").expect("timeout");
         let p = flat.find(".no_proxy()").expect("★ no_proxy 必须存在");
-        let b = flat.find(".build()").expect("build");
-        assert!(t < p && p < b, "timeout → no_proxy → build");
+        assert!(t < p, "timeout precedes the default direct policy");
     }
 }

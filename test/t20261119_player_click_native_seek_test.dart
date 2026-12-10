@@ -107,9 +107,11 @@ void main() {
     }
   });
 
-  testWidgets('mouse click moves the native playhead under double-tap parent', (
-    tester,
-  ) async {
+  Future<void> verifyNativeSeek(
+    WidgetTester tester, {
+    required bool drag,
+  }) async {
+    final gesture = drag ? 'drag' : 'click';
     final root = Directory.systemTemp.createTempSync('sourin-click-seek-');
     final media = _writeMedia(root);
     AppPlayer? player;
@@ -162,19 +164,35 @@ void main() {
         ),
       );
       final rect = tester.getRect(find.byType(PlayerProgressSlider));
+      Offset at(double fraction) =>
+          Offset(rect.left + rect.width * fraction, rect.center.dy);
       final mouse = await tester.startGesture(
-        Offset(rect.left + rect.width * .75, rect.center.dy),
+        at(drag ? .03 : .75),
         kind: PointerDeviceKind.mouse,
       );
+      if (drag) {
+        for (final fraction in [.25, .5, .75]) {
+          await mouse.moveTo(at(fraction));
+          await tester.pump(const Duration(milliseconds: 30));
+        }
+        expect(commits, 0, reason: 'Dragging only previews the new position.');
+        expect(
+          double.parse(
+            await _nativeFuture(tester, native.getProperty('time-pos')),
+          ),
+          closeTo(0, .05),
+          reason: 'The media must remain at its old position until release.',
+        );
+      }
       await mouse.up();
       await tester.pump(const Duration(milliseconds: 400));
-      expect(commits, 1, reason: 'A click must commit without any drag.');
+      expect(commits, 1, reason: 'A $gesture must commit exactly once.');
       expect(seeking, isNotNull);
       await _nativeFuture(tester, seeking!);
       await _until(
         tester,
         () => observed.any((value) => value.inMilliseconds >= 22000),
-        'A click did not update the native position stream',
+        'The $gesture did not update the native position stream',
       );
       final position = double.parse(
         await _nativeFuture(tester, native.getProperty('time-pos')),
@@ -188,23 +206,25 @@ void main() {
         () =>
             actualPlayer.state.position - before >=
             const Duration(milliseconds: 300),
-        'Playback did not advance from the clicked position',
+        'Playback did not advance from the selected position',
       );
       expect(
         actualPlayer.state.position - before,
         greaterThanOrEqualTo(const Duration(milliseconds: 300)),
-        reason: 'Playback must continue from the clicked position.',
+        reason: 'Playback must continue from the selected position.',
       );
       expect(errors, isEmpty);
       // ignore: avoid_print
       print(
-        'NATIVE_CLICK_SEEK position=$position commits=$commits '
+        'NATIVE_SEEK gesture=$gesture position=$position commits=$commits '
         'advancedMs=${(actualPlayer.state.position - before).inMilliseconds}',
       );
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
-      if (positions != null) await _nativeFuture(tester, positions.cancel());
+      if (positions != null) {
+        await _nativeFuture(tester, positions.cancel());
+      }
       if (errorSubscription != null) {
         await _nativeFuture(tester, errorSubscription.cancel());
       }
@@ -214,5 +234,13 @@ void main() {
       await tester.pump(const Duration(seconds: 6));
       if (root.existsSync()) root.deleteSync(recursive: true);
     }
-  });
+  }
+
+  for (final drag in [false, true]) {
+    final gesture = drag ? 'drag' : 'click';
+    testWidgets(
+      'mouse $gesture moves the native playhead under double-tap parent',
+      (tester) => verifyNativeSeek(tester, drag: drag),
+    );
+  }
 }

@@ -663,6 +663,10 @@ impl MediaProvider for TvboxAggregate {
         &self.manifest
     }
 
+    fn playback_csp_class(&self, id: &MediaId) -> Option<&'static str> {
+        self.route(&id.native).ok()?.0.csp_class()
+    }
+
     /// ★★★ 2026-10-27（N9）：**home() 收敛为单个「渠道条」区块**，不再扇出
     ///
     /// # 修的是什么（Owner 原话）

@@ -2,7 +2,7 @@
 //  csp_JuheSo —— 「聚合」网盘搜索（**纯搜索源**）的 Rust 重写
 // ═══════════════════════════════════════════════════════════════════════
 //
-// # 这个类为什么**没有** `register_site!`（三条判据缺第 ③条：真网取不到数据）
+// # 参考条目与旧地址的取证
 // ```text
 // ① 订阅里这 1 站   ✓（{"key":"聚合","api":"csp_JuheSo","searchable":1}）
 // ② 有可用 host     ✓（DEX `[E]` 硬编码 https://so.n13.club）
@@ -22,9 +22,7 @@
 // $ nslookup n13.club → *** Non-existent domain      ← 连父域 n13.club 都不存在
 // ```
 // ⇒ 站点是**整体下线**（父域没了），不是"风控壳页"也不是"要带某个头"。
-//   按本仓纪律：**如实登记，不注册**；实现照写，一旦域名回来只需加一行注册。
-//   （同类先例：`.probe` 里 `sd.sduc.site` 稳定 522、兄弟镜像仍 200 —— 那种是"可用但慢"，
-//    与本例"域名不存在"不是一回事。）
+//   适配器需要用户明确配置可用的 `ext.site`，不会自动请求旧地址。
 //
 // # 协议（DEX `[E]` = searchContent 逐字）
 // ```text
@@ -34,8 +32,7 @@
 //      条目键：vod_id / url / vod_name / note / vod_remarks / datetime / vod_pic
 //      ★ DEX 里还有 `_json`：`merged_by_type` 可能是**一段 JSON 字符串**
 // ```
-// ★ DEX 里 `DEFAULT_HOST` 之外**没有**任何 host 字面量；这里保留 `ext.site` 覆盖，
-//   只用于"域名迁移后重新指向"这一种情况，并在文件里标明默认值来自哪里。
+// ★ DEX 只提供了旧地址，参考订阅没有 ext。
 //
 // # ⚠️ 取证局限
 // ```text
@@ -45,18 +42,19 @@
 
 use async_trait::async_trait;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::time::Duration;
 
+use super::http_context::{CspHttpContext, bounded_response_text};
+use super::pan_sou::{configured_host, share_detail, share_play, share_url};
 use super::{CspDetail, CspHome, CspItem, CspList, CspPlay, CspSite};
 
 /// DEX `[E]` 的 UA（逐字）
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
 
-/// DEX `[E]` 里硬编码的站点（逐字）
-pub const DEFAULT_HOST: &str = "https://so.n13.club";
-
 const TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_SEARCH_BODY: usize = 2 * 1024 * 1024;
 
 /// DEX 逐字：`&format=merged&page_size=50&page=1`
 const QUERY_TAIL: &str = "&format=merged&page_size=50&page=1";
@@ -118,37 +116,26 @@ const CLOUDS: &[(&str, &str, &str)] = &[
 ];
 
 pub struct JuheSo {
-    client: reqwest::Client,
+    http: CspHttpContext,
 }
 
 impl JuheSo {
     pub const CLASS: &'static str = "JuheSo";
 
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .user_agent(UA)
-            .timeout(TIMEOUT)
-            // 与 pan_web_share / zhinan 同一条纪律：不读系统代理
-            //（代理会把"站点可用"测成"全宕"，且错误文本不含真因）
-            .no_proxy()
-            .build()
-            .expect("build juhe_so http client");
-        Self { client }
+        Self {
+            http: CspHttpContext::new(|| reqwest::Client::builder().user_agent(UA).timeout(TIMEOUT)),
+        }
     }
 
-    /// host：DEX 硬编码优先；`ext.site` 只用于"域名迁移后重新指向"
-    pub fn host_of(ext: &str) -> String {
-        let pick = |k: &str| -> Option<String> {
-            crate::tvbox::parse_loose_json(ext)
-                .ok()?
-                .get(k)
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().trim_end_matches('/').to_string())
-                .filter(|s| s.starts_with("http"))
-        };
-        pick("site")
-            .or_else(|| pick("host"))
-            .unwrap_or_else(|| DEFAULT_HOST.to_string())
+    fn host_of(ext: &str) -> Option<String> {
+        configured_host(ext, &["site", "host"])
+    }
+
+    pub(crate) fn need_host(ext: &str) -> Result<String, String> {
+        Self::host_of(ext).ok_or_else(|| {
+            "聚合网盘搜索待配置：请在订阅的 ext 中填写有效的 site（HTTP 或 HTTPS 地址）".into()
+        })
     }
 
     /// 搜索 URL（DEX 逐字拼法：`?kw=` + kw + `&format=merged&page_size=50&page=1`）
@@ -164,10 +151,6 @@ impl Default for JuheSo {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn head(s: &str) -> String {
-    s.chars().take(120).collect::<String>().replace('\n', " ")
 }
 
 fn icon_of(cloud: &str) -> Option<&'static str> {
@@ -201,17 +184,24 @@ pub fn parse_merged(v: &Value) -> Vec<CspItem> {
         return Vec::new();
     };
     let mut out: Vec<CspItem> = Vec::new();
-    let mut push = |cloud: &str, arr: &Vec<Value>, out: &mut Vec<CspItem>| {
+    let mut seen = HashSet::new();
+    let mut push = |cloud: &str, arr: &[Value], out: &mut Vec<CspItem>| {
         for it in arr {
             if out.len() >= MAX_ITEMS {
                 return;
             }
-            let url = it
-                .get("url")
-                .and_then(|u| u.as_str())
-                .map(|s| s.trim())
-                .filter(|s| s.starts_with("http"));
-            let Some(url) = url else { continue };
+            let Some((mut url, _)) = it.get("url").and_then(Value::as_str).and_then(share_url) else {
+                continue;
+            };
+            if !url.query_pairs().any(|(key, _)| key == "pwd") {
+                if let Some(password) = it.get("password").and_then(Value::as_str)
+                    .map(str::trim).filter(|password| !password.is_empty()) {
+                    url.query_pairs_mut().append_pair("pwd", password);
+                }
+            }
+            if !seen.insert(url.to_string()) {
+                continue;
+            }
             let title = it
                 .get("note")
                 .and_then(|n| n.as_str())
@@ -236,7 +226,7 @@ pub fn parse_merged(v: &Value) -> Vec<CspItem> {
                         .filter(|s| !s.is_empty())
                 });
             out.push(CspItem {
-                id: url.to_string(),
+                id: format!("juheso:{}", serde_json::json!([url.as_str(), &title, cloud])),
                 title,
                 cover: icon_of(cloud).map(|s| s.to_string()),
                 subtitle,
@@ -260,29 +250,7 @@ pub fn parse_merged(v: &Value) -> Vec<CspItem> {
     out
 }
 
-/// 是不是网盘分享页（play 的自证）
-pub fn is_pan_share(url: &str) -> bool {
-    const HOSTS: &[&str] = &[
-        "pan.quark.cn",
-        "pan.baidu.com",
-        "drive.uc.cn",
-        "aliyundrive.com",
-        "alipan.com",
-        "cloud.189.cn",
-        "cloud.189.com",
-        "115.com",
-        "115cdn.com",
-        "anxia.com",
-        "guangyapan.com",
-        "pan.xunlei.com",
-        "123pan.com",
-        "123684.com",
-        "123865.com",
-    ];
-    HOSTS.iter().any(|h| url.contains(h))
-}
-
-// ══ ⚠️ **没有 `register_site!`**：订阅 ①有站、②有 host、③**host 的 DNS 不存在** ══
+crate::csp::register_site!(JuheSo);
 
 #[async_trait]
 impl CspSite for JuheSo {
@@ -290,11 +258,32 @@ impl CspSite for JuheSo {
         Self::CLASS
     }
 
-    async fn home(&self, _ext: &str) -> Result<CspHome, String> {
+    fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
+        self.http.set_proxy(proxy, provider);
+    }
+
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy {
+            self.http.set_discovery_proxy(proxy);
+        }
+        true
+    }
+
+    fn needs_ext(&self) -> bool { true }
+
+    fn is_search_only(&self) -> bool { true }
+
+    fn validate_config(&self, ext: &str) -> Result<(), String> {
+        Self::need_host(ext).map(drop)
+    }
+
+    async fn home(&self, ext: &str) -> Result<CspHome, String> {
+        Self::need_host(ext)?;
         Err("JuheSo 是纯搜索源（DEX 只有 search）：没有分类表".to_string())
     }
 
-    async fn list(&self, tid: &str, _page: u32, _ext: &str) -> Result<CspList, String> {
+    async fn list(&self, tid: &str, _page: u32, ext: &str) -> Result<CspList, String> {
+        Self::need_host(ext)?;
         Err(format!("JuheSo 是纯搜索源，没有分类列表（收到 tid={tid}）"))
     }
 
@@ -303,83 +292,62 @@ impl CspSite for JuheSo {
         if kw.is_empty() {
             return Err("搜索关键词为空".to_string());
         }
-        let _ = page; // DEX 的 URL 里写死 page=1
-        let host = Self::host_of(ext);
+        let host = Self::need_host(ext)?;
+        if page > 1 {
+            return Ok(CspList { page, page_count: Some(1), ..Default::default() });
+        }
         let url = Self::search_url(&host, kw);
+        self.http.check_url(&url)?;
         let resp = self
-            .client
+            .http.client().map_err(|e| format!("network: 聚合网盘搜索 {e}"))?
             .get(&url)
             .send()
             .await
-            .map_err(|e| {
-                format!(
-                    "请求失败（{url}）：{e} —— ★ 该 host 的 DNS 在 2026-10-27 实测为 NXDOMAIN\
-                     （父域 n13.club 也不存在，见文件头取证），所以这条错误通常意味着\
-                     『站点整体下线』而不是『本机网络问题』"
-                )
-            })?;
+            .map_err(|e| format!("network: 聚合网盘搜索请求失败：{}", e.without_url()))?;
         let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| format!("读取失败（{url}）：{e}"))?;
         if !status.is_success() {
-            return Err(format!("HTTP {status}（{url}）：{}", head(&text)));
+            return Err(format!("network: 聚合网盘搜索返回 HTTP {}", status.as_u16()));
         }
+        let text = bounded_response_text(resp, MAX_SEARCH_BODY, "聚合网盘搜索").await?;
         let v = crate::tvbox::parse_loose_json(&text)
-            .map_err(|e| format!("响应不是 JSON：{e}（前 120 字：{}）", head(&text)))?;
+            .map_err(|_| "parse: 聚合网盘搜索结果不是有效 JSON")?;
         let code = v.get("code").and_then(|c| c.as_i64()).unwrap_or(200);
         if code != 200 {
-            return Err(format!("接口 code={code}（kw={kw}）—— 可能接口改版/风控"));
+            return Err(format!("network: 聚合网盘搜索接口返回 code={code}"));
         }
         let items = parse_merged(&v);
         if items.is_empty() && merged_map(&v).is_none() {
-            return Err(format!(
-                "响应里没有 data.merged_by_type（kw={kw}）—— 可能接口改版/风控壳页\
-                 （前 120 字：{}）",
-                head(&text)
-            ));
+            return Err("parse: 聚合网盘搜索结果缺少 data.merged_by_type".into());
         }
+        let total = items.len() as u64;
         Ok(CspList {
             items,
             page: 1,
-            page_count: None,
-            total: None,
+            page_count: Some(1),
+            total: Some(total),
         })
     }
 
     fn supports_search(&self) -> bool {
-        // 实现完整，但**host 已 NXDOMAIN ⇒ 未实测**（不注册，故不影响 registry）
         true
     }
 
-    async fn detail(&self, id: &str, _ext: &str) -> Result<CspDetail, String> {
-        Err(format!(
-            "JuheSo 没有详情页：搜索结果本身就是网盘分享页（id={}）",
-            id.chars().take(48).collect::<String>()
-        ))
+    async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
+        Self::need_host(ext)?;
+        share_detail(id, "juheso:", icon_of)
     }
 
     async fn play(&self, flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
-        let url = id.trim();
-        if !is_pan_share(url) {
-            return Err(format!(
-                "JuheSo 的剧集 id 必须是网盘分享页 URL，实际：{}（线路={flag}）",
-                url.chars().take(48).collect::<String>()
-            ));
-        }
-        let host = Self::host_of(ext);
-        Ok(vec![CspPlay {
-            url: url.to_string(),
-            headers: vec![("Referer".to_string(), format!("{host}/"))],
-            label: Some(format!("{flag}（分享页）")),
-        }])
+        Self::need_host(ext)?;
+        share_play(flag, id)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CONFIG: &str = r#"{"site":"https://fixture.invalid/juhe"}"#;
 
     /// ⚠️ 不是真网响应（host NXDOMAIN ⇒ 取不到）：按 DEX 常量还原的分层与字段名
     const SHAPE_FIXTURE: &str = r#"{"code":200,"data":{"merged_by_type":{
@@ -394,27 +362,24 @@ mod tests {
     }
 
     #[test]
-    fn must_not_be_registered_because_the_host_is_dead() {
-        let flat = crate::csp::shared::impl_src_only(include_str!("juhe_so.rs"));
-        assert!(
-            !flat.contains("register_site!(JuheSo)"),
-            "★ ③ 真网取不到数据（DNS NXDOMAIN）⇒ 本批不许注册"
-        );
-        assert!(
-            !crate::csp::is_implemented("csp_JuheSo"),
-            "★ 不许进注册表"
-        );
+    fn registers_as_configured_search_only() {
+        let site = crate::csp::route("csp_JuheSo").unwrap();
+        assert!(site.needs_ext() && site.is_search_only() && site.supports_search());
+        assert!(site.validate_config("").unwrap_err().contains("待配置"));
+        assert!(site.validate_config(CONFIG).is_ok());
     }
 
     #[test]
-    fn host_is_the_dex_literal_and_ext_can_retarget_it() {
-        assert_eq!(JuheSo::host_of(""), "https://so.n13.club");
-        assert_eq!(JuheSo::host_of("{}"), DEFAULT_HOST);
+    fn host_requires_explicit_http_configuration() {
+        assert_eq!(JuheSo::host_of(""), None);
+        assert_eq!(JuheSo::host_of("{}"), None);
         assert_eq!(
-            JuheSo::host_of(r#"{"site":"https://so2.example.com/"}"#),
-            "https://so2.example.com"
+            JuheSo::host_of(r#"{"site":"https://so2.example.com/"}"#).as_deref(),
+            Some("https://so2.example.com")
         );
-        assert_eq!(JuheSo::host_of(r#"{"site":"nope"}"#), DEFAULT_HOST);
+        assert_eq!(JuheSo::host_of(r#"{"site":"https://user@example.com/"}"#), None);
+        assert_eq!(JuheSo::host_of(r#"{"site":"https://example.com/?key=abc"}"#), None);
+        assert_eq!(JuheSo::host_of(r#"{"site":"nope"}"#), None);
     }
 
     #[test]
@@ -430,7 +395,8 @@ mod tests {
         let v = crate::tvbox::parse_loose_json(SHAPE_FIXTURE).unwrap();
         let items = parse_merged(&v);
         assert_eq!(items.len(), 3);
-        assert_eq!(items[0].id, "https://www.alipan.com/s/abc");
+        let detail = share_detail(&items[0].id, "juheso:", icon_of).unwrap();
+        assert_eq!(detail.episodes[0].id, "https://www.alipan.com/s/abc");
         assert_eq!(items[0].title, "三体 4K");
         assert_eq!(items[0].subtitle.as_deref(), Some("2026-10-01"));
         assert!(items[0].cover.as_deref().unwrap_or_default().contains("aliyun.jpg"));
@@ -449,7 +415,8 @@ mod tests {
         let v = crate::tvbox::parse_loose_json(&outer).unwrap();
         let items = parse_merged(&v);
         assert_eq!(items.len(), 1, "★ 字符串形态必须也认（DEX 的 `_json`）");
-        assert_eq!(items[0].id, "https://pan.quark.cn/s/str");
+        let detail = share_detail(&items[0].id, "juheso:", icon_of).unwrap();
+        assert_eq!(detail.episodes[0].id, "https://pan.quark.cn/s/str");
     }
 
     #[test]
@@ -465,38 +432,44 @@ mod tests {
     #[tokio::test]
     async fn search_only_source_reports_what_it_does_not_have() {
         let s = JuheSo::new();
-        let h = s.home("").await.expect_err("没有 homeContent");
+        let h = s.home(CONFIG).await.expect_err("没有 homeContent");
         assert!(h.contains("纯搜索源"), "{h}");
-        let l = s.list("1", 1, "").await.expect_err("没有 categoryContent");
+        let l = s.list("1", 1, CONFIG).await.expect_err("没有 categoryContent");
         assert!(l.contains("没有分类列表"), "{l}");
-        let d = s.detail("x", "").await.expect_err("没有详情页");
-        assert!(d.contains("没有详情页"), "{d}");
         // 空关键词在网络前就拦掉（否则会打到死域名上，错误文案会误导成"网络问题"）
         assert!(s.search("  ", 1, "").await.is_err());
+        assert!(s.search("三体", 2, CONFIG).await.unwrap().items.is_empty());
     }
 
     #[tokio::test]
     async fn play_refuses_non_share_ids() {
         let s = JuheSo::new();
         let e = s
-            .play("夸克", "https://example.com/a.m3u8", "")
+            .play("夸克", "https://example.com/s/pan.quark.cn", CONFIG)
             .await
             .expect_err("★ 非分享页必须 Err");
-        assert!(e.contains("必须是网盘分享页"), "{e}");
+        assert!(e.contains("缺少有效的网盘分享地址"), "{e}");
         let ok = s
-            .play("夸克", "https://pan.quark.cn/s/abc", "")
+            .play("夸克", "https://pan.quark.cn/s/abc", CONFIG)
             .await
             .expect("分享页应可用");
-        assert_eq!(ok[0].label.as_deref(), Some("夸克（分享页）"));
+        assert_eq!(ok[0].label.as_deref(), Some("夸克"));
+        assert!(s.play("阿里", "https://www.alipan.com/s/abc", CONFIG).await
+            .unwrap_err().starts_with("unsupported:"));
     }
 
-    /// ★ 结构性判据：`.no_proxy()` 必须在 `.timeout(…)` 之后、`.build()` 之前
     #[test]
-    fn client_disables_proxy_between_timeout_and_build() {
-        let flat = crate::csp::shared::impl_src_only(include_str!("juhe_so.rs"));
-        let t = flat.find(".timeout(TIMEOUT)").expect("必须有 .timeout");
-        let n = flat.find(".no_proxy()").expect("★ 必须 .no_proxy()");
-        let b = flat.find(".build()").expect("必须有 .build()");
-        assert!(t < n && n < b, "★ 位置必须是 timeout → no_proxy → build");
+    fn detail_preserves_search_metadata_and_escapes_share_password() {
+        let result = serde_json::json!({"data":{"merged_by_type":{"quark":[
+            {"url":"https://pan.quark.cn/s/abc", "note":"选集验收", "password":"a+b&c"},
+            {"url":"https://pan.quark.cn/s/abc?pwd=a%2Bb%26c"},
+            {"url":"https://example.com/s/pan.quark.cn"}
+        ]}}});
+        let items = parse_merged(&result);
+        assert_eq!(items.len(), 1);
+        let detail = share_detail(&items[0].id, "juheso:", icon_of).unwrap();
+        assert_eq!(detail.title, "选集验收");
+        assert_eq!(detail.cover, items[0].cover);
+        assert_eq!(detail.episodes[0].id, "https://pan.quark.cn/s/abc?pwd=a%2Bb%26c");
     }
 }

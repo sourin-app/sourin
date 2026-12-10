@@ -1322,6 +1322,7 @@ class _DetailPageState extends State<DetailPage> {
   final Map<String, GlobalKey> _epKeys = <String, GlobalKey>{};
   final _episodeLayoutCache = EpisodeWrapLayoutCache();
   EpisodeWrapLayout? _episodeLayout;
+  Size? _episodeViewportSize;
 
   GlobalKey _epKeyFor(String id) => _epKeys.putIfAbsent(id, () => GlobalKey());
 
@@ -2271,16 +2272,15 @@ class _DetailPageState extends State<DetailPage> {
 
       if (preferred != null) {
         final preferredCode = preferred.code;
+        final catalogue = entry?.catalogueSource == preferredCode && entry?.catalogue != null
+            ? entry!.catalogue
+            : d.catalogueFromDetail(preferredCode);
         setState(() {
           _activeSource = preferredCode;
-          // 先用 detail 里已带的剧集占位，再按源拉一次权威列表
-          _episodes = d.episodes;
+          _episodes = catalogue ?? d.episodes;
+          if (catalogue != null) _pruneEpisodeKeys();
         });
-        if (entry?.catalogueSource == preferredCode && entry?.catalogue != null) {
-          setState(() {
-            _episodes = entry!.catalogue!;
-            _pruneEpisodeKeys();
-          });
+        if (catalogue != null) {
           _scheduleEpisodeScroll();
         } else {
           await _loadEpisodes(preferredCode);
@@ -2342,6 +2342,18 @@ class _DetailPageState extends State<DetailPage> {
         widget.provider == provider &&
         widget.id == id &&
         _activeSource == code;
+    // The player can report its initial episode while detail is still loading.
+    // Source-follow and explicit source picks must reuse the same catalogue too.
+    final catalogue = _detail?.catalogueFromDetail(code);
+    if (catalogue != null && isCurrent()) {
+      setState(() {
+        _episodes = catalogue;
+        _epsLoading = false;
+        _pruneEpisodeKeys();
+      });
+      _scheduleEpisodeScroll();
+      return true;
+    }
     setState(() => _epsLoading = true);
     try {
       /*
@@ -2376,6 +2388,12 @@ class _DetailPageState extends State<DetailPage> {
     final catalogueMatches = _detail?.episodes.where((e) => e.id == currentId).toList() ?? const <Episode>[];
     final current = _episodeById(currentId) ??
         (catalogueMatches.length == 1 ? catalogueMatches.single : null);
+    final previousLineIndex = current == null
+        ? -1
+        : _episodes.where((e) => e.flag == current.flag).toList().indexOf(current);
+    final catalogueLineIndex = current == null || previousLineIndex >= 0
+        ? -1
+        : _detail?.episodes.where((e) => e.flag == current.flag).toList().indexOf(current) ?? -1;
     final playerEpisode = widget.currentEpisodeId;
     final resumePosition =
         _pendingResumePosition?.inSeconds ?? _resume?.position ?? 0;
@@ -2398,9 +2416,16 @@ class _DetailPageState extends State<DetailPage> {
       return;
     }
     if (widget.embedded && widget.onPlay != null) {
-      final target = current == null && currentId != null
-          ? null
-          : matchingEpisodeOnLine(current, _lineEpisodes);
+      final line = _lineEpisodes;
+      final target = current == null
+          ? (currentId == null ? matchingEpisodeOnLine(null, line) : null)
+          : episodeNearPosition(
+              current,
+              line,
+              currentLineIndex: previousLineIndex >= 0
+                  ? previousLineIndex
+                  : catalogueLineIndex,
+            );
       if (target == null) {
         _flash('这条线路没有当前集，请选择其他集');
         return;
@@ -4260,7 +4285,15 @@ class _DetailPageState extends State<DetailPage> {
               child: SizedBox(
                 key: _epsViewportKey,
                 height: epsH,
-                child: Scrollbar(
+                child: LayoutBuilder(builder: (context, constraints) {
+                  final size = constraints.biggest;
+                  if (_episodeViewportSize != size) {
+                    _episodeViewportSize = size;
+                    // Header measurement, resume chips and window resizing can
+                    // shrink the viewport after the first episode reveal.
+                    _scheduleEpisodeScroll();
+                  }
+                  return Scrollbar(
                   controller: _epsCtrl,
                   // Small catalogues keep their existing Wrap; long lists only
                   // construct the visible neighbourhood of pressable buttons.
@@ -4313,7 +4346,8 @@ class _DetailPageState extends State<DetailPage> {
                       ],
                     ),
                   ),
-                ),
+                  );
+                }),
               ),
             ),
           ),

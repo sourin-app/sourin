@@ -92,7 +92,7 @@ async fn respond(State(fixture): State<Fixture>, req: Request<Body>) -> Response
             .status(206)
             .header(
                 header::CONTENT_RANGE,
-                format!("bytes 0-{}/{}", body.len() - 1, body.len()),
+                format!("bytes 0-{}/{}", body.len() - 1, body.len() + 100),
             )
             .header(header::ACCEPT_RANGES, "bytes");
     }

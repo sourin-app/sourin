@@ -136,6 +136,12 @@ class CacheReopenResult {
   final String kind;
 }
 
+class PlaybackTransferProgress {
+  const PlaybackTransferProgress(this.bytes, this.idle);
+  final int bytes;
+  final Duration idle;
+}
+
 class PlaybackDiskCache {
   PlaybackDiskCache._();
   static const int defaultLimitBytes = 5 * 1024 * 1024 * 1024;
@@ -248,6 +254,28 @@ class PlaybackDiskCache {
 
   static Future<PlaybackCacheSnapshot> stats() async =>
       PlaybackCacheSnapshot.fromJson(await _call('stats', const {}));
+
+  static bool _isProgressHandle(String handle) => RegExp(
+    r'^http://127[.]0[.]0[.]1:[1-9][0-9]{0,4}/s/[0-9a-f]+/$',
+  ).hasMatch(handle) && handle.length <= 256 && Uri.parse(handle).port <= 65535;
+
+  /// Native code verifies the exact in-process registration. No URL is fetched.
+  static Future<PlaybackTransferProgress?> transferProgress(String handle) async {
+    if (!_isProgressHandle(handle)) return null;
+    try {
+      final result = await _call('progress', {'handle': handle});
+      final bytes = result['bytes'];
+      final idle = result['idle_ms'];
+      if (result['available'] != true || result['handle'] != handle ||
+          bytes is! int || bytes < 0 || idle is! int || idle < 0 ||
+          idle > const Duration(days: 365).inMilliseconds) {
+        return null;
+      }
+      return PlaybackTransferProgress(bytes, Duration(milliseconds: idle));
+    } catch (_) {
+      return null; // Optional local observation never changes source health.
+    }
+  }
 
   static Future<PlaybackCacheSnapshot> configure({
     bool? enabled,
@@ -371,6 +399,8 @@ class PlaybackDiskCache {
     bool drmProtected = false,
     int? episodeOrder,
     bool recordResumeIdentity = true,
+    void Function(int)? onNetworkTimeout,
+    void Function(String)? onTransferHandle,
   }) async {
     if (isLive ||
         drmProtected ||
@@ -422,6 +452,14 @@ class PlaybackDiskCache {
           if (recordResumeIdentity) {
             _recordAccepted(captured, sourceId: sourceId, contentId: contentId,
                 episodeId: episodeId, lineId: lineId, episodeOrder: episodeOrder, kind: kind);
+          }
+          final timeout = result['network_timeout_seconds'];
+          if (timeout is int && timeout > 0 && timeout <= 60) {
+            onNetworkTimeout?.call(timeout);
+          }
+          if (kind == 'range_file' && result['progress_handle'] == registered &&
+              _isProgressHandle(registered)) {
+            onTransferHandle?.call(registered);
           }
           return registered; // Advisory failure never discards accepted proxy.
         }

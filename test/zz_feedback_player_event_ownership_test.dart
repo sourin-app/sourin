@@ -12,18 +12,36 @@ import 'package:media_kit_video/media_kit_video.dart' show Video;
 import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/playback_disk_cache.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
+import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/ui/player/playback_attempt_status.dart';
+import 'package:sourin_spike/ui/player/player_bottom_bar.dart';
 import 'package:sourin_spike/ui/player_page.dart';
 import 'package:sourin_spike/ui/remote_bridge.dart';
+import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 
 const _episode = Episode(id: 'episode-1', title: 'Episode 1', flag: 'line-a');
 const _url = 'https://media.fixture.invalid/episode.m3u8';
 const _videoChannel = MethodChannel('com.alexmercerind/media_kit_video');
+const _rateLimitLog = PlayerLog(
+  prefix: 'ffmpeg',
+  level: 'error',
+  text: 'http: HTTP error 429 Too Many Requests',
+);
+const _dnsLog = PlayerLog(
+  prefix: 'ffmpeg',
+  level: 'error',
+  text: 'tcp: Failed to resolve hostname redirected.fixture.invalid: '
+      'The name does not resolve for the supplied parameters',
+);
 final _createdHandles = <String>[];
 final _disposedHandles = <String>[];
 final _pushedHandles = <String>{};
 final _unexpectedCoreCalls = <String>[];
 final _finishMounted = Expando<Future<void> Function()>();
+
+NativePlayer _native(WidgetTester tester) =>
+    tester.widget<Video>(find.byType(Video)).controller.player.platform
+        as NativePlayer;
 
 // Only the desktop texture adapter is simulated. The real NativePlayer and
 // transport property readback initialize before the production start path runs.
@@ -98,16 +116,21 @@ class _Opening {
   }
 }
 
-Future<void> _mount(WidgetTester tester) async {
+Future<void> _mount(
+  WidgetTester tester, {
+  List<Episode> episodes = const [_episode],
+  String? liveChannelId,
+}) async {
   await tester.binding.setSurfaceSize(const Size(1280, 800));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(
-    const MaterialApp(
+    MaterialApp(
       home: PlayerPage(
         provider: 'event-fixture',
         id: 'series',
         title: 'Event ownership fixture',
-        episodes: [_episode],
+        episodes: episodes,
+        liveChannelId: liveChannelId,
         episodeIndex: 0,
         episodeId: 'episode-1',
         sourceCode: 'line-a',
@@ -165,7 +188,19 @@ Future<void> _mount(WidgetTester tester) async {
   await tester.pump();
 }
 
-void main() {
+Future<void> mountOpenedPlaybackFixture(WidgetTester tester) async {
+  await _mount(tester);
+  expect(debugPlayerSetOpenForProbe((_, {required bool play}) async {}), isTrue);
+  await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+  debugPlayerPushWidthForProbe(1920);
+  await tester.pump();
+  expect(debugPlayerAttemptSnapshotForProbe()!.sawFirstFrame, isTrue);
+}
+
+Future<void> disposePlaybackFixture(WidgetTester tester) =>
+    _finishMounted[tester]!();
+
+void registerPlaybackFixture() {
   setUpAll(() {
     final native = File('build/windows/x64/libmpv/libmpv-2.dll');
     expect(native.existsSync(), isTrue, reason: 'Native fixture is required.');
@@ -173,6 +208,7 @@ void main() {
   });
 
   setUp(() {
+    UiPrefs.debugResetForTest();
     _createdHandles.clear();
     _disposedHandles.clear();
     _pushedHandles.clear();
@@ -202,6 +238,7 @@ void main() {
   });
 
   tearDown(() {
+    UiPrefs.debugResetForTest();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_videoChannel, null);
     RemoteBridge.instance.stop();
@@ -212,6 +249,470 @@ void main() {
     SourinApi.debugSkipMarkerFetcher = null;
     SourinCore.debugCallAsyncTransport = null;
   });
+}
+
+void _completeNative(NativePlayer native, Duration position) {
+  // media_kit updates its state before publishing these two stream events.
+  native.state = native.state.copyWith(
+    position: position,
+    playing: false,
+    completed: true,
+  );
+  native.playingController.add(false);
+  native.completedController.add(true);
+}
+
+void main() {
+  registerPlaybackFixture();
+
+  for (final action in ['autoNext', 'singleLoop', 'stop']) {
+    testWidgets('premature completion preserves the episode for $action', (tester) async {
+      UiPrefs.debugResetForTest({'dsh.playprefs.endAction': action});
+      await _mount(tester, episodes: const [
+        _episode,
+        Episode(id: 'episode-2', title: 'Episode 2', flag: 'line-a'),
+      ]);
+      final native = _native(tester);
+      final saves = <Map<String, dynamic>>[];
+      final resumed = <Duration>[];
+      final resolvedEpisodes = <String?>[];
+      final resolvedIds = <String>[];
+      var opens = 0;
+      var resolves = 0;
+      SourinCore.debugCallAsyncTransport = (command, args) async {
+        if (command == 'save_progress') saves.add(Map.of(args!));
+        return null;
+      };
+      debugPlayerSetResumeReadForProbe((key) async => key == 'seekable' ? 'yes' : 'no');
+      debugPlayerSetOpenForProbe((_, {required bool play}) async {
+        opens++;
+        native.state = native.state.copyWith(completed: false, position: Duration.zero);
+        debugPlayerPushDurationForProbe(const Duration(seconds: 64));
+      });
+      debugPlayerSetResumeSeekForProbe((position) async {
+        resumed.add(position);
+        debugPlayerPushPositionForProbe(position);
+      });
+      await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+      debugPlayerPushWidthForProbe(1920);
+      debugPlayerPushPositionForProbe(const Duration(seconds: 23));
+      const stopped = Duration(milliseconds: 23542);
+      _completeNative(native, stopped);
+      await tester.pump();
+      expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.failed,
+          reason: 'EARLY_END: a 23/64s completion must not execute the end action');
+      final banner = find.text('播放中断了（画面还在，可以重试）');
+      expect(banner, findsOneWidget);
+      expect(debugPlayerErrorForProbe(), isNull);
+      expect(debugPlayerNextCountdownForProbe(), 0);
+      expect(debugPlayerEpisodeIndexForProbe(), 0);
+      expect(opens, 1);
+      expect(debugPlayerPositionSeconds(), closeTo(23.542, 0.001));
+
+      // Terminal broadcasts cannot hide the prompt or write a false EOF position.
+      debugPlayerPushWidthForProbe(1920);
+      debugPlayerSetPlayingForProbe(true);
+      for (var second = 24; second <= 28; second++) {
+        debugPlayerPushPositionForProbe(Duration(seconds: second));
+      }
+      debugPlayerPushDurationForProbe(Duration.zero);
+      native.errorController.add('HTTP 404');
+      _completeNative(native, const Duration(seconds: 64));
+      await tester.pump(const Duration(seconds: 6));
+      expect(banner, findsOneWidget);
+      expect(debugPlayerPlaybackFailureState(), isNot(contains('HTTP 404')));
+      expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.failed);
+      expect(debugPlayerNextCountdownForProbe(), 0);
+      expect(debugPlayerEpisodeIndexForProbe(), 0);
+      await debugPlayerSaveProgressForProbe();
+      expect(saves, isNotEmpty);
+      expect(saves.every((row) => row['position'] == 23 && row['duration'] == 64), isTrue);
+
+      SourinApi.debugResolveStreamFetcher = (_, id, {PlayRequest? req}) async {
+        resolves++;
+        resolvedIds.add(id);
+        resolvedEpisodes.add(req?.episodeId);
+        return [const StreamCandidate(url: _url, kind: 'hls')];
+      };
+      final retry = find.widgetWithText(ui.FilledButton, '重试').hitTestable();
+      expect(retry, findsOneWidget);
+      tester.widget<ui.FilledButton>(retry).onPressed!();
+      await _waitFor(tester, () => opens == 2 && resumed.isNotEmpty, 'explicit early-end retry',
+        details: () => 'opens=$opens resolves=$resolves resumed=$resumed error=${debugPlayerErrorForProbe()}');
+      expect(resolves, 1);
+      expect(resolvedIds, ['series']);
+      expect(resolvedEpisodes, ['episode-1']);
+      expect(resumed, [stopped]);
+      debugPlayerPushWidthForProbe(1920);
+      debugPlayerPushBufferingForProbe(false);
+      debugPlayerPushPositionForProbe(stopped);
+      debugPlayerPushPositionForProbe(stopped + const Duration(milliseconds: 500));
+      debugPlayerPushPositionForProbe(stopped + const Duration(seconds: 1));
+      await tester.pump();
+      expect(banner, findsNothing);
+      expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.playing);
+      await debugPlayerSaveProgressForProbe();
+      expect(saves.last['position'], 24);
+      expect(tester.takeException(), isNull);
+      await _finishMounted[tester]!();
+    });
+  }
+
+  for (final boundary in ['natural', 'tail tolerance', 'outside tolerance',
+    'unknown duration', 'revoked duration', 'discontinuous', 'user seek', 'live']) {
+    testWidgets('completion boundary: $boundary', (tester) async {
+      UiPrefs.debugResetForTest({'dsh.playprefs.endAction': 'stop'});
+      await _mount(tester, liveChannelId: boundary == 'live' ? 'channel' : null);
+      final native = _native(tester);
+      debugPlayerSetOpenForProbe((_, {required bool play}) async {
+        if (boundary != 'unknown duration') {
+          debugPlayerPushDurationForProbe(const Duration(seconds: 64));
+        }
+      });
+      SourinCore.debugCallAsyncTransport = (_, __) async => null;
+      SourinApi.debugResolveStreamFetcher = (_, __, {PlayRequest? req}) async => [
+        StreamCandidate(url: _url, kind: 'hls', playlistTotalMs: 900000,
+          playlistDiscontinuous: boundary == 'discontinuous'),
+      ];
+      if (boundary == 'live') {
+        await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+      } else {
+        await _Opening(debugPlayerLoadForProbe()).finish(tester);
+      }
+      debugPlayerPushWidthForProbe(1920);
+      debugPlayerPushPositionForProbe(const Duration(seconds: 23));
+      if (boundary == 'revoked duration') debugPlayerPushDurationForProbe(Duration.zero);
+      final position = switch (boundary) {
+        'natural' => const Duration(seconds: 64),
+        'tail tolerance' => const Duration(seconds: 62),
+        'outside tolerance' => const Duration(milliseconds: 61999),
+        'user seek' => const Duration(seconds: 63),
+        _ => const Duration(seconds: 23),
+      };
+      if (boundary == 'user seek') {
+        debugPlayerSetUserSeekForProbe((target) async {
+          expect(target, position);
+          debugPlayerPushPositionForProbe(target);
+        });
+        expect(debugPlayerUserSeekForProbe(position), isTrue);
+        await tester.pump();
+      }
+      _completeNative(native, position);
+      await tester.pump();
+      final early = boundary == 'outside tolerance';
+      expect(debugPlayerAttemptSnapshotForProbe()!.phase,
+        boundary == 'live' ? PlaybackAttemptPhase.playing :
+          early ? PlaybackAttemptPhase.failed : PlaybackAttemptPhase.ended);
+      expect(find.text('播放中断了（画面还在，可以重试）'), early ? findsOneWidget : findsNothing);
+      expect(debugPlayerTipForProbe(), boundary == 'live' || early ? isNot('已播放完毕') : '已播放完毕');
+      expect(tester.takeException(), isNull);
+      await _finishMounted[tester]!();
+    });
+  }
+
+  testWidgets('completion cannot retire an opening or a newer playing file', (tester) async {
+    await mountOpenedPlaybackFixture(tester);
+    final native = _native(tester);
+    final entered = Completer<void>();
+    final opened = Completer<void>();
+    debugPlayerSetOpenForProbe((_, {required bool play}) async {
+      entered.complete();
+      await opened.future;
+      native.state = native.state.copyWith(completed: false, playing: true);
+      native.completedController.add(false);
+    });
+    final replacement = _Opening(debugPlayerStartPlaybackForProbe('https://media.fixture.invalid/new.mp4'));
+    addTearDown(() { if (!opened.isCompleted) opened.complete(); });
+    await _waitFor(tester, () => entered.isCompleted, 'replacement native open');
+    debugPlayerPushDurationForProbe(const Duration(seconds: 64));
+    _completeNative(native, const Duration(seconds: 23));
+    await tester.pump();
+    expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.connecting);
+    expect(debugPlayerTipForProbe(), isNot('已是最后一集'));
+    opened.complete();
+    await replacement.finish(tester);
+    debugPlayerPushWidthForProbe(1920);
+    native.completedController.add(true);
+    await tester.pump();
+    expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.playing);
+    expect(debugPlayerTipForProbe(), isNot('已是最后一集'));
+    native.completedController.add(false);
+    await tester.pump();
+    _completeNative(native, const Duration(seconds: 64));
+    await tester.pump();
+    expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.ended);
+    expect(debugPlayerTipForProbe(), '已是最后一集');
+    expect(tester.takeException(), isNull);
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('completion cannot replace a failed native open', (tester) async {
+    await _mount(tester);
+    debugPlayerSetOpenForProbe((_, {required bool play}) async {});
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    final native = _native(tester);
+    native.errorController.add('HTTP 429');
+    await tester.pump();
+    _completeNative(native, Duration.zero);
+    await tester.pump();
+    expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.failed);
+    expect(debugPlayerErrorForProbe(), 'HTTP 429');
+    expect(debugPlayerTipForProbe(), isNot('已是最后一集'));
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('real native HTTP 429 reaches playback error UI', (tester) async {
+    await _mount(tester);
+    final native = _native(tester);
+    final server = (await tester.runAsync(
+      () => HttpServer.bind(InternetAddress.loopbackIPv4, 0),
+    ))!;
+    addTearDown(() async => server.close(force: true));
+    var requests = 0;
+    server.listen((request) async {
+      requests++;
+      request.response.statusCode = HttpStatus.tooManyRequests;
+      request.response.contentLength = 0;
+      await request.response.close();
+    });
+    final url = 'http://127.0.0.1:${server.port}/fixture.mkv?token=fixture';
+    debugPlayerSetOpenForProbe((media, {required bool play}) async {
+      await native.open(media, play: play);
+    });
+    await _Opening(debugPlayerStartPlaybackForProbe(url)).finish(tester);
+    await _waitFor(
+      tester,
+      () => debugPlayerErrorForProbe() != null,
+      'native open failure',
+    );
+    await tester.pump();
+    expect(requests, greaterThanOrEqualTo(1));
+    expect(debugPlayerErrorForProbe(), 'HTTP 429');
+    expect(debugPlayerFailureAttributionForProbe(), startsWith('kind=network'));
+    expect(find.text('源站限制了请求频率'), findsOneWidget);
+    expect(find.textContaining('token=fixture'), findsNothing);
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('real native failed redirect is diagnosed as DNS', (tester) async {
+    await _mount(tester);
+    final native = _native(tester);
+    final server = (await tester.runAsync(
+      () => HttpServer.bind(InternetAddress.loopbackIPv4, 0),
+    ))!;
+    addTearDown(() async => server.close(force: true));
+    var requests = 0;
+    const redirectHost = 'sourin-dns-fixture.invalid';
+    server.listen((request) async {
+      requests++;
+      await request.response.redirect(Uri.http(redirectHost, '/fixture.mkv'));
+    });
+    final url = 'http://127.0.0.1:${server.port}/fixture.mkv';
+    debugPlayerSetOpenForProbe((media, {required bool play}) async {
+      await native.open(media, play: play);
+    });
+    await _Opening(debugPlayerStartPlaybackForProbe(url)).finish(tester);
+    await _waitFor(
+      tester,
+      () => debugPlayerErrorForProbe() != null,
+      'native redirected open failure',
+    );
+    await tester.pump();
+    expect(requests, greaterThanOrEqualTo(1));
+    expect(debugPlayerErrorForProbe(), PlaybackErrorText.mediaDnsMessage);
+    expect(debugPlayerFailureAttributionForProbe(), startsWith('kind=mediaDns'));
+    expect(find.text('说不清是哪一侧'), findsOneWidget);
+    expect(find.text('无法解析播放地址的域名'), findsOneWidget);
+    expect(find.textContaining(redirectHost), findsNothing);
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('DNS diagnosis survives the native open error without leaking host', (tester) async {
+    await _mount(tester);
+    final native = _native(tester);
+    debugPlayerSetOpenForProbe((_, {required bool play}) async {});
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    native.logController.add(_dnsLog);
+    native.errorController.add(_dnsLog.text);
+    await tester.pump();
+    expect(debugPlayerErrorForProbe(), isNull);
+
+    native.errorController.add('Failed to open $_url.');
+    await tester.pump();
+    expect(debugPlayerFailureAttributionForProbe(), startsWith('kind=mediaDns'));
+    expect(find.text('无法解析播放地址的域名'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+    expect(find.textContaining('redirected.fixture.invalid'), findsNothing);
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('late DNS and open failure from the previous URL are discarded', (tester) async {
+    await _mount(tester);
+    final native = _native(tester);
+    const next = 'https://media.fixture.invalid/next.mkv';
+    debugPlayerSetOpenForProbe((_, {required bool play}) async {});
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    await _Opening(debugPlayerStartPlaybackForProbe(next)).finish(tester);
+    native.logController.add(_dnsLog);
+    native.errorController.add(_dnsLog.text);
+    native.errorController.add('Failed to open $_url.');
+    await tester.pump();
+    expect(debugPlayerErrorForProbe(), isNull);
+
+    native.errorController.add('Failed to open $next.');
+    await tester.pump();
+    expect(debugPlayerErrorForProbe(), 'Failed to open $next.');
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('DNS interruption leaves the frame and clears on recovery', (tester) async {
+    await _mount(tester);
+    final native = _native(tester);
+    debugPlayerSetOpenForProbe((_, {required bool play}) async {});
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    debugPlayerPushWidthForProbe(1920);
+    debugPlayerForceBarsForShot();
+    await tester.pump();
+
+    native.logController.add(_dnsLog);
+    native.errorController.add(_dnsLog.text);
+    await tester.pump();
+    final banner = find.text('播放中断了（画面还在，可以重试）');
+    expect(banner, findsNothing);
+
+    native.errorController.add('Failed to open $_url.');
+    await tester.pump();
+    expect(debugPlayerPlaybackFailureState(), contains(PlaybackErrorText.mediaDnsMessage));
+    expect(debugPlayerErrorForProbe(), isNull);
+    await tester.pump();
+    expect(banner, findsOneWidget);
+    expect(find.textContaining(PlaybackErrorText.mediaDnsMessage), findsOneWidget);
+    expect(find.textContaining('redirected.fixture.invalid'), findsNothing);
+    debugPlayerPushWidthForProbe(1920);
+    await tester.pump();
+    expect(banner, findsNothing);
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('late HTTP from old open does not attribute replacement', (tester) async {
+    await _mount(tester);
+    final native = _native(tester);
+    const next = 'https://media.fixture.invalid/next.mkv';
+    debugPlayerSetOpenForProbe((_, {required bool play}) async {});
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    native.logController.add(_rateLimitLog);
+    await tester.pump();
+    expect(debugPlayerErrorForProbe(), isNull);
+    await _Opening(debugPlayerStartPlaybackForProbe(next)).finish(tester);
+    native.logController.add(_rateLimitLog);
+    native.errorController.add('Failed to open $_url.');
+    await tester.pump();
+    expect(debugPlayerErrorForProbe(), isNull);
+    expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.firstFrame);
+    debugPlayerPushWidthForProbe(1920);
+    await tester.pump();
+    expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.playing);
+    native.errorController.add('Failed to open $next.');
+    await tester.pump();
+    expect(debugPlayerPlaybackFailureState(), contains('failure=Failed to open $next.'));
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('retrying the same address can still report failure', (tester) async {
+    await _mount(tester);
+    final native = _native(tester);
+    debugPlayerSetOpenForProbe((_, {required bool play}) async {});
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    native.logController.add(_rateLimitLog);
+    native.errorController.add('Failed to open $_url.');
+    await tester.pump();
+    expect(debugPlayerErrorForProbe(), 'HTTP 429');
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('HTTP interruption keeps the frame and offers a working retry', (tester) async {
+    await _mount(tester);
+    final native = _native(tester);
+    var opens = 0;
+    debugPlayerSetOpenForProbe((_, {required bool play}) async { opens++; });
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    debugPlayerPushWidthForProbe(1920);
+    debugPlayerForceBarsForShot();
+    await tester.pump();
+    expect(find.byType(PlayerBottomBar), findsOneWidget);
+
+    Future<void> interrupt() async {
+      native.logController.add(_rateLimitLog);
+      native.errorController.add('Failed to open $_url.');
+      await tester.pump();
+    }
+
+    await interrupt();
+    final banner = find.text('播放中断了（画面还在，可以重试）');
+    expect(banner, findsOneWidget);
+    expect(debugPlayerPlaybackFailureState(), contains('failure=HTTP 429'));
+    expect(debugPlayerErrorForProbe(), isNull);
+    expect(find.byType(PlayerBottomBar), findsNothing);
+    debugPlayerPushWidthForProbe(1920);
+    await tester.pump();
+    expect(banner, findsNothing);
+
+    await interrupt();
+    final button = find.widgetWithText(ui.FilledButton, '重试').hitTestable();
+    expect(button, findsOneWidget);
+    var resolves = 0;
+    SourinApi.debugResolveStreamFetcher = (_, __, {PlayRequest? req}) async {
+      resolves++;
+      return [const StreamCandidate(url: _url, kind: 'hls')];
+    };
+    tester.widget<ui.FilledButton>(button).onPressed!();
+    await _waitFor(tester, () => opens == 2, 'retry opens the resolved media');
+    expect(resolves, 1);
+    expect(banner, findsNothing);
+    await _finishMounted[tester]!();
+  });
+
+  for (final clearBy in ['frame', 'expiry', 'decode', 'HLS EOF', 'exit']) {
+    testWidgets('$clearBy does not leak the last HTTP status', (tester) async {
+      await _mount(tester);
+      final native = _native(tester);
+      var now = Duration.zero;
+      debugPlayerAttemptNowForProbe = () => now;
+      debugPlayerSetOpenForProbe((_, {required bool play}) async {});
+      await _Opening(debugPlayerStartPlaybackForProbe(_url, kind: 'hls'))
+          .finish(tester);
+      if (clearBy == 'HLS EOF') debugPlayerPushWidthForProbe(1920);
+      native.logController.add(_rateLimitLog);
+      await tester.pump();
+      expect(debugPlayerErrorForProbe(), isNull);
+      switch (clearBy) {
+        case 'frame':
+          debugPlayerPushWidthForProbe(1920);
+        case 'expiry':
+          now = const Duration(seconds: 3);
+        case 'decode':
+          native.errorController.add('Could not open codec.');
+          await tester.pump();
+          expect(debugPlayerFailureAttributionForProbe(), startsWith('kind=decode'));
+        case 'HLS EOF':
+          native.errorController.add('ffurl_read returned 0xdfb9b0bb');
+          await tester.pump();
+          expect(find.text('源站暂时连不上'), findsNothing);
+          expect(find.text('源站限制了请求频率'), findsNothing);
+        case 'exit':
+          await _finishMounted[tester]!();
+          expect(debugPlayerErrorForProbe(), isNull);
+          return;
+      }
+      native.errorController.add('Failed to open $_url.');
+      await tester.pump();
+      expect(find.text('源站暂时连不上'), findsNothing);
+      expect(find.text('源站限制了请求频率'), findsNothing);
+      expect(debugPlayerErrorForProbe(), isNot('HTTP 429'));
+      await _finishMounted[tester]!();
+    });
+  }
 
   testWidgets(
     'width before the new native open cannot acknowledge its first frame',
@@ -325,6 +826,157 @@ void main() {
     await _finishMounted[tester]!();
   });
 
+  for (final finishSeek in ['early', 'late', 'rejected']) {
+    testWidgets('first-frame timeout retains its resume seek ($finishSeek)', (
+      tester,
+    ) async {
+      var now = Duration.zero;
+      debugPlayerAttemptNowForProbe = () => now;
+      await _mount(tester);
+      final seek = Completer<void>();
+      final saves = <int>[];
+      final seeks = <Duration>[];
+      SourinCore.debugCallAsyncTransport = (command, args) async {
+        if (command == 'save_progress') saves.add(args!['position'] as int);
+        return null;
+      };
+      debugPlayerSetOpenForProbe((_, {required bool play}) async {
+        debugPlayerPushDurationForProbe(const Duration(seconds: 600));
+      });
+      debugPlayerSetResumeSeekForProbe((position) {
+        seeks.add(position);
+        return seek.future;
+      });
+      const target = Duration(seconds: 42);
+      debugPlayerSetPendingSeekForProbe(target);
+      await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+      expect(seeks, [target]);
+      if (finishSeek == 'early') seek.complete();
+      await tester.pump();
+      final token = debugPlayerAttemptSnapshotForProbe()!.token;
+      now = const Duration(seconds: 61);
+      await tester.pump(const Duration(seconds: 1));
+      final deadline = find.text('等待首帧长时间没有进展');
+      expect(deadline, findsOneWidget);
+      if (!seek.isCompleted) {
+        if (finishSeek == 'rejected') {
+          seek.completeError(StateError('controlled seek rejection'));
+        } else {
+          seek.complete();
+        }
+        await tester.pump();
+      }
+      debugPlayerPushWidthForProbe(1920);
+      await tester.pump();
+      expect(deadline, findsNothing);
+      expect(debugPlayerAttemptSnapshotForProbe()!.token, token);
+      if (finishSeek == 'rejected') {
+        expect(find.textContaining('恢复播放位置失败'), findsOneWidget);
+        expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.failed);
+        await _finishMounted[tester]!();
+        expect(saves, isEmpty);
+        return;
+      }
+      // The video can advance at the beginning or echo EOF before it ever
+      // plays the old resume target. Neither may replace progress in history.
+      for (final seconds in [1, 2, 3, 600]) {
+        debugPlayerPushPositionForProbe(Duration(seconds: seconds));
+      }
+      await debugPlayerSaveProgressForProbe();
+      expect(saves, isEmpty);
+      expect(find.text('正在恢复播放位置…'), findsOneWidget);
+      debugPlayerPushPositionForProbe(target);
+      debugPlayerPushPositionForProbe(const Duration(milliseconds: 42500));
+      debugPlayerPushPositionForProbe(const Duration(seconds: 43));
+      await tester.pump();
+      expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.playing);
+      expect(find.text('正在恢复播放位置…'), findsNothing);
+      await debugPlayerSaveProgressForProbe();
+      expect(saves.single, 43);
+      expect(seeks, [target]);
+      await _finishMounted[tester]!();
+    });
+  }
+
+  testWidgets('first-frame timeout ignores old events during a replacement', (
+    tester,
+  ) async {
+    var now = Duration.zero;
+    debugPlayerAttemptNowForProbe = () => now;
+    await _mount(tester);
+    debugPlayerSetOpenForProbe((_, {required bool play}) async {});
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    now = const Duration(seconds: 61);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('等待首帧长时间没有进展'), findsOneWidget);
+    final resolve = Completer<List<StreamCandidate>>();
+    var resolving = false;
+    SourinApi.debugResolveStreamFetcher = (_, __, {PlayRequest? req}) {
+      resolving = true;
+      return resolve.future;
+    };
+    final retry = _Opening(debugPlayerLoadForProbe());
+    await _waitFor(tester, () => resolving, 'replacement resolving');
+    debugPlayerPushWidthForProbe(1920);
+    debugPlayerPushPositionForProbe(const Duration(seconds: 9));
+    expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.resolving);
+    expect(debugPlayerAttemptSnapshotForProbe()!.sawFirstFrame, isFalse);
+    resolve.complete([const StreamCandidate(url: '$_url?new', kind: 'mp4')]);
+    await retry.finish(tester);
+    expect(debugPlayerAttemptSnapshotForProbe()!.hasFrame, isFalse);
+    debugPlayerPushWidthForProbe(640);
+    expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.playing);
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('first-frame timeout clears when its open finally produces video', (
+    tester,
+  ) async {
+    var now = Duration.zero;
+    debugPlayerAttemptNowForProbe = () => now;
+    await _mount(tester);
+    final native = tester.widget<Video>(find.byType(Video)).controller.player.platform
+        as NativePlayer;
+    var opens = 0;
+    debugPlayerSetOpenForProbe((_, {required bool play}) async { opens++; });
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    final deadlineText = find.text('等待首帧长时间没有进展');
+    now = const Duration(seconds: 61);
+    await tester.pump(const Duration(seconds: 1));
+    expect(deadlineText, findsOneWidget);
+    // A buffered timestamp, a playing flag or a decoder log alone is not video.
+    // ignore: invalid_use_of_protected_member
+    native.playingController.add(true);
+    // ignore: invalid_use_of_protected_member
+    native.positionController.add(const Duration(seconds: 4));
+    // ignore: invalid_use_of_protected_member
+    native.widthController.add(0);
+    // ignore: invalid_use_of_protected_member
+    native.errorController.add('late demux warning');
+    await tester.pump();
+    expect(deadlineText, findsOneWidget);
+    expect(debugPlayerAttemptSnapshotForProbe()!.hasFrame, isFalse);
+
+    // ignore: invalid_use_of_protected_member
+    native.widthController.add(1920);
+    // ignore: invalid_use_of_protected_member
+    native.positionController.add(const Duration(seconds: 5));
+    await tester.pump(); // Deliver asynchronous native streams.
+    await tester.pump();
+    expect(deadlineText, findsNothing,
+        reason: 'The first decoded video of this open must dismiss its timeout.');
+    expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.playing);
+    expect(debugPlayerAttemptSnapshotForProbe()!.sawFirstFrame, isTrue);
+    expect(opens, 1, reason: 'Recovery must keep the playing native file.');
+    // ignore: invalid_use_of_protected_member
+    native.errorController.add('late demux warning');
+    await tester.pump();
+    await tester.pump();
+    expect(debugPlayerErrorForProbe(), isNull);
+    expect(deadlineText, findsNothing);
+    await _finishMounted[tester]!();
+  });
+
   for (final delta in [
     const Duration(milliseconds: 250),
     const Duration(seconds: 1),
@@ -396,6 +1048,34 @@ void main() {
     expect(debugPlayerCheckAttemptDeadlineForProbe(), isNull);
     await tester.pump();
     expect(tester.takeException(), isNull);
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('buffering overlay follows playback instead of cache percentage', (
+    tester,
+  ) async {
+    await _mount(tester);
+    expect(
+      debugPlayerSetOpenForProbe((_, {required bool play}) async {}),
+      isTrue,
+    );
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    debugPlayerPushWidthForProbe(1920);
+    debugPlayerPushPositionForProbe(const Duration(seconds: 20));
+    debugPlayerPushBufferingForProbe(true);
+    debugPlayerPushBufferRangeObservationForProbe(
+      const Duration(seconds: 21),
+      percent: 100,
+      span: 1,
+    );
+    await tester.pump();
+    expect(find.text('正在缓冲…'), findsOneWidget);
+    expect(find.textContaining('缓冲读数'), findsNothing);
+
+    debugPlayerPushBufferingForProbe(false);
+    debugPlayerPushPositionForProbe(const Duration(seconds: 21));
+    await tester.pump();
+    expect(find.text('正在缓冲…'), findsNothing);
     await _finishMounted[tester]!();
   });
 
@@ -715,11 +1395,7 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
         expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.failed);
       } else if (terminal == 'eof') {
-        // The production subscriptions must receive these native boundaries.
-        // ignore: invalid_use_of_protected_member
-        native.playingController.add(false);
-        // ignore: invalid_use_of_protected_member
-        native.completedController.add(true);
+        _completeNative(native, const Duration(seconds: 600));
         await tester.pump();
       }
       await tester.pump(const Duration(seconds: 6));
@@ -759,11 +1435,11 @@ void main() {
 
     // Drive the actual subscribed completion/playing streams. At EOF there
     // cannot be a full second of post-seek progress before the file ends.
-    native.playingController.add(false);
-    native.completedController.add(true);
+    _completeNative(native, const Duration(seconds: 599));
     await tester.pump();
     await debugPlayerSaveProgressForProbe();
     expect(saves, isEmpty, reason: 'EOF alone does not confirm the resumed position');
+    native.state = native.state.copyWith(completed: false, playing: true);
     native.completedController.add(false);
     native.playingController.add(true);
     await tester.pump();
@@ -1029,6 +1705,7 @@ void main() {
       reason: 'The range still fails the original position/span validation.',
     );
     expect(find.text('正在恢复播放位置…'), findsOneWidget);
+    expect(find.textContaining('缓冲读数'), findsNothing);
     now = const Duration(seconds: 100);
     expect(debugPlayerCheckAttemptDeadlineForProbe(), isNull);
     now = const Duration(seconds: 119);
@@ -1083,4 +1760,71 @@ void main() {
       await _finishMounted[tester]!();
     },
   );
+  testWidgets(
+    'unsupported resume clears and resumes saving once playback passes rejected target',
+    (tester) async {
+      await _mount(tester);
+      final seeks = <Duration>[];
+      final saves = <Map<String, dynamic>>[];
+      SourinCore.debugCallAsyncTransport = (command, args) async {
+        if (command == 'save_progress') saves.add(Map.of(args!));
+        return null;
+      };
+      expect(
+        debugPlayerSetResumeReadForProbe((key) async => switch (key) {
+          'seekable' => 'no',
+          'partially-seekable' => 'no',
+          _ => '{}',
+        }),
+        isTrue,
+      );
+      debugPlayerSetResumeSeekForProbe((target) async {
+        seeks.add(target);
+      });
+      debugPlayerSetOpenForProbe((_, {required bool play}) async {
+        debugPlayerPushDurationForProbe(const Duration(seconds: 600));
+        debugPlayerPushWidthForProbe(960);
+      });
+      debugPlayerSetPendingSeekForProbe(const Duration(seconds: 23));
+      await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+      debugPlayerPushBufferingForProbe(false);
+      debugPlayerSetPlayingForProbe(true);
+      await tester.pump();
+      expect(seeks, isEmpty);
+      expect(find.textContaining('当前视频暂不支持恢复到上次位置'), findsOneWidget);
+      expect(
+        debugPlayerAttemptSnapshotForProbe()!.phase,
+        PlaybackAttemptPhase.failed,
+      );
+
+      // Playing up to and through 23s must still keep the banner and guard.
+      for (var s = 20; s <= 23; s++) {
+        debugPlayerPushPositionForProbe(Duration(seconds: s));
+      }
+      await tester.pump();
+      await debugPlayerSaveProgressForProbe();
+      expect(saves, isEmpty);
+      expect(find.textContaining('当前视频暂不支持恢复到上次位置'), findsOneWidget);
+
+      // Once continuous playback moves past 23s for 3s, the banner clears
+      // and progress saving resumes without losing duration or native open.
+      for (var s = 24; s <= 27; s++) {
+        debugPlayerPushPositionForProbe(Duration(seconds: s));
+      }
+      await tester.pump();
+      expect(find.textContaining('当前视频暂不支持恢复到上次位置'), findsNothing);
+      expect(
+        debugPlayerAttemptSnapshotForProbe()!.phase,
+        PlaybackAttemptPhase.playing,
+      );
+      await debugPlayerSaveProgressForProbe(
+        duration: const Duration(seconds: 600),
+      );
+      expect(saves, hasLength(1));
+      expect(saves.single['position'], 27);
+      expect(tester.takeException(), isNull);
+      await _finishMounted[tester]!();
+    },
+  );
+
 }

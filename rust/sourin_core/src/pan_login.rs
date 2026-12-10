@@ -2635,6 +2635,7 @@ pub struct AccountRow {
 #[serde(rename_all = "camelCase")]
 pub struct AuthStatus {
     pub accounts: Vec<AccountRow>,
+    pub baidu_open_configured: bool,
 }
 
 /// `pan_qr_login_start` 的返回
@@ -2667,6 +2668,7 @@ pub struct QrPollResult {
 pub fn command_status() -> AuthStatus {
     let ok = crate::pan_auth::keyring_available();
     AuthStatus {
+        baidu_open_configured: crate::csp::pan_baidu::has_token(),
         accounts: status_all()
             .into_iter()
             .map(|s| AccountRow {

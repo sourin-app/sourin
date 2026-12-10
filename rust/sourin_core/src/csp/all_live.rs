@@ -25,12 +25,11 @@
 //    → 200 · 63333 B · lives[]（cuteid/title/cover/nickname）
 // ✅ 平台A详情  GET https://mp.platform_a.com/cache.php?m=Live&do=profileRoom&roomid=10188
 //    → 200 · 10782 B · data.liveData + data.stream.{hls,flv}.{multiLine,rateArray}
-// ❌ 平台B详情  参考实现要第三方签名服务 `…/AllLive/<签名服务>`
-//    （先把 swf_api/homeH5Enc 的混淆串送出去换 sign）—— 本实现**不内置第三方签名**，
-//    detail 明确 Err 并说明缺什么（列表仍然可用）。
-// ❌ 平台C详情  `https://cc.163.com/5200` 现在 **308 → https://ds.163.com/glive/?ccid=5200**，
-//    参考里的 `props.pageProps.roomInfoInitData` 形态**已不存在**（页面换成 ds.163.com/glive），
-//    所以我**不照抄一个死选择器**：detail 明确 Err 并写出实测跳转链。
+// ✅ 平台B房间资料：斗鱼开放接口 RoomApi 返回房间名、封面和主播名。
+//    播放线路使用官方匿名 getEncryption / getH5PlayV1 协议（2026-12-09 复核）。
+// 平台C详情历史问题：无参数房间页 308 跳转到 ds.163.com/glive。
+// 2026-12-06 对照官方 glive 脚本，带 open/from/platform 参数的嵌入页
+// 仍返回 props.pageProps.roomInfoInitData.live，现读取其中的原始播放地址。
 // ❌ 某视频平台列表  GET api.live.platform_d.com/…/getListByArea → **200 但 body 是 `{"code":-352}`**
 //    （风控；需要 buvid + WBI 签名）⇒ 不列出该平台（列了=点开必空）
 // ❌ 平台C列表  GET live.platform_c.com/webcast/web/partition/detail/room/… → **444**，
@@ -44,7 +43,7 @@
 // list    ✅ platform_a / platform_b / wangyi 三平台都真网有数据
 // search  ❌ 订阅里 `searchable:0`；参考实现的 searchContent 也是 `pass` ⇒
 //         `search()` 明确 Err、`supports_search()` false（不装成"支持"）
-// detail  ✅ 平台A（真网：真 m3u8 + 四档码率）；平台B/平台C ⇒ 可读 Err（缺签名/上游改版）
+// detail  ✅ 平台A；平台B公开房间资料；平台C官方嵌入房间页。
 // play    ✅ 返回 detail 给的 http(s) 流地址 + 平台要求的 Referer/UA（照参考的 playheaders）
 // ```
 //
@@ -56,7 +55,10 @@
 // ```
 
 use async_trait::async_trait;
+use md5::{Digest, Md5};
+use regex::Regex;
 use serde_json::Value;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPlay, CspSite};
@@ -76,13 +78,36 @@ const PLATFORM_A_MP: &str = "https://mp.hu\u{79}a.com";
 const PLATFORM_A_REF: &str = "https://live.cdn.hu\u{79}a.com";
 const PLATFORM_B_WEB: &str = "https://www.dou\u{79}u.com";
 const PLATFORM_B_REF: &str = "https://m.dou\u{79}u.com";
+const PLATFORM_B_OPEN: &str = "https://open.douyucdn.cn";
+const DOUYU_DID: &str = "10000000000000000000000000001501";
+const DOUYU_MAX_RESPONSE: usize = 1024 * 1024;
+const DOUYU_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 const WANGYI: &str = "https://cc.163.com";
+const WANGYI_EMBED_QUERY: &str = "open=blizzardtv&from=8382&platform=ds";
+static NEXT_DATA: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<script\b([^>]*)>(.*?)</script\s*>"#).unwrap()
+});
 
 /// 三个**真能出内容**的平台（bili/platform_c 见文件头：-352 / 444 被拦，不列）
 pub const PLATFORMS: &[(&str, &str)] = &[("hu\u{79}a", "\u{864e}\u{7259}"), ("dou\u{79}u", "\u{6597}\u{9c7c}"), ("wangyi", "\u{7f51}\u{6613}CC")];
 
+fn platform_categories() -> Vec<CspCategory> {
+    PLATFORMS
+        .iter()
+        .map(|&(id, name)| CspCategory {
+            id: id.to_string(),
+            name: name.to_string(),
+        })
+        .collect()
+}
+
 pub struct AllLive {
     client: super::http_context::CspHttpContext,
+    player_client: super::http_context::CspHttpContext,
+    list_bases: [String; 3],
+    platform_a_detail_base: String,
+    platform_b_detail_base: String,
 }
 
 impl AllLive {
@@ -95,10 +120,46 @@ impl AllLive {
             // Ignore environment proxies; an injected context applies the app's policy.
             .no_proxy()
         );
-        Self { client }
+        Self {
+            client,
+            player_client: super::http_context::CspHttpContext::new(|| reqwest::Client::builder()
+                .no_proxy().user_agent(DOUYU_UA).timeout(TIMEOUT)).without_redirects(),
+            list_bases: [PLATFORM_A_WEB, PLATFORM_B_WEB, WANGYI].map(str::to_owned),
+            platform_a_detail_base: PLATFORM_A_MP.to_owned(),
+            platform_b_detail_base: PLATFORM_B_OPEN.to_owned(),
+        }
     }
 
     async fn get_json(&self, url: &str, ua: &str, referer: &str) -> Result<Value, String> {
+        let text = self.get_text(url, ua, referer).await?;
+        crate::tvbox::parse_loose_json(&text)
+            .map_err(|_| "parse: 直播平台返回的内容不是 JSON".into())
+    }
+
+    async fn huya_detail(&self, key: &str, require_stream: bool) -> Result<CspDetail, String> {
+        if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err("虎牙房间号无效".into());
+        }
+        let url = format!("{}/cache.php?m=Live&do=profileRoom&roomid={key}", self.platform_a_detail_base);
+        let value = self.get_json(&url, UA, &format!("{PLATFORM_A_REF}/")).await?;
+        let (title, who, lines) = parse_platform_a_detail(&value)?;
+        if require_stream && lines.is_empty() {
+            return Err(huya_room_status(&value)
+                .unwrap_or("parse: 虎牙详情没有返回可播线路")
+                .into());
+        }
+        Ok(CspDetail {
+            id: format!("huya@{key}"),
+            title,
+            cover: value.pointer("/data/liveData").and_then(|live| s_of(live, "screenshot")),
+            description: who,
+            episodes: lines.into_iter().map(|(title, url)| CspEpisode {
+                id: format!("huya@{url}"), title, flag: "虎牙".into(),
+            }).collect(),
+        })
+    }
+
+    async fn get_text(&self, url: &str, ua: &str, referer: &str) -> Result<String, String> {
         let resp = self
             .client
             .client()?
@@ -108,19 +169,90 @@ impl AllLive {
             .header(reqwest::header::USER_AGENT, ua)
             .send()
             .await
-            .map_err(|e| format!("请求失败（{url}）：{e}"))?;
+            .map_err(|e| {
+                if e.is_timeout() {
+                    "network: 直播平台请求超时".to_string()
+                } else {
+                    "network: 直播平台请求失败".to_string()
+                }
+            })?;
         let status = resp.status();
-        let text = resp.text().await.map_err(|e| format!("读取失败（{url}）：{e}"))?;
         if !status.is_success() {
-            return Err(format!("HTTP {status}（{url}）· 前 120 字：{}", head(&text)));
+            return Err(format!("HTTP {}：直播平台请求失败", status.as_u16()));
         }
-        crate::tvbox::parse_loose_json(&text)
-            .map_err(|e| format!("{url} 不是 JSON：{e}（前 120 字：{}）", head(&text)))
+        resp.text().await.map_err(|_| "network: 无法读取直播平台响应".to_string())
+    }
+
+    async fn douyu_detail(&self, key: &str, require_stream: bool) -> Result<CspDetail, String> {
+        validate_douyu_room_id(key)?;
+        if require_stream { super::pan_playback_guard::check_current()?; }
+        let url = format!("{}/api/RoomApi/room/{key}", self.platform_b_detail_base);
+        let value = self.get_json(&url, UA, &format!("{PLATFORM_B_REF}/")).await?;
+        let status = id_str(&value, "error").ok_or("parse: 斗鱼房间接口缺少状态码")?;
+        if status != "0" {
+            return Err("斗鱼房间资料暂不可用".into());
+        }
+        let room = value.get("data").ok_or("parse: 斗鱼房间接口没有返回资料")?;
+        if id_str(room, "room_id").as_deref() != Some(key) {
+            return Err("parse: 斗鱼接口返回了不同的房间".into());
+        }
+        let title = s_of(room, "room_name").ok_or("parse: 斗鱼房间资料没有标题")?;
+        let mut detail = CspDetail {
+            id: format!("douyu@{key}"),
+            title,
+            cover: s_of(room, "room_thumb"),
+            description: s_of(room, "owner_name"),
+            episodes: Vec::new(),
+        };
+        if require_stream {
+            super::pan_playback_guard::check_current()?;
+            match id_str(room, "room_status").as_deref() {
+                Some("1") => {},
+                Some("0" | "2") => return Err("斗鱼房间当前未开播".into()),
+                _ => return Err("parse: 斗鱼房间资料缺少开播状态".into()),
+            }
+            detail.episodes.push(self.douyu_stream(key).await?);
+        }
+        Ok(detail)
+    }
+
+    async fn douyu_stream(&self, room: &str) -> Result<CspEpisode, String> {
+        super::pan_playback_guard::check_current()?;
+        let referer = format!("{PLATFORM_B_WEB}/{room}");
+        let response = self.player_client.client()
+            .map_err(|_| "network: 斗鱼无法建立播放请求，请检查代理设置")?
+            .get(format!("{}/wgapi/livenc/liveweb/websec/getEncryption", self.list_bases[1]))
+            .query(&[("did", DOUYU_DID)])
+            .header(reqwest::header::REFERER, &referer)
+            .send().await.map_err(|_| "network: 斗鱼播放签名请求失败")?;
+        super::pan_playback_guard::check_current()?;
+        let timestamp = douyu_timestamp(response.headers().get(reqwest::header::DATE)
+            .and_then(|value| value.to_str().ok()));
+        let value = douyu_play_json(response, "播放签名").await?;
+        let challenge = douyu_data(&value, "播放签名")?;
+        let auth = douyu_auth(challenge, room, timestamp)?;
+        let enc_data = challenge["enc_data"].as_str().ok_or("parse: 斗鱼播放签名缺少 enc_data")?;
+        let timestamp = timestamp.to_string();
+        super::pan_playback_guard::check_current()?;
+        let response = self.player_client.client()
+            .map_err(|_| "network: 斗鱼无法建立播放请求，请检查代理设置")?
+            .post(format!("{}/lapi/live/getH5PlayV1/{room}", self.list_bases[1]))
+            .header(reqwest::header::REFERER, &referer)
+            .header(reqwest::header::ORIGIN, PLATFORM_B_WEB)
+            .form(&[("enc_data", enc_data), ("tt", timestamp.as_str()), ("did", DOUYU_DID),
+                ("auth", auth.as_str()), ("cdn", ""), ("rate", "0"), ("hevc", "0"),
+                ("fa", "0"), ("ive", "0"), ("ver", "Douyu_new")])
+            .send().await.map_err(|_| "network: 斗鱼播放地址请求失败")?;
+        super::pan_playback_guard::check_current()?;
+        let value = douyu_play_json(response, "播放地址").await?;
+        super::pan_playback_guard::check_current()?;
+        parse_douyu_stream(douyu_data(&value, "播放地址")?, room)
     }
 
     async fn platform_a_list(&self, page: u32) -> Result<Vec<CspItem>, String> {
         let url = format!(
-            "{PLATFORM_A_WEB}/cache.php?m=LiveList&do=getLiveListByPage&tagAll=0&page={}",
+            "{}/cache.php?m=LiveList&do=getLiveListByPage&tagAll=0&page={}",
+            self.list_bases[0],
             page.max(1)
         );
         let v = self.get_json(&url, UA_DART, &format!("{PLATFORM_A_REF}/")).await?;
@@ -128,14 +260,14 @@ impl AllLive {
     }
 
     async fn platform_b_list(&self, page: u32) -> Result<Vec<CspItem>, String> {
-        let url = format!("{PLATFORM_B_WEB}/japi/weblist/apinc/allpage/6/{}", page.max(1));
+        let url = format!("{}/japi/weblist/apinc/allpage/6/{}", self.list_bases[1], page.max(1));
         let v = self.get_json(&url, UA_DART, &format!("{PLATFORM_B_REF}/")).await?;
         parse_platform_b_list(&v)
     }
 
     async fn wangyi_list(&self, page: u32) -> Result<Vec<CspItem>, String> {
         let start = (page.max(1) - 1) * 20;
-        let url = format!("{WANGYI}/api/category/live/?format=json&start={start}&size=20");
+        let url = format!("{}/api/category/live/?format=json&start={start}&size=20", self.list_bases[2]);
         let v = self.get_json(&url, UA, &format!("{WANGYI}/")).await?;
         parse_wangyi_list(&v)
     }
@@ -145,10 +277,6 @@ impl Default for AllLive {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn head(s: &str) -> String {
-    s.chars().take(120).collect::<String>().replace('\n', " ")
 }
 
 fn s_of(v: &Value, k: &str) -> Option<String> {
@@ -166,6 +294,97 @@ fn id_str(v: &Value, k: &str) -> Option<String> {
     }
 }
 
+fn validate_douyu_room_id(room: &str) -> Result<(), String> {
+    if room.is_empty() || !room.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("斗鱼房间号无效".into());
+    }
+    Ok(())
+}
+
+fn douyu_timestamp(date: Option<&str>) -> i64 {
+    date.and_then(|value| chrono::DateTime::parse_from_rfc2822(value).ok())
+        .map(|value| value.timestamp()).filter(|timestamp| *timestamp > 0)
+        .unwrap_or_else(|| chrono::Utc::now().timestamp())
+}
+
+async fn douyu_play_json(response: reqwest::Response, stage: &str) -> Result<Value, String> {
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}：斗鱼{stage}请求失败", response.status().as_u16()));
+    }
+    let text = super::http_context::bounded_response_text(response, DOUYU_MAX_RESPONSE, "斗鱼播放")
+        .await.map_err(|error| if error.starts_with("parse:") {
+            format!("parse: 斗鱼{stage}响应格式无效或超过大小上限")
+        } else { format!("network: 斗鱼{stage}响应读取失败") })?;
+    serde_json::from_str(&text).map_err(|_| format!("parse: 斗鱼{stage}响应不是 JSON"))
+}
+
+fn douyu_data<'a>(value: &'a Value, stage: &str) -> Result<&'a Value, String> {
+    let code = value.get("error").and_then(Value::as_i64)
+        .ok_or_else(|| format!("parse: 斗鱼{stage}响应缺少状态码"))?;
+    if code != 0 {
+        return Err(match code {
+            -5 => "斗鱼房间当前未开播".to_string(),
+            -9 => "斗鱼播放请求时间校验失败".to_string(),
+            _ => format!("斗鱼{stage}被拒绝（错误码 {code}）"),
+        });
+    }
+    value.get("data").filter(|data| data.is_object())
+        .ok_or_else(|| format!("parse: 斗鱼{stage}响应缺少 data"))
+}
+
+fn douyu_auth(challenge: &Value, room: &str, timestamp: i64) -> Result<String, String> {
+    let text = |field: &str, limit| challenge.get(field).and_then(Value::as_str)
+        .filter(|value| !value.is_empty() && value.len() <= limit)
+        .ok_or("parse: 斗鱼播放签名字段无效");
+    let key = text("key", 4096)?;
+    let mut seed = text("rand_str", 4096)?.to_string();
+    text("enc_data", DOUYU_MAX_RESPONSE / 2)?;
+    let count = challenge.get("enc_time").and_then(Value::as_u64)
+        .filter(|count| *count <= 10_000).ok_or("parse: 斗鱼播放签名轮数无效")?;
+    let special = challenge.get("is_special").and_then(Value::as_u64)
+        .filter(|flag| *flag <= 1).ok_or("parse: 斗鱼播放签名类型无效")?;
+    for _ in 0..count {
+        seed = format!("{:x}", Md5::digest(format!("{seed}{key}").as_bytes()));
+    }
+    // The official special challenge excludes room and time from the digest.
+    let suffix = if special == 1 { String::new() } else { format!("{room}{timestamp}") };
+    Ok(format!("{:x}", Md5::digest(format!("{seed}{key}{suffix}").as_bytes())))
+}
+
+fn parse_douyu_stream(data: &Value, room: &str) -> Result<CspEpisode, String> {
+    if id_str(data, "room_id").as_deref() != Some(room) {
+        return Err("parse: 斗鱼播放接口返回了不同的房间".into());
+    }
+    let mixed = data.get("is_mixed").is_some_and(|value| value == true || value.as_u64() == Some(1));
+    let (base, path) = if mixed { ("mixed_url", "mixed_live") } else { ("rtmp_url", "rtmp_live") };
+    let base = data.get(base).and_then(Value::as_str)
+        .filter(|value| !value.is_empty()).ok_or("parse: 斗鱼播放接口缺少线路地址")?;
+    let path = data.get(path).and_then(Value::as_str)
+        .filter(|value| !value.is_empty()).ok_or("parse: 斗鱼播放接口缺少线路路径")?;
+    // Validate the original bytes before URL parsing can normalize them.
+    if [base, path].iter().any(|value| value.chars()
+        .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '\\')) {
+        return Err("parse: 斗鱼播放线路地址无效".into());
+    }
+    let base_url = reqwest::Url::parse(base).map_err(|_| "parse: 斗鱼播放线路地址无效")?;
+    if !crate::source_discovery::public_url(&base_url)
+        || base_url.query().is_some() || base_url.fragment().is_some()
+        || path.starts_with('/') || path.contains("://") || path.contains('#') {
+        return Err("parse: 斗鱼播放线路地址无效".into());
+    }
+    let url = format!("{}/{path}", base.trim_end_matches('/'));
+    let parsed = reqwest::Url::parse(&url).map_err(|_| "parse: 斗鱼播放线路地址无效")?;
+    if !crate::source_discovery::public_url(&parsed) || parsed.origin() != base_url.origin() {
+        return Err("parse: 斗鱼播放线路地址无效".into());
+    }
+    let title = data.get("multirates").and_then(Value::as_array).and_then(|rates| {
+        let actual = id_str(data, "rate")?;
+        rates.iter().find(|rate| id_str(rate, "rate").as_deref() == Some(actual.as_str()))
+            .and_then(|rate| s_of(rate, "name"))
+    }).unwrap_or_else(|| "默认线路".into());
+    Ok(CspEpisode { id: format!("douyu@{url}"), title, flag: "斗鱼".into() })
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 //  解析（纯函数；fixture 是真 JSON 片段）
 // ═══════════════════════════════════════════════════════════════════════
@@ -176,7 +395,7 @@ pub fn parse_platform_a_list(v: &Value) -> Result<Vec<CspItem>, String> {
         .get("data")
         .and_then(|d| d.get("datas"))
         .and_then(|a| a.as_array())
-        .ok_or_else(|| format!("\u{864e}\u{7259}响应里没有 data.datas（body 前 120 字：{}）", head(&v.to_string())))?;
+        .ok_or("parse: 虎牙列表响应里没有 data.datas")?;
     let mut out = Vec::new();
     for it in arr {
         let Some(room) = id_str(it, "profileRoom") else { continue };
@@ -209,7 +428,7 @@ pub fn parse_platform_b_list(v: &Value) -> Result<Vec<CspItem>, String> {
         .get("data")
         .and_then(|d| d.get("rl"))
         .and_then(|a| a.as_array())
-        .ok_or_else(|| format!("\u{6597}\u{9c7c}响应里没有 data.rl（body 前 120 字：{}）", head(&v.to_string())))?;
+        .ok_or("parse: 斗鱼列表响应里没有 data.rl")?;
     let mut out = Vec::new();
     for it in arr {
         let Some(rid) = id_str(it, "rid") else { continue };
@@ -236,7 +455,7 @@ pub fn parse_wangyi_list(v: &Value) -> Result<Vec<CspItem>, String> {
     let arr = v
         .get("lives")
         .and_then(|a| a.as_array())
-        .ok_or_else(|| format!("\u{7f51}\u{6613}响应里没有 lives（body 前 120 字：{}）", head(&v.to_string())))?;
+        .ok_or("parse: 网易 CC 列表响应里没有 lives")?;
     let mut out = Vec::new();
     for it in arr {
         let Some(cid) = id_str(it, "cuteid") else { continue };
@@ -254,6 +473,54 @@ pub fn parse_wangyi_list(v: &Value) -> Result<Vec<CspItem>, String> {
     Ok(out)
 }
 
+fn parse_wangyi_detail(html: &str, room: &str) -> Result<CspDetail, String> {
+    // The official glive page embeds this room URL; its Next data contains
+    // signed media URLs. Read those verbatim instead of manufacturing a CDN URL.
+    let data = NEXT_DATA.captures_iter(html).find(|capture| {
+        super::sao_huo::attr_of(&capture[1], "id").as_deref() == Some("__NEXT_DATA__")
+    }).ok_or("网易 CC 页面没有返回直播数据")?;
+    let value: Value = serde_json::from_str(&data[2]).map_err(|_| "网易 CC 直播数据格式错误")?;
+    let info = value.pointer("/props/pageProps/roomInfoInitData")
+        .ok_or("网易 CC 页面没有返回房间详情")?;
+    if info.get("forbidden").is_some_and(|value| value == true || value.as_i64().is_some_and(|n| n != 0)) {
+        return Err("网易 CC 房间当前不可观看".into());
+    }
+    let live = info.get("live").filter(|value| value.is_object())
+        .ok_or("网易 CC 房间当前未开播")?;
+    if id_str(live, "cuteid").or_else(|| id_str(live, "ccid")).as_deref() != Some(room) {
+        return Err("网易 CC 返回的房间与所选频道不符".into());
+    }
+    if live.get("status").and_then(Value::as_i64) == Some(0) {
+        return Err("网易 CC 房间当前未开播".into());
+    }
+    let mut episodes: Vec<CspEpisode> = Vec::new();
+    for (field, label) in [("sharefile", "默认线路"), ("m3u8", "备用线路")] {
+        let Some(raw) = s_of(live, field) else { continue; };
+        let Ok(url) = reqwest::Url::parse(&raw) else { continue; };
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none()
+            || !url.username().is_empty() || url.password().is_some() { continue; }
+        let id = format!("wangyi@{raw}");
+        if episodes.iter().any(|episode| episode.id == id) { continue; }
+        episodes.push(CspEpisode { id, title: label.into(), flag: "网易CC".into() });
+    }
+    if episodes.is_empty() { return Err("网易 CC 房间没有返回可播线路".into()); }
+    Ok(CspDetail {
+        id: format!("wangyi@{room}"),
+        title: s_of(live, "title").unwrap_or_else(|| format!("网易 CC {room}")),
+        cover: s_of(live, "cover").or_else(|| s_of(live, "poster")),
+        description: s_of(live, "nickname"),
+        episodes,
+    })
+}
+
+fn huya_room_status(v: &Value) -> Option<&'static str> {
+    match v.pointer("/data/liveStatus")?.as_str()? {
+        "OFF" => Some("虎牙房间当前未开播"),
+        "REPLAY" => Some("虎牙房间当前为回放，平台未提供可播放线路"),
+        _ => None,
+    }
+}
+
 /// 平台A详情 → (标题, 平台/昵称, 线路列表)
 ///
 /// 线路来源：`data.stream.{hls,flv}` 的 `multiLine[].url`，
@@ -262,7 +529,7 @@ pub fn parse_wangyi_list(v: &Value) -> Result<Vec<CspItem>, String> {
 pub fn parse_platform_a_detail(v: &Value) -> Result<(String, Option<String>, Vec<(String, String)>), String> {
     let data = v
         .get("data")
-        .ok_or_else(|| format!("\u{864e}\u{7259}详情没有 data（body 前 120 字：{}）", head(&v.to_string())))?;
+        .ok_or("parse: 虎牙详情响应里没有 data")?;
     let live = data.get("liveData").unwrap_or(&Value::Null);
     let title = s_of(live, "introduction")
         .or_else(|| s_of(live, "contentIntro"))
@@ -272,9 +539,7 @@ pub fn parse_platform_a_detail(v: &Value) -> Result<(String, Option<String>, Vec
         (Some(n), None) => Some(n),
         _ => s_of(live, "gameFullName"),
     };
-    let stream = data
-        .get("stream")
-        .ok_or_else(|| "\u{864e}\u{7259}详情里没有 data.stream（取流必需）".to_string())?;
+    let stream = data.get("stream").unwrap_or(&Value::Null);
 
     let mut eps: Vec<(String, String)> = Vec::new();
     for fmt in ["hls", "flv"] {
@@ -310,9 +575,6 @@ pub fn parse_platform_a_detail(v: &Value) -> Result<(String, Option<String>, Vec
             eps.push((format!("{fmt}-{cdn}（{best}kbps）"), url));
         }
     }
-    if eps.is_empty() {
-        return Err(format!("「{title}」没有可播线路（stream 里没有 multiLine/url）"));
-    }
     Ok((title, who, eps))
 }
 
@@ -322,27 +584,37 @@ pub fn parse_platform_a_detail(v: &Value) -> Result<(String, Option<String>, Vec
 
 #[async_trait]
 impl CspSite for AllLive {
+    fn is_live(&self) -> bool { true }
+
+    fn fixed_live_categories(&self) -> Option<Vec<CspCategory>> {
+        Some(platform_categories())
+    }
+
     fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
-        self.client.set_proxy(proxy, provider);
+        self.client.set_proxy(proxy.clone(), provider);
+        self.player_client.set_proxy(proxy, provider);
     }
 
     fn class(&self) -> &'static str {
         Self::CLASS
     }
 
-    async fn home(&self, _ext: &str) -> Result<CspHome, String> {
-        // 首屏预取平台A第 1 页（真网有数据；不用空列表糊过去）
-        let items = self.platform_a_list(1).await?;
-        Ok(CspHome {
-            categories: PLATFORMS
-                .iter()
-                .map(|(id, name)| CspCategory {
-                    id: (*id).to_string(),
-                    name: (*name).to_string(),
-                })
-                .collect(),
-            items,
-        })
+    async fn home(&self, ext: &str) -> Result<CspHome, String> {
+        // Import uses home to validate availability. Keep the first usable
+        // preview and preserve an upstream error when every platform fails.
+        let mut first_error = None;
+        for &(platform, _) in PLATFORMS {
+            match self.list(platform, 1, ext).await {
+                Ok(page) => return Ok(CspHome {
+                    categories: platform_categories(),
+                    items: page.items,
+                }),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        Err(first_error.unwrap_or_else(|| "没有配置直播平台".to_string()))
     }
 
     async fn list(&self, tid: &str, page: u32, _ext: &str) -> Result<CspList, String> {
@@ -387,47 +659,34 @@ impl CspSite for AllLive {
         false
     }
 
+    async fn live_detail_for_stream(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
+        if let Some(key) = id.trim().strip_prefix("huya@") {
+            return self.huya_detail(key, true).await;
+        }
+        if let Some(key) = id.trim().strip_prefix("douyu@") {
+            return self.douyu_detail(key, true).await;
+        }
+        self.detail(id, ext).await
+    }
+
     async fn detail(&self, id: &str, _ext: &str) -> Result<CspDetail, String> {
         let (platform, key) = id
             .trim()
             .split_once('@')
             .ok_or_else(|| format!("详情 id 形态不对（应为 platform@roomid）：`{id}`"))?;
         match platform {
-            "hu\u{79}a" => {
-                let url = format!(
-                    "{PLATFORM_A_MP}/cache.php?m=Live&do=profileRoom&roomid={}",
-                    urlencoding::encode(key)
-                );
-                let v = self.get_json(&url, UA, &format!("{PLATFORM_A_REF}/")).await?;
-                let (title, who, eps) = parse_platform_a_detail(&v)?;
-                Ok(CspDetail {
-                    id: id.trim().to_string(),
-                    title,
-                    cover: None,
-                    description: who,
-                    episodes: eps
-                        .into_iter()
-                        .map(|(name, url)| CspEpisode {
-                            id: format!("hu\u{79}a@{url}"),
-                            title: name,
-                            flag: "\u{864e}\u{7259}".to_string(),
-                        })
-                        .collect(),
-                })
+            "huya" => self.huya_detail(key, false).await,
+            "douyu" => self.douyu_detail(key, false).await,
+            "wangyi" => {
+                if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err("网易 CC 房间号无效".into());
+                }
+                let url = format!("{}/{key}/?{WANGYI_EMBED_QUERY}", self.list_bases[2]);
+                let html = self.get_text(&url, UA, &format!("{WANGYI}/")).await?;
+                parse_wangyi_detail(&html, key)
             }
-            "dou\u{79}u" => Err(format!(
-                "平台B取流需要「第三方签名服务」（参考实现：POST `…/AllLive/<签名服务>`，\
-                 先把 `swf_api/homeH5Enc` 的混淆串换 sign，再调 `/lapi/live/getH5Play/{key}`）。\
-                 本实现不内置该第三方签名（它不属于上游协议，且随时可能失效）⇒ 列表可用、取流不可用\
-                 （room={key}）。"
-            )),
-            "wangyi" => Err(format!(
-                "平台C详情页已改版：实测 `{WANGYI}/{key}` → 「308」 跳 `https://ds.163.com/glive/?ccid={key}`，\
-                 参考实现里的 `props.pageProps.roomInfoInitData` 形态已不存在；\
-                 我也试过 `/api/room/info` / `/api/room/getRoomInfo`（都 404）⇒ 没有可用取流端点，不做假通。"
-            )),
             other => Err(format!(
-                "未知平台 `{other}`（详情仅支持 hu\u{79}a；dou\u{79}u/wangyi 缺签名或上游改版，见文件头）"
+                "未知平台 `{other}`（详情支持 huya / douyu / wangyi）"
             )),
         }
     }
@@ -450,6 +709,7 @@ impl CspSite for AllLive {
             "dou\u{79}u" => vec![
                 ("User-Agent".to_string(), "libmpv".to_string()),
                 ("Icy-MetaData".to_string(), "1".to_string()),
+                ("Referer".to_string(), format!("{PLATFORM_B_WEB}/")),
             ],
             "wangyi" => vec![
                 ("User-Agent".to_string(), "ExoPlayer".to_string()),
@@ -461,7 +721,7 @@ impl CspSite for AllLive {
         Ok(vec![CspPlay {
             url: url.to_string(),
             headers,
-            label: Some(format!("{platform} 直播流")),
+            label: None,
         }])
     }
 }
@@ -476,6 +736,14 @@ crate::csp::register_site!(AllLive);
 #[path = "all_live_proxy_tests.rs"]
 mod proxy_tests;
 
+#[cfg(test)]
+#[path = "all_live_wangyi_tests.rs"]
+mod wangyi_tests;
+
+#[cfg(test)]
+#[path = "all_live_douyu_tests.rs"]
+mod douyu_tests;
+
 // ═══════════════════════════════════════════════════════════════════════
 //  测试
 // ═══════════════════════════════════════════════════════════════════════
@@ -483,7 +751,12 @@ mod proxy_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::csp::http_context::test_support::serve;
+    use crate::csp::provider::CspProvider;
+    use crate::provider::MediaProvider;
+    use axum::{http::StatusCode, response::IntoResponse};
     use serde_json::json;
+    use std::sync::Arc;
 
     /// ★ 真响应片段（2026-10-28 抓自平台A `cache.php?m=LiveList…&page=1`，原文 data.datas[0]）
     const FIX_PLATFORM_A: &str = r#"{"status":200,"message":"","data":{"datas":[{"profileRoom":"10188","introduction":"不做茄子","screenshot":"https://anchorpost.msstatic.com/cdnimage/anchorpost/1009/21/d479da7839241ade1e136d7324df4f_862_1792751224.jpg?spformat=png,webp","nick":"DANK1NG","totalCount":"10853959","gameFullName":"CS2"}]}}"#;
@@ -500,6 +773,127 @@ mod tests {
     #[test]
     fn class_name_is_exact() {
         assert_eq!(AllLive::CLASS, "ALLLive");
+    }
+
+    #[tokio::test]
+    async fn platform_outage_keeps_other_live_groups_without_reloading_the_preview() {
+        let fixture = serve(|request| match request.uri.path() {
+            "/cache.php" => (StatusCode::SERVICE_UNAVAILABLE, "fixture out of service").into_response(),
+            "/japi/weblist/apinc/allpage/6/1" => FIX_PLATFORM_B.into_response(),
+            "/api/category/live/" => FIX_WANGYI.into_response(),
+            path => panic!("Unexpected catalogue request: {path}"),
+        }).await;
+        let mut site = AllLive::new();
+        site.list_bases = std::array::from_fn(|_| fixture.url.clone());
+        let home = site.home("").await.unwrap();
+        assert_eq!(home.categories.len(), 3);
+        assert_eq!(home.items[0].id, "dou\u{79}u@36252");
+        let provider = CspProvider::for_test("all-live-fixture", Arc::new(site), "");
+        fixture.hits.lock().unwrap().clear();
+        let channels = provider.live_channels().await.unwrap();
+        let groups: Vec<_> = channels.iter().map(|channel| {
+            (channel.id.as_str(), channel.group.as_deref().unwrap())
+        }).collect();
+        assert_eq!(groups, [("dou\u{79}u@36252", "\u{6597}\u{9c7c}"), ("wangyi@5200", "\u{7f51}\u{6613}CC")]);
+        assert_eq!(fixture.hits.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn all_platforms_down_reports_a_request_failure() {
+        let fixture = serve(|_| (StatusCode::SERVICE_UNAVAILABLE, "fixture out of service").into_response()).await;
+        let mut site = AllLive::new();
+        site.list_bases = std::array::from_fn(|_| fixture.url.clone());
+        assert!(site.home("").await.unwrap_err().contains("HTTP 503"));
+        assert_eq!(fixture.hits.lock().unwrap().len(), 3);
+        let provider = CspProvider::for_test("all-live-fixture", Arc::new(site), "");
+        assert!(provider.live_channels().await.unwrap_err().message.contains("HTTP 503"));
+        assert_eq!(fixture.hits.lock().unwrap().len(), 6);
+    }
+
+    #[tokio::test]
+    async fn selected_huya_room_keeps_detail_cover_and_cdn_labels() {
+        let mut reply: Value = serde_json::from_str(FIX_PLATFORM_A_DETAIL).unwrap();
+        reply["data"]["liveData"]["screenshot"] = json!("https://media.invalid/room.jpg");
+        reply["data"]["stream"]["flv"]["multiLine"] = json!([
+            {"cdnType":"TX", "url":"https://media.invalid/room.flv"}
+        ]);
+        let fixture = serve(move |request| {
+            assert_eq!(request.uri.path(), "/cache.php");
+            assert_eq!(request.uri.query(), Some("m=Live&do=profileRoom&roomid=10188"));
+            reply.to_string().into_response()
+        }).await;
+        let mut site = AllLive::new();
+        site.platform_a_detail_base = fixture.url.clone();
+        let detail = site.detail("hu\u{79}a@10188", "").await.unwrap();
+        assert_eq!(detail.cover.as_deref(), Some("https://media.invalid/room.jpg"));
+        let provider = CspProvider::for_test("all-live-fixture", Arc::new(site), "");
+        let lines = provider.live_stream("hu\u{79}a@10188").await.unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].label.as_deref(), Some("hls-AL（8000kbps）"));
+        assert!(lines[1].label.as_deref().is_some_and(|label| label.starts_with("flv-TX")));
+    }
+
+    #[tokio::test]
+    async fn douyu_metadata_does_not_request_playback() {
+        let fixture = serve(|request| {
+            assert_eq!(request.uri.path(), "/api/RoomApi/room/6979222");
+            json!({"error":0,"data":{
+                "room_id":"6979222", "room_name":"测试房间", "owner_name":"测试主播",
+                "room_thumb":"https://media.invalid/douyu.jpg", "room_status":"1"
+            }}).to_string().into_response()
+        }).await;
+        let mut site = AllLive::new();
+        site.platform_b_detail_base = fixture.url.clone();
+        let provider = CspProvider::for_test("all-live-fixture", Arc::new(site), "");
+        let id = crate::model::MediaId::new("all-live-fixture", "douyu@6979222");
+        let detail = provider.detail(&id).await.unwrap();
+        assert_eq!(detail.title, "测试房间");
+        assert_eq!(detail.cover.as_deref(), Some("https://media.invalid/douyu.jpg"));
+        assert!(detail.episodes.is_empty());
+        assert_eq!(fixture.hits.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn douyu_detail_rejects_invalid_ids_and_mismatched_rooms() {
+        let fixture = serve(|request| {
+            assert_eq!(request.uri.path(), "/api/RoomApi/room/42");
+            json!({"error":0,"data":{"room_id":43,"room_name":"其他房间"}})
+                .to_string().into_response()
+        }).await;
+        let mut site = AllLive::new();
+        site.platform_b_detail_base = fixture.url.clone();
+        assert!(site.detail("douyu@../42", "").await.unwrap_err().contains("房间号无效"));
+        assert!(site.detail("douyu@42", "").await.unwrap_err().contains("不同的房间"));
+        assert_eq!(fixture.hits.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn huya_unavailable_rooms_keep_detail_and_explain_why_playback_cannot_start() {
+        let fixture = serve(|request| {
+            let status = match request.uri.query().and_then(|query| query.rsplit('=').next()) {
+                Some("10147") => "REPLAY",
+                Some("998") => "OFF",
+                _ => "ON",
+            };
+            json!({"data":{"liveStatus":status,"liveData":{
+                "introduction":"原房间", "screenshot":"https://media.invalid/room.jpg"
+            }}}).to_string().into_response()
+        }).await;
+        let mut site = AllLive::new();
+        site.platform_a_detail_base = fixture.url.clone();
+        let provider = CspProvider::for_test("all-live-fixture", Arc::new(site), "");
+        for (room, message) in [
+            ("huya@10147", "虎牙房间当前为回放，平台未提供可播放线路"),
+            ("huya@998", "虎牙房间当前未开播"),
+            ("huya@1", "虎牙详情没有返回可播线路"),
+        ] {
+            let detail = provider.detail(&crate::model::MediaId::new("all-live-fixture", room)).await.unwrap();
+            assert_eq!(detail.title, "原房间");
+            assert_eq!(detail.cover.as_deref(), Some("https://media.invalid/room.jpg"));
+            assert!(detail.episodes.is_empty());
+            assert_eq!(provider.live_stream(room).await.unwrap_err().message, message);
+        }
+        assert_eq!(provider.live_stream("huya@1").await.unwrap_err().kind, crate::model::ErrorKind::Parse);
     }
 
     #[test]
@@ -541,7 +935,7 @@ mod tests {
             assert!(e.contains("解析出 0 条"), "{e}");
             assert!(e.contains("风控壳页"), "要写明可能原因：{e}");
         }
-        // 连字段都没有（风控/改版）⇒ Err 且带 body 摘要
+        // 连字段都没有时报告缺少的字段。
         let e = parse_platform_a_list(&json!({"code":-352})).unwrap_err();
         assert!(e.contains("data.datas"), "{e}");
     }
@@ -563,10 +957,12 @@ mod tests {
     }
 
     #[test]
-    fn platform_a_detail_without_stream_reports_reason() {
-        let e = parse_platform_a_detail(&json!({"data":{"liveData":{"introduction":"x"},"stream":{}}}))
-            .unwrap_err();
-        assert!(e.contains("没有可播线路"), "{e}");
+    fn platform_a_detail_parses_existing_metadata_without_stream() {
+        let (title, _, lines) = parse_platform_a_detail(
+            &json!({"data":{"liveData":{"introduction":"x"},"stream":{}}}),
+        ).unwrap();
+        assert_eq!(title, "x");
+        assert!(lines.is_empty());
         let e2 = parse_platform_a_detail(&json!({"data":{}})).unwrap_err();
         assert!(e2.contains("introduction"), "{e2}");
     }
@@ -610,10 +1006,6 @@ mod tests {
         assert!(e.contains("-352"), "要把风控 body 证据写出来：{e}");
         let e2 = s.list("dou\u{79}in", 1, "").await.expect_err("dou\u{79}in 必须 Err");
         assert!(e2.contains("444"), "{e2}");
-        let e3 = s.detail("dou\u{79}u@1", "").await.expect_err("\u{6597}\u{9c7c}详情必须 Err");
-        assert!(e3.contains("签名服务"), "{e3}");
-        let e4 = s.detail("wangyi@5200", "").await.expect_err("\u{7f51}\u{6613}详情必须 Err");
-        assert!(e4.contains("308"), "{e4}");
         assert!(!s.supports_search());
     }
 

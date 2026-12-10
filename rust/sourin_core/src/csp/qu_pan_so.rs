@@ -199,6 +199,10 @@ crate::csp::register_site!(QuPanSo);
 
 #[async_trait]
 impl CspSite for QuPanSo {
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy { self.client.set_discovery_proxy(proxy); }
+        true
+    }
     fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
         self.client.set_proxy(proxy, provider);
     }
@@ -283,6 +287,8 @@ impl CspSite for QuPanSo {
                 .and_then(|t| t.as_u64()),
         })
     }
+
+    fn is_search_only(&self) -> bool { true }
 
     fn supports_search(&self) -> bool {
         true // 真实现且真网验证过（三体 → 2 条）

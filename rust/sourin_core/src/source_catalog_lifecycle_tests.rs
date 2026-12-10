@@ -383,6 +383,7 @@ async fn tvbox_fallback_resolves_supported_xbpq_ext_and_restarts_with_real_conte
     let page_hits = Arc::new(AtomicUsize::new(0));
     let ext_seen = ext_hits.clone();
     let page_seen = page_hits.clone();
+    let expected_rule = config.clone();
     let app = axum::Router::new()
         .route("/primary.json", get(|| async { StatusCode::SERVICE_UNAVAILABLE }))
         .route("/backup.json", get(|| async { Redirect::temporary("/actual/config.json") }))
@@ -406,7 +407,6 @@ async fn tvbox_fallback_resolves_supported_xbpq_ext_and_restarts_with_real_conte
     let state = AppState::bootstrap(dir.clone()).await.unwrap();
     let primary = format!("{base}/primary.json");
     let backup = format!("{base}/backup.json");
-    let ext = format!("{base}/actual/rules/xbpq.json");
     let imported =
         crate::tvbox::import_tvbox_config_with_options(&state, &primary, &[backup.clone()], None)
             .await
@@ -431,7 +431,7 @@ async fn tvbox_fallback_resolves_supported_xbpq_ext_and_restarts_with_real_conte
             api, ext: saved, ..
         } => {
             assert_eq!(api, "csp_XBPQ");
-            assert_eq!(saved.as_deref(), Some(ext.as_str()));
+            assert_eq!(saved.as_deref(), Some(expected_rule.as_str()));
         }
         _ => panic!("XBPQ must retain its supported TVBox configuration"),
     }
@@ -451,8 +451,8 @@ async fn tvbox_fallback_resolves_supported_xbpq_ext_and_restarts_with_real_conte
     assert_eq!(content.items[0].title, "Local XBPQ content");
     assert_eq!(
         ext_hits.load(Ordering::SeqCst),
-        2,
-        "restored provider must load the persisted ext URL"
+        1,
+        "restored provider must use the saved rule without downloading it again"
     );
     assert_eq!(page_hits.load(Ordering::SeqCst), 2);
     assert!(crate::commands_provider::set_enabled_persisted(&state, &id, false).unwrap());

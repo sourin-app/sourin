@@ -64,6 +64,26 @@ class NonMediaCheck {
   bool get isKeep => url == null && error == null;
 }
 
+const _pageWithoutStream = NonMediaCheck.fail(
+  '这条线路返回的是播放网页，未解析出可播放的媒体流。请换一条线路。',
+);
+
+/// Require both the source's parse label and an explicit HTML path.
+bool isDeclaredPlaybackPage(String url, String? label) {
+  if (label == null ||
+      !(label.contains('需 parse') || label.contains('需解析'))) {
+    return false;
+  }
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
+    return false;
+  }
+  final path = uri.path.toLowerCase();
+  return path.endsWith('.html') ||
+      path.endsWith('.htm') ||
+      path.endsWith('.shtml');
+}
+
 /// 测试注入点：true ⇒ 预检整体短路（一切候选原样放行）。
 ///
 /// 门禁的「证红」开关：把它置真后，预检用例必须变红 ——
@@ -124,12 +144,11 @@ String? extractM3u8FromHtml(String body, {String? pageUrl}) {
     if (u.startsWith('http://') || u.startsWith('https://')) return u;
     // 相对地址：`/hls/x.m3u8` ⇒ 接 pageUrl 的 scheme://host
     if (u.startsWith('/') && pageUrl != null) {
-      final schemeEnd = pageUrl.indexOf('://');
-      if (schemeEnd > 0) {
-        final after = pageUrl.substring(schemeEnd + 3);
-        final hostEnd = after.indexOf('/');
-        final host = hostEnd < 0 ? after : after.substring(0, hostEnd);
-        return '${pageUrl.substring(0, schemeEnd)}://$host$u';
+      final base = Uri.tryParse(pageUrl);
+      if (base != null &&
+          (base.scheme == 'http' || base.scheme == 'https') &&
+          base.host.isNotEmpty) {
+        return '${base.origin}$u';
       }
     }
   }
@@ -141,10 +160,12 @@ String? extractM3u8FromHtml(String body, {String? pageUrl}) {
 /// [status] / [contentType] / [body] 是一次 GET 的读数；
 /// [body] 仅当 Content-Type 是 json/html/text 时有值（截前 64KB），
 /// 视频/二进制应答恒为 null。
+/// [pageUrl] 是最终响应页的地址，用来补全 HTML 里的根相对 HLS 地址。
 NonMediaCheck decideFromFetch({
   required int status,
   required String contentType,
   String? body,
+  String? pageUrl,
 }) {
   final ctMain = contentType.split(';').first.trim();
   if (status == 200 && ctMain.contains('json')) {
@@ -154,13 +175,10 @@ NonMediaCheck decideFromFetch({
         : NonMediaCheck.substitute(u);
   }
   if (ctMain.contains('html')) {
-    final u = body == null ? null : extractM3u8FromHtml(body);
+    final u = body == null ? null : extractM3u8FromHtml(body, pageUrl: pageUrl);
     if (u != null) return NonMediaCheck.substitute(u);
     // 网页/分享页：不把它塞给 mpv 假装是流（mpv 只会说"格式解不了"）
-    return const NonMediaCheck.fail(
-      '这条给的是网页/分享页链接（HTML），不是可播放的媒体流。'
-      '网盘分享页需要登录网盘账号与转发服务才能取直链，本机没有接入，所以现在播不了。',
-    );
+    return _pageWithoutStream;
   }
   return const NonMediaCheck.keep(); // 视频/音频/二进制 ⇒ 原样（mpv 自己会解）
 }
@@ -172,7 +190,7 @@ NonMediaCheck decideFromFetch({
 /// · 明显媒体（pathHasMediaExt）⇒ 直接 keep，不发网络；
 /// · 非 http(s)（file:// 等）⇒ keep，本层不管本地形态；
 /// · 需要取数时带 [headers]（候选自带头）限时 GET 一发，只读文本类前 64KB；
-/// · 网络/超时失败 ⇒ keep（行为与修复前一致，绝不因预检挂掉而拦播放）；
+/// · 网络/超时失败 ⇒ 普通候选继续起播，明确标记的播放网页提示换线路；
 /// · [debugShortCircuitNonMediaPrecheck] 为真 ⇒ 整体短路（证红注入点）。
 /// ```
 Future<NonMediaCheck> precheckNonMedia(
@@ -180,6 +198,7 @@ Future<NonMediaCheck> precheckNonMedia(
   Map<String, String> headers, {
   HttpClient? client,
   Duration timeout = const Duration(seconds: 3),
+  bool declaredPlaybackPage = false,
 }) async {
   if (debugShortCircuitNonMediaPrecheck) {
     return const NonMediaCheck.keep();
@@ -199,7 +218,8 @@ Future<NonMediaCheck> precheckNonMedia(
         // 与全仓纪律同源：不读环境代理（代理会把「上游可读」测成「全失败」）
         ..findProxy = (_) => 'DIRECT');
   try {
-    final req = await io.getUrl(Uri.parse(u)).timeout(timeout);
+    final requestUri = Uri.parse(u);
+    final req = await io.getUrl(requestUri).timeout(timeout);
     headers.forEach(req.headers.set);
     final resp = await req.close().timeout(timeout);
 
@@ -238,9 +258,29 @@ Future<NonMediaCheck> precheckNonMedia(
         await resp.listen((_) {}).cancel().timeout(timeout);
       } catch (_) {}
     }
-    return decideFromFetch(status: resp.statusCode, contentType: ct, body: body);
+    var pageUri = requestUri;
+    for (final redirect in resp.redirects) {
+      pageUri = pageUri.resolveUri(redirect.location);
+    }
+    final result = decideFromFetch(
+      status: resp.statusCode,
+      contentType: ct,
+      body: body,
+      pageUrl: pageUri.toString(),
+    );
+    if (declaredPlaybackPage && result.isKeep) {
+      final respondsWithMedia = resp.statusCode >= 200 &&
+          resp.statusCode < 300 &&
+          (ctMain.startsWith('video/') ||
+              ctMain.startsWith('audio/') ||
+              ctMain == 'application/octet-stream' ||
+              ctMain == 'application/dash+xml' ||
+              ctMain.contains('mpegurl'));
+      if (!respondsWithMedia) return _pageWithoutStream;
+    }
+    return result;
   } catch (_) {
-    return const NonMediaCheck.keep(); // 预检自己失败 ⇒ 不拦播放（行为同旧）
+    return declaredPlaybackPage ? _pageWithoutStream : const NonMediaCheck.keep();
   } finally {
     own?.close(force: true);
   }

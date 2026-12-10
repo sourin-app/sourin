@@ -134,8 +134,8 @@ class AppLog {
     caseSensitive: false,
   );
 
-  static final RegExp _httpUrl = RegExp(
-    r'https?://[^\s<>]+',
+  static final RegExp _networkUrl = RegExp(
+    r'(?:https?|rtmps?|rtsps?)://[^\s<>]+',
     caseSensitive: false,
   );
 
@@ -153,7 +153,7 @@ class AppLog {
       n++;
       return '${m[1]}: <已脱敏>';
     });
-    out = out.replaceAllMapped(_httpUrl, (m) {
+    out = out.replaceAllMapped(_networkUrl, (m) {
       n++;
       // A private media identifier can be in the path as well as the query.
       // Retain only the endpoint host to distinguish network failures.

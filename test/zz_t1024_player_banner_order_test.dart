@@ -43,12 +43,10 @@ library;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:media_kit/media_kit.dart';
 import 'package:sourin_spike/ui/player/player_bottom_bar.dart';
 import 'package:sourin_spike/ui/player_page.dart';
-import 'package:sourin_spike/ui/remote_bridge.dart';
 
-import 't102_playback_failure_banner_test.dart' as fixture;
+import 'zz_feedback_player_event_ownership_test.dart' as fixture;
 
 /// 把 Dart 源码里的注释替换成空白（保留换行与字符串字面量）。
 ///
@@ -118,11 +116,9 @@ String _stripComments(String src) {
 
 const kBannerText = '播放中断了（画面还在，可以重试）';
 
-/// 挂页 → 清错误 → 标首帧 → 注入一条"播放中"的错误 ⇒ 横幅出现
+/// 完成测试起播和首帧，再注入一条播放中的错误。
 Future<void> armFailureBanner(WidgetTester t) async {
-  await fixture.mountPlayer(t);
-  expect(debugPlayerClearErrorForProbe(), isTrue);
-  expect(debugPlayerMarkFirstFrameForProbe(), isTrue);
+  await fixture.mountOpenedPlaybackFixture(t);
   expect(debugPlayerInjectStreamErrorForProbe('fixture stream interrupted'),
       isTrue,
       reason: '★ 注入时必须已出过画面（否则走全屏错误层，不是本用例的对象）');
@@ -139,15 +135,7 @@ Future<void> advance(WidgetTester t, int seconds, {int from = 0}) async {
 }
 
 void main() {
-  setUpAll(() {
-    final dll = File('build/windows/x64/libmpv/libmpv-2.dll');
-    if (dll.existsSync()) {
-      MediaKit.ensureInitialized(libmpv: dll.absolute.path);
-    }
-  });
-
-  setUp(() => RemoteBridge.instance.stop());
-  tearDown(() => RemoteBridge.instance.stop());
+  fixture.registerPlaybackFixture();
 
   test('① 源码顺序：三条横幅的挂载点都在 `_BottomBar(` **之后**', () {
     /*
@@ -218,7 +206,7 @@ void main() {
     expect(debugPlayerRecoveryStateForProbe(), contains('recoveryMs=0'),
         reason: '★ 清完之后推进量必须归零（否则下一次会立刻又被判"恢复"）');
 
-    await fixture.drain(t);
+    await fixture.disposePlaybackFixture(t);
   });
 
   testWidgets('③ 阴性对照：暂停（`_playing == false`）时推进 ⇒ 横幅不许消失', (t) async {
@@ -232,13 +220,11 @@ void main() {
         reason: '★★ 掉帧 / 暂停不是"恢复"—— 位置推进但没在播，'
             '横幅不许自己跑掉（否则用户会以为问题解决了）');
 
-    await fixture.drain(t);
+    await fixture.disposePlaybackFixture(t);
   });
 
   testWidgets('④ 让位：`_playbackFailure != null` ⇒ `_bottomOccupied` 为真、底栏不在树上', (t) async {
-    await fixture.mountPlayer(t);
-    expect(debugPlayerClearErrorForProbe(), isTrue);
-    expect(debugPlayerMarkFirstFrameForProbe(), isTrue);
+    await fixture.mountOpenedPlaybackFixture(t);
     debugPlayerHoverControlsForProbe();
     await t.pump();
     expect(find.byType(PlayerBottomBar), findsOneWidget,
@@ -255,7 +241,7 @@ void main() {
     expect(find.byType(PlayerBottomBar), findsNothing,
         reason: '★★ 占据态下底栏整条卸下（结构上的"让位"）');
 
-    await fixture.drain(t);
+    await fixture.disposePlaybackFixture(t);
   });
 
   test('⑤ 源码契约：恢复判据读的是页面 `_playing`，不是每次 tick 一次原生属性', () {

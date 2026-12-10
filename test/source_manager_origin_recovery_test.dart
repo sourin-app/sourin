@@ -93,6 +93,16 @@ void main() {
         }
       };
       await _mount(tester, onChanged: () => notifications++);
+      // Even an empty subscription is directly editable before any filtering.
+      final overviewEdit = find.byKey(const ValueKey('subscription-edit-empty'));
+      await tester.ensureVisible(overviewEdit);
+      await tester.tap(overviewEdit);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SourceAddressDialog>(find.byType(SourceAddressDialog)).origin.id, 'empty');
+      await tester.tap(find.descendant(
+        of: find.byType(SourceAddressDialog), matching: miuixTooltip('关闭')));
+      await tester.pumpAndSettle();
+      expect(writes, isEmpty);
       await tester.tap(find.byKey(const ValueKey('source-origin-picker')));
       await tester.pumpAndSettle();
       await tester.tap(

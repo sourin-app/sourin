@@ -36,6 +36,7 @@
 // ```
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 
 /// 便于断言：只取 kind
@@ -77,13 +78,21 @@ void main() {
     test('429 与 5xx 归 network', () {
       for (final raw in <String>[
         '429 Too Many Requests',
+        'http: HTTP error 429',
+        'https: HTTP error 500',
         'HTTP 503',
-        'status: 504',
         '502 Bad Gateway',
         '503 Service Unavailable',
-        '504 Gateway Timeout',
       ]) {
         expect(k(raw), PlaybackFailureKind.network, reason: '原句: $raw');
+      }
+    });
+
+    test('HTTP 504 names the upstream wait timeout and remains retryable', () {
+      for (final raw in ['status: 504', '504 Gateway Timeout']) {
+        final failure = PlaybackErrorText.classify(raw, hadCandidates: true);
+        expect(failure.kind, PlaybackFailureKind.timeout);
+        expect(failure.canRetry, isTrue);
       }
     });
 
@@ -91,6 +100,32 @@ void main() {
       final f = PlaybackErrorText.classify('HTTP 503', hadCandidates: true);
       expect(f.canRetry, isTrue,
           reason: '★ 临时故障重试有意义 —— 与 E 类的处置不同');
+      expect(f.headline, '源站暂时连不上');
+    });
+
+    test('HTTP 429 explains that the source is limiting requests', () {
+      final failure = PlaybackErrorText.classify('HTTP 429', hadCandidates: true);
+      expect(failure.headline, '源站限制了请求频率');
+      expect(failure.owner, PlaybackFailureOwner.remote);
+      expect(failure.canRetry, isTrue);
+      expect(failure.detail, 'HTTP 429');
+    });
+
+    test('AList 两种限流响应都显示源站归因和重试入口', () {
+      for (final message in <String>[
+        'network: AList 上游限流（HTTP 200，code=500），请稍后重试',
+        'network: AList 上游限流（HTTP 429），请稍后重试',
+      ]) {
+        final failure = PlaybackErrorText.classify(
+          SourinCoreException(message, 'network'),
+          hadCandidates: false,
+        );
+        expect(failure.kind, PlaybackFailureKind.network);
+        expect(failure.owner, PlaybackFailureOwner.remote);
+        expect(failure.canRetry, isTrue);
+        expect(failure.detail, contains('AList 上游限流'));
+        expect(failure.headline, '源站限制了请求频率');
+      }
     });
   });
 
@@ -155,7 +190,7 @@ void main() {
 
     test('没有状态码时关键词仍然生效（不许因为加了数字判据就废掉老路径）', () {
       expect(k('该内容需要大会员'), PlaybackFailureKind.permission);
-      expect(k('请求超时'), PlaybackFailureKind.network);
+      expect(k('请求超时'), PlaybackFailureKind.unknown);
       expect(k('Could not open codec.'), PlaybackFailureKind.decode);
     });
   });

@@ -8,6 +8,7 @@
 
 #include "win32_window.h"
 #include "windows_motion.h"
+#include "windows_restore.h"
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -30,6 +31,7 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<WindowsMotion> windows_motion_;
+  std::unique_ptr<WindowsRestore> windows_restore_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

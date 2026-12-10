@@ -23,6 +23,59 @@ Widget host(Widget child, {Brightness brightness = Brightness.light}) =>
     );
 
 void main() {
+  for (final brightness in [Brightness.light, Brightness.dark]) {
+    testWidgets(
+      'Tab paints a visible focus border on a filled text button in $brightness',
+      (tester) async {
+        const captureKey = ValueKey('focus-border');
+        final focus = FocusNode();
+        addTearDown(focus.dispose);
+        await tester.pumpWidget(
+          host(
+            Center(
+              child: RepaintBoundary(
+                key: captureKey,
+                child: ui.TextButton(
+                  focusNode: focus,
+                  onPressed: () {},
+                  child: const Text('更多'),
+                ),
+              ),
+            ),
+            brightness: brightness,
+          ),
+        );
+
+        final capture = find.byKey(captureKey);
+        final boundary = tester.renderObject<RenderRepaintBoundary>(capture);
+        final primary = miuix.MiuixTheme.of(tester.element(capture))
+            .colors
+            .primary
+            .toARGB32();
+
+        Future<int?> leftEdge() => tester.runAsync(() async {
+          final image = await boundary.toImage();
+          try {
+            final pixels = (await image.toByteData(
+              format: semantics_ui.ImageByteFormat.rawStraightRgba,
+            ))!;
+            final offset = (image.height ~/ 2 * image.width + 1) * 4;
+            final rgba = pixels.getUint32(offset);
+            return ((rgba & 0xff) << 24) | (rgba >> 8);
+          } finally {
+            image.dispose();
+          }
+        });
+
+        expect(await leftEdge(), isNot(primary));
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(focus.hasPrimaryFocus, isTrue);
+        expect(await leftEdge(), primary);
+      },
+    );
+  }
+
   for (final selected in [false, true]) {
     for (final enabled in [false, true]) {
       testWidgets(

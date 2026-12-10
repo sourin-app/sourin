@@ -198,6 +198,7 @@ fn build_site_provider_rejects_unimplemented_class() {
         api: "csp_NotAClassForTest".to_string(),
         kind: Some(3),
         csp: Some("PanWebShare".to_string()),
+        rule_url: None,
         ext: String::new(),
     };
     let ok = ProbeOk {

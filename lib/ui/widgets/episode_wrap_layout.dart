@@ -44,39 +44,46 @@ class EpisodeWrapLayoutCache {
     _items = List.of(items);
     final wanted = items.toSet();
     _sizes.removeWhere((key, _) => !wanted.contains(key));
-    final sizes = [
-      for (final (title, active) in items)
-        _sizes.putIfAbsent((title, active), () {
-          final border = active ? 4.0 : 2.0;
-          final horizontal = Sp.x3 * 2 + border;
-          final painter = TextPainter(
-            text: TextSpan(
-              text: title,
-              style: defaults.style.merge(
-                TextStyle(
-                  fontSize: FontSizes.sm,
-                  fontWeight: bold
-                      ? FontWeight.bold
-                      : (active ? FontWeight.w600 : FontWeight.w400),
-                ),
-              ),
-            ),
-            textAlign: TextAlign.center,
-            textDirection: direction,
-            textScaler: scaler,
-            locale: locale,
-            textHeightBehavior: defaults.textHeightBehavior,
-            textWidthBasis: defaults.textWidthBasis,
-          )..layout(maxWidth: math.max(0, width - horizontal));
-          final size = Size(
-            (painter.width + horizontal).clamp(math.min(64, width), width),
-            painter.height + Sp.x2 * 2 + border,
-          );
-          painter.dispose();
-          return size;
-        }),
-    ];
-    return _layout = EpisodeWrapLayout(sizes, width, direction);
+    TextStyle styleFor(FontWeight weight) => defaults.style.merge(
+      TextStyle(fontSize: FontSizes.sm, fontWeight: weight),
+    );
+    final regular = styleFor(bold ? FontWeight.bold : FontWeight.w400);
+    final selected = bold ? regular : styleFor(FontWeight.w600);
+    TextPainter? painter;
+
+    // Each title still gets its exact paragraph layout. Reuse the measuring
+    // object and resolved styles across cache misses on a cold catalogue.
+    Size measure(String title, bool active) {
+      final measurement = painter ??= TextPainter(
+        textAlign: TextAlign.center,
+        textDirection: direction,
+        textScaler: scaler,
+        locale: locale,
+        textHeightBehavior: defaults.textHeightBehavior,
+        textWidthBasis: defaults.textWidthBasis,
+      );
+      final border = active ? 4.0 : 2.0;
+      final horizontal = Sp.x3 * 2 + border;
+      measurement.text = TextSpan(
+        text: title,
+        style: active ? selected : regular,
+      );
+      measurement.layout(maxWidth: math.max(0, width - horizontal));
+      return Size(
+        (measurement.width + horizontal).clamp(math.min(64, width), width),
+        measurement.height + Sp.x2 * 2 + border,
+      );
+    }
+
+    try {
+      final sizes = [
+        for (final (title, active) in items)
+          _sizes.putIfAbsent((title, active), () => measure(title, active)),
+      ];
+      return _layout = EpisodeWrapLayout(sizes, width, direction);
+    } finally {
+      painter?.dispose();
+    }
   }
 }
 
@@ -158,8 +165,15 @@ class EpisodeWrapLayout extends SliverGridLayout {
 
   @override
   double computeMaxScrollOffset(int childCount) {
-    var end = 0.0;
-    for (final tile in _geometry.take(childCount)) {
+    if (childCount <= 0 || _rows.isEmpty) return 0.0;
+    if (childCount >= _geometry.length) return _rows.last.bottom;
+    // Earlier rows end before this row begins; only a partial last row needs
+    // inspection. A later item may be taller than the last included tile.
+    final last = _geometry[childCount - 1];
+    var end = last.trailingScrollOffset;
+    for (var i = childCount - 2; i >= 0; i--) {
+      final tile = _geometry[i];
+      if (tile.scrollOffset != last.scrollOffset) break;
       end = math.max(end, tile.trailingScrollOffset);
     }
     return end;

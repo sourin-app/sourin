@@ -323,6 +323,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(verified, findsOneWidget);
       expect(find.text('来自 GitHub · fixture/verified-catalog'), findsOneWidget);
+      expect(find.textContaining('本地 TVBox ·'), findsNothing);
+      expect(find.textContaining('TVBox 源 ·'), findsOneWidget);
       expect(manual, findsNothing);
       expect(
         calls.where((call) => call == 'source_discovery_status').length,
@@ -531,7 +533,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('本地 JS'), findsNWidgets(2));
+      expect(find.text('本地 JS · 已启用'), findsNWidgets(2));
       expect(find.text('来自 同名脚本'), findsNothing);
 
       for (final (provider, origin) in [
@@ -567,8 +569,8 @@ void main() {
         expect(writes.last['primaryUrl'], 'https://$provider.test/main');
         expect(writes.last['backupUrls'], ['https://$provider.test/backup']);
       }
-      expect(find.text('JS 源'), findsOneWidget);
-      expect(find.text('本地 JS'), findsOneWidget);
+      expect(find.text('JS 源 · 已启用'), findsOneWidget);
+      expect(find.text('本地 JS · 已启用'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('source-origin-picker')));
       await tester.pumpAndSettle();
       expect(
@@ -726,6 +728,9 @@ void main() {
   testWidgets(
     'source sorting saves the visible provider ids and identifies each origin',
     (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 900);
+      addTearDown(tester.view.reset);
       List<String>? saved;
       var notifications = 0;
       SourinCore.debugCallAsyncTransport = (command, args) async {
@@ -749,6 +754,17 @@ void main() {
                           name: '本地脚本',
                           kind: 'js',
                         ),
+                        ProviderManifest(
+                          id: 'local-tvbox',
+                          name: '本地粘贴配置',
+                          kind: 'tvbox',
+                        ),
+                        ProviderManifest(
+                          id: 'github-verified',
+                          name: '发现的配置',
+                          kind: 'tvbox',
+                          enabled: false,
+                        ),
                       ],
                       origins: const [
                         SourceOrigin(
@@ -764,6 +780,12 @@ void main() {
                           kind: 'tvbox',
                           primaryUrl: 'https://second.test/config',
                           providerIds: ['b'],
+                        ),
+                        SourceOrigin(
+                          id: 'github-origin',
+                          name: '本地 TVBox 配置',
+                          kind: 'tvbox',
+                          providerIds: ['github-verified'],
                         ),
                       ],
                       onSaved: () => notifications++,
@@ -781,13 +803,36 @@ void main() {
       expect(find.text('来自 聚合甲'), findsOneWidget);
       expect(find.text('来自 聚合乙'), findsOneWidget);
       expect(find.text('本地 JS'), findsOneWidget);
+      expect(find.text('本地 TVBox · 已关闭'), findsOneWidget);
+      SourceDiscoveryService.current.value = DiscoverySnapshot({
+        'candidates': [
+          {
+            'providerId': 'github-verified',
+            'installed': true,
+            'repository': 'fixture/public-config',
+          },
+          {
+            'providerId': 'local-tvbox',
+            'installed': false,
+            'repository': 'fixture/not-installed',
+          },
+        ],
+      });
+      await tester.pumpAndSettle();
+      expect(
+        find.text('TVBox 源 · 来自 GitHub · fixture/public-config · 已关闭'),
+        findsOneWidget,
+      );
+      expect(find.text('本地 TVBox · 已关闭'), findsNothing);
+      expect(find.text('本地 TVBox'), findsOneWidget);
+      expect(find.textContaining('fixture/not-installed'), findsNothing);
       tester
           .widget<ReorderableListView>(find.byType(ReorderableListView))
           .onReorder!(0, 2);
       await tester.pump();
       await tester.tap(find.text('保存顺序'));
       await tester.pumpAndSettle();
-      expect(saved, ['b', 'a', 'local-js']);
+      expect(saved, ['b', 'a', 'local-js', 'local-tvbox', 'github-verified']);
       expect(notifications, 1);
       expect(tester.takeException(), isNull);
     },
@@ -857,6 +902,16 @@ void main() {
         matching: find.byType(Scrollable),
       );
       final last = find.byKey(const ValueKey('managed-source-large-239'));
+      final disclosure = find.text('聚合订阅（240）');
+      final firstSubscription = find.byKey(const ValueKey('subscription-overview-origin-0'));
+      expect(firstSubscription, findsNothing);
+      await tester.tap(disclosure);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('subscription-edit-origin-0')), findsOneWidget);
+      expect(find.byKey(const ValueKey('subscription-update-origin-0')), findsOneWidget);
+      await tester.tap(disclosure);
+      await tester.pumpAndSettle();
+      expect(firstSubscription, findsNothing);
       expect(
         find.byKey(const ValueKey('managed-source-large-0')),
         findsOneWidget,
@@ -870,7 +925,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        find.descendant(of: last, matching: find.text('来自 订阅 239')),
+        find.descendant(of: last, matching: find.text('来自 订阅 239 · 已启用')),
         findsOneWidget,
       );
       await tester.tap(find.byKey(const ValueKey('source-enabled-large-239')));
@@ -888,7 +943,7 @@ void main() {
       expect(first, findsOneWidget);
       expect(last, findsNothing);
       expect(
-        find.descendant(of: first, matching: find.text('来自 订阅 0')),
+        find.descendant(of: first, matching: find.text('来自 订阅 0 · 已启用')),
         findsOneWidget,
       );
       await tester.tap(find.byKey(const ValueKey('source-enabled-large-0')));
@@ -899,7 +954,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(last, findsOneWidget);
       expect(
-        find.descendant(of: last, matching: find.text('来自 订阅 239')),
+        find.descendant(of: last, matching: find.text('来自 订阅 239 · 已停用')),
         findsOneWidget,
       );
       expect(tester.takeException(), isNull);

@@ -4,7 +4,7 @@ mod app_drama_public_fixture;
 use crate::csp::http_context::test_support::{custom, scratch, serve};
 use crate::state::AppState;
 use app_drama_public_fixture::{
-    dispatch_headers, fixtures, respond, PublicFixture, ResponseMode, ZONE,
+    dispatch_headers, fixtures, respond, PublicFixture, ResponseMode, SEARCH, ZONE,
 };
 use axum::{http::StatusCode, response::IntoResponse};
 use std::time::Duration;
@@ -315,18 +315,18 @@ async fn catalog_proxy_appdrama_real_import_and_restoration_keep_available_regis
         provider.home().await.unwrap()[0].title,
         "Synthetic category"
     );
-    assert_eq!(
-        second.proxy.hits.lock().unwrap().len(),
-        before,
-        "saved categories preserve no-network home restoration"
-    );
+    {
+        let hits = second.proxy.hits.lock().unwrap();
+        let paths: Vec<_> = hits[before..].iter().map(|hit| hit.uri.path()).collect();
+        assert_eq!(paths, ["/dispatch", ZONE, "/api/v3/drama/getCategory"]);
+    }
     let page = provider.search("synthetic-query", 1).await.unwrap();
     assert_eq!(page.items[0].id.native, "1001");
-    assert_eq!(
-        second.proxy.hits.lock().unwrap().len(),
-        before + 3,
-        "the restored public default provider reads the saved current global route"
-    );
+    {
+        let hits = second.proxy.hits.lock().unwrap();
+        let paths: Vec<_> = hits[before..].iter().map(|hit| hit.uri.path()).collect();
+        assert_eq!(paths, ["/dispatch", ZONE, "/api/v3/drama/getCategory", SEARCH]);
+    }
     assert_eq!(first.proxy.hits.lock().unwrap().len(), 7);
     first.assert_proxy_only();
     second.assert_proxy_only();

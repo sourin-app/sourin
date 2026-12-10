@@ -2,35 +2,12 @@
 //  csp_SeedHub —— 「影视/动漫分享站 + 网盘分享页」的 Rust 重写（HTML 抓取）
 // ═══════════════════════════════════════════════════════════════════════
 //
-// # 订阅里这 **1** 站（逐字，`.probe/ref-subscription.json`）
+// 参考订阅（`.probe/ref-subscription.json`）
 // ```json
 // {"key":"SeedHub","name":"💯Seed丨网盘资源","api":"csp_SeedHub",
 //  "ext":{"site":["https://sidhub.cc","https://seeduck.cc","https://hubdog.cc"]}}
 // ```
-// ⇒ 三条判据：① 订阅有 1 站 ✓ ② host 在 `ext.site`（三镜像）✓
-//   ③ **Rust 客户端真的取到数据 ✗**（Cloudflare 挑战 rustls，详见文件尾"没有 register_site!"）
-//   ⇒ 本类为「做实现、**不注册**」状态。
-//
-// # ★★ 2026-10-29 客户端矩阵（"不注册"的硬证据；别再为它换 TLS 栈重走一遍）
-// ```text
-// 同一分钟 / 同一出口 IP / 同一 URL（https://seeduck.cc/）：
-//   curl 8.13 (Schannel, 协商到 TLS1.2)   → 200 / 42104 B  ✔
-//   python3  (OpenSSL 3.x, TLS1.3/AES256) → 200 / 42104 B  ✔
-//   .NET HttpClient (Schannel, TLS1.3)    → 403 "Just a moment..."  ✗
-//   reqwest/rustls (本仓唯一栈, TLS1.3)    → 403 "Just a moment..."  ✗
-// ⇒ 卡的是 **Cloudflare 的 JA3/JA4 + TLS 版本**（OpenSSL 指纹、或 Schannel@1.2 才放行），
-//   不是缺头、不是缺 cookie、不是站点死：三个镜像 + seedog.cc 的页面用 curl/python 全 200。
-//   已排除的无效改法（都实测过）：强制 HTTP/1.1、补全 Sec-Fetch-*/sec-ch-ua/Referer 头。
-//
-// ★ Rust 侧**无法钉 TLS1.2**（这是本批最贵的一条教训，别重试）：
-//   · `native-tls 0.2.18` 的 `TlsConnectorBuilder` **没有** min_proto_version /
-//     max_proto_version（只有 danger_accept_invalid_*）⇒ Schannel 会自己谈 1.3 ⇒ 同样 403；
-//   · `reqwest::use_preconfigured_tls` 只接受 `native_tls::TlsConnector`（不是 rustls 配置）
-//     ⇒ 换后端也钉不住版本。
-//   ⇒ 要过只能上 **vendored OpenSSL**（OpenSSL 指纹）。已评估：为一个源把全局 TLS 栈换成
-//     需要编译 openssl 的方案，构建代价 + 回归风险不值 ⇒ **决定不做**。
-//   ⇒ 该尝试已回滚（`Cargo.toml` 里 native-tls 出现次数 = 0，临时模块 http_tls.rs 已删）。
-// ```
+// 公开镜像可能返回验证页。与其他 CSP 一样，导入和发现是否可用取决于真实探测。
 //
 // # 抓取形态（2026-10-27 直连实测，`curl --noproxy '*'`，不是推测）
 // ```text
@@ -62,9 +39,7 @@
 //        · 连容器都没有                          ⇒ 页面结构变了  ⇒ Err
 // ② 镜像回退要自证：顺序试 ext.site 里的镜像，首个成功即用；
 //    全失败时**汇总前 3 条 + 总条数**（只回最后一个会把"3 个里 2 个超时"说成 1 个错误）。
-// ③ 判活必须直连：本机系统代理会把"站点可用"测成"全宕"（见 pan_web_share 的取证）。
-//    client 链上 `.timeout(…)` 之后 `.no_proxy()`，位置**不许**动
-//    （`tests/zz_r3i_no_proxy_consistency.rs` 会扫）。
+// ③ 请求遵循应用源代理和 GitHub 发现的公开地址策略。
 // ```
 //
 // # HTML 解析为什么只用 `regex`（局限写在这里，别当它是 DOM 树）
@@ -79,37 +54,38 @@
 
 use async_trait::async_trait;
 use regex::Regex;
-use std::sync::OnceLock;
+use reqwest::{Response, Url};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use super::http_context::{bounded_response_text, CspHttpContext};
 use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPlay, CspSite};
 
 /// DEX `[d]` 里的 UA（逐字）
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
 
-const TIMEOUT: Duration = Duration::from_secs(20);
+const TIMEOUT: Duration = Duration::from_secs(12);
+const MAX_HTML: usize = 2 * 1024 * 1024;
+const REFERENCE_HOSTS: &[&str] = &["sidhub.cc", "seeduck.cc", "hubdog.cc", "seedog.cc"];
 
 /// 一页最多收多少条（实测一页 20；留余量防"某天站点把一页调大"撑爆内存）
 const MAX_ITEMS: usize = 120;
 
 pub struct SeedHub {
-    client: reqwest::Client,
+    http: CspHttpContext,
 }
 
 impl SeedHub {
     pub const CLASS: &'static str = "SeedHub";
 
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .user_agent(UA)
-            .timeout(TIMEOUT)
-            // 与 pan_web_share / zhinan 同一条纪律：不读系统代理
-            //（代理会把"站点可用"测成"全宕"，且错误文本不含真因）
-            .no_proxy()
-            .build()
-            .expect("build seed_hub http client");
-        Self { client }
+        Self {
+            http: CspHttpContext::new(|| reqwest::Client::builder()
+                .user_agent(UA)
+                .timeout(TIMEOUT))
+                .without_redirects(),
+        }
     }
 
     /// 从 `ext` 取镜像（`{"site":["https://sidhub.cc", …]}`，也接受单个字符串）
@@ -128,8 +104,11 @@ impl SeedHub {
         let mut out: Vec<String> = Vec::new();
         let mut push = |s: &str| {
             let s = s.trim().trim_end_matches('/');
-            if s.starts_with("http") && !out.iter().any(|x| x == s) {
-                out.push(s.to_string());
+            if let Some(url) = http_url(s).filter(|url| url.query().is_none() && url.fragment().is_none()) {
+                let normalized = url.as_str().trim_end_matches('/');
+                if !out.iter().any(|x| x == normalized) {
+                    out.push(normalized.to_string());
+                }
             }
         };
         match j.get("site") {
@@ -146,68 +125,67 @@ impl SeedHub {
         out
     }
 
-    fn need_mirrors(ext: &str) -> Result<Vec<String>, String> {
+    pub(crate) fn need_mirrors(ext: &str) -> Result<Vec<String>, String> {
         let m = Self::mirrors_of(ext);
         if m.is_empty() {
-            return Err("SeedHub 需要 ext 里的镜像列表（键 `site`，形如 \
-                 {\"site\":[\"https://sidhub.cc\"]}）—— 本类不内置默认站点：\
-                 镜像会漂，写死一个会把『配置没写』伪装成『站点就是这样』"
-                .to_string());
+            return Err("SeedHub 待配置：ext.site 需要至少一个有效的 HTTP(S) 镜像地址".into());
         }
         Ok(m)
     }
 
-    /// 单次 GET（返回 body；非 2xx / 空 body 都算失败，且**带 body 前 120 字**）
-    ///
-    /// # 为什么不只看状态码
-    /// ```text
-    /// 本仓纪律：200 也不足以判活。这里把 body 一起拿回来，是因为：
-    ///   · 非 2xx 时 body 常常写着真因（Cloudflare 的 "Just a moment…"、站点的维护页）；
-    ///   · 2xx 但 body 为空 ⇒ 同样不能用（下面 search 的"容器判据"依赖 body 内容）。
-    /// ```
-    async fn get(&self, url: &str, referer: &str) -> Result<String, String> {
+    async fn get(&self, url: &Url, referer: &Url) -> Result<Response, String> {
+        self.http.check_url(url.as_str())?;
         let resp = self
-            .client
-            .get(url)
+            .http.client()?
+            .get(url.clone())
             .header(
                 reqwest::header::ACCEPT,
                 "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             )
-            .header(reqwest::header::REFERER, format!("{referer}/"))
+            .header(reqwest::header::REFERER, referer.as_str())
             .send()
             .await
-            .map_err(|e| format!("请求失败：{e}"))?;
-        let status = resp.status();
-        let body = resp.text().await.map_err(|e| format!("读取失败：{e}"))?;
-        if !status.is_success() {
-            return Err(format!("HTTP {status}（body 前 120 字：{}）", head(&body)));
-        }
-        if body.trim().is_empty() {
-            return Err("HTTP 2xx 但 body 为空（不能当成功）".to_string());
-        }
-        Ok(body)
+            .map_err(|e| format!("network: 请求 SeedHub 失败：{}", e.without_url()))?;
+        Ok(resp)
     }
 
-    /// 按 `ext.site` 顺序试镜像，首个成功即用；全失败时**汇总**前 3 条 + 总数
-    async fn fetch_first(&self, mirrors: &[String], path: &str) -> Result<String, String> {
+    async fn fetch_first<T>(
+        &self, mirrors: &[String], path: &str, parse: impl Fn(&str, &Url) -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut fails: Vec<String> = Vec::new();
-        for m in mirrors {
-            let url = format!("{m}{path}");
-            match self.get(&url, m).await {
-                Ok(body) => return Ok(body),
-                Err(e) => fails.push(format!("{m} → {e}")),
+        let mut parse_failed = false;
+        let origins = mirrors.iter().filter_map(|address| http_url(address)).collect::<Vec<_>>();
+        for mirror in mirrors {
+            let referer = Url::parse(&format!("{mirror}/")).map_err(|_| "SeedHub 镜像地址无效")?;
+            let url = referer.join(path.trim_start_matches('/')).map_err(|_| "SeedHub 页面地址无效")?;
+            let result = tokio::time::timeout(TIMEOUT, async {
+                let mut current = url;
+                for _ in 0..4 {
+                    let response = self.get(&current, &referer).await?;
+                    if let Some(target) = redirect_to(&response, &current)? {
+                        if http_url(target.as_str()).is_none() || !mirror_origin(&target, &origins) {
+                            return Err("parse: SeedHub 页面跳转到了未配置的镜像".into());
+                        }
+                        current = target;
+                        continue;
+                    }
+                    return parse(&read_page(response).await?, &current);
+                }
+                Err("network: SeedHub 页面跳转次数过多".into())
+            }).await.unwrap_or_else(|_| Err("network: SeedHub 镜像请求超时".into()));
+            match result {
+                Ok(value) => return Ok(value),
+                Err(error) => {
+                    parse_failed |= error.starts_with("parse:");
+                    fails.push(format!("{} → {}", referer.host_str().unwrap_or_default(), error));
+                }
             }
         }
         Err(format!(
-            "{} 个镜像全部失败（路径 {path}）：前 {} 条 —— {}",
+            "{}: SeedHub {} 个镜像全部失败：{}",
+            if parse_failed { "parse" } else { "network" },
             mirrors.len(),
-            fails.len().min(3),
-            fails
-                .iter()
-                .take(3)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("；")
+            fails.iter().take(3).cloned().collect::<Vec<_>>().join("；")
         ))
     }
 }
@@ -218,8 +196,49 @@ impl Default for SeedHub {
     }
 }
 
-fn head(s: &str) -> String {
-    s.chars().take(120).collect::<String>().replace('\n', " ")
+fn http_url(s: &str) -> Option<Url> {
+    Url::parse(s).ok().filter(|url| {
+        matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
+            && url.username().is_empty() && url.password().is_none()
+    })
+}
+
+fn mirror_origin(url: &Url, mirrors: &[Url]) -> bool {
+    mirrors.iter().any(|mirror| mirror.origin() == url.origin()
+        || (mirror.scheme() == "http" && url.scheme() == "https"
+            && mirror.port().is_none() && url.port().is_none() && mirror.host() == url.host()))
+        || (url.scheme() == "https" && url.port().is_none() && url.host_str().is_some_and(|host| {
+            REFERENCE_HOSTS.contains(&host) && mirrors.iter().any(|mirror| {
+                mirror.host_str().is_some_and(|host| REFERENCE_HOSTS.contains(&host))
+            })
+        }))
+}
+
+fn redirect_to(response: &Response, current: &Url) -> Result<Option<Url>, String> {
+    if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+        return Ok(None);
+    }
+    response.headers().get(reqwest::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| current.join(value).ok())
+        .map(Some).ok_or_else(|| "parse: SeedHub 跳转地址无效".into())
+}
+
+async fn read_page(response: Response) -> Result<String, String> {
+    let status = response.status();
+    let challenge = response.headers().get("cf-mitigated").is_some_and(|value| value == "challenge");
+    if challenge || !status.is_success() {
+        let reason = if challenge { "（站点要求网页验证）" } else { "" };
+        return Err(format!("network: HTTP {}{reason}", status.as_u16()));
+    }
+    let body = bounded_response_text(response, MAX_HTML, "SeedHub").await?;
+    if body.contains("<title>Just a moment") {
+        return Err("network: HTTP 200（站点要求网页验证）".into());
+    }
+    if body.trim().is_empty() {
+        return Err("parse: SeedHub 响应为空".into());
+    }
+    Ok(body)
 }
 
 /// 去掉标签 + 解常见实体 + 压空白（`regex` 版的"取文本"）
@@ -272,6 +291,19 @@ pub fn parse_categories(html: &str) -> Vec<CspCategory> {
             out.push(CspCategory { id, name });
         }
     }
+    static SUB: OnceLock<Regex> = OnceLock::new();
+    let sub = SUB.get_or_init(|| Regex::new(
+        r#"(?s)<li class="sidebar-sub-header"[^>]*>\s*<a[^>]*href="/categories/(\d{1,4}/(?:types|tags)/\d{1,9})/movies/"[^>]*>(.*?)</a>"#
+    ).unwrap());
+    for c in sub.captures_iter(html) {
+        let name = strip_tags(&c[2]);
+        if !name.is_empty() && !out.iter().any(|x| x.id == c[1]) {
+            let parent_id = c[1].split('/').next().unwrap_or_default();
+            let name = out.iter().find(|x| x.id == parent_id)
+                .map(|parent| format!("{} · {name}", parent.name)).unwrap_or(name);
+            out.push(CspCategory { id: c[1].to_string(), name });
+        }
+    }
     out
 }
 
@@ -283,14 +315,14 @@ pub fn parse_categories(html: &str) -> Vec<CspCategory> {
 /// `class="cover"` 是列表页**特有**的条目外壳（实测：首页 20、分类页 20、搜索页 20，
 /// 而 0 结果的搜索页是 0）⇒ 它同时是"有没有结果"的判据。
 /// ```
-pub fn parse_items(html: &str) -> Vec<CspItem> {
+pub fn parse_items(html: &str, page: &Url) -> Vec<CspItem> {
     static ID: OnceLock<Regex> = OnceLock::new();
     static TITLE: OnceLock<Regex> = OnceLock::new();
     static IMG: OnceLock<Regex> = OnceLock::new();
     static META: OnceLock<Regex> = OnceLock::new();
     let id_re = ID.get_or_init(|| Regex::new(r#"href="/movies/(\d{1,9})/""#).unwrap());
     let title_re = TITLE.get_or_init(|| Regex::new(r#"title="([^"]*)""#).unwrap());
-    let img_re = IMG.get_or_init(|| Regex::new(r#"<img src="([^"]+)""#).unwrap());
+    let img_re = IMG.get_or_init(|| Regex::new(r#"<img\b[^>]*?\s(?:data-src|src)="([^"]+)""#).unwrap());
     // 「2024 / 剧集 / 美国 中国大陆 英国 / 英语 … / 演员」
     let meta_re = META.get_or_init(|| Regex::new(r"<li>(\d{4}[^<]{0,240})</li>").unwrap());
     let mut out: Vec<CspItem> = Vec::new();
@@ -308,8 +340,8 @@ pub fn parse_items(html: &str) -> Vec<CspItem> {
         }
         let cover = img_re
             .captures(block)
-            .map(|c| c[1].to_string())
-            .filter(|s| s.starts_with("http"));
+            .and_then(|c| resolve_http(page, &c[1]))
+            .map(Into::into);
         let subtitle = meta_re
             .captures(block)
             .map(|c| strip_tags(&c[1]))
@@ -334,7 +366,7 @@ pub fn parse_page_count(html: &str) -> Option<u32> {
     let start = html.find(r#"class="page-nav""#)?;
     let seg = &html[start..];
     // 只扫分页块附近一小段（分页块很短），避免吃进页面别处的 `?page=`
-    let seg = &seg[..seg.len().min(4000)];
+    let seg = &seg[..seg.floor_char_boundary(seg.len().min(4000))];
     re.captures_iter(seg)
         .filter_map(|c| c[1].parse::<u32>().ok())
         .max()
@@ -346,12 +378,12 @@ pub fn has_result_container(html: &str) -> bool {
 }
 
 /// 详情页解析（id 为 `/movies/{id}/` 里的数字）
-pub fn parse_detail(html: &str, id: &str, host: &str) -> Result<CspDetail, String> {
+pub fn parse_detail(html: &str, id: &str, page: &Url) -> Result<CspDetail, String> {
     static H1: OnceLock<Regex> = OnceLock::new();
     static IMG: OnceLock<Regex> = OnceLock::new();
     static DESC: OnceLock<Regex> = OnceLock::new();
     let title_re = H1.get_or_init(|| Regex::new(r#"(?s)<h1 id="cover">(.*?)</h1>"#).unwrap());
-    let img_re = IMG.get_or_init(|| Regex::new(r#"<img src="([^"]+)""#).unwrap());
+    let img_re = IMG.get_or_init(|| Regex::new(r#"<img\b[^>]*?\s(?:data-src|src)="([^"]+)""#).unwrap());
     let desc_re = DESC
         .get_or_init(|| Regex::new(r#"(?s)<h2 id="description">.*?</h2>\s*<p>(.*?)</p>"#).unwrap());
 
@@ -367,8 +399,8 @@ pub fn parse_detail(html: &str, id: &str, host: &str) -> Result<CspDetail, Strin
     let cover = html
         .find(r#"<div class="cover-container">"#)
         .and_then(|i| img_re.captures(&html[i..]))
-        .map(|c| c[1].to_string())
-        .filter(|s| s.starts_with("http"));
+        .and_then(|c| resolve_http(page, &c[1]))
+        .map(Into::into);
     let description = desc_re
         .captures(html)
         .map(|c| strip_tags(&c[1]))
@@ -377,16 +409,19 @@ pub fn parse_detail(html: &str, id: &str, host: &str) -> Result<CspDetail, Strin
     let mut episodes: Vec<CspEpisode> = Vec::new();
     // ① 网盘组（ul.pan-links）：data-link 是盘类型，href 是站内 302 入口
     for (flag, href, text) in pan_links(html) {
+        let Some(url) = resolve_http(page, &href) else { continue };
+        if !is_pan_share(url.as_str()) && !link_start(&url) { continue; }
         episodes.push(CspEpisode {
-            id: absolutize(&href, host),
+            id: url.into(),
             title: text,
             flag,
         });
     }
     // ② 磁力组（ul.seeds）：同一个 /link_start/，但走 seed_id
     for (href, text) in seed_links(html) {
+        let Some(url) = resolve_http(page, &href).filter(link_start) else { continue };
         episodes.push(CspEpisode {
-            id: absolutize(&href, host),
+            id: url.into(),
             title: text,
             flag: "磁力".to_string(),
         });
@@ -406,14 +441,9 @@ pub fn parse_detail(html: &str, id: &str, host: &str) -> Result<CspDetail, Strin
     })
 }
 
-fn absolutize(href: &str, host: &str) -> String {
-    if href.starts_with("http") {
-        href.to_string()
-    } else if href.starts_with('/') {
-        format!("{host}{href}")
-    } else {
-        format!("{host}/{href}")
-    }
+fn resolve_http(page: &Url, href: &str) -> Option<Url> {
+    let href = html_unescape(href);
+    page.join(href.trim()).ok().and_then(|url| http_url(url.as_str()))
 }
 
 /// `ul.pan-links` 里的 `(盘标签, href, 文本)` 三件套
@@ -512,66 +542,49 @@ pub fn cloud_label(data_link: &str) -> String {
 
 /// 是不是**网盘分享页**（不是直链）：用于 play 的自证与拒绝
 pub fn is_pan_share(url: &str) -> bool {
-    const HOSTS: &[&str] = &[
-        "pan.quark.cn",
-        "pan.baidu.com",
-        "drive.uc.cn",
-        "aliyundrive.com",
-        "alipan.com",
-        "cloud.189.cn",
-        "cloud.189.com",
-        "115.com",
-        "115cdn.com",
-        "anxia.com",
-        "guangyapan.com",
-        "pan.xunlei.com",
-        "123pan.com",
-        "123684.com",
-        "123865.com",
-    ];
-    HOSTS.iter().any(|h| url.contains(h))
+    http_url(url).is_some_and(|url| {
+        if !matches!(url.path_segments().and_then(|mut p| p.next()), Some("s" | "t")) {
+            return false;
+        }
+        let mut url = url;
+        url.set_query(None);
+        url.set_fragment(None);
+        let share = crate::pan::parse_share(url.as_str());
+        share.kind != crate::pan::PanKind::Unknown && !share.share_id.is_empty()
+    })
+}
+
+fn num_id(value: &str, max_len: usize) -> bool {
+    !value.is_empty() && value.len() <= max_len && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn link_start(url: &Url) -> bool {
+    url.path() == "/link_start/" && url.query_pairs().any(|(key, value)| match key.as_ref() {
+        "redirect_to" => value.strip_prefix("pan_id_").is_some_and(|id| num_id(id, 20)),
+        "seed_id" => num_id(&value, 20),
+        _ => false,
+    })
 }
 
 /// 从 `/link_start/` 的落地页里取真正的分享地址（`a.direct-pan` 的 href）
 pub fn parse_direct_pan(body: &str) -> Option<String> {
     static RE: OnceLock<Regex> = OnceLock::new();
     static FALLBACK: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r#"(?s)class="direct-pan"[^>]*?href="([^"]+)""#).unwrap());
-    if let Some(c) = re.captures(body) {
-        let u = html_unescape(&c[1]);
+    let re = RE.get_or_init(|| Regex::new(r#"(?is)<a\b[^>]*\bclass="direct-pan"[^>]*>"#).unwrap());
+    static HREF: OnceLock<Regex> = OnceLock::new();
+    let href = HREF.get_or_init(|| Regex::new(r#"\shref="([^"]+)""#).unwrap());
+    for anchor in re.find_iter(body).filter_map(|tag| href.captures(tag.as_str())) {
+        let u = html_unescape(&anchor[1]);
         if is_pan_share(&u) {
             return Some(u);
         }
     }
     // 兜底：任何一处网盘分享链接（实测落地页正文里只会出现一条）
-    let fb = FALLBACK.get_or_init(|| {
-        Regex::new(
-            r#"https://[a-zA-Z0-9.-]*(?:quark\.cn|baidu\.com|uc\.cn|189\.cn|115\.com|xunlei\.com|alipan\.com|aliyundrive\.com)[^"'\s<>]*"#,
-        )
-        .unwrap()
-    });
-    fb.find(body).map(|m| html_unescape(m.as_str()))
+    let fb = FALLBACK.get_or_init(|| Regex::new(r#"https?://[^"'\s<>]+"#).unwrap());
+    fb.find_iter(body).map(|m| html_unescape(m.as_str())).find(|url| is_pan_share(url))
 }
 
-// ══ ⚠️ **没有 `register_site!`**：三条判据缺第 ③（Rust 客户端取不到数据）══
-//
-// 2026-10-27 实测矩阵（同一分钟、同一 IP、同一 UA）：
-// ```text
-// curl（OpenSSL）  https://sidhub.cc/  → 302 → https://seedog.cc/  → 200 · 41909 bytes
-//                  seeduck.cc / hubdog.cc 同样 302 → seedog.cc → 200 · 41909 bytes
-// reqwest(rustls)  https://sidhub.cc/  → 302 → seedog.cc → **403**
-//                  body = <title>Just a moment...</title>   ← Cloudflare 挑战页（不是 5xx、不是超时）
-// 变量排查（逐项只改一处，全部仍 403）：
-//   ① 原样头（UA + Accept + Referer）                     → 403
-//   ② 只留 UA                                            → 403
-//   ③ `.http1_only()`（排除 HTTP/2 指纹）                 → 403
-//   ④ 补 Chrome 全套（Accept-Language / sec-ch-ua / sec-fetch-*）→ 403
-// ⇒ 头部与 HTTP 版本都不是变量 ⇒ 剩下 **TLS 指纹（JA3/JA4）**：Cloudflare 对 rustls 的
-//   握手特征直接发挑战，而 curl/OpenSSL 的特征是放行的。
-// ⇒ 本仓 `Cargo.toml` 零 diff（不许新增依赖 / 不许换 TLS 后端）⇒ **这一层绕不过去**。
-// ⇒ 按纪律：**做实现、不注册**；一旦某镜像不再挑战 rustls（或将来允许换后端），
-//   只需补回 `crate::csp::register_site!(SeedHub);` 这一行，其余代码不用动。
-// ```
+crate::csp::register_site!(SeedHub);
 
 #[async_trait]
 impl CspSite for SeedHub {
@@ -579,52 +592,58 @@ impl CspSite for SeedHub {
         Self::CLASS
     }
 
+    fn needs_ext(&self) -> bool {
+        true
+    }
+
+    fn validate_config(&self, ext: &str) -> Result<(), String> {
+        Self::need_mirrors(ext).map(drop)
+    }
+
+    fn set_http_context(&self, proxy: Arc<crate::proxy::ProxyStore>, provider: &str) {
+        self.http.set_proxy(proxy, provider);
+    }
+
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy {
+            self.http.set_discovery_proxy(proxy);
+        }
+        true
+    }
+
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
         let mirrors = Self::need_mirrors(ext)?;
-        let html = self.fetch_first(&mirrors, "/").await?;
-        let categories = parse_categories(&html);
-        if categories.is_empty() {
-            return Err("首页没解析出分类（侧栏 `/categories/N/movies/` 链接为空）—— \
-                 可能模板改版/风控壳页"
-                .to_string());
-        }
-        let items = parse_items(&html);
-        if items.is_empty() {
-            return Err("首页没解析出条目（`class=\"cover\"` 块为 0）—— \
-                 可能模板改版/风控壳页"
-                .to_string());
-        }
-        Ok(CspHome { categories, items })
+        self.fetch_first(&mirrors, "/", |html, url| {
+            let categories = parse_categories(html);
+            let items = parse_items(html, url);
+            if categories.is_empty() || items.is_empty() {
+                return Err("parse: SeedHub 首页缺少分类或条目，可能是模板改版".into());
+            }
+            Ok(CspHome { categories, items })
+        }).await
     }
 
     async fn list(&self, tid: &str, page: u32, ext: &str) -> Result<CspList, String> {
-        let tid = tid.trim().trim_matches('/');
-        if tid.is_empty() {
-            return Err("分类 id 为空".to_string());
-        }
-        // tid 允许 "1" 与 "1/types/7"（/tags/9933）；只放行数字与斜杠，别把路径拼歪
-        let ok_shape = tid.chars().all(|c| c.is_ascii_digit() || c == '/')
-            && tid.starts_with(|c: char| c.is_ascii_digit());
+        let tid = tid.trim();
+        let mut parts = tid.split('/');
+        let ok_shape = parts.next().is_some_and(|root| num_id(root, 4)) && match parts.next() {
+            None => true,
+            Some("types" | "tags") => parts.next().is_some_and(|id| num_id(id, 9)) && parts.next().is_none(),
+            _ => false,
+        };
         if !ok_shape {
             return Err(format!("分类 id 形状不对：{tid}（应为 1 或 1/types/7）"));
         }
-        let page = if page == 0 { 1 } else { page };
+        let page = page.max(1);
         let mirrors = Self::need_mirrors(ext)?;
         let path = format!("/categories/{tid}/movies/?page={page}");
-        let html = self.fetch_first(&mirrors, &path).await?;
-        let items = parse_items(&html);
-        if items.is_empty() {
-            return Err(format!(
-                "分类 {tid} 第 {page} 页没解析出条目（`class=\"cover\"` 块为 0）—— \
-                 可能模板改版/风控壳页，或页码超出末页"
-            ));
-        }
-        Ok(CspList {
-            items,
-            page,
-            page_count: parse_page_count(&html),
-            total: None,
-        })
+        self.fetch_first(&mirrors, &path, |html, url| {
+            let items = parse_items(html, url);
+            if items.is_empty() {
+                return Err(format!("parse: SeedHub 分类 {tid} 第 {page} 页没有条目，可能是模板改版或超过末页"));
+            }
+            Ok(CspList { items, page, page_count: parse_page_count(html).map(|last| last.max(page)), total: None })
+        }).await
     }
 
     async fn search(&self, kw: &str, page: u32, ext: &str) -> Result<CspList, String> {
@@ -632,40 +651,31 @@ impl CspSite for SeedHub {
         if kw.is_empty() {
             return Err("搜索关键词为空".to_string());
         }
-        let page = if page == 0 { 1 } else { page };
+        let page = page.max(1);
         let mirrors = Self::need_mirrors(ext)?;
         let path = format!("/s/{}/?page={page}", urlencoding::encode(kw));
-        let html = self.fetch_first(&mirrors, &path).await?;
-        if !has_result_container(&html) {
-            return Err(format!(
-                "搜索页没有结果容器（`div.cover-container` 缺失，kw={kw}）—— \
-                 可能模板改版/风控壳页"
-            ));
-        }
-        // ★ 容器在、条目为 0 ⇒ 站点**真的**没有这个片（实测：无结果页 200/20309 bytes）
-        let items = parse_items(&html);
-        Ok(CspList {
-            items,
-            page,
-            page_count: parse_page_count(&html),
-            total: None,
-        })
+        self.fetch_first(&mirrors, &path, |html, url| {
+            let items = parse_items(html, url);
+            if !has_result_container(html) || (items.is_empty() && html.contains(r#"<div class="cover">"#)) {
+                return Err("parse: SeedHub 搜索页结构无法识别".into());
+            }
+            Ok(CspList { items, page, page_count: parse_page_count(html).map(|last| last.max(page)), total: None })
+        }).await
     }
 
     fn supports_search(&self) -> bool {
-        true // 真实现且真网验证过（`/s/{kw}/?page=N` → 20 条）
+        true
     }
 
     async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
         let id = id.trim().trim_matches('/');
-        if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        if !num_id(id, 9) {
             return Err(format!("详情 id 应为 /movies/ 后的数字，实际：{id}"));
         }
         let mirrors = Self::need_mirrors(ext)?;
-        let html = self
-            .fetch_first(&mirrors, &format!("/movies/{id}/"))
-            .await?;
-        parse_detail(&html, id, &mirrors[0])
+        self.fetch_first(&mirrors, &format!("/movies/{id}/"), |html, url| {
+            parse_detail(html, id, url).map_err(|error| format!("parse: {error}"))
+        }).await
     }
 
     /// 取"流"：**网盘分享页**（不是直链）
@@ -679,36 +689,52 @@ impl CspSite for SeedHub {
     /// ```
     async fn play(&self, flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
         let mirrors = Self::need_mirrors(ext)?;
-        let host = mirrors[0].clone();
-        let url = absolutize(id.trim(), &host);
-        if !url.contains("/link_start/") && !is_pan_share(&url) {
-            return Err(format!(
-                "SeedHub 的剧集 id 应是站内 /link_start/ 入口或网盘分享页，实际：{url}"
-            ));
+        let origins = mirrors.iter().filter_map(|address| http_url(address)).collect::<Vec<_>>();
+        let base = &origins[0];
+        let mut url = base.join(id.trim()).ok().and_then(|url| http_url(url.as_str()))
+            .ok_or("parse: SeedHub 剧集地址无效")?;
+        if is_pan_share(url.as_str()) {
+            return Ok(vec![share_play(url.into(), flag, base)]);
         }
-        // 已经是分享页 ⇒ 不必再请求（省一次网络，也避免"分享页被墙"时的假失败）
-        if is_pan_share(&url) {
-            return Ok(vec![share_play(url, flag, &host)]);
+        if !link_start(&url) || !mirror_origin(&url, &origins) {
+            return Err("parse: SeedHub 剧集地址需要有效的站内 /link_start/ 入口".into());
         }
-        let body = self
-            .get(&url, &host)
-            .await
-            .map_err(|e| format!("取分享页失败（{flag} / {url}）：{e}"))?;
-        let pan = parse_direct_pan(&body).ok_or_else(|| {
-            format!(
-                "跳转落地页里没有网盘分享链接（{flag} / {url}）—— 可能链接失效/风控壳页\
-                 （body 前 120 字：{}）",
-                head(&body)
-            )
-        })?;
-        Ok(vec![share_play(pan, flag, &host)])
+        let referer = url.join("/").map_err(|_| "parse: SeedHub 镜像地址无效")?;
+        tokio::time::timeout(TIMEOUT, async {
+            for _ in 0..4 {
+                let response = self.get(&url, &referer).await?;
+                if let Some(target) = redirect_to(&response, &url)? {
+                    if is_pan_share(target.as_str()) {
+                        return Ok(vec![share_play(target.into(), flag, &referer)]);
+                    }
+                    if target.scheme() == "magnet" && flag == "磁力" {
+                        return Err("unsupported: SeedHub 磁力线路暂未接入播放".into());
+                    }
+                    if http_url(target.as_str()).is_none() || !mirror_origin(&target, &origins) || !link_start(&target) {
+                        return Err("parse: SeedHub 播放入口跳转到了无法识别的地址".into());
+                    }
+                    url = target;
+                    continue;
+                }
+                let body = read_page(response).await?;
+                return parse_direct_pan(&body).map(|pan| vec![share_play(pan, flag, &referer)])
+                    .ok_or_else(|| {
+                        if url.query_pairs().any(|(name, _)| name == "seed_id") {
+                            "unsupported: SeedHub 磁力线路暂未接入播放".into()
+                        } else {
+                            "parse: SeedHub 播放入口没有返回有效的网盘分享链接".into()
+                        }
+                    });
+            }
+            Err("network: SeedHub 播放入口跳转次数过多".into())
+        }).await.unwrap_or_else(|_| Err("network: SeedHub 播放入口请求超时".into()))
     }
 }
 
-fn share_play(url: String, flag: &str, host: &str) -> CspPlay {
+fn share_play(url: String, flag: &str, referer: &Url) -> CspPlay {
     CspPlay {
         url,
-        headers: vec![("Referer".to_string(), format!("{host}/"))],
+        headers: vec![("Referer".to_string(), referer.to_string())],
         label: Some(format!("{flag}（分享页）")),
     }
 }
@@ -716,6 +742,10 @@ fn share_play(url: String, flag: &str, host: &str) -> CspPlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn page_url() -> Url {
+        Url::parse("https://sidhub.cc/movies/130096/").unwrap()
+    }
 
     // ── 真实响应片段（2026-10-27 直连抓的 https://sidhub.cc/ ，只截结构）──
     const HOME_FRAGMENT: &str = r#"
@@ -800,17 +830,12 @@ mod tests {
     }
 
     #[test]
-    fn must_not_be_registered_because_rustls_gets_challenged() {
-        // ① 订阅 1 站 ✓ ② ext.site 三镜像 ✓ ③ Rust 客户端取到数据 ✗（Cloudflare 挑战 rustls）
-        let flat = crate::csp::shared::impl_src_only(include_str!("seed_hub.rs"));
-        assert!(
-            !flat.contains("register_site!(SeedHub)"),
-            "★ ③ 不成立（reqwest/rustls 被 Cloudflare 403 挑战）⇒ 本批不许注册"
-        );
-        assert!(
-            !crate::csp::is_implemented("csp_SeedHub"),
-            "★ 不许进注册表：注册 = 交付『看起来支持但取不到数据』的类"
-        );
+    fn registered_adapter_requires_configuration_and_supports_discovery() {
+        let adapter = crate::csp::route("csp_SeedHub").unwrap();
+        assert!(adapter.needs_ext());
+        assert!(adapter.discovery_proxy(None));
+        assert!(adapter.validate_config(r#"{"site":"https://example.test"}"#).is_ok());
+        assert!(adapter.validate_config(r#"{"site":"http://user:pw@example.test"}"#).is_err());
     }
 
     #[test]
@@ -875,6 +900,10 @@ mod tests {
                     id: "1".into(),
                     name: "电影".into()
                 },
+                CspCategory {
+                    id: "1/types/7".into(),
+                    name: "电影 · 剧情".into()
+                },
             ],
             "★ 侧栏三组（DEX 里 1=电影 3=剧集 2=动漫）"
         );
@@ -884,7 +913,7 @@ mod tests {
 
     #[test]
     fn items_are_parsed_from_real_cover_blocks() {
-        let items = parse_items(HOME_FRAGMENT);
+        let items = parse_items(HOME_FRAGMENT, &page_url());
         assert_eq!(items.len(), 2, "★ 两个 cover 块 ⇒ 两条");
         assert_eq!(items[0].id, "130096");
         assert_eq!(items[0].title, "生化危机：爆发夜 Resident Evil");
@@ -912,7 +941,7 @@ mod tests {
 
     #[test]
     fn detail_keeps_pan_and_magnet_links_with_absolute_ids() {
-        let d = parse_detail(DETAIL_FRAGMENT, "130096", "https://sidhub.cc").unwrap();
+        let d = parse_detail(DETAIL_FRAGMENT, "130096", &page_url()).unwrap();
         assert_eq!(d.title, "生化危机：爆发夜 Resident Evil");
         assert_eq!(
             d.cover.as_deref(),
@@ -941,14 +970,14 @@ mod tests {
     fn detail_without_any_link_is_an_error_not_an_empty_detail() {
         let html = r#"<div class="content"><h1 id="cover"><a class="header-anchor">#</a> 某片</h1>
             <ul class="pan-links"></ul><ul class="seeds"></ul></div>"#;
-        let e = parse_detail(html, "1", "https://sidhub.cc").expect_err("★ 0 条必须 Err");
+        let e = parse_detail(html, "1", &page_url()).expect_err("★ 0 条必须 Err");
         assert!(e.contains("可能模板改版/风控壳页"), "{e}");
     }
 
     #[test]
     fn detail_without_title_is_an_error() {
         let broken = DETAIL_FRAGMENT.replace(r#"<h1 id="cover">"#, r#"<h1 id="nope">"#);
-        let e = parse_detail(&broken, "1", "https://sidhub.cc").expect_err("没标题必须 Err");
+        let e = parse_detail(&broken, "1", &page_url()).expect_err("没标题必须 Err");
         assert!(e.contains("模板改版"), "{e}");
     }
 
@@ -956,7 +985,7 @@ mod tests {
     fn zero_result_search_page_is_distinguishable_from_a_broken_template() {
         // 真·无结果：有容器、0 个 cover
         assert!(has_result_container(NO_RESULT_FRAGMENT));
-        assert!(parse_items(NO_RESULT_FRAGMENT).is_empty());
+        assert!(parse_items(NO_RESULT_FRAGMENT, &page_url()).is_empty());
         // 风控壳页/改版：连容器都没有
         assert!(!has_result_container(
             "<html><body>Just a moment…</body></html>"
@@ -998,6 +1027,9 @@ mod tests {
             "https://sidhub.cc/link_start/?redirect_to=pan_id_1"
         ));
         assert!(!is_pan_share("https://example.com/a.m3u8"));
+        assert!(!is_pan_share("https://example.com/s/abc?next=https://pan.quark.cn/s/x"));
+        assert!(!is_pan_share("https://pan.quark.cn.example.com/s/abc"));
+        assert!(!is_pan_share("https://pan.quark.cn/"));
     }
 
     #[test]
@@ -1008,16 +1040,6 @@ mod tests {
         assert_eq!(cloud_label("pan.xunlei.com"), "迅雷");
         assert_eq!(cloud_label("www.aliyundrive.com"), "阿里");
         assert_eq!(cloud_label(""), "");
-    }
-
-    /// ★ 结构性判据：`.no_proxy()` 必须在 `.timeout(…)` 之后、`.build()` 之前
-    #[test]
-    fn client_disables_proxy_between_timeout_and_build() {
-        let flat = crate::csp::shared::impl_src_only(include_str!("seed_hub.rs"));
-        let t = flat.find(".timeout(TIMEOUT)").expect("必须有 .timeout");
-        let n = flat.find(".no_proxy()").expect("★ 必须 .no_proxy()");
-        let b = flat.find(".build()").expect("必须有 .build()");
-        assert!(t < n && n < b, "★ 位置必须是 timeout → no_proxy → build");
     }
 
     // ══════════════════════════════════════════════════════════════════
@@ -1035,15 +1057,7 @@ mod tests {
         );
     }
 
-    /// 真网读数（**两种结局都算过**，但都必须"可读"）
-    ///
-    /// ```text
-    /// 2026-10-27 现状：reqwest(rustls) → 403 Cloudflare 挑战 ⇒ Err 分支
-    ///   （curl/OpenSSL 同一分钟同一 IP 是 200/41909 bytes —— 差值在 TLS 指纹）
-    /// ⇒ 这条用例今天走 Err 分支，断言"错误里必须写明 3 个镜像全失败 + 403 + 挑战页"，
-    ///   而不是"静默返回空数据"。
-    ///   哪天线开了（换后端 / 镜像不挑战），它会走 Ok 分支并把真实条目数打出来。
-    /// ```
+    /// Record the observable response from the configured public mirrors.
     #[tokio::test]
     #[ignore]
     async fn live_mirrors_record_what_the_rust_client_can_actually_get() {
@@ -1054,13 +1068,8 @@ mod tests {
             Ok(h) => h,
             Err(e) => {
                 println!("LIVE seed_hub home: ERR {e}");
-                // ★ 失败也必须可读：镜像数 + 403 + 挑战页特征，缺一条就是"不可读的失败"
                 assert!(e.contains("个镜像全部失败"), "错误必须汇总镜像数：{e}");
-                assert!(e.contains("403"), "错误必须带状态码：{e}");
-                assert!(
-                    e.contains("Just a moment") || e.contains("挑战"),
-                    "错误必须带 body 特征（挑战页）：{e}"
-                );
+                assert!(e.starts_with("network:") && e.contains("403"), "拒绝应保留 HTTP 状态：{e}");
                 return;
             }
         };
@@ -1139,7 +1148,7 @@ mod tests {
     #[test]
     fn live_2026_10_29_search_fragment_yields_the_one_real_item() {
         assert!(has_result_container(SEARCH_LAODJU_FRAGMENT), "真搜索页必须有 cover-container");
-        let items = parse_items(SEARCH_LAODJU_FRAGMENT);
+        let items = parse_items(SEARCH_LAODJU_FRAGMENT, &page_url());
         assert_eq!(items.len(), 1, "「老舅」真搜索页只有 1 条：{items:?}");
         assert_eq!(items[0].id, "126348");
         assert_eq!(items[0].title, "老舅");
@@ -1161,7 +1170,7 @@ mod tests {
     fn injection_broken_item_shell_must_yield_zero() {
         let broken = SEARCH_LAODJU_FRAGMENT.replace(r#"<div class="cover">"#, r#"<div class="coverXX">"#);
         assert_eq!(
-            parse_items(&broken).len(),
+            parse_items(&broken, &page_url()).len(),
             0,
             "★ 注入后仍解析出条目 ⇒ 门禁是假绿（判据没有承重）"
         );
@@ -1175,9 +1184,9 @@ mod tests {
     #[test]
     fn injection_broken_pan_links_loses_the_pan_episodes() {
         let html = format!("{HOME_FRAGMENT}{DETAIL_FRAGMENT}");
-        let base = parse_detail(&html, "1", "https://sidhub.cc").expect("真片段应解析得出来");
+        let base = parse_detail(&html, "1", &page_url()).expect("真片段应解析得出来");
         let broken = html.replace(r#"class="pan-links""#, r#"class="pan-linksXX""#);
-        let after = parse_detail(&broken, "1", "https://sidhub.cc")
+        let after = parse_detail(&broken, "1", &page_url())
             .map(|d| d.episodes.len())
             .unwrap_or(0);
         assert!(

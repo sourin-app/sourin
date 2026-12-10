@@ -596,7 +596,10 @@ class PlayerBottomBar extends StatelessWidget {
   ///
   /// ★ 低频项（截图 / 设置 / 弹幕设置 / 缩放 / 片头片尾 / 画中画 / 换源 /
   ///   投屏）**一个都没删** —— 它们只是搬进了「更多」浮层。
-  List<_BarAction> _actions(BuildContext context) {
+  List<_BarAction> _actions(
+    BuildContext context, {
+    required bool includeFullscreen,
+  }) {
     final isTouch = MediaQuery.of(context).size.shortestSide < 600;
     return [
       if (hasEpisodes && !isTouch)
@@ -752,12 +755,13 @@ class PlayerBottomBar extends StatelessWidget {
           onTap: onNext,
         ),
       ],
-      _BarAction(
-        group: 4,
-        icon: fullscreen ? AppIcons.fullscreen_exit : AppIcons.fullscreen,
-        tooltip: fullscreen ? '退出全屏' : '全屏',
-        onTap: onToggleFullscreen,
-      ),
+      if (includeFullscreen)
+        _BarAction(
+          group: 4,
+          icon: fullscreen ? AppIcons.fullscreen_exit : AppIcons.fullscreen,
+          tooltip: fullscreen ? '退出全屏' : '全屏',
+          onTap: onToggleFullscreen,
+        ),
     ];
   }
 
@@ -1399,7 +1403,7 @@ class PlayerBottomBar extends StatelessWidget {
     checked: o.checked,
     onTap: () {
       onRate(o.value);
-      controller.close();
+      controller.close(restoreFocus: true);
     },
   );
 
@@ -1543,7 +1547,8 @@ class PlayerBottomBar extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, c) {
         final avail = c.maxWidth;
-        final actions = _actions(context);
+        final wide = avail >= _kBarRowWidth;
+        final actions = _actions(context, includeFullscreen: wide);
 
         // ── 常驻高频组（任何宽度都在第一行，永不折叠）──
         final primary = <Widget>[
@@ -1618,7 +1623,6 @@ class PlayerBottomBar extends StatelessWidget {
           ],
         ];
 
-        final wide = avail >= _kBarRowWidth;
         if (wide) {
           return Row(
             children: [
@@ -2008,7 +2012,7 @@ class _BarIconButton extends StatelessWidget {
 /// ★ CR-18：[label] 现在可以是 **null** —— 「字幕与音轨」只有图标 +
 ///   `popoverId`（底栏横向空间有限，不给它排文字），但它同样需要
 ///   「点击 / 悬停 → 控制器切换 → 弹层开合」的完整接线。
-class _PopoverButton extends StatelessWidget {
+class _PopoverButton extends StatefulWidget {
   const _PopoverButton({
     super.key,
     required this.controller,
@@ -2029,7 +2033,29 @@ class _PopoverButton extends StatelessWidget {
   final VoidCallback? onTap;
 
   @override
+  State<_PopoverButton> createState() => _PopoverButtonState();
+}
+
+class _PopoverButtonState extends State<_PopoverButton> {
+  final FocusNode _focusNode = FocusNode();
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final _PopoverButton(
+      :controller,
+      :id,
+      :icon,
+      :label,
+      :tooltip,
+      :active,
+      :onTap,
+    ) = widget;
     final color = active ? const Color(0xFF32C7FF) : Colors.white;
     final child = Padding(
       padding: const EdgeInsets.symmetric(horizontal: Sp.x1, vertical: Sp.x1),
@@ -2040,7 +2066,7 @@ class _PopoverButton extends StatelessWidget {
           if (label != null) ...[
             const SizedBox(width: Sp.x1),
             Text(
-              label!,
+              label,
               style: TextStyle(color: color, fontSize: FontSizes.sm),
             ),
           ],
@@ -2048,6 +2074,7 @@ class _PopoverButton extends StatelessWidget {
       ),
     );
     final button = ui.TextButton(
+      focusNode: _focusNode,
       onPressed: onTap ?? () => controller.toggle(id),
       style: ui.TextButton.styleFrom(
         visualDensity: VisualDensity.compact,
@@ -2061,6 +2088,7 @@ class _PopoverButton extends StatelessWidget {
       controller: controller,
       id: id,
       tooltip: tooltip,
+      focusNode: _focusNode,
       child: button,
     );
     if (id != PlayerPopoverIds.lines) return anchor;

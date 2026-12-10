@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sourin_spike/core/ffi.dart';
-import 'package:sourin_spike/core/models.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 
 List<Episode> _syntheticFiles() => List.generate(7, (index) {
@@ -90,6 +89,7 @@ void main() {
         'provider': 'tvbox_agg',
         'id': 'csp-quark-contract::synthetic-item',
         'req': expected,
+        'with_health_lease': true,
       });
     },
   );
@@ -99,7 +99,11 @@ void main() {
     () async {
       await SourinApi.resolveStream('tvbox_agg', 'synthetic-item');
       expect(command, 'resolve_stream');
-      expect(captured, {'provider': 'tvbox_agg', 'id': 'synthetic-item'});
+      expect(captured, {
+        'provider': 'tvbox_agg',
+        'id': 'synthetic-item',
+        'with_health_lease': true,
+      });
       expect(captured!.containsKey('req'), isFalse);
     },
   );

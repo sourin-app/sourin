@@ -102,9 +102,10 @@
 //    ⇒ 我把它做成**进程内缓存**（`OnceLock` + `Mutex`），并如实登记为"不等价位"。
 //```
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use async_trait::async_trait;
+use regex::Regex;
 use serde_json::Value;
 
 use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPlay, CspSite};
@@ -180,7 +181,8 @@ pub fn attr_of(tag: &str, attr: &str) -> Option<String> {
                 .last()
                 .map(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
                 .unwrap_or(false);
-        let after = &low[i + key.len()..];
+        // Match names without case, but preserve case-sensitive URLs and titles.
+        let after = &tag[i + key.len()..];
         let trimmed = after.trim_start();
         // 属性名后必须是 `=` 或空白（避免 `data-original` 被 `original` 命中）
         if prev_ok && (trimmed.starts_with('=') || after.starts_with(char::is_whitespace)) {
@@ -536,7 +538,7 @@ pub fn episodes_from(html: &str, site: &str, detail_href: &str) -> Result<Vec<Cs
     }
     if eps.is_empty() {
         return Err(format!(
-            "上游详情 {detail_href} 的 HTML 里没抓到剧集（页面 {} 字节；\
+            "parse: 上游详情没抓到剧集（页面 {} 字节；\
              `#play_link li` 可能改结构了）",
             html.len()
         ));
@@ -601,6 +603,114 @@ pub fn iframe_src_of(html: &str) -> Option<String> {
     attr_of(tag, "src").filter(|s| s.starts_with("http"))
 }
 
+fn hhjx_entry(raw: &str) -> Result<Option<reqwest::Url>, String> {
+    let Ok(url) = reqwest::Url::parse(raw) else { return Ok(None); };
+    if url.host_str() != Some("hhjx.hhplayer.com") { return Ok(None); }
+    let query: Vec<_> = url.query_pairs().collect();
+    if raw.len() > 8192 || raw.chars().any(char::is_control)
+        || url.scheme() != "https" || url.port_or_known_default() != Some(443)
+        || !url.username().is_empty() || url.password().is_some()
+        || url.path() != "/" || url.fragment().is_some()
+        || query.len() != 1 || query[0].0 != "url" || query[0].1.trim().is_empty() {
+        return Err("parse: SaoHuo 播放页地址无效，请重新选择选集".into());
+    }
+    drop(query);
+    Ok(Some(url))
+}
+
+fn hhjx_parse_body(html: &str) -> Result<Value, String> {
+    static BOOTSTRAP: OnceLock<Regex> = OnceLock::new();
+    let pattern = BOOTSTRAP.get_or_init(|| Regex::new(
+        r"(?s)(?i:<script\b)([^>]*)>\s*window\.__HHJX_BOOTSTRAP__\s*=\s*(\{.*?)(?i:</script\s*>)"
+    ).unwrap());
+    let mut captures = pattern.captures_iter(html);
+    let capture = captures.next().ok_or("parse: SaoHuo 播放页缺少启动配置")?;
+    if captures.next().is_some() { return Err("parse: SaoHuo 播放页启动配置不唯一".into()); }
+    if attr_of(&capture[1], "src").is_some() { return Err("parse: SaoHuo 播放页没有内联启动配置".into()); }
+    let mut values = serde_json::Deserializer::from_str(&capture[2]).into_iter::<Value>();
+    let value = values.next().ok_or("parse: SaoHuo 播放页启动配置为空")?
+        .map_err(|_| "parse: SaoHuo 播放页启动配置不是有效 JSON")?;
+    if !matches!(capture[2][values.byte_offset()..].trim(), "" | ";") {
+        return Err("parse: SaoHuo 播放页启动配置格式无效".into());
+    }
+    if value.get("error").is_some_and(|v| !v.is_null() && v.as_bool() != Some(false) && v.as_str() != Some("")) {
+        return Err("parse: SaoHuo 播放页参数校验失败".into());
+    }
+    let url = value.get("url").and_then(Value::as_str).filter(|s| {
+        !s.is_empty() && s.len() <= 8192 && s.trim() == *s && !s.chars().any(char::is_control)
+    }).ok_or("parse: SaoHuo 播放页缺少有效的选集参数")?;
+    let timestamp = value.get("t").and_then(Value::as_u64).filter(|t| *t > 0)
+        .ok_or("parse: SaoHuo 播放页缺少有效的时间参数")?;
+    let key = value.get("key").and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 1024 && s.trim() == *s && !s.chars().any(char::is_control))
+        .ok_or("parse: SaoHuo 播放页缺少有效的校验参数")?;
+    let mut body = serde_json::json!({"url": url, "t": timestamp, "key": key, "client_fallback": false});
+    if let Some(act) = value.get("act").filter(|v| !v.is_null()) {
+        if act.as_u64() != Some(99) { return Err("unsupported: SaoHuo 播放页解析模式尚未支持".into()); }
+        body["act"] = Value::from(99);
+    }
+    Ok(body)
+}
+
+fn hhjx_media_url(body: &str) -> Result<String, String> {
+    let value: Value = serde_json::from_str(body)
+        .map_err(|_| "parse: SaoHuo 解析接口没有返回有效 JSON")?;
+    if value.get("code").and_then(Value::as_u64) != Some(200) {
+        return Err("parse: SaoHuo 解析接口未返回可用媒体，请稍后重试或更换线路".into());
+    }
+    match value.get("ext") {
+        None | Some(Value::Null) => (),
+        Some(Value::String(ext)) if ext.is_empty() => (),
+        Some(Value::String(ext)) if ext == "hls_rewrite" => {
+            return Err("unsupported: SaoHuo 此线路需要额外的 HLS 转换，目前尚未支持".into());
+        }
+        Some(Value::String(ext)) if ext == "youku" => {
+            return Err("unsupported: SaoHuo 此线路需要浏览器解析，目前尚未支持".into());
+        }
+        Some(Value::String(_)) => return Err("unsupported: SaoHuo 返回了尚未支持的播放模式".into()),
+        _ => return Err("parse: SaoHuo 解析接口的播放模式格式无效".into()),
+    }
+    let raw = value.get("url").and_then(Value::as_str).filter(|s| {
+        !s.is_empty() && s.len() <= 16384 && s.trim() == *s && !s.chars().any(char::is_control)
+    }).ok_or("parse: SaoHuo 解析接口没有返回有效媒体地址")?;
+    let mut url = reqwest::Url::parse(raw).map_err(|_| "parse: SaoHuo 媒体地址格式无效")?;
+    let path = url.path().to_ascii_lowercase();
+    if !crate::source_discovery::public_url(&url) || url.fragment().is_some()
+        || !(path.ends_with("/m3u8") || [".m3u8", ".mpd", ".mp4", ".mkv", ".webm", ".flv", ".mov", ".m4v"]
+            .iter().any(|suffix| path.ends_with(suffix))) {
+        return Err("parse: SaoHuo 解析接口没有返回可直接播放的公开媒体地址".into());
+    }
+    // The public HTTPS player applies this upgrade before opening the media.
+    if url.scheme() == "http" {
+        url.set_scheme("https").map_err(|_| "parse: SaoHuo 媒体地址协议无效")?;
+    }
+    Ok(url.into())
+}
+
+async fn hhjx_response(response: reqwest::Response, stage: &str) -> Result<String, String> {
+    if !response.status().is_success() {
+        return Err(format!("network: SaoHuo {stage}请求失败（HTTP {}）", response.status().as_u16()));
+    }
+    super::http_context::bounded_response_text(response, 64 * 1024, &format!("SaoHuo {stage}")).await
+}
+
+fn hhjx_play(page: &reqwest::Url, body: &str) -> Result<CspPlay, String> {
+    let url = hhjx_media_url(body)?;
+    let origin = page.origin().ascii_serialization();
+    // Media headers also reach HLS children and redirects; omit page parameters.
+    let referer = format!("{origin}/");
+    Ok(CspPlay {
+        url,
+        headers: vec![
+            ("User-Agent".into(), UA.into()),
+            ("accept-language".into(), ACCEPT_LANG.into()),
+            ("Referer".into(), referer),
+            ("Origin".into(), origin),
+        ],
+        label: None,
+    })
+}
+
 /// 拆集 id（`{详情href}@{线路名}|{idx}|{集href}`）
 pub fn split_ep_id(ep: &str) -> Option<(String, String, usize, String)> {
     let (detail, rest) = ep.split_once('@')?;
@@ -620,6 +730,7 @@ pub fn split_ep_id(ep: &str) -> Option<(String, String, usize, String)> {
 
 pub struct SaoHuo {
     client: super::http_context::CspHttpContext,
+    player_client: super::http_context::CspHttpContext,
     /// DEX 字段 b：上游给的 Cookie（跨段复用）
     ///
     /// ⚠️ 本仓 `CspSite` **没有**"跨段持久化 cookie"的能力位 ⇒ 用进程内缓存替代，
@@ -641,9 +752,37 @@ impl SaoHuo {
         );
         Self {
             client,
+            // Never forward the parser's bootstrap body through a redirect.
+            player_client: super::http_context::CspHttpContext::new(|| reqwest::Client::builder()
+                .no_proxy().user_agent(UA).timeout(std::time::Duration::from_secs(20)))
+                .without_redirects(),
             cookie: Mutex::new(String::new()),
             site: Mutex::new(String::new()),
         }
+    }
+
+    // The caller has already selected the exact public HHJX entry point.
+    async fn resolve_hhjx(&self, page: &reqwest::Url) -> Result<CspPlay, String> {
+        super::pan_playback_guard::check_current()?;
+        let response = self.player_client.client()
+            .map_err(|_| "network: SaoHuo 无法建立播放请求，请检查代理设置")?.get(page.clone())
+            .header(reqwest::header::ACCEPT_LANGUAGE, ACCEPT_LANG)
+            .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
+            .send().await.map_err(|_| "network: SaoHuo 播放页请求未完成，请检查源连接或代理")?;
+        let html = hhjx_response(response, "播放页").await?;
+        super::pan_playback_guard::check_current()?;
+        let body = hhjx_parse_body(&html)?;
+        let endpoint = page.join("/api/parse").map_err(|_| "parse: SaoHuo 解析接口地址无效")?;
+        let response = self.player_client.client()
+            .map_err(|_| "network: SaoHuo 无法建立解析请求，请检查代理设置")?.post(endpoint)
+            .header(reqwest::header::ACCEPT_LANGUAGE, ACCEPT_LANG)
+            .header(reqwest::header::ORIGIN, page.origin().ascii_serialization())
+            .header(reqwest::header::REFERER, page.as_str())
+            .json(&body).send().await
+            .map_err(|_| "network: SaoHuo 解析接口请求未完成，请检查源连接或代理")?;
+        let text = hhjx_response(response, "解析接口").await?;
+        super::pan_playback_guard::check_current()?;
+        hhjx_play(page, &text)
     }
 
     /// DEX `a()` 的头（**Cookie 仅当非空才加**）
@@ -661,7 +800,16 @@ impl SaoHuo {
         let resp = req
             .send()
             .await
-            .map_err(|e| format!("请求骚火上游失败（{url}）：{e}"))?;
+            .map_err(|error| {
+                let reason = if error.is_timeout() {
+                    "请求超时"
+                } else if error.is_connect() {
+                    "连接失败"
+                } else {
+                    "请求未完成"
+                };
+                format!("network: {what}{reason}，请检查源连接或代理")
+            })?;
         let status = resp.status();
         // DEX `homeContent` 里会读 `set-cookie` 存下来（跨段复用）
         if let Some(sc) = resp
@@ -678,21 +826,13 @@ impl SaoHuo {
                 }
             }
         }
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| format!("读取骚火响应失败（{url}）：{e}"))?;
         if !status.is_success() {
-            let head = body.chars().take(80).collect::<String>();
-            return Err(format!(
-                "上游骚火返回 HTTP {status}（{url}）：{head:?} —— \
-                 ★ 更正记录：`{url}` 若为「根路径」，实测就是 522（站方只对内容页响应）；\
-                 真实用法是内容页（`/list/{{tid}}-{{page}}.html` / `/movie/{{id}}.html`），\
-                 那些路径实测 「200」。⇒ 见到 522 先确认打的是不是内容页，「别」直接判「上游不可用」"
-            ));
+            return Err(format!("network: {what}请求失败（HTTP {}）", status.as_u16()));
         }
-        let _ = what;
-        Ok(body)
+        resp.text().await.map_err(|error| {
+            let reason = if error.is_timeout() { "读取超时" } else { "读取未完成" };
+            format!("network: {what}响应{reason}，请检查源连接或代理")
+        })
     }
 
     /// 解析出站点前缀：ext → 缓存 → 地址发布页探测（DEX `init` 的三级）
@@ -738,7 +878,8 @@ impl Default for SaoHuo {
 #[async_trait]
 impl CspSite for SaoHuo {
     fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
-        self.client.set_proxy(proxy, provider);
+        self.client.set_proxy(proxy.clone(), provider);
+        self.player_client.set_proxy(proxy, provider);
     }
 
     fn class(&self) -> &'static str {
@@ -794,12 +935,9 @@ impl CspSite for SaoHuo {
     /// 详情：`id` 就是列表卡片里的 `href`（DEX 直接把 href 当 id 用）
     async fn detail(&self, id: &str, _ext: &str) -> Result<CspDetail, String> {
         if !id.trim().starts_with("http") {
-            return Err(format!(
-                "详情 id 必须是卡片里的绝对 href（原始 id={id:?}）—— \
-                 本类用 href 当 id（DEX 同形），相对路径无法回打上游"
-            ));
+            return Err("parse: 详情地址不是绝对 URL，请从源列表重新打开".to_string());
         }
-        let html = self.get_text(id, &format!("详情 {id}")).await?;
+        let html = self.get_text(id, "详情").await?;
         // 标题：`<h1>` 或 `<title>`（DEX 里详情标题取自页面；这里按两个常见位取）
         let title = text_of_tag(&html, "h1")
             .or_else(|| text_of_tag(&html, "title"))
@@ -817,13 +955,12 @@ impl CspSite for SaoHuo {
 
     /// 取流：DEX `playerContent` 两条分支
     /// ```text
-    /// ① 详情页里找 `iframe` 的 `src` ⇒ 返回 `{url: src, header: a()}`
+    /// ① 详情页里找 `iframe` 的 `src`；公开 HHJX 入口继续调用同源解析 API，其他地址保持原样
     /// ② 否则把传入的地址原样返回
     /// ```
     async fn play(&self, _flag: &str, id: &str, _ext: &str) -> Result<Vec<CspPlay>, String> {
-        let (detail, flag, _idx, ep_url) = split_ep_id(id).ok_or_else(|| {
-            format!("取流 id 必须是 `{{详情href}}@{{线路名}}|{{idx}}|{{集href}}` 形态（原始 id={id:?}）")
-        })?;
+        let (_, flag, _, ep_url) = split_ep_id(id)
+            .ok_or_else(|| "parse: 选集信息无效，请从详情重新选择选集".to_string())?;
         let headers = vec![
             ("User-Agent".to_string(), UA.to_string()),
             ("accept-language".to_string(), ACCEPT_LANG.to_string()),
@@ -832,6 +969,11 @@ impl CspSite for SaoHuo {
         if ep_url.starts_with("http") {
             if let Ok(html) = self.get_text(&ep_url, "取流页").await {
                 if let Some(src) = iframe_src_of(&html) {
+                    if let Some(page) = hhjx_entry(&src)? {
+                        let mut play = self.resolve_hhjx(&page).await?;
+                        play.label = Some(if flag.is_empty() { "默认".into() } else { flag });
+                        return Ok(vec![play]);
+                    }
                     return Ok(vec![CspPlay {
                         url: src,
                         headers,
@@ -850,9 +992,7 @@ impl CspSite for SaoHuo {
                 }),
             }]);
         }
-        Err(format!(
-            "集地址为空，无法取流（详情 href={detail}；原始 id={id:?}）"
-        ))
+        Err("parse: 选集缺少可用的播放地址，请从详情重新选择选集".to_string())
     }
 }
 
@@ -927,6 +1067,10 @@ crate::csp::register_site!(SaoHuo);
 mod proxy_tests;
 
 #[cfg(test)]
+#[path = "sao_huo_hhjx_tests.rs"]
+mod hhjx_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -956,6 +1100,9 @@ mod tests {
     /// 注入：把 `prev_ok` 那段判断删掉（只做 `find`）⇒ 本条红。
     #[test]
     fn attr_matching_requires_standalone_name() {
+        assert_eq!(attr_of(r#"<IMG SRC="https://cdn.invalid/AbC.JPG?Sign=XyZ" ALT="Film A">"#, "src").as_deref(),
+                   Some("https://cdn.invalid/AbC.JPG?Sign=XyZ"));
+        assert_eq!(attr_of(r#"<IMG ALT="Film A">"#, "alt").as_deref(), Some("Film A"));
         let tag = r#"<img data-original="https://p/a.jpg" alt="x" src="https://p/s.jpg">"#;
         assert_eq!(
             attr_of(tag, "data-original").as_deref(),
@@ -1153,30 +1300,12 @@ mod tests {
         assert!(h.categories.iter().all(|c| !c.id.is_empty()), "每个分类都要有 id");
     }
 
-    #[test]
-    /// 取流：形态不对 ⇒ Err；集地址为空 ⇒ Err（不猜）
-    ///
-    /// 注入：把 `split_ep_id` 那句形态检查删掉 ⇒ 本条红。
-    #[test]
-    fn play_rejects_malformed_id() {
-        let src = include_str!("sao_huo.rs");
-        // 运行时判据放在 async 测试里；这里验"实现里确实有形态检查"（按函数体定位 —— 防自证陷阱）
-        let body = src
-            .split("async fn play(")
-            .nth(1)
-            .unwrap_or("");
-        assert!(
-            body.contains("split_ep_id(id).ok_or_else"),
-            "★★ `play` 必须对 id 形态做检查（不猜）"
-        );
-        assert!(
-            body.contains("if ep_url.starts_with(\"http\")"),
-            "★★ 集地址必须是绝对 URL 才回打上游"
-        );
-        assert!(
-            body.contains("iframe_src_of"),
-            "★★ DEX 的第一分支（找 iframe 的 src）必须实现"
-        );
+    #[tokio::test]
+    async fn play_rejects_malformed_id() {
+        let site = SaoHuo::new();
+        let error = site.play("", "private-marker", "").await.unwrap_err();
+        assert!(error.starts_with("parse:"));
+        assert!(!error.contains("private-marker"));
     }
 
     /// ★★ 中文页面**不得 panic**（真网抓到的那个 bug 的离线回归门禁）

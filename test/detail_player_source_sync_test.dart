@@ -23,8 +23,15 @@ const _sources = <Map<String, dynamic>>[
 ];
 
 bool _numberedEpisodes = false;
+int _largeCatalogueSize = 0;
 
-List<Map<String, dynamic>> _episodes(String work) => [
+List<Map<String, dynamic>> _episodes(String work) => _largeCatalogueSize > 0
+    ? List.generate(_largeCatalogueSize, (index) => {
+        'id': '$work:line-a:${index + 1}',
+        'title': '第${index + 1}集',
+        'flag': 'line-a',
+      })
+    : [
   {'id': '$work:line-a:1', 'title': _numberedEpisodes ? '第1集' : '$work line-a 正片', 'flag': 'line-a'},
   {'id': '$work:line-a:2', 'title': _numberedEpisodes ? '第2集' : '$work line-a 国语', 'flag': 'line-a'},
   {'id': '$work:line-b:1', 'title': _numberedEpisodes ? '第01集' : '$work line-b 英语', 'flag': 'line-b'},
@@ -51,9 +58,13 @@ void main() {
   var expectedPreference = '';
   var detailRequests = 0;
   var failFavoritesOnce = false;
+  var detailOwnsCatalogue = false;
+  var detailLineCount = 2;
+  String? detailFailure;
 
   setUp(() {
     _numberedEpisodes = false;
+    _largeCatalogueSize = 0;
     calls.clear();
     played.clear();
     pickedLines.clear();
@@ -65,23 +76,35 @@ void main() {
     expectedPreference = '';
     detailRequests = 0;
     failFavoritesOnce = false;
+    detailOwnsCatalogue = false;
+    detailLineCount = 2;
+    detailFailure = null;
     UiPrefs.debugResetForTest({});
     SourinCore.debugCallAsyncTransport = (command, args) async {
       final work = (args?['id'] ?? 'work').toString();
       switch (command) {
         case 'get_detail':
           detailRequests++;
+          final failure = detailFailure;
+          if (failure != null) {
+            detailFailure = null;
+            throw SourinCoreException(failure, 'network');
+          }
           return {
             'id': '$_provider:$work',
             'title': 'Owned $work',
             'description': 'Owned source selection fixture.',
+            if (detailOwnsCatalogue)
+              'meta': {'episode_catalogue_in_detail': true},
             'episodes': noSources
                 ? [
                     {'id': '$work:single:1', 'title': '$work 单线路一'},
                     {'id': '$work:single:2', 'title': '$work 单线路二'},
                   ]
                 : _episodes(work),
-            'sources': flatEpisodeLines
+            'sources': detailOwnsCatalogue
+                ? [{'code': 'line-a', 'title': 'line-a', 'count': detailLineCount}]
+                : flatEpisodeLines
                 ? [{'code': 'default', 'title': 'Windows catalogue', 'count': 5}]
                 : noSources
                 ? <Object>[]
@@ -135,9 +158,11 @@ void main() {
     String work = 'work',
     ValueListenable<MediaPlaybackProgress?>? progress,
     PlaybackEntrySnapshot? entry,
+    void Function(MediaDetail)? onLoaded,
+    Size size = const Size(860, 904),
   }) async {
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(860, 904);
+    tester.view.physicalSize = size;
     final theme = AppTheme.themeFor(Brightness.light);
     await tester.pumpWidget(
       MaterialApp(
@@ -154,6 +179,7 @@ void main() {
             currentEpisodeId: episode,
             playbackProgress: progress,
             entrySnapshot: entry,
+            onLoaded: onLoaded,
             onPlay: played.add,
             onPickLine: pickedLines.add,
           ),
@@ -188,6 +214,73 @@ void main() {
     tester.view.reset();
   }
 
+  testWidgets('detail shows the original business code and explicit retry clears it', (tester) async {
+    detailFailure = '星芽上游拒绝请求（code=2010007），请稍后重试';
+    try {
+      await mount(tester, 'work:line-a:1');
+      expect(find.text('源返回错误码 2010007'), findsOneWidget);
+      expect(find.text('本次网络请求未完成'), findsNothing);
+      expect(detailRequests, 1);
+      await tester.tap(find.text('重试'));
+      await _advance(tester);
+      expect(detailRequests, 2);
+      expect(find.text('源返回错误码 2010007'), findsNothing);
+      expect(find.text('Owned work'), findsOneWidget);
+      expect(episodeActive(tester, 'work line-a 正片'), isTrue);
+      expectSilent();
+      expect(tester.takeException(), isNull);
+    } finally {
+      await finish(tester);
+    }
+  });
+
+  for (final count in [30, 120]) {
+    testWidgets('selected episode stays fully visible after progress and resize ($count)', (tester) async {
+      _largeCatalogueSize = count;
+      final progress = ValueNotifier<MediaPlaybackProgress?>(null);
+      final button = find.byWidgetPredicate((widget) =>
+          widget.runtimeType.toString() == '_EpisodeButton' &&
+          // ignore: avoid_dynamic_calls
+          (widget as dynamic).title == '第${count}集');
+      Finder scroller() => find.ancestor(of: button, matching: find.byType(Scrollable));
+      void expectFullyVisible() {
+        expect(button, findsOneWidget);
+        final item = tester.getRect(button);
+        final viewport = tester.getRect(scroller());
+        expect(item.top, greaterThanOrEqualTo(viewport.top - .5));
+        expect(item.bottom, lessThanOrEqualTo(viewport.bottom + .5));
+      }
+      MediaPlaybackProgress observe(int seconds) => MediaPlaybackProgress(
+        provider: _provider, id: 'work', generation: 1, sourceCode: 'line-a',
+        episodeId: 'work:line-a:$count', episodeTitle: '第${count}集',
+        position: Duration(seconds: seconds), duration: const Duration(minutes: 30),
+      );
+      try {
+        await mount(tester, 'work:line-a:$count', progress: progress, size: const Size(360, 720));
+        expectFullyVisible();
+        final initialViewport = tester.getRect(scroller());
+        progress.value = observe(9);
+        await _advance(tester);
+        expect(tester.getRect(scroller()).height, lessThan(initialViewport.height));
+        expectFullyVisible();
+        tester.view.physicalSize = const Size(360, 660);
+        await _advance(tester);
+        expectFullyVisible();
+        final position = tester.state<ScrollableState>(scroller()).position;
+        position.jumpTo(0);
+        await _advance(tester);
+        progress.value = observe(10);
+        await _advance(tester);
+        expect(position.pixels, 0, reason: 'Position ticks must preserve manual browsing.');
+        expectSilent();
+        expect(tester.takeException(), isNull);
+      } finally {
+        await finish(tester);
+        progress.dispose();
+      }
+    });
+  }
+
   PlaybackEntrySnapshot snapshot({String provider = _provider, String work = 'work'}) =>
       PlaybackEntrySnapshot(
         provider: provider,
@@ -219,6 +312,62 @@ void main() {
       expect(tester.takeException(), isNull);
     } finally {
       await finish(tester);
+    }
+  });
+
+  for (final count in [2, 3]) {
+    testWidgets('detail catalogue is reused only when its line count matches ($count)', (tester) async {
+      detailOwnsCatalogue = true;
+      detailLineCount = count;
+      held['work:line-a'] = Completer<Object?>()..complete([
+        ..._episodes('work').where((episode) => episode['flag'] == 'line-a'),
+        {'id': 'work:line-a:3', 'title': 'New directory item', 'flag': 'line-a'},
+      ]);
+      try {
+        await mount(tester, 'work:line-a:2');
+        expect(detailRequests, 1);
+        expect(episodeActive(tester, 'work line-a 国语'), isTrue);
+        if (count == 2) {
+          expect(calls, isEmpty);
+          expect(find.text('New directory item'), findsNothing);
+        } else {
+          expect(calls, ['work:line-a']);
+          expect(find.text('New directory item'), findsOneWidget);
+        }
+      } finally {
+        await finish(tester);
+      }
+    });
+  }
+
+  testWidgets('player reporting the initial episode cannot rescan the detail catalogue', (tester) async {
+    detailOwnsCatalogue = true;
+    held['work:line-a'] = Completer<Object?>()..complete([
+      ..._episodes('work').where((episode) => episode['flag'] == 'line-a'),
+      {'id': 'work:line-a:3', 'title': 'Second scan only', 'flag': 'line-a'},
+    ]);
+    final progress = ValueNotifier<MediaPlaybackProgress?>(null);
+    try {
+      await mount(tester, null, progress: progress, onLoaded: (_) {
+        progress.value = const MediaPlaybackProgress(
+          provider: _provider,
+          id: 'work',
+          generation: 1,
+          sourceCode: 'line-a',
+          episodeId: 'work:line-a:2',
+          episodeTitle: 'work line-a 国语',
+          position: Duration.zero,
+          duration: Duration.zero,
+        );
+      });
+      expect(detailRequests, 1);
+      expect(calls, isEmpty);
+      expect(find.text('2 集'), findsOneWidget);
+      expect(find.text('Second scan only'), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await finish(tester);
+      progress.dispose();
     }
   });
 
@@ -322,13 +471,18 @@ void main() {
   );
 
   testWidgets(
-    'Windows: a late source response cannot play over a newer source missing the episode',
+    'Windows: a newer source selects the nearest episode and ignores a late response',
     (tester) async {
       _numberedEpisodes = true;
       final delayed = Completer<Object?>();
       try {
         await mount(tester, 'work:line-a:2');
         held['work:line-b'] = delayed;
+        held['work:line-c'] = Completer<Object?>()..complete([
+          {'id': 'work:line-c:9', 'title': '第9集', 'flag': 'line-c'},
+          {'id': 'work:line-c:1', 'title': '第01集', 'flag': 'line-c'},
+          {'id': 'work:line-c:3', 'title': '第3集', 'flag': 'line-c'},
+        ]);
         for (final code in ['line-b', 'line-c']) {
           final option = find.descendant(
             of: find.byType(DetailSourcePicker),
@@ -349,11 +503,11 @@ void main() {
           'line-c',
         );
         expect(find.text('第01集').hitTestable(), findsOneWidget);
-        expect(
-          played,
-          isEmpty,
-          reason: 'Missing episode 2 must not play episode 1, or accept the old B response.',
-        );
+        expect(played, hasLength(1));
+        final request = played.single as PlayRequestData;
+        expect(request.sourceCode, 'line-c');
+        expect(request.episodeId, 'work:line-c:1');
+        expect(request.episodeIndex, 1);
         expect(tester.takeException(), isNull);
       } finally {
         if (!delayed.isCompleted) delayed.complete(<Object>[]);
@@ -364,6 +518,7 @@ void main() {
 
   testWidgets('Windows: a new session on the same episode restores its source after a missing line', (tester) async {
     _numberedEpisodes = true;
+    held['work:line-c'] = Completer<Object?>()..complete(<Object>[]);
     final progress = ValueNotifier<MediaPlaybackProgress?>(
       const MediaPlaybackProgress(provider: _provider, id: 'work', generation: 1,
         episodeId: 'work:line-b:2', episodeTitle: '第02集',
@@ -510,6 +665,8 @@ void main() {
       expect(tester.widget<DetailSourcePicker>(find.byType(DetailSourcePicker)).active, 'line-a');
       expect(calls, ['work:line-a']);
       expect(find.text('work line-a 正片'), findsOneWidget);
+      expect(episodeActive(tester, 'work line-a 正片'), isFalse);
+      expect(episodeActive(tester, 'work line-a 国语'), isFalse);
       expectSilent();
       expect(tester.takeException(), isNull);
     } finally {

@@ -2682,7 +2682,7 @@ class HomePageState extends State<HomePage> {
                                   : '内容源列表读取失败'
                             : hasVisibleSections
                             ? '正在显示上次缓存，本次刷新失败'
-                            : '当前源请求未完成',
+                            : '${_enabled.where((source) => source.id == _currentSource).firstOrNull?.name ?? '当前源'} · 加载失败',
                         message: _error!,
                         retrying: _manualRefreshes.contains(_currentSource),
                         onRetry: _refreshCurrentSource,

@@ -748,6 +748,18 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
     int? episodeIndex,
   }) async {
     if (provider == _provider && id == _contentId) return;
+    final session = _session;
+    if (session is MediaSourceSession) {
+      // Adopt the new detail only after the player resolves its matched episode.
+      await (session as MediaSourceSession).switchSource(
+        provider: provider,
+        id: id,
+        title: _detailTitle ?? widget.title,
+        resumeFrom: resumeFrom,
+        episodeIndex: episodeIndex,
+      );
+      return;
+    }
     /*
      * ══════════════════════════════════════════════════════════════════════
      * ★★★ N2（2026-10-27，Lead）：**续播点优先用弹层给的那份**
@@ -1949,7 +1961,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
      * ⚠️ 深色主题下这个改动同样正确：标题栏是深色、`surface` 也是深色，
      *    右上角缺口与邻居同色 ⇒ 不漏。
      */
-    final detailPanel = DecoratedBox(
+    final detailPanelContent = DecoratedBox(
       /*
        * ★ 兜底色 = 面板自己的底色（`surface`）
        *
@@ -2042,6 +2054,13 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
       ),
     );
 
+    // Player controls repaint frequently. Retain the unchanged Windows detail
+    // panel, including its asymmetric rounded clip, in its own paint layer.
+    // Updates inside the panel still invalidate that layer normally.
+    final detailPanel = Platform.isWindows
+        ? RepaintBoundary(child: detailPanelContent)
+        : detailPanelContent;
+
     return AppScaffold(
       // ★ 全屏 = 整页都是视频 ⇒ 黑底正确；窗口态 ⇒ 跟随主题
       backgroundColor: fullscreen ? Colors.black : surface,
@@ -2109,7 +2128,10 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
                  */
                 Offstage(
                   offstage: fullscreen,
-                  child: SizedBox(width: detailW, child: detailPanel),
+                  child: ExcludeFocus(
+                    excluding: fullscreen,
+                    child: SizedBox(width: detailW, child: detailPanel),
+                  ),
                 ),
               ],
             )

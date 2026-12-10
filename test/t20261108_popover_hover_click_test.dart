@@ -10,7 +10,6 @@ import 'package:sourin_spike/ui/player/player_bottom_bar.dart';
 import 'package:sourin_spike/ui/player/player_popover.dart'
     hide PlayerPopoverIds;
 import 'package:sourin_spike/ui/tokens.dart';
-import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 
 Future<void> _pumpPlayerControls(
   WidgetTester tester,
@@ -134,16 +133,15 @@ void main() {
         await tester.pump(Motion.fast);
         expect(panel, findsOneWidget);
         final rect = tester.getRect(panel);
-        final field = find.descendant(
-          of: panel,
-          matching: find.byType(ui.TextFormField),
-        );
-        await tester.enterText(field, '未提交');
+        // Search now opens the details panel; the quick panel contains an
+        // action row, not an inline editor. Closing must release that row's
+        // focus while retaining the card's fading pixels.
+        final searchFocus = Focus.of(tester.element(find.text('搜索弹幕')))
+            .ancestors
+            .firstWhere((node) => node.canRequestFocus && !node.skipTraversal);
+        searchFocus.requestFocus();
         await tester.pump();
-        final editor = tester.widget<EditableText>(
-          find.descendant(of: panel, matching: find.byType(EditableText)),
-        );
-        expect(editor.focusNode.hasFocus, isTrue);
+        expect(searchFocus.hasFocus, isTrue);
         controller.close();
         await tester.pump();
         expect(controller.openId, isNull);
@@ -164,7 +162,7 @@ void main() {
           rect,
           reason: 'Closing must preserve the last panel anchor.',
         );
-        expect(editor.focusNode.hasFocus, isFalse);
+        expect(searchFocus.hasFocus, isFalse);
         expect(find.bySemanticsLabel('高级设置'), findsNothing);
         await tester.tap(
           find.byKey(PlayerBottomBar.danmakuQuickAdvancedKey),

@@ -352,7 +352,9 @@ class SourinApi {
   ///   的长注释）—— 于是「清缓存」在竞态窗口内**恰好白做**。
   ///   清，意味着「此前发起的取址结果一律作废」⇒ 每个键的代次都得前进。
   @visibleForTesting
-  static void debugClearLiveStreamCache() {
+  static void debugClearLiveStreamCache() => _clearLiveStreamCache();
+
+  static void _clearLiveStreamCache() {
     _liveStreamCache.clear();
     _liveStreamMissOwners.clear();
     // ★ CodeRabbit PR#5 N1：表里没有的键（正在飞、尚未写回）也必须作废
@@ -1203,7 +1205,7 @@ class SourinApi {
      *    老插件不传 needs_host_resolve ⇒ 列表原样返回（prepare 内部直接 return list）。
      */
       final raw = jlist<StreamCandidate>(r, StreamCandidate.fromJson).toList();
-      return StreamPreparer.prepare(raw);
+      return StreamPreparer.prepare(raw, allowCoreLocalFiles: true);
     },
     resource: jsonEncode([id, req?.toJson()]),
     rejectReplacedConfiguration: true,
@@ -1475,7 +1477,7 @@ class SourinApi {
     if (hit != null) {
       final (at, cached) = hit;
       if (DateTime.now().difference(at) < _liveStreamCacheTtl) {
-        return cached;
+        return _liveStreamsForPolicy(provider, cached);
       }
       _liveStreamCache.remove(key);
     }
@@ -1513,19 +1515,33 @@ class SourinApi {
        * ⚠⚠ 必须在**写缓存之前**预处理：否则缓存里存的是「没解的播放页 URL」，
        * 30s 内再次切台会直接拿到它并当成可播地址。
        */
-      final prepared = await StreamPreparer.prepare(list);
-      if (prepared.isNotEmpty &&
+      final prepared = await StreamPreparer.prepare(list, allowLiveRtmp: true);
+      final available = await _liveStreamsForPolicy(provider, prepared);
+      if (available.isNotEmpty &&
           _liveStreamGenOf(key) == gen &&
           identical(_liveStreamMissOwners[key], owner)) {
-        _liveStreamCache[key] = (DateTime.now(), prepared);
+        _liveStreamCache[key] = (DateTime.now(), available);
       }
-      return prepared;
+      return available;
     } finally {
       // An older completion cannot release a newer request's owner.
       if (identical(_liveStreamMissOwners[key], owner)) {
         _liveStreamMissOwners.remove(key);
       }
     }
+  }
+
+  static Future<List<StreamCandidate>> _liveStreamsForPolicy(
+    String provider,
+    List<StreamCandidate> streams,
+  ) async {
+    if (!streams.any((s) => StreamPreparer.isLiveRtmp(s.url)) ||
+        !await liveRtmpBlockedByProxy(provider)) {
+      return streams;
+    }
+    final available = streams.where((s) => !StreamPreparer.isLiveRtmp(s.url)).toList();
+    if (available.isEmpty) throw StateError(liveRtmpProxyMessage);
+    return available;
   }
 
   /// 电子节目单（EPG）
@@ -2433,6 +2449,15 @@ class SourinApi {
     return result;
   }
 
+  static Future<TvboxImportResult> importLocalDirectory(String path) async {
+    final response = await SourinCore.callAsync('import_local_directory', {
+      'path': path,
+    });
+    final result = TvboxImportResult.fromJson(jmap(response));
+    _invalidateProviderHealth(result.imported.map((source) => source.id));
+    return result;
+  }
+
   // ═══════════════════════════════════════════════════════════════════
   //  TVBox「订阅链接 / 检测更新 / 一键更新」（task-12）
   // ═══════════════════════════════════════════════════════════════════
@@ -2997,6 +3022,19 @@ class SourinApi {
 
   static const globalProxyProvider = '__global__';
 
+  static const liveRtmpProxyMessage = '当前全部流量代理无法转发这条直播线路（RTMP）';
+
+  /// Check the active policy immediately before handing RTMP to the player.
+  static Future<bool> liveRtmpBlockedByProxy(String provider) async {
+    while (true) {
+      final epoch = ProxyCache._configEpoch;
+      final config = await proxyConfigFor(provider);
+      if (epoch == ProxyCache._configEpoch) {
+        return config.isActive && config.scope == ProxyScope.all;
+      }
+    }
+  }
+
   /// 设置某源的代理
   ///
   /// ★ 写后**主动失效缓存**（原版注释：用户改了代理设置时主动失效）——
@@ -3010,12 +3048,14 @@ class SourinApi {
       'config': config.toJson(),
     });
     ProxyCache.invalidate();
+    _clearLiveStreamCache();
   }
 
   /// 清除某源的代理（写后失效缓存）
   static Future<void> clearProxyConfig(String provider) async {
     await SourinCore.callAsync('clear_proxy_config', {'provider': provider});
     ProxyCache.invalidate();
+    _clearLiveStreamCache();
   }
 
   /// 设置代理密码（存系统钥匙串，不落库）
@@ -4139,6 +4179,21 @@ class TvboxLiveSource {
   );
 }
 
+class TvboxToolEntry {
+  const TvboxToolEntry({required this.name, required this.action});
+
+  final String name;
+  final String action;
+
+  bool get opensPanAccounts => action == 'panAccounts';
+  bool get opensPushLink => action == 'pushLink';
+
+  factory TvboxToolEntry.fromJson(Map<String, dynamic> json) => TvboxToolEntry(
+    name: json['name'] as String? ?? '',
+    action: json['action'] as String? ?? '',
+  );
+}
+
 /// TVBox 配置导入的结果
 ///
 /// # ★ 为什么要把 skipped / lives 一路带到 UI
@@ -4155,6 +4210,7 @@ class TvboxImportResult {
     this.totalSites = 0,
     this.imported = const [],
     this.skipped = const [],
+    this.tools = const [],
     this.lives = const [],
     this.liveImportedCount = 0,
     this.multiRepo = false,
@@ -4167,6 +4223,7 @@ class TvboxImportResult {
 
   final List<TvboxImportedSource> imported;
   final List<TvboxSkippedSite> skipped;
+  final List<TvboxToolEntry> tools;
   final List<TvboxLiveSource> lives;
 
   /// **实际导入成功**的直播源个数（`liveImported` 的长度）
@@ -4209,6 +4266,7 @@ class TvboxImportResult {
         totalSites: (j['totalSites'] as num?)?.toInt() ?? 0,
         imported: _listOf(j['imported'], TvboxImportedSource.fromJson),
         skipped: _listOf(j['skipped'], TvboxSkippedSite.fromJson),
+        tools: _listOf(j['tools'], TvboxToolEntry.fromJson),
         lives: _listOf(j['lives'], TvboxLiveSource.fromJson),
         // ★ 用 `is List` 而不是 `as List?`：后者在字段是字符串时会**抛类型错误**，
         //   把整个导入结果解析打挂（实测被 zz_t1035 抓到）。缺字段/类型异常都退化为 0。
@@ -4574,6 +4632,8 @@ class TvboxUpdateItem {
     this.remoteTotalSites = 0,
     this.remoteConvertible = 0,
     this.remoteUnsupported = 0,
+    this.remoteNeedsConfiguration = 0,
+    this.tools = const [],
     this.added = const [],
     this.removed = const [],
     this.changed = const [],
@@ -4613,6 +4673,9 @@ class TvboxUpdateItem {
 
   /// 其中**转不了**的（type3 需要 JAR / drpy 引擎）个数
   final int remoteUnsupported;
+
+  final int remoteNeedsConfiguration;
+  final List<TvboxToolEntry> tools;
 
   final List<TvboxRemoteSite> added;
 
@@ -4654,6 +4717,8 @@ class TvboxUpdateItem {
     remoteTotalSites: (j['remoteTotalSites'] as num?)?.toInt() ?? 0,
     remoteConvertible: (j['remoteConvertible'] as num?)?.toInt() ?? 0,
     remoteUnsupported: (j['remoteUnsupported'] as num?)?.toInt() ?? 0,
+    remoteNeedsConfiguration: (j['remoteNeedsConfiguration'] as num?)?.toInt() ?? 0,
+    tools: jlist(j['tools'], TvboxToolEntry.fromJson),
     added: jlist(j['added'], TvboxRemoteSite.fromJson),
     removed: jlist(j['removed'], TvboxLocalSite.fromJson),
     changed: jlist(j['changed'], TvboxSiteChange.fromJson),
@@ -4724,6 +4789,9 @@ class TvboxSourceUpdate {
     this.unchanged = 0,
     this.unchangedForeign = 0,
     this.skippedByType = 0,
+    this.unsupported = const [],
+    this.needsConfiguration = const [],
+    this.tools = const [],
   });
 
   /// 这次调用有没有真的改动本地
@@ -4784,6 +4852,9 @@ class TvboxSourceUpdate {
 
   /// 远端配置里因为类型不支持而跳过的 site 数
   final int skippedByType;
+  final List<TvboxRemoteSite> unsupported;
+  final List<TvboxRemoteSite> needsConfiguration;
+  final List<TvboxToolEntry> tools;
 
   factory TvboxSourceUpdate.fromJson(
     Map<String, dynamic> j,
@@ -4814,6 +4885,9 @@ class TvboxSourceUpdate {
     unchanged: (j['unchanged'] as num?)?.toInt() ?? 0,
     unchangedForeign: (j['unchangedForeign'] as num?)?.toInt() ?? 0,
     skippedByType: (j['skippedByType'] as num?)?.toInt() ?? 0,
+    unsupported: jlist(j['unsupported'], TvboxRemoteSite.fromJson),
+    needsConfiguration: jlist(j['needsConfiguration'], TvboxRemoteSite.fromJson),
+    tools: jlist(j['tools'], TvboxToolEntry.fromJson),
   );
 }
 
@@ -5246,8 +5320,23 @@ enum PlaybackFailureKind {
   /// 源站明确要求会员 / 地区 / 版权
   permission,
 
+  /// AList denied access using the credentials in its source configuration.
+  alistAccessDenied,
+
+  /// The source explicitly requires sign-in to a cloud storage account.
+  accountSignIn,
+
+  /// The cloud service rejected the file because of the account download limit.
+  cloudDownloadLimit,
+
+  /// The cloud playback endpoint rejected address resolution, before decoding.
+  cloudPlaybackRejected,
+
   /// 源站限流 / 5xx / 超时
   network,
+
+  /// The player could not resolve a hostname while opening the media URL.
+  mediaDns,
 
   /// ★ 第七档（2026-10-25）：mpv 在 `network-timeout` 窗口内没等到首字节
   ///
@@ -5329,7 +5418,16 @@ class PlaybackFailure {
     PlaybackFailureKind.unreadableMedia => '未能读取有效媒体数据',
     PlaybackFailureKind.decode => '这个格式解不了',
     PlaybackFailureKind.permission => '这个内容需要源站会员，或不在当前地区',
-    PlaybackFailureKind.network => '源站暂时连不上',
+    PlaybackFailureKind.alistAccessDenied => 'AList 拒绝访问',
+    PlaybackFailureKind.accountSignIn => '请先登录网盘账号',
+    PlaybackFailureKind.cloudDownloadLimit => '这个文件超过网盘账号的下载上限',
+    PlaybackFailureKind.cloudPlaybackRejected => '网盘没有提供这个文件的播放地址',
+    PlaybackFailureKind.network =>
+      PlaybackErrorText._extractHttpStatus(detail.toLowerCase()) == 429 ||
+              detail.startsWith('AList 上游限流（')
+          ? '源站限制了请求频率'
+          : '源站暂时连不上',
+    PlaybackFailureKind.mediaDns => '无法解析播放地址的域名',
     /*
      * ★ 2026-10-25（缺陷⑧第三层）：新增档位。
      *
@@ -5356,7 +5454,12 @@ class PlaybackFailure {
     PlaybackFailureKind.unreadableMedia => '点「重试」；仍然失败时，可换一条线路。',
     PlaybackFailureKind.decode => '换一条线路试试（右上角的线路列表）。',
     PlaybackFailureKind.permission => '换一个源。这不是客户端能绕过的东西。',
+    PlaybackFailureKind.alistAccessDenied => '在内容源配置中检查账号、令牌和目录权限。',
+    PlaybackFailureKind.accountSignIn => '点「登录」，登录后重新获取播放地址。',
+    PlaybackFailureKind.cloudDownloadLimit => '选择体积较小的版本，或在网盘官方客户端确认该文件能否播放。',
+    PlaybackFailureKind.cloudPlaybackRejected => '可重试，或在网盘官方客户端确认该文件能否播放；也可以换一个版本。',
     PlaybackFailureKind.network => '等一会儿再点「重试」。',
+    PlaybackFailureKind.mediaDns => '点「重试」重新取址，或换一条线路。',
     PlaybackFailureKind.timeout => '点「重试」；一直这样就把日志发给我们。',
     PlaybackFailureKind.shareFileGone => '换一条线路试试（右上角的线路列表）。',
     PlaybackFailureKind.tempCopyStuck => '稍后点「重试」通常可恢复；不行就换一条线路。',
@@ -5398,6 +5501,12 @@ enum PlaybackFailureOwner {
   /// A known catalogue mismatch; no media request or decoder failure occurred.
   catalogue,
 
+  /// An explicit cloud account sign-in requirement.
+  account,
+
+  /// The cloud download or playback API, before media reaches the player.
+  cloud,
+
   /// 插件侧（源解析失败 / 插件返回空列表 / 插件抛错）
   plugin,
 
@@ -5407,7 +5516,7 @@ enum PlaybackFailureOwner {
   /// 内置播放服务或网络（环回取不到、等太久）
   service,
 
-  /// 源站网络侧（限流 / 5xx / 连不上）
+  /// 源站响应（明确的限流 / 5xx）
   remote,
 
   /// 说不清（不冒认 —— 冒认会把人引到错误的方向去查）
@@ -5422,6 +5531,8 @@ extension PlaybackFailureOwnerText on PlaybackFailureOwner {
   String get label => switch (this) {
     PlaybackFailureOwner.configuration => '内容源配置',
     PlaybackFailureOwner.catalogue => '线路目录',
+    PlaybackFailureOwner.account => '网盘账号',
+    PlaybackFailureOwner.cloud => '网盘取流',
     PlaybackFailureOwner.plugin => '插件侧问题',
     PlaybackFailureOwner.player => '播放器问题',
     PlaybackFailureOwner.service => '播放服务/网络问题',
@@ -5442,6 +5553,9 @@ extension PlaybackFailureOwnerText on PlaybackFailureOwner {
 PlaybackFailureOwner ownerOf(PlaybackFailureKind kind) => switch (kind) {
   PlaybackFailureKind.configurationChanged => PlaybackFailureOwner.configuration,
   PlaybackFailureKind.missingEpisode => PlaybackFailureOwner.catalogue,
+  PlaybackFailureKind.accountSignIn => PlaybackFailureOwner.account,
+  PlaybackFailureKind.cloudDownloadLimit => PlaybackFailureOwner.cloud,
+  PlaybackFailureKind.cloudPlaybackRejected => PlaybackFailureOwner.cloud,
   // ── 插件侧 ──────────────────────────────────────────────
   // 「这个源没有返回可播放地址」= 插件取流失败 / 返回空列表 /
   // 返回的地址本身不可用 ⇒ 就是插件那一侧的事。
@@ -5468,6 +5582,7 @@ PlaybackFailureOwner ownerOf(PlaybackFailureKind kind) => switch (kind) {
 
   // ── 源站网络侧 ──────────────────────────────────────────
   PlaybackFailureKind.network => PlaybackFailureOwner.remote,
+  PlaybackFailureKind.alistAccessDenied => PlaybackFailureOwner.remote,
 
   // ── 网盘分享内容已不存在（N-23018）──────────────────────
   // 文件没了是**网盘/分享侧的内容现实**——插件只是如实转述（它取流没错），
@@ -5481,6 +5596,7 @@ PlaybackFailureOwner ownerOf(PlaybackFailureKind kind) => switch (kind) {
   PlaybackFailureKind.tempCopyStuck => PlaybackFailureOwner.service,
 
   // ── 说不清 ──────────────────────────────────────────────
+  PlaybackFailureKind.mediaDns => PlaybackFailureOwner.unknown,
   PlaybackFailureKind.unknown => PlaybackFailureOwner.unknown,
 };
 
@@ -5492,6 +5608,8 @@ extension PlaybackFailureOwnerView on PlaybackFailure {
 /// 播放失败文案的净化与归因（**纯函数**，无副作用、可单测）
 class PlaybackErrorText {
   const PlaybackErrorText._();
+
+  static const mediaDnsMessage = '播放地址的域名解析失败。';
 
   /// 宿主在错误消息外面套的已知前缀 —— **只削开头**，只削这些
   ///
@@ -5642,11 +5760,11 @@ class PlaybackErrorText {
   }
 
   static final RegExp _playbackUrls = RegExp(
-    r'''https?://[^\s<>"]+''',
+    r'''(?:https?|rtmps?|rtsps?)://[^\s<>"]+''',
     caseSensitive: false,
   );
   static final RegExp _remoteOpenFailure = RegExp(
-    r'''failed to open\s+https?://[^\s<>"]+'''
+    r'''failed to open\s+(?:https?|rtmps?|rtsps?)://[^\s<>"]+'''
     r'''(?:\r?\n[ \t]*(?:[?&][^\s<>"]+|[A-Fa-f0-9]{32,}[^\s<>"]*))*''',
     caseSensitive: false,
   );
@@ -5689,8 +5807,9 @@ class PlaybackErrorText {
   }
 
   /// User-visible text and log exports; classification reads the raw error.
-  static String forDisplay(String raw) {
-    var text = hideInternalUrls(stripHostErrorNoise(raw));
+  static String forDisplay(String raw, {bool assumeLoopbackProxy = true}) {
+    var text = stripHostErrorNoise(raw);
+    if (assumeLoopbackProxy) text = hideInternalUrls(text);
     text = text.replaceAll(_remoteOpenFailure, '无法打开播放地址');
     text = text.replaceAllMapped(
       _relativeOpenFailure,
@@ -5738,7 +5857,7 @@ class PlaybackErrorText {
   ///   · 结构化 kind = unauthorized
   ///
   /// 源站限流（F 类）
-  ///   · 5xx / 超时 / 429 / 「稍后」/「限流」
+  ///   · 5xx / 429 / 明确的「限流」；普通超时不能证明失败在哪一侧。
   ///
   /// 媒体输入未识别
   ///   · Failed to recognize file format / Invalid data found
@@ -5787,11 +5906,11 @@ class PlaybackErrorText {
 
     // ① 带协议/状态上下文
     for (final re in <RegExp>[
-      // `http 403` / `http/1.1 403` / `http status 403`
+      // `http 403` / `http/1.1 403` / `http status 403` / `HTTP error 429`
       //
       // ⚠️ 必须要求 http 后面**紧跟**可选版本号再是状态码，
       //    且**不许**跨越 `/` 之外的路径字符 —— 否则会从 URL 里抠数字。
-      RegExp(r'\bhttp(?:/[0-9.]*)?\s+(?:status\s*[:=]?\s*)?(\d{3})\b'),
+      RegExp(r'\bhttp(?:/[0-9.]*)?\s+(?:(?:status|error)\s*[:=]?\s*)?(\d{3})\b'),
       RegExp(r'\bstatus\s*[:=]\s*(\d{3})\b'),
       RegExp(
         r'\b(\d{3})\s+(?:forbidden|unauthorized|too\s+many|'
@@ -5829,8 +5948,10 @@ class PlaybackErrorText {
   static PlaybackFailure classify(
     Object? error, {
     String? kindHint,
+    String? loginKind,
     bool hadCandidates = false,
     Duration? elapsed,
+    int networkTimeoutSeconds = kPlaybackNetworkTimeoutSeconds,
   }) {
     final raw = error == null ? '' : error.toString();
     /*
@@ -5863,8 +5984,21 @@ class PlaybackErrorText {
      *   「hideInternalUrls 的产物『内置代理…』让 proxyDown 恒真」那个误判环。
      * ⇒ 两个用途，两份文本，不许混用。
      */
-    final display = forDisplay(text);
+    final coreKind = kindHint ?? (error is SourinCoreException ? error.kind : null);
+    const networkPrefix = 'network: ';
+    final display = forDisplay(
+      coreKind == 'network' && text.startsWith(networkPrefix)
+          ? text.substring(networkPrefix.length)
+          : text,
+    );
     final lower = text.toLowerCase();
+
+    if (kindHint == null && error == mediaDnsMessage) {
+      return const PlaybackFailure(
+        kind: PlaybackFailureKind.mediaDns,
+        detail: mediaDnsMessage,
+      );
+    }
 
     // Only the structured ownership decision establishes this condition.
     // Upstream prose or a late HTTP error must not override that decision.
@@ -5882,6 +6016,28 @@ class PlaybackErrorText {
     if (kindHint == 'missing_episode') {
       return PlaybackFailure(
         kind: PlaybackFailureKind.missingEpisode,
+        detail: display,
+        canRetry: false,
+      );
+    }
+
+    // The native core supplies this separately when a cloud account is needed.
+    // A plain 401/403 or a membership restriction cannot establish it.
+    final storageAccount =
+        loginKind ?? (error is SourinCoreException ? error.loginKind : null);
+    if (storageAccount != null && storageAccount.trim().isNotEmpty) {
+      return PlaybackFailure(
+        kind: PlaybackFailureKind.accountSignIn,
+        detail: display,
+        canRetry: false,
+      );
+    }
+
+    if (coreKind == 'unauthorized' &&
+        (text.startsWith('AList 拒绝访问（') ||
+            text.startsWith('AList 已关闭访客访问（'))) {
+      return PlaybackFailure(
+        kind: PlaybackFailureKind.alistAccessDenied,
         detail: display,
         canRetry: false,
       );
@@ -5960,6 +6116,9 @@ class PlaybackErrorText {
           canRetry: false,
         );
       }
+      if (httpCode == 504) {
+        return PlaybackFailure(kind: PlaybackFailureKind.timeout, detail: display);
+      }
       // 429 / 5xx ⇒ 源站限流或临时故障（F 类）
       if (httpCode == 429 || (httpCode >= 500 && httpCode <= 599)) {
         return PlaybackFailure(
@@ -6032,7 +6191,7 @@ class PlaybackErrorText {
      * ⚠️ 禁止把下面的表达式改成字面量：门禁 `zz_t1024_player_failure_attribution_test`
      *    会**真的改常量**再跑一次，窗口不跟着走就红。
      */
-    final timeoutWindow = Duration(seconds: kPlaybackNetworkTimeoutSeconds);
+    final timeoutWindow = Duration(seconds: networkTimeoutSeconds);
     final withinTimeoutWindow =
         elapsed != null &&
         elapsed >= timeoutWindow - kPlaybackTimeoutWindowSlack &&
@@ -6111,20 +6270,53 @@ class PlaybackErrorText {
      * 两条都被归成「源站限流」—— 而它们只是**路径里恰好有那几个数字**。
      * ```
      * ⇒ 数字一律走 [`_extractHttpStatus`]（带协议上下文才算），
-     *    `netWords` 只留**文字**关键词。
+     *    限流关键词与没有归属依据的请求失败分开处理。
      */
-    const netWords = <String>[
+    const remoteWords = <String>['too many requests', '限流'];
+    if (remoteWords.any(lower.contains)) {
+      return PlaybackFailure(
+        kind: PlaybackFailureKind.network,
+        detail: display,
+      );
+    }
+
+    // A transport failure alone does not identify the remote site, proxy, or
+    // local network. Keep the observation without assigning a failing owner.
+    const requestFailureWords = <String>[
       'timeout',
       '超时',
       'timed out',
-      'too many requests',
       '稍后',
-      '限流',
       'temporarily',
     ];
-    if (netWords.any(lower.contains) || kindHint == 'network') {
+    if (coreKind == 'network' || requestFailureWords.any(lower.contains)) {
       return PlaybackFailure(
-        kind: PlaybackFailureKind.network,
+        kind: PlaybackFailureKind.unknown,
+        detail: display,
+      );
+    }
+
+    // Match the native cloud diagnostic, never an isolated code or URL. Keep
+    // sign-in and transient network failures above this business-level result.
+    final cloudDiagnostic = lower.replaceAll(RegExp(r'https?://\S+'), '');
+    final quarkDownload = cloudDiagnostic.contains('超过夸克账号的下载上限') ||
+        (cloudDiagnostic.contains('夸克网盘') &&
+            cloudDiagnostic.contains('取下载地址') &&
+            (cloudDiagnostic.contains('download file size limit') ||
+                cloudDiagnostic.contains('下载上限')));
+    if (quarkDownload &&
+        RegExp(r'''\bcode["']?\s*[:=]\s*23018\b''')
+            .hasMatch(cloudDiagnostic)) {
+      return PlaybackFailure(
+        kind: PlaybackFailureKind.cloudDownloadLimit,
+        detail: display,
+        canRetry: false,
+      );
+    }
+    if (cloudDiagnostic.contains('夸克视频播放接口拒绝请求') &&
+        RegExp(r'\bcode\s*=\s*21005\b').hasMatch(cloudDiagnostic)) {
+      return PlaybackFailure(
+        kind: PlaybackFailureKind.cloudPlaybackRejected,
         detail: display,
       );
     }
@@ -6626,6 +6818,20 @@ class TvboxDedupeResult {
 }
 
 /// A real TVBox subscription, JS installation origin, or live playlist.
+class SourceUpdateSummary {
+  const SourceUpdateSummary({this.failed = 0, this.unsupported = 0, this.pending = 0});
+  final int failed;
+  final int unsupported;
+  final int pending;
+  bool get needsAttention => failed > 0 || unsupported > 0 || pending > 0;
+  factory SourceUpdateSummary.fromJson(Map<String, dynamic> json) {
+    int count(String key) => ((json[key] as num?)?.toInt() ?? 0).clamp(0, 1000000);
+    return SourceUpdateSummary(
+      failed: count('failed'), unsupported: count('unsupported'), pending: count('pending'),
+    );
+  }
+}
+
 class SourceOrigin {
   const SourceOrigin({
     required this.id,
@@ -6637,6 +6843,7 @@ class SourceOrigin {
     this.lastUpdateAt = 0,
     this.lastUpdateOk = false,
     this.lastUpdateError,
+    this.lastUpdateSummary,
     this.providerIds = const [],
     this.relatedProviderIds = const [],
   });
@@ -6653,6 +6860,7 @@ class SourceOrigin {
 
   /// 持久化的原始失败原因；展示层不能直接输出。
   final String? lastUpdateError;
+  final SourceUpdateSummary? lastUpdateSummary;
   final List<String> providerIds;
 
   /// TVBox live descendants; these ids keep their own playlist address owner.
@@ -6671,6 +6879,9 @@ class SourceOrigin {
     lastUpdateError: (j['lastUpdateError'] as String?)?.trim().isEmpty ?? true
         ? null
         : (j['lastUpdateError'] as String).trim(),
+    lastUpdateSummary: j['lastUpdateSummary'] is Map<String, dynamic>
+        ? SourceUpdateSummary.fromJson(j['lastUpdateSummary'] as Map<String, dynamic>)
+        : null,
     providerIds: (j['providerIds'] as List? ?? const [])
         .whereType<String>()
         .toList(),

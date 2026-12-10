@@ -18,6 +18,43 @@ Episode? matchingEpisodeOnLine(Episode? current, Iterable<Episode> episodes) {
   return current == null && line.length == 1 ? line.single : null;
 }
 
+/// Prefer the same episode, then the nearest numbered episode or list position.
+/// Explicitly different seasons are never treated as adjacent episodes.
+Episode? episodeNearPosition(
+  Episode? current,
+  Iterable<Episode> episodes, {
+  required int currentLineIndex,
+}) {
+  final line = episodes.toList();
+  if (line.isEmpty) return null;
+  final exact = matchingEpisodeOnLine(current, line);
+  if (exact != null) return exact;
+  final number = _episodeNumber(current?.title);
+  final candidates = line.where((episode) {
+    final other = _episodeNumber(episode.title);
+    return number?.$1 == null || other?.$1 == null || other!.$1 == number!.$1;
+  }).toList();
+  if (candidates.isEmpty) return null;
+  if (number != null) {
+    Episode? closest;
+    int? distance;
+    int? closestNumber;
+    for (final candidate in candidates) {
+      final order = _episodeNumber(candidate.title)?.$2;
+      if (order == null) continue;
+      final delta = (order - number.$2).abs();
+      if (distance == null || delta < distance ||
+          (delta == distance && order < closestNumber!)) {
+        closest = candidate;
+        distance = delta;
+        closestNumber = order;
+      }
+    }
+    if (closest != null) return closest;
+  }
+  return candidates[currentLineIndex.clamp(0, candidates.length - 1)];
+}
+
 (int?, int)? _episodeNumber(String? title) {
   final text = title?.trim() ?? '';
   final chineseSeasons = RegExp(r'第\s*([^\s第集话回]+?)\s*季')
@@ -44,7 +81,7 @@ Episode? matchingEpisodeOnLine(Episode? current, Iterable<Episode> episodes) {
     return (chineseSeason, int.parse(explicit.single.group(1)!));
   }
   final ep = RegExp(
-    r'^(?:EP|E)\s*(\d{1,3})(?:$|\b)',
+    r'^(?:EP(?:ISODE)?|E)\s*(\d{1,3})(?:$|\b)',
     caseSensitive: false,
   ).firstMatch(text);
   if (ep != null) return (chineseSeason, int.parse(ep.group(1)!));

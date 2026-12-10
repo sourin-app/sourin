@@ -38,7 +38,12 @@ import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart'
-    show KeyEvent, KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey;
+    show
+        HardwareKeyboard,
+        KeyEvent,
+        KeyDownEvent,
+        KeyRepeatEvent,
+        LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 
@@ -91,6 +96,7 @@ class PopoverController extends ChangeNotifier {
   final Map<Object, String> _focusHolds = <Object, String>{};
   final Map<Object, String> _hoverHolds = <Object, String>{};
   final Map<Object, String> _pointerHolds = <Object, String>{};
+  final Map<String, FocusNode> _anchorFocus = <String, FocusNode>{};
 
   /// 每个 popover 入口的**屏幕矩形**（id → 那枚按钮当前占据的 Rect）
   ///
@@ -265,9 +271,18 @@ class PopoverController extends ChangeNotifier {
     watchAnchorGeometry();
   }
 
-  void close() {
+  void close({bool restoreFocus = false}) {
     _closeTimer?.cancel();
-    if (_openId == null) return;
+    final id = _openId;
+    if (id == null) return;
+    // Only return focus from a keyboard interaction inside this panel.
+    final anchor = _anchorFocus[id];
+    if (restoreFocus &&
+        _focusHolds.containsValue(id) &&
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional &&
+        anchor?.context != null) {
+      anchor!.requestFocus();
+    }
     _openId = null;
     notifyListeners();
   }
@@ -378,6 +393,7 @@ class PopoverController extends ChangeNotifier {
     _focusHolds.clear();
     _hoverHolds.clear();
     _pointerHolds.clear();
+    _anchorFocus.clear();
     super.dispose();
   }
 }
@@ -619,6 +635,24 @@ class _PopoverKeepAliveState extends State<PopoverKeepAlive> {
         (event is KeyDownEvent || event is KeyRepeatEvent)) {
       _keyboardIntent = true;
       _syncFocusHold();
+      // The panel is a sibling above the bar. Reading-order traversal from
+      // its anchor otherwise visits unrelated bar/sidebar buttons first.
+      // Transfer only an explicit forward Tab from this panel's own anchor;
+      // opening by hover or pointer must leave the current focus untouched.
+      final keyboard = HardwareKeyboard.instance;
+      final anchor = widget.controller._anchorFocus[widget.controller.openId];
+      if (event.logicalKey == LogicalKeyboardKey.tab &&
+          !keyboard.isShiftPressed &&
+          !keyboard.isControlPressed &&
+          !keyboard.isAltPressed &&
+          !keyboard.isMetaPressed &&
+          anchor?.hasPrimaryFocus == true) {
+        final first = _focusNode.traversalDescendants.firstOrNull;
+        if (first != null) {
+          FocusTraversalPolicy.defaultTraversalRequestFocusCallback(first);
+          return KeyEventResult.handled;
+        }
+      }
     }
     return KeyEventResult.ignored;
   }
@@ -705,7 +739,7 @@ class _PopoverKeepAliveState extends State<PopoverKeepAlive> {
       if (event is KeyDownEvent &&
           event.logicalKey == LogicalKeyboardKey.escape &&
           widget.controller.openId != null) {
-        widget.controller.close();
+        widget.controller.close(restoreFocus: true);
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
@@ -729,7 +763,9 @@ class _PopoverKeepAliveState extends State<PopoverKeepAlive> {
         },
         onPointerUp: (event) => _endPointer(event.pointer),
         onPointerCancel: (event) => _endPointer(event.pointer),
-        child: widget.child,
+        // Keep menu rows consecutive in keyboard traversal even when the
+        // player's controls or retained detail panel overlap their y positions.
+        child: FocusTraversalGroup(child: widget.child),
       ),
     ),
   );
@@ -902,6 +938,7 @@ class PopoverAnchorButton extends StatefulWidget {
     required this.id,
     required this.child,
     this.tooltip,
+    this.focusNode,
   });
 
   final PopoverController controller;
@@ -910,6 +947,7 @@ class PopoverAnchorButton extends StatefulWidget {
   final String id;
   final Widget child;
   final String? tooltip;
+  final FocusNode? focusNode;
 
   @override
   State<PopoverAnchorButton> createState() => PopoverAnchorButtonState();
@@ -927,8 +965,36 @@ class PopoverAnchorButtonState extends State<PopoverAnchorButton> {
 
   bool get _isOpen => widget.controller.isOpen(widget.id);
 
+  void _registerFocus() {
+    final node = widget.focusNode;
+    if (node != null) widget.controller._anchorFocus[widget.id] = node;
+  }
+
+  void _unregisterFocus(PopoverAnchorButton anchor) {
+    final nodes = anchor.controller._anchorFocus;
+    if (identical(nodes[anchor.id], anchor.focusNode)) nodes.remove(anchor.id);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _registerFocus();
+  }
+
+  @override
+  void didUpdateWidget(covariant PopoverAnchorButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.id != widget.id ||
+        oldWidget.controller != widget.controller ||
+        oldWidget.focusNode != widget.focusNode) {
+      _unregisterFocus(oldWidget);
+      _registerFocus();
+    }
+  }
+
   @override
   void dispose() {
+    _unregisterFocus(widget);
     _openTimer?.cancel();
     _closeTimer?.cancel();
     widget.controller.releaseFocusOwner(this);
@@ -979,10 +1045,25 @@ class PopoverAnchorButtonState extends State<PopoverAnchorButton> {
           onPointerDown: (_) => _openTimer?.cancel(),
           child: ui.Tooltip(
             message: widget.tooltip ?? '',
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: _onTap,
-              child: widget.child,
+            child: Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: (_, event) {
+                // Keyboard opening leaves focus on the anchor. Dismiss its
+                // menu before Escape reaches an underlying player panel.
+                if (event is KeyDownEvent &&
+                    event.logicalKey == LogicalKeyboardKey.escape &&
+                    _isOpen) {
+                  widget.controller.close(restoreFocus: true);
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _onTap,
+                child: widget.child,
+              ),
             ),
           ),
         ),

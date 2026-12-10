@@ -310,7 +310,11 @@ Future<void> _waitFor(WidgetTester tester, bool Function() ready) async {
   expect(ready(), isTrue, reason: 'The production playback stage must finish');
 }
 
-Future<void> _mount(WidgetTester tester, List<_Opened> opened) async {
+Future<void> _mount(
+  WidgetTester tester,
+  List<_Opened> opened, {
+  String provider = 'fixture',
+}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(1280, 800);
   addTearDown(tester.view.reset);
@@ -319,11 +323,11 @@ Future<void> _mount(WidgetTester tester, List<_Opened> opened) async {
     MaterialApp(
       theme: theme,
       builder: (_, child) => AppThemeHost(data: theme, child: child!),
-      home: const PlayerPage(
-        provider: 'fixture',
+      home: PlayerPage(
+        provider: provider,
         id: 'work',
         title: '候选切换',
-        episodes: [Episode(id: 'ep1', title: '第1集')],
+        episodes: const [Episode(id: 'ep1', title: '第1集')],
         episodeIndex: 0,
         episodeId: 'ep1',
         episodeTitle: '第1集',
@@ -453,6 +457,131 @@ void main() {
     SourinCore.debugCallAsyncTransport = null;
     UiPrefs.debugResetForTest();
   });
+
+  testWidgets('native HTTP 429 survives open failure and retry reloads media', (
+    tester,
+  ) async {
+    final fixturePath = Platform.environment['SOURIN_VOD_TEST_VIDEO'];
+    expect(fixturePath, isNotNull);
+    final requests = <(String, int)>[];
+    final events = <String>[];
+    var resolves = 0;
+    late Zone ioZone;
+    final server = (await tester.runAsync(() async {
+      ioZone = Zone.current;
+      final bytes = await File(fixturePath!).readAsBytes();
+      final endpoint = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      endpoint.listen((request) async {
+        final status = request.uri.path == '/limited.mp4' &&
+                request.method == 'GET'
+            ? HttpStatus.tooManyRequests
+            : HttpStatus.ok;
+        requests.add((request.uri.path, status));
+        request.response.statusCode = status;
+        request.response.headers.contentType = ContentType('video', 'mp4');
+        if (status == HttpStatus.ok && request.method == 'GET') {
+          request.response.add(bytes);
+        }
+        await request.response.close();
+      });
+      return endpoint;
+    }))!;
+    addTearDown(() async {
+      await tester.runAsync(() => server.close(force: true));
+    });
+    final base = 'http://127.0.0.1:${server.port}';
+    await _mount(tester, []);
+    final player = tester.widget<Video>(find.byType(Video)).controller.player;
+    final native = player.platform as NativePlayer;
+    final log = player.stream.log.listen((event) {
+      if (event.text.contains('HTTP error 429')) events.add('HTTP 429');
+    });
+    final error = player.stream.error.listen((message) {
+      if (message.contains('Failed to open')) events.add('Failed to open');
+    });
+    addTearDown(log.cancel);
+    addTearDown(error.cancel);
+    await tester.runAsync(() async {
+      await native.setProperty('ao', 'null');
+      await native.setProperty('vo', 'null');
+      await native.setProperty('vid', 'auto');
+    });
+    expect(debugPlayerSetOpenForProbe((media, {required play}) async {
+      await ioZone.run(() => player.open(media, play: play));
+    }), isTrue);
+    SourinCore.debugCallAsyncTransport = (command, args) async {
+      if (command == 'resolve_stream') {
+        resolves++;
+        return <dynamic>[{'url': '$base/recovered.mp4', 'kind': 'mp4'}];
+      }
+      if (command == 'list_providers') return <dynamic>[];
+      return <String, dynamic>{};
+    };
+    final first = debugPlayerStartPlaybackForProbe('$base/limited.mp4');
+    await _finishOld(tester, first);
+    await _waitFor(tester, () => debugPlayerErrorForProbe() != null);
+    await _waitFor(tester, () => events.length >= 2);
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
+    await tester.pump();
+    expect(events, containsAllInOrder(['HTTP 429', 'Failed to open']));
+    expect(debugPlayerErrorForProbe(), 'HTTP 429');
+    expect(find.textContaining('HTTP 429'), findsOneWidget);
+    expect(find.text('源站限制了请求频率'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+    expect(requests, contains(('/limited.mp4', 429)));
+
+    await tester.tap(find.text('重试'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await _waitFor(tester, () => player.state.position.inMilliseconds > 250);
+    expect(resolves, 1);
+    expect(requests, contains(('/recovered.mp4', 200)));
+    expect(player.state.width, greaterThan(0));
+    expect(find.textContaining('HTTP 429'), findsNothing);
+    expect(debugPlayerErrorForProbe(), isNull);
+    await _finish(tester);
+  }, skip: Platform.environment['SOURIN_VOD_TEST_VIDEO'] == null);
+
+  for (final (provider, supported, loginKind, diagnostic, headline) in [
+    ('csp-alist-local', false, null,
+      'AList 拒绝访问（HTTP 403），请检查源账号和目录权限',
+      'AList 拒绝访问'),
+    ('fixture-account', true, null, '登录已失效',
+      '这个内容需要源站会员，或不在当前地区'),
+    ('tvbox_agg', false, 'quark', '请先登录夸克网盘', '请先登录网盘账号'),
+  ]) {
+    testWidgets('access error offers an actionable recovery for $provider', (
+      tester,
+    ) async {
+      SourinCore.debugCallAsyncTransport = (command, args) async {
+        if (command == 'list_providers') {
+          return <dynamic>[
+            {
+              'id': provider,
+              'name': 'Isolated source',
+              'capabilities': {'login_supported': supported},
+            },
+          ];
+        }
+        if (command == 'resolve_stream') {
+          throw SourinCoreException(diagnostic, 'unauthorized', loginKind: loginKind);
+        }
+        return <String, dynamic>{};
+      };
+      await _mount(tester, [], provider: provider);
+      expect(await debugPlayerLoadForProbe(), isTrue);
+      await tester.pump();
+      expect(find.text(headline), findsOneWidget);
+      expect(find.text('重试'), findsNothing);
+      expect(find.text('登录'), supported || loginKind != null
+          ? findsOneWidget
+          : findsNothing);
+      if (provider == 'csp-alist-local') {
+        expect(find.textContaining('检查源账号和目录权限'), findsOneWidget);
+        expect(find.textContaining('源站问题'), findsOneWidget);
+      }
+      await _finish(tester);
+    });
+  }
 
   testWidgets('a late old precheck cannot reopen an earlier candidate', (
     tester,

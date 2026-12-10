@@ -21,9 +21,84 @@ impl FixtureSite for SaoHuo {
     fn assert_headers(r: &Request) { headers(r); }
 }
 
+#[tokio::test]
+async fn saohuo_invalid_episode_is_a_redacted_parse_error() {
+    use crate::{model::{ErrorKind, MediaId, PlayRequest}, provider::MediaProvider};
+
+    let provider = crate::csp::provider::CspProvider::new(
+        "saohuo-episode", "Fixture", "csp_SaoHuo", "", vec![], false, false,
+    ).unwrap();
+    let id = MediaId::new("saohuo-episode", "https://fixture.invalid/movie/1");
+    for episode_id in [
+        "https://fixture.invalid/movie/1@line|private-marker|https://fixture.invalid/play/2",
+        "https://fixture.invalid/movie/1@line|0|/play/private-marker",
+        "https://fixture.invalid/movie/1@private-marker|0|",
+    ] {
+        let request = PlayRequest { episode_id: Some(episode_id.into()), ..Default::default() };
+        let error = provider.resolve(&id, &request).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Parse);
+        assert!(error.message.contains("重新选择"));
+        assert!(!error.message.contains("fixture.invalid"));
+        assert!(!error.message.contains("private-marker"));
+        assert!(!error.message.starts_with("parse:"));
+    }
+}
+
 async fn text(site: &SaoHuo, url: &str) -> Result<String, String> {
     tokio::time::timeout(Duration::from_secs(3), site.get_text(url, "fixture"))
         .await.expect("loopback SaoHuo helper exceeded fixture budget")
+}
+
+#[tokio::test]
+async fn saohuo_catalogue_errors_keep_stage_without_exposing_upstream_data() {
+    use crate::model::{ErrorKind, MediaId};
+    use crate::provider::MediaProvider;
+    let unavailable = serve(|_| {
+        (StatusCode::BAD_GATEWAY, "response-private-marker").into_response()
+    }).await;
+    let provider = crate::csp::provider::CspProvider::new(
+        "saohuo-errors", "Fixture", "csp_SaoHuo", &unavailable.url, vec![], false, false,
+    ).unwrap();
+    let result = provider.list(ListRequest { category_id: "1".into(), page: 1, ..Default::default() }).await;
+    let error = result.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Network);
+    assert!(error.message.contains("分类 1 第 1 页") && error.message.contains("HTTP 502"));
+    assert!(!error.message.contains(&unavailable.url));
+    assert!(!error.message.contains("response-private-marker"));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let disconnect = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        drop(socket);
+    });
+    let id = MediaId::new("saohuo-errors", format!("{base}/movie/1.html?marker=url-private-marker"));
+    let result = provider.detail(&id).await;
+    disconnect.await.unwrap();
+    let error = result.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Network);
+    assert!(error.message.contains("详情"));
+    assert!(!error.message.contains(&base));
+    assert!(!error.message.contains("url-private-marker"));
+}
+
+#[tokio::test]
+async fn saohuo_detail_without_episodes_is_a_redacted_parse_error() {
+    use crate::{model::{ErrorKind, MediaId}, provider::MediaProvider};
+
+    let origin = serve(|_| {
+        "<html><h1>response-private-marker</h1><p>Missing episode list</p></html>".into_response()
+    }).await;
+    let provider = crate::csp::provider::CspProvider::new(
+        "saohuo-parse", "Fixture", "csp_SaoHuo", &origin.url, vec![], false, false,
+    ).unwrap();
+    let id = MediaId::new("saohuo-parse", format!("{}/movie/1.html?marker=url-private-marker", origin.url));
+    let error = provider.detail(&id).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Parse);
+    assert!(error.message.contains("详情") && error.message.contains("没抓到剧集"));
+    assert!(!error.message.contains(&origin.url));
+    assert!(!error.message.contains("url-private-marker"));
+    assert!(!error.message.contains("response-private-marker"));
 }
 
 fn card(label: &str) -> String { format!(r#"<a href="/movie/1.html" title="{label}">entry</a>"#) }

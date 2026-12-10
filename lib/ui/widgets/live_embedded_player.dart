@@ -58,6 +58,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/app_log.dart';
 import '../../core/app_player.dart';
 import '../../core/models.dart';
+import '../../core/sourin_api.dart' show PlaybackErrorText, ProxyCache, SourinApi;
+import '../../core/stream_prepare.dart';
 import '../../core/native_media_transport.dart';
 import '../../core/ui_prefs.dart';
 import '../tokens.dart';
@@ -344,10 +346,16 @@ class LiveEmbeddedPlayer extends StatefulWidget {
     super.key,
     required this.stream,
     required this.title,
+    this.streamProvider,
     this.subtitle,
     this.audioOnly = false,
     this.onToggleFullscreen,
     this.onError,
+    this.onStartupOpenFailure,
+    this.onPlaybackProgress,
+    this.streamError,
+    this.onRetryStream,
+    this.streamReload = 0,
     this.onUserPause,
     this.onUserPauseRequestChanged,
     this.isTouchOnly = false,
@@ -360,10 +368,20 @@ class LiveEmbeddedPlayer extends StatefulWidget {
 
   /// 要播的流；null = 还没选频道 / 正在取流
   final StreamCandidate? stream;
+  final String? streamProvider;
 
   /// Whether a newly opened stream may start playing.
   /// Fullscreen handoff preserves the user's pause intent through channel changes.
   final bool playWhenReady;
+
+  /// Reports the owned media only after decoded playback time advances.
+  final ValueChanged<String>? onPlaybackProgress;
+
+  /// Returns true when the owner has selected a replacement for this URL.
+  final bool Function(String url)? onStartupOpenFailure;
+  final String? streamError;
+  final VoidCallback? onRetryStream;
+  final int streamReload;
 
   /// 频道名（右上角显示）
   final String title;
@@ -663,7 +681,10 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
   /// ⚠️ 测试里 `_player == null` ⇒ [isPlaying] 恒 false ⇒ 用
   ///    [debugForcePlaying] 造"正在播"（生产恒 null，不影响真机）。
   /// ```
-  bool get _playingForAutohide => debugForcePlaying ?? isPlaying;
+  bool get _playingForAutohide =>
+      _error == null &&
+      widget.streamError == null &&
+      (debugForcePlaying ?? isPlaying);
 
   Player? _player;
   VideoController? _controller;
@@ -671,6 +692,10 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
   bool _ready = false;
   String? _error;
   bool _buffering = false;
+  String? _openingUrl;
+  bool _streamInterrupted = false;
+  Duration? _progressBaseline;
+  bool _progressReported = false;
 
   /// ★★ task-91：画面输出层没能初始化
   /// （有视频轨、但 mpv 的 `vo-configured` 不是 yes）
@@ -711,6 +736,8 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
 
   /// ★ 2026-10-08（Owner 第 3 条）：流错误订阅（改前直播侧**完全没订**，断声静默）
   StreamSubscription<String>? _errorSub;
+  StreamSubscription<Duration>? _progressSub;
+  StreamSubscription<bool>? _completionSub;
 
   /*
    * ════════════════════════════════════════════════════════════════════
@@ -921,6 +948,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
   @override
   void initState() {
     super.initState();
+    ProxyCache.revision.addListener(_onStreamProxyChanged);
     _resumeRequested = widget.playWhenReady;
     /*
      * ★ 只在**有流**（真的有画面可看）时才自动收起。
@@ -1000,6 +1028,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
     final p = AppPlayer(
       beforeDispose: () {
         if (!AppPlayer.lifecycle.isClosing) return;
+        _openingUrl = null;
         _retireUserRequests();
         _playbackCommandGeneration++;
         _videoOutputToken++;
@@ -1092,21 +1121,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
      * 且两处显式动作（`_create` 的默认静音、`toggleMute`）现在都会 `setState`
      * ⇒ 重建自然发生，无需监听音量。
      */
-    /*
-     * ★ 2026-10-08（Owner 第 3 条）：订阅流错误 —— 直播侧原来**完全没订**
-     *
-     * ```text
-     * grep `stream.error` 在本文件改前 = 0 命中（VOD 侧有，见
-     * `player_page.dart:2592`）⇒ 流死掉是**静默**的：没有日志、没有提示。
-     * 这正是用户报的「再没声音」查不出原因的直接原因。
-     * ```
-     * ⚠️ 只记日志，**不改** `_error` —— 直播换台/重连期间报错是常态，
-     *    弹一个全屏错误会把本来正常的画面盖掉（与播放页「出过画面就算
-     *    可恢复抖动」是同一条纪律）。
-     */
-    _errorSub = p.stream.error.listen((e) {
-      debugPrint('[LIVE] 播放错误: $e');
-    });
+    _bindPlaybackErrors(p);
 
     /*
      * ★★★ 2026-10-13：`videoParams` 事件订阅（修 ~8 秒出画面，见字段处的长注释）
@@ -1179,6 +1194,127 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
     }
   }
 
+  void _bindPlaybackErrors(Player player) {
+    bool playlistHasUrl(PlayerState state, String url) {
+      final playlist = state.playlist;
+      return playlist.index >= 0 &&
+          playlist.index < playlist.medias.length &&
+          playlist.medias[playlist.index].uri == Media.normalizeURI(url);
+    }
+
+    _progressSub = player.stream.position.listen((position) {
+      final url = _openingUrl;
+      if (!mounted || _disposed || !identical(_player, player) ||
+          url == null || widget.stream?.url != url || _progressReported ||
+          _error != null || position <= Duration.zero) {
+        return;
+      }
+      final state = player.state;
+      if (!playlistHasUrl(state, url) ||
+          (state.videoParams.dw == null && state.tracks.audio.length <= 2)) {
+        return;
+      }
+      final baseline = _progressBaseline;
+      _progressBaseline = position;
+      if (baseline == null || position <= baseline) return;
+      _progressReported = true;
+      AppLog.write('LIVE', '当前线路已解码并推进播放时间');
+      widget.onPlaybackProgress?.call(url);
+    });
+    _completionSub = player.stream.completed.listen((completed) {
+      final url = _openingUrl;
+      if (!completed ||
+          !mounted ||
+          _disposed ||
+          !identical(_player, player) ||
+          !_progressReported ||
+          url == null ||
+          widget.stream?.url != url) {
+        return;
+      }
+      final state = player.state;
+      // A queued completion can arrive after another line has replaced it.
+      if (!state.completed || !playlistHasUrl(state, url)) return;
+      const message = '直播线路已中断';
+      AppLog.write('LIVE', message);
+      _showTerminalPlaybackError(message, interrupted: true);
+    });
+    _errorSub = player.stream.error.listen((error) {
+      if (!mounted || _disposed || !identical(_player, player)) return;
+      final display = PlaybackErrorText.forDisplay(
+        error,
+        assumeLoopbackProxy: false,
+      );
+      AppLog.write('LIVE', '播放错误：$display');
+      final url = _openingUrl;
+      // mpv's loadfile completes before HTTP open. Only this terminal message
+      // names the failed media; decoder fallback and old-channel logs can follow.
+      if (url == null ||
+          widget.stream?.url != url ||
+          (error.trim() != 'Failed to open $url.' &&
+              error.trim() != 'Failed to open ${Media.normalizeURI(url)}.')) {
+        return;
+      }
+      if (!_progressReported &&
+          (widget.onStartupOpenFailure?.call(url) ?? false)) {
+        _openingUrl = null;
+        _videoOutputToken++;
+        return;
+      }
+      _showTerminalPlaybackError('线路打开失败：$display');
+    });
+  }
+
+  void _showTerminalPlaybackError(String message, {bool interrupted = false}) {
+    _openingUrl = null;
+    _videoOutputToken++;
+    _streamInterrupted = interrupted;
+    _error = message;
+    _ready = false;
+    _buffering = false;
+    _controlsVisible = true;
+    _hideTimer?.cancel();
+    setState(() {});
+    widget.onError?.call(message);
+  }
+
+  Future<void> _checkRtmpPolicy(StreamCandidate stream) async {
+    if (!StreamPreparer.isLiveRtmp(stream.url) || stream.needsHostResolve) {
+      throw StateError('这条直播地址无效');
+    }
+    final provider = widget.streamProvider ?? stream.siteId;
+    if (provider == null || await SourinApi.liveRtmpBlockedByProxy(provider)) {
+      throw StateError(SourinApi.liveRtmpProxyMessage);
+    }
+  }
+
+  void _onStreamProxyChanged() {
+    final url = _openingUrl;
+    final player = _player;
+    final stream = widget.stream;
+    if (player == null || stream == null || url != stream.url ||
+        !StreamPreparer.isLiveRtmp(stream.url)) return;
+    final generation = _transportGeneration;
+    unawaited(() async {
+      String? message;
+      try {
+        await _checkRtmpPolicy(stream);
+      } catch (e) {
+        message = PlaybackErrorText.forDisplay(e.toString());
+      }
+      if (message == null || !mounted || _disposed ||
+          generation != _transportGeneration || !identical(_player, player)) return;
+      _transportGeneration++;
+      _openingUrl = null;
+      _retireUserRequests();
+      _videoOutputToken++;
+      _showTerminalPlaybackError(message);
+      await player.stop();
+    }().catchError((Object error) {
+      AppLog.write('LIVE', '停止直播失败：$error');
+    }));
+  }
+
   /// 打开/切换当前流
   Future<void> _openCurrent() async {
     if (_disposed) {
@@ -1186,6 +1322,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
     }
     _retireUserRequests();
     final transportGeneration = ++_transportGeneration;
+    _openingUrl = null;
     final p = _player;
     final st = widget.stream;
     if (p == null) return;
@@ -1298,6 +1435,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
         await _applyLiveFastStart(p);
       }
       await prepareNativeMediaTransport(p.platform);
+      if (Uri.tryParse(st.url)?.scheme == 'rtmp') await _checkRtmpPolicy(st);
       if (!mounted ||
           _disposed ||
           transportGeneration != _transportGeneration ||
@@ -1309,6 +1447,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
         _suppressedStart = true;
         return;
       }
+      _openingUrl = st.url;
       await p.open(Media(st.url, httpHeaders: st.httpHeaders), play: false);
       if (!mounted ||
           _disposed ||
@@ -1393,13 +1532,14 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
         debugPrint('[LIVE] 起播完成时本页已不可见 ⇒ 立即暂停（切回时补播）');
       }
     } catch (e) {
-      debugPrint('[LIVE-EMBED] 起播失败: $e');
+      final display = PlaybackErrorText.forDisplay(e.toString());
+      AppLog.write('LIVE-EMBED', '起播失败：$display');
       if (!mounted ||
           _disposed ||
           transportGeneration != _transportGeneration) {
         return;
       }
-      _error = '起播失败：$e';
+      _error = '起播失败：$display';
       setState(() {});
       widget.onError?.call(_error!);
     }
@@ -1412,6 +1552,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
     if (_disposed) return;
     _retireUserRequests();
     final transportGeneration = ++_transportGeneration;
+    _openingUrl = null;
     final p = _player;
     if (p == null) {
       /*
@@ -1449,6 +1590,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
       // ★ headers 是 `Media` 的构造参数（见 `_openCurrent` 的说明）
       await _applyLiveFastStart(p); // ★ 换台路径同样要设（见 _applyLiveFastStart）
       await prepareNativeMediaTransport(p.platform);
+      if (Uri.tryParse(st.url)?.scheme == 'rtmp') await _checkRtmpPolicy(st);
       if (!mounted ||
           _disposed ||
           transportGeneration != _transportGeneration ||
@@ -1461,6 +1603,8 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
         return;
       }
       final tSwitch = DateTime.now();
+      _resetVideoOutputCache();
+      _openingUrl = st.url;
       await p.open(Media(st.url, httpHeaders: st.httpHeaders), play: false);
       if (!mounted ||
           _disposed ||
@@ -1523,13 +1667,14 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
         debugPrint('[LIVE] 换台完成时本页已不可见 ⇒ 立即暂停（切回时补播）');
       }
     } catch (e) {
-      debugPrint('[LIVE-EMBED] 换台失败: $e');
+      final display = PlaybackErrorText.forDisplay(e.toString());
+      AppLog.write('LIVE-EMBED', '换台失败：$display');
       if (!mounted ||
           _disposed ||
           transportGeneration != _transportGeneration) {
         return;
       }
-      _error = '换台失败：$e';
+      _error = '换台失败：$display';
       setState(() {});
       widget.onError?.call(_error!);
     }
@@ -1975,6 +2120,8 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
   }
 
   void _resetVideoOutputCache() {
+    _progressBaseline = null;
+    _progressReported = false;
     _lastVideoDw = null;
     _lastVoConfigured = null;
     _voProbeInFlight = null; // ★ null = 未探，允许重探（不是 false = 已探过）
@@ -2491,16 +2638,21 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
   /// Injects only the native boundary for lifecycle tests without libmpv.
   /// The real open, widget-update cancellation and disposal paths still run.
   @visibleForTesting
-  void attachPlayerForTest(Player player) {
+  void attachPlayerForTest(Player player, {bool observeErrors = false}) {
     if (!debugSkipPlayerCreation || _player != null || _disposed) {
       throw StateError('Player injection requires an uncreated test host');
     }
     _player = player;
+    if (observeErrors) _bindPlaybackErrors(player);
   }
 
   @override
   void didUpdateWidget(covariant LiveEmbeddedPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.streamError != null && widget.streamError != oldWidget.streamError) {
+      _controlsVisible = true;
+      _hideTimer?.cancel();
+    }
     // ★ task-74 ⑤：可见性信号换了实例 ⇒ 换订阅（否则补起播永不触发）。
     if (!identical(oldWidget.visible, widget.visible)) {
       oldWidget.visible?.removeListener(_onVisibleChanged);
@@ -2516,7 +2668,9 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
      */
     final a = oldWidget.stream?.url;
     final b = widget.stream?.url;
-    if (a != b) {
+    // A refreshed playlist can return the same URL before a frame was built
+    // with a null stream. An explicit retry still needs to open it again.
+    if (a != b || oldWidget.streamReload != widget.streamReload) {
       _retireUserRequests();
       _playbackCommandGeneration++;
       _resumeRequested = widget.playWhenReady;
@@ -2524,6 +2678,8 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
         // Cancelling selection also cancels native-policy/open continuations.
         // Clearing only the pending value cannot invalidate an awaited open.
         _transportGeneration++;
+        _openingUrl = null;
+        _error = null;
         _suppressedStart = false;
         /*
          * ★ task-74 ⑤：也要丢掉**挂起的**换台。
@@ -2546,7 +2702,9 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
   @override
   void dispose() {
     if (_disposed) return;
+    ProxyCache.revision.removeListener(_onStreamProxyChanged);
     _disposed = true;
+    _openingUrl = null;
     _retireUserRequests();
     _playbackCommandGeneration++;
     /*
@@ -2576,11 +2734,15 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
     _playingSub?.cancel();
     _bufferingSub?.cancel();
     _errorSub?.cancel();
+    _progressSub?.cancel();
+    _completionSub?.cancel();
     _videoParamsSub?.cancel(); // ★ 2026-10-13：videoParams 订阅也要注销
     _tracksSub?.cancel(); // ★ task-92b：轨道列表订阅（权威"有没有视频轨"）
     _playingSub = null;
     _bufferingSub = null;
     _errorSub = null;
+    _progressSub = null;
+    _completionSub = null;
     _videoParamsSub = null;
     _tracksSub = null;
     final p = _player;
@@ -2732,7 +2894,9 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
              * ★ task-91：输出层已死时**不画转圈** —— 转圈暗示“在加载、马上就有”，
              *   而这种情况下永远不会有画面。下面那条提示才是真相。
              */
-                if (!_videoOutputDead &&
+                if (_error == null &&
+                    widget.streamError == null &&
+                    !_videoOutputDead &&
                     (c == null ||
                         widget.stream == null ||
                         (_buffering && !_ready) ||
@@ -2743,12 +2907,26 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
                   const _EmbedLoading(),
 
                 // ── 错误 ──
-                if (_error != null)
-                  _EmbedError(message: _error!, onRetry: retry),
+                if (widget.streamError != null)
+                  _EmbedError(
+                    message: widget.streamError!,
+                    onRetry: widget.onRetryStream ?? retry,
+                  )
+                else if (_error != null)
+                  _EmbedError(
+                    message: _error!,
+                    onRetry: _streamInterrupted ||
+                            StreamPreparer.isLiveRtmp(widget.stream?.url ?? '')
+                        ? widget.onRetryStream ?? retry
+                        : retry,
+                  ),
 
                 // ── 仅音频提示（srcl）──
                 //   ★ task-91：与“输出层已死”互斥 —— 两者都是居中卡片，同时出现会叠字。
-                if (widget.audioOnly && _error == null && !_videoOutputDead)
+                if (widget.audioOnly &&
+                    _error == null &&
+                    widget.streamError == null &&
+                    !_videoOutputDead)
                   const _AudioOnlyBadge(),
 
                 /*
@@ -2763,7 +2941,9 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
              * ★ 为什么用**居中卡片**而不是 `player_page` 那种 `bottom: 0` 横幅：
              *   内嵌区域小，底部 `_EmbedBar`（播放/静音）**不能被挤没**。
              */
-                if (_videoOutputDead && _error == null)
+                if (_videoOutputDead &&
+                    _error == null &&
+                    widget.streamError == null)
                   const _EmbedVideoOutputDead(),
 
                 // ── 右上角：标题 + 全屏 ──

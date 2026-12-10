@@ -66,11 +66,8 @@ library;
 // 所有档位的行几何：size == avail == maxRight（毫厘不差），**零溢出**。
 // ```
 //
-// # 因此本文件现在断言什么（都仍是"渲染层事实"，不写源码字符串）
-// ```text
-// ① 底栏真的渲染了：PlayerBottomBar ≥ 1、量到 ≥ 1 根横向行、齿轮(settings)在。
-// ② 形态确实跟着可用宽换：available ≥ 720 ⇒ 单行（**整页 0 个横向 ScrollView**）；
-//    < 720 ⇒ 两行（**整页恰好 1 个横向 ScrollView** = 条件项那条兜底）。
+// 当前宽档和窄档都允许条件按钮横向滚动。用播放和更多按钮的中心坐标判断行数。
+// 单行时两者齐平，双行时更多位于播放下方。全屏在两种布局中各保留一个入口。
 // ③ 任何宽度下都不许画出边界：每根行 maxRight ≤ avail + 0.01、size ≤ avail + 0.01。
 // ④ 尺子自证（两条对照，缺一条本文件就可能是恒绿）：
 //    · 合成一个**已知溢出**的 Row ⇒ `_guard` 必须抓到 'overflowed'；
@@ -88,6 +85,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'package:sourin_spike/design/icons/app_icons.dart';
 import 'package:sourin_spike/ui/player/player_bottom_bar.dart';
 import 'package:sourin_spike/ui/theme_bridge.dart';
 import 'package:sourin_spike/ui/media_page.dart';
@@ -120,46 +118,23 @@ class _BarRow {
       kids.toString();
 }
 
-/// 收集渲染树里所有「横向 `RenderFlex` 且 creator 链含 `_BottomBar`」的行
-///
-/// 判据与 `.probe/android_fix/zz_diag_bar11_test.dart:50-99` 逐字同源：
-/// 只看 `debugCreator` 链，不看 widget 类型（`_BottomBar` 是私有的）。
-///
-/// ⚠️ 必须在**首帧**量：`_load()` 挂在 `addPostFrameCallback` 上，
-///    flutter_tester 里 `sourin_core.dll` 加载不了 ⇒ `_load()` 必失败
-///    ⇒ `_error` 置上 ⇒ **底栏整条消失**（`t63_shot_ui_test.dart:99-110`
-///    记过同一件事）。
-List<_BarRow> _barRows(WidgetTester t) {
-  final out = <_BarRow>[];
-
-  void walk(RenderObject ro, int depth) {
-    if (ro is RenderFlex && ro.direction == Axis.horizontal) {
-      final dc = ro.debugCreator;
-      if (dc is DebugCreator &&
-          dc.element.debugGetCreatorChain(30).contains('_BottomBar')) {
-        var maxRight = 0.0;
-        var kids = 0;
-        ro.visitChildren((RenderObject c) {
-          if (c is RenderBox) {
-            final pd = c.parentData;
-            final off = pd is FlexParentData ? pd.offset.dx : 0.0;
-            final r = off + c.size.width;
-            if (r > maxRight) maxRight = r;
-            kids++;
-          }
-        });
-        out.add(_BarRow(ro.constraints.maxWidth, ro.size.width, maxRight, kids));
-      }
+/// 在首帧测量底栏内各个横向 Flex 和它最右侧子项的实际位置。
+List<_BarRow> _barRows(WidgetTester t, Finder bar) {
+  final rows = find.descendant(
+    of: bar,
+    matching: find.byWidgetPredicate(
+      (widget) => widget is Flex && widget.direction == Axis.horizontal,
+    ),
+  );
+  return t.renderObjectList<RenderFlex>(rows).map((row) {
+    var right = 0.0;
+    for (final child in row.getChildrenAsList()) {
+      final offset = (child.parentData! as FlexParentData).offset.dx;
+      final edge = offset + child.size.width;
+      if (edge > right) right = edge;
     }
-    if (depth < 45) {
-      ro.visitChildren((RenderObject c) => walk(c, depth + 1));
-    }
-  }
-
-  for (final rv in t.binding.renderViews) {
-    walk(rv, 0);
-  }
-  return out;
+    return _BarRow(row.constraints.maxWidth, row.size.width, right, row.childCount);
+  }).toList();
 }
 
 /// 在**捕获窗口**内执行 [body]：渲染异常正文记进 [sink]，并照旧转发
@@ -217,7 +192,7 @@ Future<void> _moreFrames(WidgetTester t) async {
 ///    （`t63_shot_ui_test.dart` 的 `frames: 1` 就是为同一件事）。
 ///    第一版 t92 正是在 8 帧之后才做 finder 断言 ⇒ 五条全红在
 ///    「Found 0 widgets」—— 那是**仪器**问题。
-Future<({List<_BarRow> rows, List<String> ovf, int gear, int scrolls})> _probe(
+Future<({List<_BarRow> rows, List<String> ovf, int gear, int scrolls, double rowOffset, int fullscreenButtons})> _probe(
   WidgetTester t,
   double w,
 ) async {
@@ -225,12 +200,27 @@ Future<({List<_BarRow> rows, List<String> ovf, int gear, int scrolls})> _probe(
   late List<_BarRow> rows;
   late int gear;
   late int scrolls;
+  late double rowOffset;
+  late int fullscreenButtons;
   await _guard(sink, () async {
     await _mountMedia(t, w, 900);
     // ★ 首帧：底栏一定还在（`_load()` 的 post-frame 回调还没跑）
-    rows = _barRows(t);
-    gear = find.byIcon(Icons.settings).evaluate().length;
-    scrolls = find.byType(SingleChildScrollView).evaluate().length;
+    final bar = find.byType(PlayerBottomBar);
+    rows = _barRows(t, bar);
+    Finder inBar(Finder matching) => find.descendant(of: bar, matching: matching);
+    gear = inBar(find.byIcon(Icons.settings)).evaluate().length;
+    final play = inBar(find.byWidgetPredicate((widget) =>
+        widget is Icon &&
+        (widget.icon == AppIcons.play_arrow || widget.icon == AppIcons.pause)));
+    final more = inBar(find.byIcon(AppIcons.more_horiz));
+    expect(play, findsOneWidget);
+    expect(more, findsOneWidget);
+    rowOffset = t.getCenter(more).dy - t.getCenter(play).dy;
+    fullscreenButtons =
+        inBar(find.byIcon(AppIcons.fullscreen)).evaluate().length;
+    final horizontal = inBar(find.byWidgetPredicate((widget) =>
+        widget is SingleChildScrollView && widget.scrollDirection == Axis.horizontal));
+    scrolls = find.ancestor(of: more, matching: horizontal).evaluate().length;
     await _moreFrames(t);
   });
   _claim(t);
@@ -239,6 +229,8 @@ Future<({List<_BarRow> rows, List<String> ovf, int gear, int scrolls})> _probe(
     ovf: sink.where((s) => s.contains('overflowed')).toList(),
     gear: gear,
     scrolls: scrolls,
+    rowOffset: rowOffset,
+    fullscreenButtons: fullscreenButtons,
   );
 }
 
@@ -276,11 +268,9 @@ void main() {
     expect(barRows, isNotEmpty,
         reason: '★ 必须量到「约束有界」的横向行（否则断言空转）');
 
-    // ★ 形态判据：可用 864 ≥ 720 ⇒ 单行 ⇒ 整页没有横向滚动兜底
-    expect(r.scrolls, 0,
-        reason: '★ 1280 可用宽 ${barRows.first.avail.toStringAsFixed(0)} ≥ '
-            '$_kRowFitExplainWidth ⇒ 必须走**单行**（条件项直接排在常驻项后面），'
-            '也就是整页不该出现横向 ScrollView。实测 scrolls=${r.scrolls}');
+    expect(r.rowOffset, closeTo(0, 1), reason: '宽窗的播放和更多应在同一行');
+    expect(r.scrolls, 1, reason: '条件按钮必须能够横向滚动');
+    expect(r.fullscreenButtons, 1);
 
     expect(r.ovf, isEmpty,
         reason: '★ 1280x800 可用 864 > 固有宽，修前修后都不该溢出（「没修坏」对照）');
@@ -306,12 +296,9 @@ void main() {
         expect(avail, lessThan(_kRowFitExplainWidth),
             reason: '★ 这一档的可用宽必须 < $_kRowFitExplainWidth 才叫"窄档"'
                 '（实测 avail=${avail.toStringAsFixed(0)}）');
-        expect(r.scrolls, 1,
-            reason: '★ 窄档必须换形到「常驻项一行 + 条件项一行（横向滚动兜底）」'
-                '⇒ 整页恰好 1 个横向 ScrollView。实测 scrolls=${r.scrolls} '
-                '（0 = 还在单行 ⇒ 换形失效；>1 = 底栏之外又多出滚动容器，需人看）');
-        expect(barRows.length, greaterThanOrEqualTo(2),
-            reason: '★ 两行形态：至少量到 2 根有界横向行，实测 ${barRows.length} 根');
+        expect(r.rowOffset, greaterThan(30), reason: '窄窗的更多应收纳到播放下方');
+        expect(r.scrolls, 1, reason: '第二行的条件按钮可横向滚动');
+        expect(r.fullscreenButtons, 1, reason: '窄窗只需要一个全屏入口');
 
         expect(r.ovf, isEmpty,
             reason: '★ 这一档**不许**有 RenderFlex 溢出（缺陷期读数：900 ⇒ 243 px、'
@@ -343,7 +330,9 @@ void main() {
     expect(barRows.first.avail, greaterThanOrEqualTo(_kRowFitExplainWidth),
         reason: '★ 1152 的可用宽必须回到 ≥ $_kRowFitExplainWidth（实测 '
             '${barRows.first.avail.toStringAsFixed(0)}）');
-    expect(r.scrolls, 0, reason: '★ 单行档不该有横向滚动兜底，实测 ${r.scrolls}');
+    expect(r.rowOffset, closeTo(0, 1), reason: '进入宽档后按钮应回到同一行');
+    expect(r.scrolls, 1);
+    expect(r.fullscreenButtons, 1);
     expect(r.ovf, isEmpty, reason: '★ 不许溢出：' + r.ovf.join(' / '));
     for (final x in barRows) {
       expect(x.maxRight, lessThanOrEqualTo(x.avail + 0.01),

@@ -14,6 +14,7 @@ import 'package:sourin_spike/core/playback_disk_cache.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/ui/player_page.dart';
 import 'package:sourin_spike/ui/remote_bridge.dart';
+import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 
 // Run explicitly, serially, with the repository's real libmpv fixture:
 // RUN_NATIVE_PLAYER_TESTS=1 flutter test <this file> --run-skipped
@@ -55,9 +56,12 @@ final _pushedHandles = <String>{};
 final _cacheCalls = <_CacheCall>[];
 final _resolveCalls = <_ResolveCall>[];
 final _openCalls = <_OpenCall>[];
+final _openTimeouts = <String>[];
 final _events = <String>[];
 final _finishMounted = Expando<Future<void> Function()>();
 Future<dynamic> Function(Map<String, dynamic>)? _reopen;
+Future<dynamic> Function(Map<String, dynamic>)? _register;
+Future<dynamic> Function(Map<String, dynamic>)? _progress;
 Future<List<StreamCandidate>> Function(_ResolveCall)? _resolve;
 
 List<_CacheCall> get _reopenCalls => _cacheCalls
@@ -231,6 +235,7 @@ Future<void> _mount(WidgetTester tester) async {
   _events.clear();
   expect(
     debugPlayerSetOpenForProbe((media, {required bool play}) async {
+      _openTimeouts.add(await native.getProperty('network-timeout'));
       _events.add('open');
       _openCalls.add((
         uri: media.uri,
@@ -274,8 +279,12 @@ void main() {
     _cacheCalls.clear();
     _resolveCalls.clear();
     _openCalls.clear();
+    _openTimeouts.clear();
     _events.clear();
     _reopen = null;
+    _register = null;
+    _progress = null;
+    debugPlayerAttemptNowForProbe = null;
     _resolve = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_videoChannel, (call) async {
@@ -297,7 +306,10 @@ void main() {
       }
       if (command == 'playback_cache_register') {
         _events.add('register');
-        return {'cache_enabled': false};
+        return await _register?.call(args) ?? {'cache_enabled': false};
+      }
+      if (command == 'playback_cache_progress') {
+        return await _progress?.call(args) ?? {'available':false};
       }
       throw StateError('Unexpected cache command: $command');
     };
@@ -328,6 +340,9 @@ void main() {
     SourinApi.debugSkipMarkerFetcher = null;
     SourinCore.debugCallAsyncTransport = null;
     _reopen = null;
+    _register = null;
+    _progress = null;
+    debugPlayerAttemptNowForProbe = null;
     _resolve = null;
   });
 
@@ -387,6 +402,179 @@ void main() {
       await _finishMounted[tester]!();
     });
   }
+
+  testWidgets('premature cached EOF retry resolves fresh media at the stopped position', (tester) async {
+    await _mount(tester);
+    _reopen = (_) async => _hit();
+    _resolve = (_) async => _resolved;
+    await _Operation(debugPlayerLoadForProbe()).finish(tester);
+    _expectCacheOpen(_cacheUrl);
+    final native = tester.widget<Video>(find.byType(Video)).controller.player.platform as NativePlayer;
+    debugPlayerPushDurationForProbe(const Duration(seconds: 64));
+    debugPlayerPushWidthForProbe(1920);
+    debugPlayerPushPositionForProbe(const Duration(seconds: 23));
+    native.state = native.state.copyWith(completed: true, playing: false, position: const Duration(seconds: 23));
+    native.playingController.add(false);
+    native.completedController.add(true);
+    await tester.pump();
+    expect(find.text('播放中断了（画面还在，可以重试）'), findsOneWidget);
+    final resumes = <Duration>[];
+    debugPlayerSetResumeReadForProbe((key) async => key == 'seekable' ? 'yes' : 'no');
+    debugPlayerSetResumeSeekForProbe((position) async { resumes.add(position); });
+    addTearDown(() {
+      debugPlayerSetResumeReadForProbe(null);
+      debugPlayerSetResumeSeekForProbe(null);
+    });
+    debugPlayerSetOpenForProbe((media, {required bool play}) async {
+      _openCalls.add((uri: media.uri, headers: const {}, play: play));
+      debugPlayerPushDurationForProbe(const Duration(seconds: 64));
+    });
+    final retry = find.widgetWithText(ui.FilledButton, '重试').hitTestable();
+    expect(retry, findsOneWidget);
+    tester.widget<ui.FilledButton>(retry).onPressed!();
+    await _waitFor(tester, () => _openCalls.length == 2 && resumes.isNotEmpty, 'cached interruption retry');
+    expect(_reopenCalls, hasLength(1), reason: 'EARLY_CACHE_END: do not reopen the same incomplete cache');
+    expect(_resolveCalls, hasLength(1));
+    expect(_openCalls.last.uri, _upstreamUrl);
+    expect(_resolveCalls.single.request?.episodeId, 'episode-1');
+    expect(resumes, [const Duration(seconds: 23)]);
+    expect(tester.takeException(), isNull);
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('WebDAV waits 50 seconds and the next ordinary stream restores 5', (tester) async {
+    await _mount(tester);
+    _resolve = (_) async => const [StreamCandidate(url: 'https://media.fixture.invalid/movie.mp4', kind: 'mp4')];
+    _register = (_) async => {
+      'cache_enabled': true, 'stage': 'registered',
+      'url': 'http://127.0.0.1:45831/s/webdav/',
+      'network_timeout_seconds': 50,
+    };
+    await _Operation(debugPlayerLoadForProbe()).finish(tester);
+    expect(_openCalls.single.uri, 'http://127.0.0.1:45831/s/webdav/');
+    expect(_openTimeouts.map(double.parse), [50]);
+    _register = null;
+    await _Operation(debugPlayerGotoEpisodeForProbe(_episodes[1])).finish(tester);
+    expect(_openTimeouts.map(double.parse), [50, 5]);
+    expect(debugPlayerEpisodeIndexForProbe(), 1);
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('WebDAV player consumes new bytes then times out when the count stops', (tester) async {
+    await _mount(tester);
+    var now = Duration.zero;
+    debugPlayerAttemptNowForProbe = () => now;
+    const handle = 'http://127.0.0.1:45831/s/abcdef/';
+    _resolve = (_) async => const [StreamCandidate(url: 'https://media.fixture.invalid/movie.mp4', kind: 'mp4')];
+    _register = (_) async => {'cache_enabled':true, 'stage':'registered', 'url':handle, 'progress_handle':handle};
+    var bytes = 0;
+    _progress = (_) async => {'available':true, 'handle':handle, 'bytes':bytes, 'idle_ms':0};
+    await _Operation(debugPlayerLoadForProbe()).finish(tester);
+    for (final t in [50, 100, 150]) {
+      now = Duration(seconds:t);
+      bytes += 256;
+      await tester.pump(const Duration(seconds:1));
+      await tester.pump();
+      expect(debugPlayerErrorForProbe(), isNull);
+      expect(debugPlayerCheckAttemptDeadlineForProbe(), isNull);
+    }
+    now = const Duration(seconds:209);
+    await tester.pump(const Duration(seconds:1));
+    await tester.pump();
+    expect(debugPlayerErrorForProbe(), isNull);
+    now = const Duration(seconds:210);
+    await tester.pump(const Duration(seconds:1));
+    expect(debugPlayerErrorForProbe(), contains('等待首帧长时间没有进展'));
+    final count = _cacheCalls.where((c) => c.command == 'playback_cache_progress').length;
+    await tester.pump(const Duration(seconds:3));
+    expect(_cacheCalls.where((c) => c.command == 'playback_cache_progress').length, count);
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('WebDAV progress requests never overlap and late old episode bytes are ignored', (tester) async {
+    await _mount(tester);
+    var now = Duration.zero;
+    debugPlayerAttemptNowForProbe = () => now;
+    final old = Completer<dynamic>();
+    const handle = 'http://127.0.0.1:45831/s/abcdef/';
+    const next = 'http://127.0.0.1:45831/s/123456/';
+    _resolve = (_) async => const [StreamCandidate(url: 'https://media.fixture.invalid/movie.mp4', kind: 'mp4')];
+    _register = (_) async => {'cache_enabled':true, 'stage':'registered', 'url':handle, 'progress_handle':handle};
+    _progress = (_) => old.future;
+    addTearDown(() { if (!old.isCompleted) old.complete({'available':false}); });
+    await _Operation(debugPlayerLoadForProbe()).finish(tester);
+    await tester.pump(const Duration(seconds:1));
+    for (var i = 0; i < 3; i++) { await tester.pump(const Duration(seconds:1)); }
+    expect(_cacheCalls.where((c) => c.command == 'playback_cache_progress').length, 1);
+    now = const Duration(seconds:10);
+    _register = (_) async => {'cache_enabled':true, 'stage':'registered', 'url':next, 'progress_handle':next};
+    await _Operation(debugPlayerGotoEpisodeForProbe(_episodes[1])).finish(tester);
+    now = const Duration(seconds:50);
+    _progress = (_) async => {'available':false};
+    old.complete({'available':true, 'handle':handle, 'bytes':999999, 'idle_ms':0});
+    await tester.pump();
+    now = const Duration(seconds:70);
+    await tester.pump(const Duration(seconds:1));
+    expect(debugPlayerErrorForProbe(), contains('等待首帧长时间没有进展'));
+    expect(debugPlayerEpisodeIndexForProbe(), 1);
+    await _finishMounted[tester]!();
+  });
+
+  testWidgets('pausing WebDAV first-frame wait retires pending observations and stops polling', (tester) async {
+    await _mount(tester);
+    var now = Duration.zero;
+    debugPlayerAttemptNowForProbe = () => now;
+    final pending = Completer<dynamic>();
+    const handle = 'http://127.0.0.1:45831/s/abcdef/';
+    _resolve = (_) async => const [StreamCandidate(url: 'https://media.fixture.invalid/movie.mp4', kind: 'mp4')];
+    _register = (_) async => {'cache_enabled':true, 'stage':'registered', 'url':handle, 'progress_handle':handle};
+    _progress = (_) => pending.future;
+    addTearDown(() { if (!pending.isCompleted) pending.complete({'available':false}); });
+    await _Operation(debugPlayerLoadForProbe()).finish(tester);
+    now = const Duration(seconds:1);
+    await tester.pump(const Duration(seconds:1));
+    expect(_cacheCalls.where((c) => c.command == 'playback_cache_progress').length, 1);
+    expect(debugPlayerSetPlayingForProbe(true), isTrue);
+    debugPlayerTogglePlaySyncForProbe();
+    now = const Duration(seconds:100);
+    await tester.pump(const Duration(seconds:3));
+    expect(debugPlayerCheckAttemptDeadlineForProbe(), isNull);
+    expect(_cacheCalls.where((c) => c.command == 'playback_cache_progress').length, 1);
+    await _finishMounted[tester]!();
+    pending.complete({'available':true, 'handle':handle, 'bytes':9999, 'idle_ms':0});
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(_cacheCalls.where((c) => c.command == 'playback_cache_progress').length, 1);
+  });
+
+  testWidgets('late WebDAV registration cannot change the next stream network policy', (tester) async {
+    await _mount(tester);
+    final stale = Completer<dynamic>();
+    _resolve = (_) async => const [StreamCandidate(url: 'https://media.fixture.invalid/movie.mp4', kind: 'mp4')];
+    _register = (_) => stale.future;
+    final old = _Operation(debugPlayerLoadForProbe());
+    addTearDown(() async {
+      if (!stale.isCompleted) stale.complete({'cache_enabled': false});
+      await old.finish(tester);
+    });
+    await _waitFor(tester, () => _registerCalls.isNotEmpty, 'old cache registration');
+    _register = null;
+    await _Operation(debugPlayerGotoEpisodeForProbe(_episodes[1])).finish(tester);
+    expect(_openTimeouts.map(double.parse), [5]);
+    stale.complete({
+      'cache_enabled': true, 'stage': 'registered',
+      'url': 'http://127.0.0.1:45831/s/stale-webdav/',
+      'network_timeout_seconds': 50,
+    });
+    await old.finish(tester);
+    await tester.pump();
+    expect(_openTimeouts.map(double.parse), [5]);
+    final native = tester.widget<Video>(find.byType(Video)).controller.player.platform as NativePlayer;
+    final timeout = await tester.runAsync(() => native.getProperty('network-timeout'));
+    expect(double.parse(timeout!), 5);
+    expect(_openCalls, hasLength(1));
+    await _finishMounted[tester]!();
+  });
 
   for (final sample in [
     (

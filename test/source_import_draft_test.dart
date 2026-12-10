@@ -207,12 +207,12 @@ void main() {
   });
 
   testWidgets(
-    'TVBox applied result completes without a misleading discard prompt',
+    'TVBox applied result shows probe failures before unsupported entries',
     (tester) async {
       SourinCore.debugCallAsyncTransport = (command, args) async {
         calls.add({'command': command, 'args': args});
         return {
-          'totalSites': 1,
+          'totalSites': 23,
           'imported': [
             {
               'id': 'owned',
@@ -222,12 +222,19 @@ void main() {
               'total': 0,
             },
           ],
-          'skipped': [],
+          'skipped': [
+            for (var i = 0; i < 20; i++)
+              {'name': '外部脚本 $i', 'stage': 'type', 'reason': '类型未接入'},
+            {'name': '延迟源', 'stage': 'probe', 'reason': '分类接口 请求超时'},
+            {'name': '拒绝源', 'stage': 'probe', 'reason': '列表接口 HTTP 403'},
+          ],
           'lives': [],
         };
       };
       ProviderImportResult? result;
       await _open(tester, http: false, onResult: (r) => result = r);
+      tester.view.physicalSize = const Size(1280, 800);
+      await tester.pumpAndSettle();
       await tester.enterText(
         _input(1),
         'http://config.invalid/subscription.json',
@@ -236,12 +243,23 @@ void main() {
       await tester.tap(find.text('导入并探测'));
       await tester.pumpAndSettle();
       expect(calls.map((call) => call['command']), ['import_tvbox_config']);
+      final timeout = find.text('· 延迟源：分类接口 请求超时');
+      final forbidden = find.text('· 拒绝源：列表接口 HTTP 403');
+      expect(timeout.hitTestable(), findsOneWidget);
+      expect(forbidden.hitTestable(), findsOneWidget);
+      expect(
+        tester.getTopLeft(timeout).dy,
+        lessThan(tester.getTopLeft(forbidden).dy),
+      );
+      expect(find.text('另有 2 个跳过项未列出'), findsOneWidget);
+      expect(find.byType(EditableText), findsNothing);
       expect(find.text('完成'), findsOneWidget);
       await tester.tap(find.text('完成'));
       await tester.pumpAndSettle();
       expect(find.byType(ProviderImportDialog), findsNothing);
       expect(find.text('放弃未保存的修改？'), findsNothing);
       expect((result as ProviderImportCancelled).done!.importedCount, 1);
+      expect((result as ProviderImportCancelled).done!.skippedCount, 22);
       expect(calls, hasLength(1));
     },
   );

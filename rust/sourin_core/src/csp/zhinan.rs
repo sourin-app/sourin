@@ -384,7 +384,7 @@ pub fn parse_detail(html: &str) -> Result<CspDetail, String> {
     });
     static RE_COVER: OnceLock<Regex> = OnceLock::new();
     let re_cover = RE_COVER.get_or_init(|| {
-        Regex::new(r#"(?s)book-cover[^>]*>\s*<img[^>]*?(?:data-src|src)="([^"]+)""#)
+        Regex::new(r#"(?s)book-cover[^>]*>\s*(<img\b[^>]*>)"#)
             .expect("cover regex")
     });
     static RE_P: OnceLock<Regex> = OnceLock::new();
@@ -397,7 +397,13 @@ pub fn parse_detail(html: &str) -> Result<CspDetail, String> {
         .map(|c| strip_tags(&c[1]))
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "详情页里找不到标题（站点结构可能变了）".to_string())?;
-    let cover = re_cover.captures(html).map(|c| c[1].to_string());
+    // Lazy images put a placeholder in src before the real data-src attribute.
+    let cover = re_cover.captures(html).and_then(|tag| {
+        static SRC: OnceLock<Regex> = OnceLock::new();
+        let src = SRC.get_or_init(|| Regex::new(r#"\ssrc="([^"]+)""#).expect("image src regex"));
+        re_data_src().captures(&tag[1]).or_else(|| src.captures(&tag[1]))
+            .map(|value| value[1].to_string())
+    }).filter(|url| !url.trim().is_empty() && !url.starts_with("data:"));
     let description = re_p
         .captures(html)
         .map(|c| strip_tags(&c[1]))
@@ -455,6 +461,10 @@ pub fn pan_label(url: &str) -> String {
 
 #[async_trait]
 impl CspSite for Zhinan {
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy { self.client.set_discovery_proxy(proxy); }
+        true
+    }
     fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
         self.client.set_proxy(proxy, provider);
     }
@@ -675,6 +685,15 @@ mod tests {
     fn detail_without_title_reports_reason() {
         let err = parse_detail("<html><body>nothing</body></html>").unwrap_err();
         assert!(err.contains("找不到标题"), "缺标题要报明确原因：{err}");
+    }
+
+    #[test]
+    fn detail_prefers_lazy_cover_over_placeholder() {
+        let html = FIX_DETAIL.replace(
+            r#"<img data-src="https://img.example/a.png">"#,
+            r#"<img class="lazy" src="https://4kzn.com/t1.svg" data-src="https://img.example/a.png">"#,
+        );
+        assert_eq!(parse_detail(&html).unwrap().cover.as_deref(), Some("https://img.example/a.png"));
     }
 
     #[test]

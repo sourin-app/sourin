@@ -22,3 +22,12 @@ target_compile_options(windows_motion_fixture PRIVATE /W4 /WX /wd4100)
 target_link_libraries(windows_motion_fixture PRIVATE user32 "${WRAPPER}/../flutter_windows.dll.lib")
 add_custom_command(TARGET windows_motion_fixture POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WRAPPER}/../flutter_windows.dll" "$<TARGET_FILE_DIR:windows_motion_fixture>")
+
+add_executable(windows_restore_fixture windows_restore_test.cpp
+  "${WRAPPER}/standard_codec.cc" "${WRAPPER}/core_implementations.cc")
+target_include_directories(windows_restore_fixture PRIVATE "${WRAPPER}/include" "${WRAPPER}/..")
+target_compile_definitions(windows_restore_fixture PRIVATE NOMINMAX UNICODE _UNICODE)
+target_compile_options(windows_restore_fixture PRIVATE /W4 /WX /wd4100)
+target_link_libraries(windows_restore_fixture PRIVATE user32 "${WRAPPER}/../flutter_windows.dll.lib")
+add_custom_command(TARGET windows_restore_fixture POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WRAPPER}/../flutter_windows.dll" "$<TARGET_FILE_DIR:windows_restore_fixture>")

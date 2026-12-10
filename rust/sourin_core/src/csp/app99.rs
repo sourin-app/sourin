@@ -512,7 +512,7 @@ impl App99 {
             else if error.is_connect() { "connect" }
             else if error.is_builder() { "request" }
             else { "transport" };
-        format!("{stage} 请求失败（{kind}）")
+        format!("network: {stage} 请求失败（{kind}）")
     }
 
     fn guest_device_id() -> Result<String, String> {
@@ -588,7 +588,7 @@ impl App99 {
             .map_err(|e| Self::transport_failure("userInfo", &e))?;
         let status = resp.status();
         if !status.is_success() {
-            return Err(format!("userInfo HTTP {}", status.as_u16()));
+            return Err(format!("network: userInfo HTTP {}", status.as_u16()));
         }
         let text = resp.text().await.map_err(|e| Self::transport_failure("userInfo 响应", &e))?;
         let plain = decrypt_body(key, text.trim()).map_err(|e| format!("userInfo 解密失败：{e}"))?;
@@ -663,7 +663,7 @@ impl App99 {
             .map_err(|e| Self::transport_failure("systemInit", &e))?;
         let status = resp.status();
         if !status.is_success() {
-            return Err(format!("systemInit HTTP {}", status.as_u16()));
+            return Err(format!("network: systemInit HTTP {}", status.as_u16()));
         }
         let text = resp.text().await.map_err(|e| Self::transport_failure("systemInit 响应", &e))?;
         // ★ 落一份**真实响应夹具**（uuid + 原始 base64），供离线验收用例复算。
@@ -852,11 +852,11 @@ impl App99 {
             .map_err(|e| Self::transport_failure("业务", &e))?;
         let status = resp.status();
         if !status.is_success() {
-            return Err(format!("业务 HTTP {}", status.as_u16()));
+            return Err(format!("network: 业务 HTTP {}", status.as_u16()));
         }
         let text = resp.text().await.map_err(|e| Self::transport_failure("业务响应", &e))?;
         if text.trim().is_empty() {
-            return Err(format!("{path} 返回空响应"));
+            return Err(format!("parse: {path} 返回空响应"));
         }
         let _ = key; // 解密在 call() 里做（这里只负责把密文带出去）
         Ok((uuid, text.trim().to_string()))
@@ -866,15 +866,15 @@ impl App99 {
     async fn call(&self, path: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
         let (uuid, b64) = self.call_raw(path, body).await?;
         let key = key_of(&uuid)?;
-        let plain = decrypt_body(&key, &b64).map_err(|e| format!("{path} 响应解密失败：{e}"))?;
-        let v = parse_loose_json(&plain).map_err(|e| format!("{path} 响应不是 JSON：{e}"))?;
+        let plain = decrypt_body(&key, &b64).map_err(|_| format!("parse: {path} 响应解密失败"))?;
+        let v = parse_loose_json(&plain).map_err(|_| format!("parse: {path} 响应不是 JSON"))?;
         // ★ code != 0 必须原样报出来（别归因成"字段名改了"）
         parse_envelope(path, &v)
     }
 
     async fn resolve_episode(&self, episode: &EpisodeRef, flag: &str) -> Result<CspPlay, String> {
         if episode.url.is_empty() || episode.url.chars().any(char::is_control) {
-            return Err("这条剧集没有有效的播放标识，请切换线路".to_string());
+            return Err("parse: 这条剧集没有有效的播放标识，请切换线路".to_string());
         }
         if native_share_url(&episode.url) {
             return Ok(CspPlay {
@@ -906,10 +906,10 @@ impl App99 {
             });
         }
         let (player, ids) = configured
-            .ok_or_else(|| "该线路没有媒体解析配置，请切换线路".to_string())?;
+            .ok_or_else(|| "parse: 该线路没有媒体解析配置，请切换线路".to_string())?;
         if int_field(&player, "type") == Some(0) {
             if !http_url(&episode.url) {
-                return Err("这条直连线路没有有效的播放地址，请切换线路".to_string());
+                return Err("parse: 这条直连线路没有有效的播放地址，请切换线路".to_string());
             }
             self.verify_media_response(&episode.url).await?;
             return Ok(CspPlay {
@@ -920,7 +920,8 @@ impl App99 {
         }
         let allowed: Vec<&str> = player.get("parseUrl").and_then(|v| v.as_str())
             .unwrap_or("").split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-        let mut failures = Vec::new();
+        let mut network_failure = None;
+        let mut parse_failure = None;
         for id in ids {
             if !allowed.is_empty() && !allowed.iter().any(|value| *value == id.to_string()) {
                 continue;
@@ -933,11 +934,15 @@ impl App99 {
                     if let Some(url) = value.get("data").and_then(|v| v.as_str())
                         .map(str::trim).filter(|url| http_url(url))
                     {
-                        if !direct_media_url(url) && !native_share_url(url)
-                            && self.verify_media_response(url).await.is_err()
-                        {
-                            failures.push(format!("解析器 {id} 未返回媒体内容"));
-                            continue;
+                        if !direct_media_url(url) && !native_share_url(url) {
+                            if let Err(error) = self.verify_media_response(url).await {
+                                if let Some(detail) = error.strip_prefix("network: ") {
+                                    network_failure.get_or_insert_with(|| format!("解析器 {id}：{detail}"));
+                                } else {
+                                    parse_failure.get_or_insert_with(|| format!("解析器 {id} 返回的地址没有可播放媒体"));
+                                }
+                                continue;
+                            }
                         }
                         return Ok(CspPlay {
                             url: url.to_string(),
@@ -945,28 +950,38 @@ impl App99 {
                             label: Some(flag.to_string()),
                         });
                     }
-                    failures.push(format!("解析器 {id} 未返回媒体地址"));
+                    parse_failure.get_or_insert_with(|| format!("解析器 {id} 未返回媒体地址"));
                 }
-                Err(_) => failures.push(format!("解析器 {id} 请求失败")),
+                Err(error) => {
+                    if let Some(detail) = error.strip_prefix("network: ") {
+                        network_failure.get_or_insert_with(|| format!("解析器 {id}：{detail}"));
+                    } else {
+                        // The server can echo input in its business error. Do not display it.
+                        parse_failure.get_or_insert_with(|| format!("解析器 {id} 未能解析播放地址"));
+                    }
+                }
             }
         }
-        Err(if failures.is_empty() {
-            "该线路没有可用的媒体解析器，请切换线路".to_string()
+        // A parser may work on retry if its request did not complete.
+        Err(if let Some(detail) = network_failure {
+            format!("network: 获取播放地址失败，{detail}")
+        } else if let Some(detail) = parse_failure {
+            format!("parse: 播放链接解析失败：{detail}。请切换线路")
         } else {
-            format!("播放链接解析失败：{}。请切换线路", failures.join("；"))
+            "parse: 该线路没有可用的媒体解析器，请切换线路".to_string()
         })
     }
 
     async fn verify_media_response(&self, url: &str) -> Result<(), String> {
         let mut response = self.client.client()?.get(url).header("Range", "bytes=0-511")
-            .send().await.map_err(|_| "无法读取这条线路的媒体，请稍后重试".to_string())?;
+            .send().await.map_err(|error| Self::transport_failure("媒体探测", &error))?;
         if !response.status().is_success() {
-            return Err(format!("媒体请求返回 HTTP {}，请切换线路", response.status().as_u16()));
+            return Err(format!("network: 媒体请求返回 HTTP {}", response.status().as_u16()));
         }
         let content_type = response.headers().get("Content-Type")
             .and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
         if content_type.contains("text/html") || content_type.contains("application/json") {
-            return Err("这条线路返回的是播放网页，没有可播放的媒体，请切换线路".to_string());
+            return Err("parse: 这条线路返回的是播放网页，没有可播放的媒体，请切换线路".to_string());
         }
         let media_type = content_type.starts_with("video/") || content_type.starts_with("audio/")
             || content_type.contains("mpegurl");
@@ -975,7 +990,7 @@ impl App99 {
         let mut prefix = Vec::with_capacity(512);
         while prefix.len() < 512 {
             let Some(chunk) = response.chunk().await
-                .map_err(|_| "无法读取这条线路的媒体，请稍后重试".to_string())? else {
+                .map_err(|error| Self::transport_failure("媒体探测", &error))? else {
                 break;
             };
             let take = chunk.len().min(512 - prefix.len());
@@ -988,9 +1003,9 @@ impl App99 {
             }
         }
         Err(if prefix.is_empty() {
-            "这条线路没有返回媒体内容，请切换线路".to_string()
+            "parse: 这条线路没有返回媒体内容，请切换线路".to_string()
         } else {
-            "这条线路没有返回可识别的媒体内容，请切换线路".to_string()
+            "parse: 这条线路没有返回可识别的媒体内容，请切换线路".to_string()
         })
     }
 }
@@ -1038,6 +1053,12 @@ fn ensure_search_hits(
 
 #[async_trait]
 impl CspSite for App99 {
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy { self.client.set_discovery_proxy(proxy); }
+        true
+    }
+    fn needs_ext(&self) -> bool { true }
+
     fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
         self.client.set_proxy(proxy, provider);
     }
@@ -1145,7 +1166,7 @@ impl CspSite for App99 {
         }
         // Parser attempts share one deadline; a slow configured parser cannot hang playback.
         let play = tokio::time::timeout(PARSE_BUDGET, self.resolve_episode(&episode, flag))
-            .await.map_err(|_| "媒体解析超时，请稍后重试或切换线路".to_string())??;
+            .await.map_err(|_| "network: 获取播放地址超时，请稍后重试或切换线路".to_string())??;
         Ok(vec![play])
     }
 }
@@ -1786,6 +1807,71 @@ mod tests {
         assert_eq!(parses.len(), 1, "parseUrl must exclude parser 6");
         assert_eq!(parses[0].1["id"], 7);
         assert_eq!(parses[0].1["url"], "opaque-episode-2");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn app99_parser_playback_errors_keep_their_cause_and_allow_fallback() {
+        use crate::model::{ErrorKind, MediaId, PlayRequest};
+        use crate::provider::MediaProvider;
+        use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::{get, post}, Router};
+        use std::sync::Arc;
+
+        let uuid = "aabbccddeeff00112233445566778899";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route("/missing", get(|| async { StatusCode::NOT_FOUND }))
+            .route("/webpage", get(|| async { axum::response::Html("<html>fixture</html>") }))
+            .route("/app/vodParser", post(async |State((key, host)): State<(Vec<u8>, String)>, body: String| {
+                let request = open_request(&key, &body);
+                let response = match request["id"].as_i64().unwrap() {
+                    1 => return (StatusCode::SERVICE_UNAVAILABLE, "private-response-body").into_response(),
+                    2 => serde_json::json!({"code": 0, "data": ""}),
+                    3 => serde_json::json!({"code": 0, "data": format!("{host}/missing")}),
+                    4 => serde_json::json!({"code": 0, "data": format!("{host}/webpage")}),
+                    5 => serde_json::json!({"code": 0, "data": format!("{host}/valid.m3u8")}),
+                    6 => serde_json::json!({"code": 12, "msg": "private-response-body"}),
+                    _ => unreachable!(),
+                };
+                seal_fixture(&key, &response).into_response()
+            }))
+            .with_state((key_of(uuid).unwrap(), host.clone()));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let site = Arc::new(App99::new());
+        *site.state.lock().unwrap() = Some(Handshaken {
+            ext: String::new(), host: host.clone(), uuid: uuid.into(), token: String::new(),
+            version: "1".into(), categories: vec![], players: serde_json::json!({
+                "busy": {"type": 1, "parseUrl": "1,2"},
+                "empty": {"type": 1, "parseUrl": "2"},
+                "missing": {"type": 1, "parseUrl": "3"},
+                "webpage": {"type": 1, "parseUrl": "4"},
+                "fallback": {"type": 1, "parseUrl": "1,5"},
+                "business": {"type": 1, "parseUrl": "6"},
+            }), parser_ids: vec![1, 2, 3, 4, 5, 6],
+        });
+        let provider = crate::csp::provider::CspProvider::for_test("app99-fixture", site, "");
+        let work = MediaId::new("app99-fixture", "fixture");
+        let request = |line: &str| PlayRequest {
+            episode_id: Some(encode_episode("private-input", line, "第31集", 31)),
+            flag: Some(line.into()),
+            ..Default::default()
+        };
+        for (line, kind, detail) in [
+            ("busy", ErrorKind::Network, "业务 HTTP 503"),
+            ("empty", ErrorKind::Parse, "未返回媒体地址"),
+            ("missing", ErrorKind::Network, "媒体请求返回 HTTP 404"),
+            ("webpage", ErrorKind::Parse, "返回的地址没有可播放媒体"),
+            ("business", ErrorKind::Parse, "未能解析播放地址"),
+        ] {
+            let error = provider.resolve(&work, &request(line)).await.err().expect("fixture must fail");
+            assert_eq!(error.kind, kind, "{line}: {error:?}");
+            assert!(error.message.contains(detail), "{line}: {error:?}");
+            assert!(!error.message.contains("private-") && !error.message.contains("http://"));
+            assert!(!error.message.starts_with("parse:") && !error.message.starts_with("network:"));
+        }
+        let streams = provider.resolve(&work, &request("fallback")).await.unwrap();
+        assert_eq!(streams[0].url, format!("{host}/valid.m3u8"));
         server.abort();
     }
 

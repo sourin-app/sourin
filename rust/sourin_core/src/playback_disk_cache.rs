@@ -1351,27 +1351,114 @@ struct AllowedResource {
     end_ms: Option<u64>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RangeGateway {
+    WebDav,
+    AList,
+}
+
 pub(super) struct CacheSession {
     pub(super) cache: Arc<DiskCache>,
+    pub(super) range_gateway: Option<RangeGateway>,
     content: String,
     kind: String,
     root_url: String,
+    webdav_mkv: bool,
+    startup_attempted: std::sync::atomic::AtomicBool,
     allowed: Mutex<HashMap<String, AllowedResource>>,
     permitted_ids: Mutex<HashSet<String>>,
     master_children: Mutex<HashSet<String>>,
+    transfer: Mutex<(u64, Option<std::time::Instant>)>,
 }
 impl CacheSession {
-    fn new(cache: Arc<DiskCache>, content: String, kind: String, url: String) -> Arc<Self> {
+    fn new(
+        cache: Arc<DiskCache>,
+        content: String,
+        kind: String,
+        url: String,
+        range_gateway: Option<RangeGateway>,
+        webdav_mkv: bool,
+    ) -> Arc<Self> {
         Arc::new(Self {
             cache,
+            range_gateway,
             content,
             kind,
             root_url: url,
+            webdav_mkv,
+            startup_attempted: std::sync::atomic::AtomicBool::new(false),
             allowed: Mutex::new(HashMap::new()),
             permitted_ids: Mutex::new(HashSet::new()),
             master_children: Mutex::new(HashSet::new()),
+            transfer: Mutex::new((0, None)),
         })
     }
+
+    pub(super) fn claim_webdav_startup(&self, url: &str, response: &reqwest::Response) -> bool {
+        self.range_gateway == Some(RangeGateway::WebDav)
+            && self.kind == "range_file"
+            && canonical_url(url) == canonical_url(&self.root_url)
+            && (self.webdav_mkv || mime(response.headers()) == "video/x-matroska"
+                || response.url().path().to_ascii_lowercase().ends_with(".mkv"))
+            && !self.startup_attempted.swap(true, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+pub(super) fn observe_transfer(
+    body: super::Body,
+    session: Option<Arc<CacheSession>>,
+    url: &str,
+    status: super::StatusCode,
+) -> super::Body {
+    let Some(session) = session.filter(|s| s.range_gateway == Some(RangeGateway::WebDav)
+        && s.kind == "range_file" && canonical_url(url) == canonical_url(&s.root_url)
+        && matches!(status, super::StatusCode::OK | super::StatusCode::PARTIAL_CONTENT)) else {
+        return body;
+    };
+    // Count only successful body chunks consumed by the local media response.
+    // This also covers responses that cannot be admitted to the disk cache.
+    super::Body::from_stream(TransferStream { body: Box::pin(body.into_data_stream()), session })
+}
+
+struct TransferStream {
+    body: std::pin::Pin<Box<axum::body::BodyDataStream>>,
+    session: Arc<CacheSession>,
+}
+impl futures_core::Stream for TransferStream {
+    type Item = Result<Bytes, axum::Error>;
+    fn poll_next(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>)
+        -> std::task::Poll<Option<Self::Item>> {
+        let chunk = self.body.as_mut().poll_next(cx);
+        if let std::task::Poll::Ready(Some(Ok(bytes))) = &chunk {
+            if !bytes.is_empty() {
+                let mut progress = self.session.transfer.lock().unwrap_or_else(|e| e.into_inner());
+                progress.0 = progress.0.saturating_add(bytes.len() as u64);
+                progress.1 = Some(std::time::Instant::now());
+            }
+        }
+        chunk
+    }
+}
+
+fn transfer_progress(proxy: &Arc<super::StreamProxy>, args: &Value) -> Value {
+    let unavailable = json!({"available":false});
+    let Some(handle) = args.get("handle").and_then(Value::as_str).filter(|s| s.len() <= 256) else {
+        return unavailable;
+    };
+    let prefix = format!("http://127.0.0.1:{}/s/", proxy.port());
+    let Some(token) = handle.strip_prefix(&prefix).and_then(|s| s.strip_suffix('/'))
+        .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_hexdigit())) else {
+        return unavailable;
+    };
+    let table = proxy.table.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(entry) = table.get(token) else { return unavailable };
+    let Some(session) = session(proxy, &entry.hdr_token)
+        .filter(|s| s.range_gateway == Some(RangeGateway::WebDav) && s.kind == "range_file") else {
+        return unavailable;
+    };
+    let progress = session.transfer.lock().unwrap_or_else(|e| e.into_inner());
+    json!({"available":true,"handle":handle,"bytes":progress.0,
+        "idle_ms":progress.1.map(|at| at.elapsed().as_millis().min(u64::MAX as u128) as u64)})
 }
 
 fn cache_for_root(proxy: &Arc<super::StreamProxy>, root: &Path) -> CacheResult<Arc<DiskCache>> {
@@ -1422,6 +1509,7 @@ fn validate_args(action: &str, args: &Value) -> CacheResult<()> {
     let allowed: &[&str] = match action {
         "configure" => &["enabled", "limit_bytes"],
         "stats" => &[],
+        "progress" => &["handle"],
         "reopen" => &["identity"],
         "clear" => &["content_key"],
         "register" => &[
@@ -1493,10 +1581,14 @@ fn validate_args(action: &str, args: &Value) -> CacheResult<()> {
 pub(super) async fn command(
     proxy: &Arc<super::StreamProxy>,
     data_root: &Path,
+    registry: &crate::registry::Registry,
     action: &str,
     args: Value,
 ) -> CacheResult<Value> {
     validate_args(action, &args)?;
+    if action == "progress" {
+        return Ok(transfer_progress(proxy, &args));
+    }
     if action == "reopen" {
         return reopen_command(proxy, data_root, &args).await;
     }
@@ -1515,6 +1607,19 @@ pub(super) async fn command(
         )
         .map_err(|_| "缺少视频缓存内容身份".to_string())?;
         identity.content_key()?;
+        let range_gateway = if kind == "range_file" {
+            let media = crate::model::MediaId::new(&identity.source_id, &identity.content_id);
+            match registry.route(&media).and_then(|provider| provider.playback_csp_class(&media)) {
+                Some(crate::csp::webdav::WebDAV::CLASS) => Some(RangeGateway::WebDav),
+                Some(crate::csp::a_list::AList::CLASS) => Some(RangeGateway::AList),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let webdav_mkv = range_gateway == Some(RangeGateway::WebDav)
+            && urlencoding::decode(&identity.episode_id)
+                .is_ok_and(|episode| episode.to_ascii_lowercase().ends_with(".mkv"));
         let mut headers = Vec::new();
         if let Some(value) = args.get("headers") {
             let object = value.as_object().ok_or("播放缓存请求头格式不正确")?;
@@ -1631,10 +1736,13 @@ pub(super) async fn command(
             .ok_or("播放缓存登记已失效")?;
         let mut table = proxy.hdr_table.lock().unwrap_or_else(|e| e.into_inner());
         let entry = table.get_mut(&header_token).ok_or("播放缓存登记已失效")?;
-        entry.playback_cache = Some(CacheSession::new(cache, content, kind, url));
-        return Ok(
-            json!({"url":local,"cache_enabled":true,"stage":"registered","cache_hit":false}),
-        );
+        entry.playback_cache = Some(CacheSession::new(cache, content, kind, url, range_gateway, webdav_mkv));
+        let mut result = json!({"url":local,"cache_enabled":true,"stage":"registered","cache_hit":false});
+        if range_gateway == Some(RangeGateway::WebDav) {
+            result["network_timeout_seconds"] = json!(super::WEBDAV_NETWORK_TIMEOUT_SECONDS);
+            result["progress_handle"] = json!(local);
+        }
+        return Ok(result);
     }
     if !matches!(action, "configure" | "stats" | "clear") {
         return Err("未知播放缓存操作".into());
@@ -1732,7 +1840,7 @@ fn cacheable_headers(headers: &reqwest::header::HeaderMap) -> bool {
             )
         })
 }
-fn strong_etag(headers: &reqwest::header::HeaderMap) -> Option<String> {
+pub(super) fn strong_etag(headers: &reqwest::header::HeaderMap) -> Option<String> {
     let value = headers.get(reqwest::header::ETAG)?.to_str().ok()?;
     (value.starts_with('"') && value.ends_with('"') && value.len() <= 512)
         .then(|| value.to_string())
@@ -1750,7 +1858,7 @@ pub(super) fn cacheable_request(headers: &super::HeaderMap) -> bool {
 }
 /// Cache assembly needs an actual representation length, never the forwarding
 /// parser's end+1 fallback for an unknown total.
-fn strict_content_range(value: &str) -> Option<(u64, u64, u64)> {
+pub(super) fn strict_content_range(value: &str) -> Option<(u64, u64, u64)> {
     let value = value.trim().strip_prefix("bytes ")?;
     let (span, total) = value.split_once('/')?;
     let (start, end) = span.split_once('-')?;
@@ -2170,8 +2278,7 @@ impl Drop for PendingCapture {
 }
 pub(super) fn tee_response(
     capture: ResponseCapture,
-    mut upstream: reqwest::Response,
-    mut prefix: std::collections::VecDeque<Bytes>,
+    mut upstream: axum::body::BodyDataStream,
 ) -> super::Body {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
     tokio::spawn(async move {
@@ -2190,13 +2297,12 @@ pub(super) fn tee_response(
         // admission succeeding, only on the bounded write attempt completing.
         let mut final_byte = None;
         loop {
-            let chunk = if let Some(bytes) = prefix.pop_front() {
-                Ok(Some(bytes))
-            } else {
-                tokio::select! { _ = tx.closed() => return, chunk = upstream.chunk() => chunk }
+            let chunk = tokio::select! {
+                _ = tx.closed() => return,
+                chunk = std::future::poll_fn(|cx| futures_core::Stream::poll_next(std::pin::Pin::new(&mut upstream), cx)) => chunk,
             };
             match chunk {
-                Ok(Some(bytes)) => {
+                Some(Ok(bytes)) => {
                     if let Some(last) = final_byte.take() {
                         if tx.send(Ok(last)).await.is_err() {
                             return;
@@ -2245,7 +2351,7 @@ pub(super) fn tee_response(
                         }
                     }
                 }
-                Ok(None) => {
+                None => {
                     if received != capture.expected {
                         let _ = tx
                             .send(Err(std::io::Error::other("媒体响应长度不完整")))
@@ -2274,7 +2380,7 @@ pub(super) fn tee_response(
                     }
                     return;
                 }
-                Err(_) => {
+                Some(Err(_)) => {
                     let _ = tx
                         .send(Err(std::io::Error::other("读取媒体响应失败")))
                         .await;
@@ -2387,12 +2493,13 @@ async fn stored_response(
     cache: Arc<DiskCache>,
     resource: Resource,
     headers: &super::HeaderMap,
+    allow_open_range_prefix: bool,
 ) -> Option<super::Response> {
     let (start, requested_end, partial, open_ended) = wanted_range(headers, resource.total_bytes)?;
     let owner = cache.clone();
     let r = resource.clone();
     let (lease, end) = tokio::task::spawn_blocking(move || {
-        owner.pin_range(&r, start, requested_end, partial && open_ended)
+        owner.pin_range(&r, start, requested_end, allow_open_range_prefix && partial && open_ended)
     })
     .await
     .ok()?
@@ -2486,7 +2593,10 @@ pub(super) async fn cached_response(
     if resource.kind != "range" || !resource.strong {
         return None;
     }
-    stored_response(session.cache.clone(), resource, request).await
+    // A short cached 206 forces the player to reconnect at the cache boundary.
+    // Keep an incomplete WebDAV range in one upstream request to avoid that extra round trip.
+    let allow_partial_prefix = session.range_gateway != Some(RangeGateway::WebDav);
+    stored_response(session.cache.clone(), resource, request, allow_partial_prefix).await
 }
 
 pub(super) async fn offline_playlist(
@@ -2617,7 +2727,7 @@ pub(super) async fn handle_cached_media(
                 .body(super::Body::from(output))
                 .unwrap();
         }
-        if let Some(response) = stored_response(route.cache.clone(), resource, &headers).await {
+        if let Some(response) = stored_response(route.cache.clone(), resource, &headers, false).await {
             return response;
         }
         return (super::StatusCode::BAD_GATEWAY, "当前资源不在完整缓存中").into_response();
@@ -2644,7 +2754,7 @@ pub(super) async fn handle_cached_media(
     if let Some(resource) =
         resource.filter(|resource| resource.kind == "segment" && resource.complete)
     {
-        if let Some(response) = stored_response(session.cache.clone(), resource, &headers).await {
+        if let Some(response) = stored_response(session.cache.clone(), resource, &headers, false).await {
             return response;
         }
     }

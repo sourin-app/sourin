@@ -12,6 +12,7 @@ import '../../core/ffi.dart' show SourinCoreException;
 import '../../core/source_health.dart' show SourceFailure;
 import 'app_dialog_shell.dart';
 import 'source_address_fields.dart';
+import 'tvbox_tool_entries.dart';
 import 'overlay_motion.dart';
 import '../tokens.dart';
 import '../../design/icons/app_icons.dart';
@@ -446,6 +447,7 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
      *    与 `settings_page.dart` 的既有写法保持一致。
      */
     final colors = Theme.of(context).colorScheme;
+    final showResult = _tvboxResult != null && !_tvboxResult!.multiRepo;
 
     /*
      * ★ 2026-10-16：外壳改走全仓统一的 `AppDialogShell`
@@ -470,9 +472,9 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
         if (!didPop) _requestClose();
       },
       child: AppDialogShell(
-        title: _titleText,
+        title: showResult ? 'TVBox 导入结果' : _titleText,
         // ★ 2026-10-10：统一外壳，顺手把「这个对话框在干嘛」说清楚
-        subtitle: _mode == null
+        subtitle: showResult || _mode == null
             ? null
             : _isEditing
             ? '保存后立即生效'
@@ -519,7 +521,7 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
                     : '完成',
               ),
             ),
-            if (_mode != null)
+            if (_mode != null && !showResult)
               ui.FilledButton(
                 onPressed: _busy || !_canSubmit ? null : _submit,
                 child: _busy
@@ -549,10 +551,10 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
                   color: colors.onSurfaceVariant,
                 ),
               )
-            else if (!_isEditing) ...[
+            else if (!showResult && !_isEditing) ...[
               _modeTabs(colors),
               const SizedBox(height: Sp.x3),
-            ] else
+            ] else if (!showResult)
               Padding(
                 padding: const EdgeInsets.only(bottom: Sp.x3),
                 child: Text(
@@ -564,9 +566,9 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
                 ),
               ),
 
-            if (_mode == ImportMode.http)
+            if (!showResult && _mode == ImportMode.http)
               ..._httpForm(colors)
-            else if (_mode == ImportMode.tvbox)
+            else if (!showResult && _mode == ImportMode.tvbox)
               ..._tvboxForm(colors),
 
             // ── TVBox 导入结果（导入成功后留在弹窗里给用户看明细）──
@@ -574,7 +576,7 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
             // 多仓是**另一种结局**：后端一个源都没产出，所以必须用
             // 另一块面板（列出子仓供选择），不能显示"成功 0 个"了事。
             if (_tvboxResult != null) ...[
-              const SizedBox(height: Sp.x3),
+              if (!showResult) const SizedBox(height: Sp.x3),
               if (_tvboxResult!.multiRepo)
                 _tvboxMultiRepoPanel(colors, _tvboxResult!)
               else
@@ -897,7 +899,10 @@ class TvboxImportResultView extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final ok = result.imported;
-    final skip = result.skipped;
+    final skip = [
+      ...result.skipped.where((site) => site.stage == 'probe'),
+      ...result.skipped.where((site) => site.stage != 'probe'),
+    ];
     final lives = result.lives;
     return Container(
       padding: const EdgeInsets.all(Sp.x3),
@@ -933,6 +938,7 @@ class TvboxImportResultView extends StatelessWidget {
            * 为什么必须**逐名列出**而不是只说"有 N 个"：用户要判断
            * "我是不是正需要这几个源"，只有名字能回答。
            */
+          ...tvboxToolEntries(context, result.tools),
           if (result.hasNotPersisted) ...[
             const SizedBox(height: Sp.x2),
             Text(
@@ -991,6 +997,14 @@ class TvboxImportResultView extends StatelessWidget {
             for (final s in skip.take(20))
               Text(
                 '· ${s.name}：${s.reason}',
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            if (skip.length > 20)
+              Text(
+                '另有 ${skip.length - 20} 个跳过项未列出',
                 style: TextStyle(
                   fontSize: FontSizes.cap,
                   color: colors.onSurfaceVariant,

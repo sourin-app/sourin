@@ -253,6 +253,8 @@ class _ControlFocusState extends State<_ControlFocus> {
       ),
     },
     child: DecoratedBox(
+      // Filled controls paint an opaque surface over a background border.
+      position: DecorationPosition.foreground,
       decoration: BoxDecoration(
         borderRadius: Radii.rMd,
         border: highlight

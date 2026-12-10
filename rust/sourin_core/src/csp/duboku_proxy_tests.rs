@@ -74,11 +74,21 @@ async fn catalog_proxy_duboku_preserves_generated_token_query_and_error_classifi
         let error = get(&site, &target).await.unwrap_err();
         assert!(error.contains(&format!("HTTP {}", status.as_u16())) && error.contains("Failure"), "{error}");
         assert!(error.contains(classify_upstream(status.as_u16(), "Failure")), "{error}");
+        assert!(!error.contains("wd=") && !error.contains("sign=") && !error.contains("token="));
         assert_eq!(failed.hits.lock().unwrap().len(), 1);
     }
-    let malformed = serve(|_| "fixture invalid JSON".into_response()).await;
+    let echoed = serve(|r| (StatusCode::EXPECTATION_FAILED, r.uri.to_string()).into_response()).await;
+    custom(&store, &echoed.url);
+    let error = get(&site, &target).await.unwrap_err();
+    assert!(error.contains("HTTP 417") && error.contains("上游不可用"));
+    assert!(!error.contains("wd=") && !error.contains("sign=") && !error.contains("token="));
+    assert_eq!(echoed.hits.lock().unwrap().len(), 1);
+
+    let malformed = serve(|r| r.uri.to_string().into_response()).await;
     custom(&store, &malformed.url);
-    assert!(get(&site, &target).await.unwrap_err().contains("不是合法 JSON"));
+    let error = get(&site, &target).await.unwrap_err();
+    assert!(error.contains("不是合法 JSON"));
+    assert!(!error.contains("wd=") && !error.contains("sign=") && !error.contains("token="));
     assert_eq!(malformed.hits.lock().unwrap().len(), 1);
     assert!(origin.hits.lock().unwrap().is_empty(), "errors cannot retry directly");
 }

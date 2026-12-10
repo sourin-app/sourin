@@ -38,22 +38,24 @@ import '../tokens.dart';
 import 'overlay_motion.dart';
 
 /// 打开网盘链接识别对话框
-Future<void> showPanShareDialog({required BuildContext context}) {
+Future<void> showPanShareDialog({required BuildContext context, String initialText = ''}) {
   return showAppDialog<void>(
     context: context,
-    builder: (_) => const PanShareDialog(),
+    builder: (_) => PanShareDialog(initialText: initialText),
   );
 }
 
 class PanShareDialog extends StatefulWidget {
-  const PanShareDialog({super.key});
+  const PanShareDialog({super.key, this.initialText = ''});
+
+  final String initialText;
 
   @override
   State<PanShareDialog> createState() => _PanShareDialogState();
 }
 
 class _PanShareDialogState extends State<PanShareDialog> {
-  final TextEditingController _text = TextEditingController();
+  late final TextEditingController _text = TextEditingController(text: widget.initialText);
   bool _busy = false;
   String _error = '';
   PanShareStatus? _status;

@@ -191,8 +191,11 @@ void main() {
         reason: '★★★ 分流必须按 `_sawFirstFrame` 判，不能一律写 `_error`');
     expect(src.contains('class _PlaybackFailureBanner extends StatelessWidget'),
         isTrue);
-    expect(src.contains('onRetry: () => unawaited(_load()),'), isTrue,
-        reason: '★★ 横幅的「重试」必须真的重新起播（`_load`），不能只关横幅');
+    final bannerAt = src.indexOf('_PlaybackFailureBanner(\n');
+    expect(bannerAt, greaterThanOrEqualTo(0));
+    final callbackAt = src.indexOf('onRetry: () => unawaited(_retryCurrentAttempt()),', bannerAt);
+    expect(callbackAt - bannerAt, inInclusiveRange(1, 500),
+        reason: '横幅要通过当前播放尝试的入口重试');
     expect(src.contains('AppLog.write('), isTrue,
         reason: '★ 错误必须落盘 —— 端口随进程退出失效，事后只能靠日志');
 

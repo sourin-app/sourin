@@ -1,8 +1,11 @@
 // ═══════════════════════════════════════════════════════════════════════
-//  csp_Sports88 —— 「88 看球」（www.88kanqiu.la）的 Rust 重写（**本批不注册**）
+//  csp_Sports88 —— 「88 看球」的原生直播适配
 // ═══════════════════════════════════════════════════════════════════════
 //
-// # ★ 为什么**没有** `register_site!`（三条判据里第 ③ 条不成立）
+// 2026-12-05：已观察到 /live/<id>/source，解码其线路数据并提取播放器页
+// url 参数；仅处理无需分享解锁的线路。接入聚合、发现和直播页。
+// 下方为旧版静态按钮失效的历史证据，不能代表当前支持状态。
+// # 历史上未注册的原因
 // ```text
 // ① 订阅里 1 站：`.probe/ref-subscription.json` → api=csp_Sports88（ext 为 null）     ✅
 // ② 有可用 host：DEX 常量 `http://www.88kanqiu.la`（今天仍 301 → https，200 / 147KB）  ✅
@@ -46,7 +49,7 @@
 
 use async_trait::async_trait;
 use regex::Regex;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPlay, CspSite};
 
@@ -55,7 +58,7 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
 
 /// DEX 常量里的 host（逐字，`http://`；今天 301 到 https，客户端跟随即可）
-pub const DEFAULT_HOST: &str = "http://www.88kanqiu.la";
+pub const DEFAULT_HOST: &str = "https://www.88kanqiu.la";
 
 /// DEX 里 play 前的判断文案（逐字）：这一场没开始/没线路
 pub const NOT_STARTED: &str = "比赛尚未开始";
@@ -85,10 +88,6 @@ pub fn host_of(ext: &str) -> String {
         }
     }
     DEFAULT_HOST.to_string()
-}
-
-fn head(s: &str) -> String {
-    s.chars().take(160).collect::<String>().replace('\n', " ")
 }
 
 fn unescape(s: &str) -> String {
@@ -242,28 +241,94 @@ pub fn parse_detail_page(html: &str) -> Result<DetailPage, String> {
     Ok(DetailPage { title, status, lines })
 }
 
-// ══ ⚠️ **没有 `register_site!`**（判据③不成立，见文件头取证）══
+fn binary_flag(value: Option<&serde_json::Value>) -> Option<bool> {
+    match value? {
+        serde_json::Value::Bool(flag) => Some(*flag),
+        serde_json::Value::Number(n) if n.as_u64() == Some(0) => Some(false),
+        serde_json::Value::Number(n) if n.as_u64() == Some(1) => Some(true),
+        serde_json::Value::String(s) if s == "0" => Some(false),
+        serde_json::Value::String(s) if s == "1" => Some(true),
+        _ => None,
+    }
+}
+
+/// Both direct streams and the observed player wrapper are accepted; a query
+/// merely containing '.m3u8' never makes an HTML page a media stream.
+fn media_target(raw: &str, host: &str) -> Result<(reqwest::Url, reqwest::Url), String> {
+    let base = reqwest::Url::parse(&format!("{}/", host.trim_end_matches('/')))
+        .map_err(|_| "88体育服务地址无效")?;
+    let wrapper = base.join(&unescape(raw)).map_err(|_| "88体育线路地址无效")?;
+    let valid = |url: &reqwest::Url| matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some() && url.username().is_empty() && url.password().is_none();
+    let media = |url: &reqwest::Url| {
+        let path = url.path().to_ascii_lowercase();
+        path.ends_with(".m3u8") || path.ends_with(".mp4")
+    };
+    if !valid(&wrapper) { return Err("88体育线路不是有效媒体地址".into()); }
+    if media(&wrapper) { return Ok((wrapper, base)); }
+    let target = wrapper.query_pairs().find(|(key, _)| key == "url")
+        .and_then(|(_, value)| reqwest::Url::parse(&value).ok())
+        .filter(|url| valid(url) && media(url))
+        .ok_or("88体育线路不是媒体地址")?;
+    Ok((target, wrapper))
+}
+
+fn parse_source_lines(text: &str, host: &str) -> Result<Vec<CspEpisode>, String> {
+    let envelope: serde_json::Value = serde_json::from_str(text)
+        .map_err(|_| "88体育线路接口返回了无效数据")?;
+    let encoded = envelope.get("data").and_then(|v| v.as_str())
+        .filter(|s| s.is_ascii() && s.len() > 8 && s.len() <= 2 * 1024 * 1024)
+        .ok_or("88体育线路数据缺失")?;
+    // The current page strips six prefix and two suffix characters before base64.
+    let bytes = super::shared::b64_decode(&encoded[6..encoded.len()-2])
+        .map_err(|_| "88体育线路编码无效")?;
+    let payload: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|_| "88体育线路内容无效")?;
+    let links = payload.get("links").and_then(|v| v.as_array())
+        .ok_or("88体育线路列表缺失")?;
+    let requires_share = binary_flag(payload.get("shareStatus")) != Some(true)
+        && binary_flag(payload.get("shareStatusCheck")) != Some(false);
+    let mut episodes = Vec::new();
+    let mut gated = 0;
+    for link in links {
+        if binary_flag(link.get("shareLock")) != Some(false) && requires_share {
+            gated += 1;
+            continue;
+        }
+        let Some(raw) = link.get("url").and_then(|v| v.as_str()) else { continue; };
+        if media_target(raw, host).is_err() || episodes.iter().any(|e: &CspEpisode| e.id == raw) {
+            continue;
+        }
+        let title = link.get("name").and_then(|v| v.as_str()).map(unescape)
+            .filter(|s| !s.is_empty()).unwrap_or_else(|| format!("线路{}", episodes.len() + 1));
+        episodes.push(CspEpisode { id: raw.to_string(), flag: title.clone(), title });
+    }
+    if episodes.is_empty() && gated > 0 {
+        return Err("88体育该场线路需要在原站完成分享解锁，当前没有公开线路".into());
+    }
+    Ok(episodes)
+}
 
 pub struct Sports88 {
-    client: reqwest::Client,
+    client: super::http_context::CspHttpContext,
 }
 
 impl Sports88 {
     pub const CLASS: &'static str = "Sports88";
 
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
+        let client = super::http_context::CspHttpContext::new(|| reqwest::Client::builder()
             .user_agent(UA)
             .timeout(TIMEOUT)
-            .no_proxy()
-            .build()
-            .expect("build sports_88 http client");
+            .no_proxy());
         Self { client }
     }
 
     async fn get_text(&self, url: &str) -> Result<String, String> {
-        let resp = self
+        self.client.check_url(url)?;
+        let mut resp = self
             .client
+            .client()?
             .get(url)
             .header(
                 reqwest::header::ACCEPT,
@@ -271,13 +336,19 @@ impl Sports88 {
             )
             .send()
             .await
-            .map_err(|e| format!("请求失败（{url}）：{e}"))?;
+            .map_err(|_| "88体育请求未完成，请稍后重试")?;
         let status = resp.status();
-        let text = resp.text().await.map_err(|e| format!("读取失败（{url}）：{e}"))?;
         if !status.is_success() {
-            return Err(format!("HTTP {status}（{url}）：{}", head(&text)));
+            return Err(format!("88体育返回 HTTP {}", status.as_u16()));
         }
-        Ok(text)
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|_| "88体育响应读取未完成")? {
+            if body.len() + chunk.len() > 2 * 1024 * 1024 {
+                return Err("88体育响应过大".into());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(String::from_utf8_lossy(&body).into_owned())
     }
 }
 
@@ -289,6 +360,17 @@ impl Default for Sports88 {
 
 #[async_trait]
 impl CspSite for Sports88 {
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy { self.client.set_discovery_proxy(proxy); }
+        true
+    }
+
+    fn set_http_context(&self, proxy: Arc<crate::proxy::ProxyStore>, provider: &str) {
+        self.client.set_proxy(proxy, provider);
+    }
+
+    fn is_live(&self) -> bool { true }
+
     fn class(&self) -> &'static str {
         Self::CLASS
     }
@@ -303,6 +385,9 @@ impl CspSite for Sports88 {
 
     async fn list(&self, tid: &str, page: u32, ext: &str) -> Result<CspList, String> {
         let cate = tid.trim();
+        if !cate.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("88体育分类编号无效".into());
+        }
         let host = host_of(ext);
         let page = if page == 0 { 1 } else { page };
         if page > 1 {
@@ -316,7 +401,8 @@ impl CspSite for Sports88 {
         };
         let html = self.get_text(&url).await?;
         let items = parse_items(&html, &format!("分类 {cate} 第 1 页"))?;
-        Ok(CspList { items, page: 1, page_count: None, total: None })
+        let total = items.len() as u64;
+        Ok(CspList { items, page: 1, page_count: Some(1), total: Some(total) })
     }
 
     async fn search(&self, kw: &str, page: u32, ext: &str) -> Result<CspList, String> {
@@ -331,25 +417,16 @@ impl CspSite for Sports88 {
 
     async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
         let mid = id.trim();
-        if mid.is_empty() {
-            return Err("Sports88 detail 的 id（mid）为空".to_string());
+        if mid.is_empty() || !mid.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("88体育比赛编号无效".to_string());
         }
         let host = host_of(ext);
         let html = self.get_text(&format!("{host}/live/{mid}/play")).await?;
         let p = parse_detail_page(&html)?;
-        if p.lines.is_empty() {
-            // ★ 这就是本类**不注册**的那条证据：详情页拿得到标题，但拿不到线路
-            return Err(format!(
-                "「{}」没有可播线路（{}）：线路由页面里的 jsjiami 混淆脚本在浏览器里渲染，\
-                 静态 HTML 里 `.btn.btn-primary` 与 `m3u8` 都是 0 处（{} 字节）⇒ 不伪造剧集",
-                p.title,
-                p.status.clone().unwrap_or_else(|| NOT_STARTED.to_string()),
-                html.len()
-            ));
-        }
-        let episodes: Vec<CspEpisode> = p
+        let mut episodes: Vec<CspEpisode> = p
             .lines
             .iter()
+            .filter(|href| media_target(href, &host).is_ok())
             .enumerate()
             .map(|(i, href)| CspEpisode {
                 id: href.clone(),
@@ -357,6 +434,14 @@ impl CspSite for Sports88 {
                 flag: "直播".to_string(),
             })
             .collect();
+        if episodes.is_empty() {
+            let text = self.get_text(&format!("{host}/live/{mid}/source")).await?;
+            episodes = parse_source_lines(&text, &host)?;
+        }
+        if episodes.is_empty() {
+            return Err(format!("「{}」当前没有可播线路（{}）", p.title,
+                p.status.as_deref().unwrap_or(NOT_STARTED)));
+        }
         Ok(CspDetail {
             id: mid.to_string(),
             title: p.title,
@@ -368,33 +453,17 @@ impl CspSite for Sports88 {
 
     async fn play(&self, flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
         let host = host_of(ext);
-        let raw = id.trim();
-        if raw.is_empty() {
-            return Err("Sports88 play 的 id 为空".to_string());
-        }
-        let url = if raw.starts_with("http") {
-            raw.to_string()
-        } else if raw.starts_with('/') {
-            format!("{host}{raw}")
-        } else {
-            return Err(format!("Sports88 play 的 id 既不是 URL 也不是站点路径：{}", head(raw)));
-        };
-        // ★ 拒绝把"播放页"当"流地址"：那是假通（用户拿到 HTML，播放器只会报格式不支持）
-        let lower = url.to_lowercase();
-        if lower.ends_with("/play") || !(lower.contains(".m3u8") || lower.contains(".mp4")) {
-            return Err(format!(
-                "Sports88 这条线路不是媒体地址（{}）——站点现在只给播放页/由 JS 渲染的地址，\
-                 本实现不把页面 URL 当流地址（假通）",
-                head(&url)
-            ));
-        }
+        let (url, referer) = media_target(id.trim(), &host)?;
+        self.client.check_url(url.as_str())?;
         Ok(vec![CspPlay {
-            url,
-            headers: vec![("Referer".to_string(), format!("{host}/"))],
+            url: url.to_string(),
+            headers: vec![("Referer".to_string(), referer.to_string()), ("User-Agent".into(), UA.into())],
             label: Some(if flag.trim().is_empty() { "直播".to_string() } else { flag.to_string() }),
         }])
     }
 }
+
+crate::csp::register_site!(Sports88);
 
 #[cfg(test)]
 mod tests {
@@ -476,15 +545,13 @@ mod tests {
         assert_eq!(Sports88::CLASS, "Sports88");
     }
 
-    /// ★ 本批**不注册**（判据③不成立），把这条做成断言，防止下一个人"顺手注册"
     #[test]
-    fn must_not_be_registered_this_batch() {
-        assert!(
-            !crate::csp::is_implemented("csp_Sports88"),
-            "★ 详情/取流取不到（线路由混淆 JS 渲染）⇒ 不许进注册表"
-        );
-        let flat = crate::csp::shared::impl_src_only(include_str!("sports_88.rs"));
-        assert!(!flat.contains("register_site!(Sports88)"), "★ 本批 Sports88 不注册");
+    fn registered_as_live_only() {
+        assert!(crate::csp::is_implemented("csp_Sports88"));
+        let site = Sports88::new();
+        assert!(site.is_live());
+        assert!(!site.supports_search());
+        assert!(site.discovery_proxy(None));
     }
 
     #[test]
@@ -539,6 +606,74 @@ mod tests {
         let ok = rt.block_on(s.play("直播", "https://cdn.example/a.m3u8", "")).expect("m3u8 要放行");
         assert_eq!(ok[0].url, "https://cdn.example/a.m3u8");
         assert!(ok[0].headers.iter().any(|(k, _)| k == "Referer"));
+    }
+
+    fn source_payload(value: serde_json::Value) -> String {
+        serde_json::json!({"data":format!("abcdef{}ZZ",
+            super::super::shared::b64_encode(value.to_string().as_bytes()))}).to_string()
+    }
+
+    #[test]
+    fn source_decoding_keeps_names_and_excludes_locked_lines() {
+        let line = |name: &str, locked: serde_json::Value| serde_json::json!({
+            "name":name,"shareLock":locked,
+            "url":format!("https://player.invalid/m3u8.html?url=https%3A%2F%2Fcdn.invalid%2F{name}.m3u8%3Fsig%3DAbC")
+        });
+        let text = source_payload(serde_json::json!({"shareStatus":0,"shareStatusCheck":1,
+            "links":[line("open", 0.into()), line("locked",1.into()),line("unknown",serde_json::Value::Null)]}));
+        let episodes = parse_source_lines(&text, DEFAULT_HOST).unwrap();
+        assert_eq!(episodes.len(),1);
+        assert_eq!(episodes[0].title, "open");
+        assert_eq!(episodes[0].flag, "open");
+        let (url, referer) = media_target(&episodes[0].id, DEFAULT_HOST).unwrap();
+        assert_eq!(url.as_str(), "https://cdn.invalid/open.m3u8?sig=AbC");
+        assert_eq!(referer.host_str(), Some("player.invalid"));
+        let locked = source_payload(serde_json::json!({"shareStatus":0,"shareStatusCheck":1,
+            "links":[line("locked",true.into())]}));
+        assert!(parse_source_lines(&locked, DEFAULT_HOST).unwrap_err().contains("分享解锁"));
+        let permitted = source_payload(serde_json::json!({"shareStatus":0,"shareStatusCheck":0,
+            "links":[line("public",1.into())]}));
+        assert_eq!(parse_source_lines(&permitted, DEFAULT_HOST).unwrap().len(),1);
+    }
+
+    #[test]
+    fn malformed_sources_and_disguised_pages_are_rejected() {
+        for text in ["<html>error</html>", r#"{"data":"短"}"#, r#"{"data":"abcdef!!!ZZ"}"#] {
+            assert!(parse_source_lines(text, DEFAULT_HOST).is_err());
+        }
+        for raw in ["https://player.invalid/watch?x=a.m3u8",
+            "https://player.invalid/watch?url=file%3A%2F%2F%2Fmovie.mp4",
+            "https://user:secret@cdn.invalid/a.m3u8", "javascript:evil.m3u8"] {
+            assert!(media_target(raw, DEFAULT_HOST).is_err());
+        }
+        assert!(parse_source_lines(&source_payload(serde_json::json!({"links":[]})), DEFAULT_HOST).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn current_detail_endpoint_resolves_through_the_configured_proxy() {
+        use axum::response::IntoResponse;
+        let proxy = super::super::http_context::test_support::serve(|request| {
+            assert_eq!(request.method, reqwest::Method::GET);
+            match request.uri.path() {
+                "/live/42/play" => REAL_DETAIL.to_string().into_response(),
+                "/live/42/source" => source_payload(serde_json::json!({"shareStatus":0,"shareStatusCheck":0,
+                    "links":[{"name":"Q1","shareLock":0,"url":"https://player.invalid/m3u8.html?url=https%3A%2F%2Fcdn.invalid%2F42.m3u8"}]})).into_response(),
+                _ => panic!("unexpected endpoint"),
+            }
+        }).await;
+        let site = Sports88::new();
+        site.discovery_proxy(Some(reqwest::Proxy::all(&proxy.url).unwrap()));
+        assert!(site.detail("../42", "http://sports.invalid").await.is_err());
+        assert!(proxy.hits.lock().unwrap().is_empty());
+        let detail = site.detail("42", "http://sports.invalid").await.unwrap();
+        assert_eq!(detail.episodes.len(),1);
+        let line = &detail.episodes[0];
+        let streams = site.play(&line.flag, &line.id, "http://sports.invalid").await.unwrap();
+        assert_eq!(streams[0].url,"https://cdn.invalid/42.m3u8");
+        assert_eq!(streams[0].label.as_deref(),Some("Q1"));
+        assert_eq!(proxy.hits.lock().unwrap().len(),2);
+        drop(proxy);
+        assert!(site.detail("42", "http://sports.invalid").await.is_err());
     }
 
     /// ★ 真网络（默认 ignore）：读数只作取证，不影响"不注册"的结论

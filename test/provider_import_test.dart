@@ -45,6 +45,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
+import 'package:flutter/foundation.dart' show TargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:flutter_test/flutter_test.dart';
@@ -115,12 +117,21 @@ class _SourceActionFixture {
   final unexpected = <String>[];
   Completer<int>? reloadCompletion;
   int changes = 0;
+  final localDirectories = <String>[];
 
   Future<dynamic> call(String command, Map<String, dynamic>? args) async {
     commands.add(command);
     switch (command) {
       case 'list_providers':
         return [
+          if (localDirectories.isNotEmpty)
+            {
+              'id': 'local-directory',
+              'name': '本机媒体测试',
+              'kind': 'tvbox',
+              'enabled': true,
+              'capabilities': {'vod': true, 'search': true},
+            },
           {
             'id': 'tvbox-test',
             'name': 'TVBox 测试源',
@@ -163,11 +174,24 @@ class _SourceActionFixture {
         return <String, dynamic>{};
       case 'reload_plugins':
         return reloadCompletion == null ? 2 : await reloadCompletion!.future;
+      case 'import_local_directory':
+        localDirectories.add(args!['path'] as String);
+        return {'imported': [{'id': 'local-directory', 'name': '本机媒体测试'}]};
       default:
         unexpected.add(command);
         throw StateError('Unexpected native command: $command');
     }
   }
+}
+
+class _TestLocalDirectoryPicker extends FileSelectorPlatform {
+  String? directory;
+
+  @override
+  Future<String?> getDirectoryPath({
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) async => directory;
 }
 
 Future<void> _openSourcesForTest(
@@ -401,6 +425,32 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('Windows 目录选择取消不写入，确认后刷新来源', (tester) async {
+      final originalPicker = FileSelectorPlatform.instance;
+      final picker = _TestLocalDirectoryPicker();
+      FileSelectorPlatform.instance = picker;
+      addTearDown(() => FileSelectorPlatform.instance = originalPicker);
+      final fixture = _SourceActionFixture();
+      await _openSourcesForTest(tester, fixture);
+      Future<void> openPicker() async {
+        await tester.tap(miuixTooltip('更多操作'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('添加本机目录'));
+        await tester.pumpAndSettle();
+      }
+      await openPicker();
+      await tester.pumpAndSettle();
+      expect(fixture.localDirectories, isEmpty);
+      expect(fixture.changes, 0);
+
+      picker.directory = r'D:\媒体 # %\本机媒体测试';
+      await openPicker();
+      expect(fixture.localDirectories, [picker.directory]);
+      expect(fixture.changes, 1);
+      expect(find.text('本机媒体测试'), findsOneWidget);
+      expect(fixture.unexpected, isEmpty);
+    }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
     testWidgets('重新加载 JS 调用真实命令，等待期间禁用动作并在完成后恢复', (tester) async {
       final fixture = _SourceActionFixture()..reloadCompletion = Completer<int>();
       await _openSourcesForTest(tester, fixture);
@@ -509,11 +559,14 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('安装 JS'));
       await tester.pumpAndSettle();
-      expect(find.byType(SourceAddressDialog), findsOneWidget);
-      expect(tester.widget<SourceAddressDialog>(find.byType(SourceAddressDialog)).origin.kind, 'js');
-      expect(find.byKey(const ValueKey('source-address-primary')), findsOneWidget);
-      expect(find.byKey(const ValueKey('source-address-backups')), findsOneWidget);
-      await tester.tap(miuixTooltip('关闭'));
+      final editor = find.byType(PluginEditDialogBody);
+      expect(editor, findsOneWidget);
+      expect(find.byKey(const ValueKey('plugin-edit-link')), findsOneWidget);
+      expect(find.byKey(const ValueKey('plugin-edit-source')), findsOneWidget);
+      expect(tester.widget<ui.FilledButton>(
+        find.descendant(of: editor, matching: find.widgetWithText(ui.FilledButton, '安装')),
+      ).onPressed, isNull);
+      await tester.tap(find.descendant(of: editor, matching: find.text('取消')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('调整顺序'));
       await tester.pumpAndSettle();

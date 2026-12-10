@@ -355,7 +355,11 @@ pub async fn expand_detail(detail: CspDetail) -> CspDetail {
     expand_detail_with_routing(detail, None).await
 }
 
-pub(crate) async fn expand_detail_with_routing(mut detail: CspDetail, routing: Option<&PanRouting>) -> CspDetail {
+pub(crate) async fn expand_detail_with_routing(detail: CspDetail, routing: Option<&PanRouting>) -> CspDetail {
+    expand_detail_with_budget(detail, routing, std::time::Duration::from_secs(75)).await
+}
+
+pub(crate) async fn expand_detail_with_budget(mut detail: CspDetail, routing: Option<&PanRouting>, budget: std::time::Duration) -> CspDetail {
     let mut join = tokio::task::JoinSet::new();
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
     let mut shares = std::collections::HashMap::<String, Vec<usize>>::new();
@@ -373,6 +377,9 @@ pub(crate) async fn expand_detail_with_routing(mut detail: CspDetail, routing: O
             return detail;
         }
     };
+    // Prioritize the first visible choices rather than HashMap iteration order.
+    let mut shares: Vec<_> = shares.into_iter().collect();
+    shares.sort_by_key(|(_, indexes)| indexes[0]);
     for (url, indexes) in shares {
         let sem = sem.clone();
         let checker = checker.clone();
@@ -382,7 +389,7 @@ pub(crate) async fn expand_detail_with_routing(mut detail: CspDetail, routing: O
         });
     }
     let mut expanded = std::collections::HashMap::new();
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(75);
+    let deadline = tokio::time::Instant::now() + budget;
     while !join.is_empty() {
         let done = match tokio::time::timeout_at(deadline, join.join_next()).await {
             Ok(Some(done)) => done,
@@ -425,6 +432,44 @@ mod tests {
 
     fn file(fid: &str, name: &str, size: u64) -> DriveEntry {
         DriveEntry { fid: fid.into(), name: name.into(), size, is_dir: false, fid_token: None }
+    }
+
+    #[tokio::test]
+    async fn qiwei_preload_budget_keeps_every_unresolved_share_and_cancels_waiting_requests() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        use crate::csp::http_context::test_support::custom;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let observed = accepted.clone();
+        let server = tokio::spawn(async move {
+            let mut sockets = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                observed.fetch_add(1, Ordering::SeqCst);
+                sockets.push(socket);
+            }
+        });
+        let store = Arc::new(crate::proxy::ProxyStore::new());
+        custom(&store, &proxy);
+        let routing = (store, "qiwei-budget-fixture".into());
+        let episodes: Vec<_> = (0..12).map(|index| CspEpisode {
+            id: format!("https://pan.quark.cn/s/qiweiBudget{index}"),
+            title: format!("Choice {index}"), flag: "Quark".into(),
+        }).collect();
+        let original: Vec<_> = episodes.iter().map(|e| (e.id.clone(), e.title.clone(), e.flag.clone())).collect();
+        let detail = CspDetail {id:"movie".into(),title:"Film".into(),cover:Some("cover.jpg".into()),episodes,..Default::default()};
+        let started = std::time::Instant::now();
+        let result = expand_detail_with_budget(detail, Some(&routing), std::time::Duration::from_millis(200)).await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        assert_eq!(result.cover.as_deref(), Some("cover.jpg"));
+        assert_eq!(result.episodes.iter().map(|e| (e.id.clone(),e.title.clone(),e.flag.clone())).collect::<Vec<_>>(), original);
+        assert!(accepted.load(Ordering::SeqCst) > 0, "a real proxy request must be pending");
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        let count = accepted.load(Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        assert_eq!(accepted.load(Ordering::SeqCst), count, "queued shares must not start after the budget expires");
+        server.abort();
+        let _ = server.await;
     }
 
     #[test]

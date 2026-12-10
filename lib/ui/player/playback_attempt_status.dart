@@ -46,7 +46,7 @@ class PlaybackAttemptCancelled implements Exception {
 }
 
 /// One token owns one episode/line attempt, including all late completions.
-/// Duplicate status events and oscillating cache percentages are not progress.
+/// Duplicate status events and oscillating cache ranges are not progress.
 class PlaybackAttemptStatus {
   static const pollInterval = Duration(seconds: 1);
   static const metadataIdleLimit = Duration(seconds: 45);
@@ -63,6 +63,8 @@ class PlaybackAttemptStatus {
   Duration? _pausedAt;
   bool _hasFrame = false;
   bool _buffering = false;
+  String? _transferHandle;
+  int _transferBytes = 0;
   int _nextResumeSeek = 0;
   int? _resumeSeek;
   Duration? _resumeTarget;
@@ -79,7 +81,6 @@ class PlaybackAttemptStatus {
   int _nextUserSeek = 0;
   final Set<int> _userSeeksInFlight = <int>{};
   bool _awaitingUserSeekEcho = false;
-  double? bufferPercent;
   PlaybackAttemptTimeout? timeout;
 
   bool get terminal =>
@@ -93,6 +94,23 @@ class PlaybackAttemptStatus {
               phase != PlaybackAttemptPhase.ended));
   bool accepts(int token) => token == _token && !terminal;
   bool get hasFrame => _hasFrame;
+
+  // A first-frame deadline ends the UI wait, but the already opened file and
+  // its native seek can still finish. A replacement or any other failure
+  // retires that seek as usual.
+  bool ownsResumeSeek(int token, int? seek) =>
+      token == _token && seek != null && seek == _resumeSeek &&
+      (accepts(token) || timeout?.phase == PlaybackAttemptPhase.firstFrame);
+
+  bool recoverFirstFrameWait(int token, Duration now) {
+    if (token != _token || timeout?.phase != PlaybackAttemptPhase.firstFrame) {
+      return false;
+    }
+    timeout = null;
+    phase = PlaybackAttemptPhase.firstFrame;
+    _lastProgress = now;
+    return true;
+  }
 
   int begin({
     required PlaybackAttemptPhase phase,
@@ -109,11 +127,12 @@ class PlaybackAttemptStatus {
     _pausedAt = null;
     _hasFrame = false;
     _buffering = false;
+    _transferHandle = null;
+    _transferBytes = 0;
     _clearResumeSeek();
     _confirmResumePosition();
     _userSeeksInFlight.clear();
     _awaitingUserSeekEcho = false;
-    bufferPercent = null;
     timeout = null;
     return _token;
   }
@@ -163,18 +182,33 @@ class PlaybackAttemptStatus {
     return false;
   }
 
-  bool observeBuffer(int token, Duration end, Duration now, {double? percent}) {
+  bool observeBuffer(int token, Duration end, Duration now) {
     if (!accepts(token) ||
         phase == PlaybackAttemptPhase.details ||
         phase == PlaybackAttemptPhase.resolving) {
       return false;
     }
-    if (percent != null && percent.isFinite && percent >= 0 && percent <= 100) {
-      bufferPercent = percent;
-    }
     if (end <= _bufferHighWater) return false;
     _bufferHighWater = end;
     _lastProgress = now;
+    return true;
+  }
+
+  void bindTransfer(int token, String handle) {
+    if (!accepts(token) || _transferHandle != null) return;
+    _transferHandle = handle;
+    _transferBytes = 0;
+  }
+
+  bool observeTransfer(int token, String handle, int bytes, Duration observedAt) {
+    if (!accepts(token) || handle != _transferHandle || _hasFrame ||
+        phase != PlaybackAttemptPhase.firstFrame || _pausedAt != null ||
+        bytes <= _transferBytes) {
+      return false;
+    }
+    _transferBytes = bytes;
+    if (observedAt <= _lastProgress) return false;
+    _lastProgress = observedAt;
     return true;
   }
 
@@ -275,7 +309,7 @@ class PlaybackAttemptStatus {
   }
 
   bool prepareResumeSeek(int token, int? seek, Duration target, Duration now) {
-    if (!accepts(token) || seek == null || seek != _resumeSeek) return false;
+    if (!ownsResumeSeek(token, seek)) return false;
     _resumeTarget = target;
     _resumeCommandCompleted = false;
     _resumeAwaitingBaseline = true;
@@ -288,7 +322,7 @@ class PlaybackAttemptStatus {
   }
 
   bool completeResumeSeek(int token, int? seek) {
-    if (!accepts(token) || seek == null || seek != _resumeSeek) return false;
+    if (!ownsResumeSeek(token, seek)) return false;
     _resumeCommandCompleted = true;
     _resumeAwaitingBaseline = true;
     return true;
@@ -365,14 +399,15 @@ class PlaybackAttemptStatus {
         : mediaIdleLimit;
     if (now - _lastProgress < limit) return null;
     timeout = PlaybackAttemptTimeout(phase);
-    _clearResumeSeek();
+    if (phase != PlaybackAttemptPhase.firstFrame) _clearResumeSeek();
     phase = PlaybackAttemptPhase.failed;
     return timeout;
   }
 
   void fail(int token) {
-    if (accepts(token)) {
+    if (accepts(token) || ownsResumeSeek(token, _resumeSeek)) {
       _clearResumeSeek();
+      timeout = null;
       phase = PlaybackAttemptPhase.failed;
     }
   }

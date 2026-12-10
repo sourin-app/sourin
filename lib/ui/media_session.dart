@@ -62,6 +62,17 @@ abstract interface class MediaLineSession {
   void selectEpisodeLine(String flag);
 }
 
+/// Detail and player controls share one cross-provider transition.
+abstract interface class MediaSourceSession {
+  Future<void> switchSource({
+    required String provider,
+    required String id,
+    required String title,
+    Duration? resumeFrom,
+    int? episodeIndex,
+  });
+}
+
 /// Escape bubbling from the embedded detail controls uses the player exit path.
 abstract interface class MediaDetailKeyboardSession {
   bool handleDetailEscape(KeyEvent event);

@@ -9,6 +9,40 @@ void main() {
       PlaybackAttemptStatus()
         ..begin(phase: phase, now: zero, contextLabel: '作品 · 第2集 · 线路甲');
 
+  test('WebDAV fresh bytes renew first frame wait but repeats and rollback expire', () {
+    final a = begin(PlaybackAttemptPhase.firstFrame);
+    a.bindTransfer(a.token, 'current');
+    for (var t = 50; t <= 150; t += 50) {
+      expect(a.observeTransfer(a.token, 'current', t * 256, sec(t)), isTrue);
+      expect(a.check(a.token, sec(t + 49)), isNull);
+    }
+    expect(a.observeTransfer(a.token, 'other', 999999, sec(200)), isFalse);
+    expect(a.observeTransfer(a.token, 'current', 150 * 256, sec(200)), isFalse);
+    expect(a.observeTransfer(a.token, 'current', 1, sec(209)), isFalse);
+    expect(a.check(a.token, sec(210))?.phase, PlaybackAttemptPhase.firstFrame);
+  });
+
+  test('old, paused and post-frame transfers cannot renew an attempt', () {
+    final a = begin(PlaybackAttemptPhase.firstFrame);
+    final old = a.token;
+    a.bindTransfer(old, 'old');
+    a.begin(phase: PlaybackAttemptPhase.firstFrame, now: sec(5), contextLabel: 'new');
+    a.bindTransfer(a.token, 'new');
+    expect(a.observeTransfer(old, 'old', 1024, sec(50)), isFalse);
+    expect(a.observeTransfer(a.token, 'old', 1024, sec(50)), isFalse);
+    a.pause(a.token, true, sec(10));
+    expect(a.observeTransfer(a.token, 'new', 1024, sec(40)), isFalse);
+    a.pause(a.token, false, sec(50));
+    expect(a.observeTransfer(a.token, 'new', 2048, sec(9)), isFalse);
+    expect(a.check(a.token, sec(105))?.phase, PlaybackAttemptPhase.firstFrame);
+    final b = begin(PlaybackAttemptPhase.firstFrame);
+    b.bindTransfer(b.token, 'current');
+    b.firstFrame(b.token, sec(1));
+    b.buffering(b.token, true, sec(2));
+    expect(b.observeTransfer(b.token, 'current', 4096, sec(50)), isFalse);
+    expect(b.check(b.token, sec(62))?.phase, PlaybackAttemptPhase.buffering);
+  });
+
   for (final phase in [
     PlaybackAttemptPhase.details,
     PlaybackAttemptPhase.resolving,
@@ -50,15 +84,10 @@ void main() {
     () {
       final a = begin(PlaybackAttemptPhase.firstFrame);
       final token = a.token;
-      a.observeBuffer(token, sec(3), sec(1), percent: 70);
+      a.observeBuffer(token, sec(3), sec(1));
       for (var time = 2; time <= 60; time++) {
         a.buffering(token, time.isEven, sec(time));
-        a.observeBuffer(
-          token,
-          sec(time.isEven ? 2 : 3),
-          sec(time),
-          percent: 80,
-        );
+        a.observeBuffer(token, sec(time.isEven ? 2 : 3), sec(time));
       }
       expect(a.check(token, sec(61))?.phase, PlaybackAttemptPhase.firstFrame);
     },
@@ -201,12 +230,10 @@ void main() {
     },
   );
 
-  test('unknown buffer readings never invent percentages or progress', () {
+  test('zero buffer readings never renew the deadline', () {
     final a = begin(PlaybackAttemptPhase.firstFrame);
-    a.observeBuffer(a.token, zero, sec(20), percent: double.nan);
-    expect(a.bufferPercent, isNull);
-    a.observeBuffer(a.token, zero, sec(40), percent: 101);
-    expect(a.bufferPercent, isNull);
+    expect(a.observeBuffer(a.token, zero, sec(20)), isFalse);
+    expect(a.observeBuffer(a.token, zero, sec(40)), isFalse);
     expect(a.check(a.token, sec(60))?.phase, PlaybackAttemptPhase.firstFrame);
   });
 

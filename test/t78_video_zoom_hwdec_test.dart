@@ -26,6 +26,9 @@ import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:sourin_spike/ui/player_page.dart' show videoZoomToMpv;
+import 'package:sourin_spike/ui/player/player_bottom_bar.dart';
+import 'package:sourin_spike/ui/player/player_popover.dart'
+    show PopoverController;
 import 'package:sourin_spike/ui/widgets/player_settings_sheet.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
@@ -419,16 +422,20 @@ void main() {
        *   用户设的缩放播完一集就没了。
        * ★ 红度证明：把这一行删掉 ⇒ 这条红（真机上的症状是「换集后缩放丢了」）。
        */
-      // ★ `await _player.open(` 全页有 2 处（`_load()` 那条 + `_startPlayback()` 那条）；
-      //   这里要钉的是**起播**那条，所以先定位 `_startPlayback(` 再往后找。
-      final iStart = _page.indexOf('Future<void> _startPlayback(');
-      expect(iStart, greaterThan(0), reason: '找不到 _startPlayback() —— 函数被改名了？');
-      final i = _page.indexOf('await _player.open(', iStart);
-      expect(i, greaterThan(iStart),
-          reason: '★ _startPlayback() 里必须还有一条 await _player.open(');
-      final window = _page.substring(i, (i + 900).clamp(0, _page.length));
-      expect(window.contains('unawaited(_applyVideoZoom());'), isTrue,
-          reason: '★ open() 之后 900 字符内必须重新下发 video-zoom');
+      // 起播现在通过可取消的 _awaitAttempt 等待 open；只检查这个方法体。
+      final start = sourceBlock(
+        _page,
+        'Future<void> _startPlayback(StreamCandidate st) async {',
+      );
+      final open = indexOfExactly(
+        start,
+        'await _awaitAttempt(_player.open(media, play: play), attemptToken);',
+      );
+      final zoom = indexOfExactly(start, 'unawaited(_applyVideoZoom());');
+      expect(zoom, greaterThan(open), reason: '新媒体打开完成后才重新下发缩放');
+      final window = start.substring(open, zoom);
+      expect(window.contains('if (!isCurrentOpen()) {'), isTrue,
+          reason: '已过期的起播不能把缩放设置带到新媒体');
       expect(window.contains('await _player.seek('), isFalse,
           reason: '★ 起播这条路上不许出现 seek（player_capability_test.dart:419-445 的判据）');
     });
@@ -681,17 +688,9 @@ void main() {
       expect(_sheetSrc.contains('_savePlayPref'), isFalse);
     });
 
-    test('⑨ 旧回归面未破：全页只一个横向滚动容器，里面的滑杆是音量那一根', () {
-      /*
-       * ★ 2026-10-10：底栏整体搬进了 `lib/ui/player/player_bottom_bar.dart`，
-       *   变量名也换了（`compactRow` → `wide` 分支、`row` → `Row(...)`）。
-       *   这条真正要守的是：**横向滚动容器全页只有一个**（多一个就意味着
-       *   底栏某处又长出一条滑动区，用户会发现底栏能横着拖），
-       *   且那个容器里只该有音量那一根滑杆。
-       */
+    test('⑨ 音量和缩放各有一个滑杆，弹幕设置保留直接入口', () {
+      // 横向滚动区按下方的实际宽窄布局测试，不再统计互斥分支的源码总数。
       final bar = File('lib/ui/player/player_bottom_bar.dart').readAsStringSync();
-      indexOfExactly(bar, 'Axis.horizontal', want: 1,
-          why: '★ 全页只允许底栏那一个横向滚动容器');
       // 缩放滑杆用 `min: 50 / max: 200`，音量滑杆用 `max: 100` ——
       // 用量程来区分两者，比按容器切片更抗重构。
       indexOfExactly(bar, 'max: 100,', want: 1,
@@ -714,4 +713,58 @@ void main() {
           reason: '★ 弹幕设置回到底栏（Owner 第 1 条：一个开关,一个设置）');
     });
   });
+
+  for (final width in [460.0, 960.0]) {
+    testWidgets('only one horizontal controls scroller at width $width',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 800);
+      addTearDown(tester.view.reset);
+      final controller = PopoverController();
+      final position = ValueNotifier(Duration.zero);
+      addTearDown(controller.dispose);
+      addTearDown(position.dispose);
+      await tester.pumpWidget(_host(PlayerBottomBar(
+        controller: controller,
+        playing: false,
+        positionListenable: position,
+        duration: const Duration(minutes: 10),
+        isLive: false,
+        rate: 1,
+        volume: 0,
+        muted: true,
+        fullscreen: false,
+        onTogglePlay: () {},
+        onSeek: (_) {},
+        onVolume: (_) {},
+        onToggleMute: () {},
+        onRate: (_) {},
+        onToggleFullscreen: () {},
+        onEpisodes: () {},
+        hasEpisodes: true,
+        showEpisodeNav: false,
+        onNext: () {},
+        hasNext: false,
+        more: const PlayerMoreMenuData(groups: []),
+        zoomOpen: true,
+        onVideoZoom: (_) {},
+        onZoomToggle: () {},
+      )));
+      await tester.pumpAndSettle();
+      final horizontal = find.byWidgetPredicate((widget) =>
+          widget is SingleChildScrollView &&
+          widget.scrollDirection == Axis.horizontal);
+      expect(horizontal, findsOneWidget);
+      final sliders = find.byType(ui.Slider);
+      expect(tester.widgetList<ui.Slider>(sliders).where((s) => s.max == 100),
+          hasLength(1));
+      final zoom = find.byWidgetPredicate((widget) =>
+          widget is ui.Slider && widget.min == 50 && widget.max == 200);
+      expect(zoom, findsOneWidget);
+      expect(find.ancestor(of: zoom, matching: horizontal), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    });
+  }
 }

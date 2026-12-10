@@ -47,6 +47,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 
 import 'miuix_controls.dart' as ui;
+import 'tvbox_tool_entries.dart';
 
 import '../../core/ffi.dart' show userErrorText;
 import '../../core/sourin_api.dart';
@@ -441,7 +442,7 @@ class _TvboxUpdateDialogState extends State<TvboxUpdateDialog> {
   ///    那次**不能**把更新结果面板清掉，否则用户刚看到的「已更新 3 个」
   ///    会在半秒后消失，像是没生效。
   Future<void> _checkNow({bool keepApplied = false}) async {
-    if (_checking) return;
+    if (_checking || _updating) return;
     setState(() {
       _checking = true;
       _error = null;
@@ -457,6 +458,7 @@ class _TvboxUpdateDialogState extends State<TvboxUpdateDialog> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
+        _check = null;
         _checking = false;
         _error = '检测更新失败：$e';
       });
@@ -465,7 +467,11 @@ class _TvboxUpdateDialogState extends State<TvboxUpdateDialog> {
 
   /// 一键应用远端的变化
   Future<void> _applyUpdate() async {
-    if (_updating) return;
+    final pending = _check?.itemOf(widget.id);
+    if (_savingLink || _checking || _updating || pending == null || !pending.ok ||
+        (!pending.hasChanges && pending.removed.isEmpty)) {
+      return;
+    }
     setState(() {
       _updating = true;
       _error = null;
@@ -618,6 +624,18 @@ class _TvboxUpdateDialogState extends State<TvboxUpdateDialog> {
                   ),
                   const SizedBox(height: Sp.x2),
 
+                  if (it != null && it.ok && !it.multiRepo) ...[
+                    if (it.error != null) _failLine(colors, it.error),
+                    if (_applied?.tools.isEmpty ?? true)
+                      ...tvboxToolEntries(context, it.tools),
+                    if (it.remoteNeedsConfiguration > 0)
+                      Text('${it.remoteNeedsConfiguration} 个站点待配置'),
+                    if (it.remoteUnsupported > 0)
+                      Text('${it.remoteUnsupported} 个站点尚未接入'),
+                    if (it.remoteNeedsConfiguration > 0 || it.remoteUnsupported > 0)
+                      const SizedBox(height: Sp.x2),
+                  ],
+
                   /*
                    * ★ 有变化才出现「更新」区 —— **绝不自动应用**
                    *
@@ -731,6 +749,8 @@ class _TvboxUpdateDialogState extends State<TvboxUpdateDialog> {
         : '新增 ${it.added.length} · 变更 ${it.changed.length}';
     final text = hasActionableDifference
         ? '发现更新：$updateDescription'
+        : it.error != null
+        ? '部分站点未完成检查'
         : '已是最新（远端 ${it.remoteConvertible} 个可转换站点）';
     return Text(
       text,
@@ -784,7 +804,7 @@ class _TvboxUpdateDialogState extends State<TvboxUpdateDialog> {
       contentPadding: EdgeInsets.zero,
       dense: true,
       value: value,
-      onChanged: _updating ? null : onChanged,
+      onChanged: _savingLink || _checking || _updating ? null : onChanged,
       title: Text(
         label,
         style: TextStyle(fontSize: FontSizes.sm, color: colors.onSurface),
@@ -871,7 +891,7 @@ class _TvboxUpdateDialogState extends State<TvboxUpdateDialog> {
       ),
       const SizedBox(height: Sp.x3),
       ui.FilledButton.icon(
-        onPressed: _updating ? null : _applyUpdate,
+        onPressed: _savingLink || _checking || _updating ? null : _applyUpdate,
         icon: const Icon(AppIcons.download_done, size: 16),
         label: Text(_updating ? '更新中…' : '应用更新'),
       ),
@@ -1099,6 +1119,8 @@ class TvboxUpdateResultView extends StatelessWidget {
         ),
         _tvboxUpdateClockWarning(colors, r),
         ..._liveOutcomeRows(colors, r),
+        ...tvboxToolEntries(context, r.tools),
+        ..._unsupportedRows(colors, r),
         if (r.removed.isNotEmpty) ...[
           const SizedBox(height: Sp.x1),
           Text(
@@ -1175,7 +1197,9 @@ class TvboxUpdateResultView extends StatelessWidget {
       if (r.failed.isNotEmpty) ...[
         const SizedBox(height: Sp.x1),
         Text(
-          '${r.failed.length} 个源更新失败，本次变更未应用；已有配置保留',
+          r.updated
+              ? '${r.failed.length} 个源更新失败，失败项未应用'
+              : '${r.failed.length} 个源更新失败，本次变更未应用；已有配置保留',
           style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
         ),
         for (final site in r.failed) _failureRow(colors, site, site.reason),
@@ -1199,6 +1223,8 @@ class TvboxUpdateResultView extends StatelessWidget {
           ),
         ),
       ],
+      ...tvboxToolEntries(context, r.tools),
+      ..._unsupportedRows(colors, r),
       if (r.removed.isNotEmpty) ...[
         const SizedBox(height: Sp.x1),
         Text(
@@ -1214,13 +1240,64 @@ class TvboxUpdateResultView extends StatelessWidget {
     ]);
   }
 
+  List<Widget> _unsupportedRows(ColorScheme colors, TvboxSourceUpdate result) => [
+    if (result.needsConfiguration.isNotEmpty) ...[
+      const SizedBox(height: Sp.x2),
+      Text('${result.needsConfiguration.length} 个站点待配置'),
+      for (final site in result.needsConfiguration)
+        Text(
+          '${site.name.trim().isEmpty ? '未命名源' : site.name}：'
+          '${site.reason?.trim().isNotEmpty == true ? site.reason!.trim() : '缺少源配置'}',
+          style: TextStyle(fontSize: FontSizes.cap, color: colors.onSurfaceVariant),
+        ),
+    ],
+    if (result.skippedByType > 0) ...[
+      const SizedBox(height: Sp.x2),
+      Text('${result.skippedByType} 个订阅条目尚不兼容，未加入源列表'),
+      for (final site in result.unsupported)
+        Text('${site.name.trim().isEmpty ? '未命名源' : site.name}：${_unsupportedReason(site)}',
+          style: TextStyle(fontSize: FontSizes.cap, color: colors.onSurfaceVariant)),
+    ],
+  ];
+
+  String _unsupportedReason(TvboxRemoteSite site) {
+    final reason = site.reason ?? '';
+    final plugin = RegExp(r'^csp_[A-Za-z0-9_]+').firstMatch(reason)?.group(0);
+    if (plugin != null) return '$plugin 插件尚未支持';
+    if (reason.contains('spider') || reason.contains('脚本')) return '此脚本运行方式尚未支持';
+    return '此订阅类型尚未支持';
+  }
+
   Widget _failureRow(ColorScheme colors, TvboxRemoteSite site, String? reason) {
     final name = site.name.trim().isEmpty ? '未命名源' : site.name;
-    final summary = SourceFailure.fromError(reason ?? '').safeSummary;
+    final knownVerificationFailure =
+        site.api == 'csp_Kanya' &&
+        reason == 'csp_Kanya 探测失败：network: 看鸭要求人机验证，当前未取得内容';
+    final summary = knownVerificationFailure
+        ? '站点要求人机验证，当前无法读取内容'
+        : _probeFailureSummary(reason ?? '');
     return Text(
       '$name：$summary',
       style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
     );
+  }
+
+  String _probeFailureSummary(String reason) {
+    final marker = reason.indexOf(' 探测失败：');
+    if (marker >= 0) {
+      final message = reason.substring(marker + ' 探测失败：'.length)
+          .replaceAll(RegExp(r'`https?://[^`\r\n]*`', caseSensitive: false), ' ')
+          .replaceAll(RegExp(r'https?://[^\s<>]+', caseSensitive: false), ' ')
+          .replaceAll(RegExp(r'\b(?:authorization|cookie|set-cookie|x-api-key)\s*[:=][^\r\n]*',
+              caseSensitive: false), ' ')
+          .trim();
+      if (message.contains('签名密钥未取证')) return '缺少请求签名配置';
+      if (message.contains('握手「未取证」')) return '当前版本尚未支持此源的握手协议';
+      if (message.contains('还未登录') && message.endsWith('请前往【配置中心】登录')) {
+        return '请先在配置中心登录账号';
+      }
+    }
+    return SourceFailure.fromError(reason).safeSummary;
   }
 }
 

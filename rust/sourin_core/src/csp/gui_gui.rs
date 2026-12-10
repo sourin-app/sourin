@@ -320,6 +320,10 @@ impl Default for GuiGui {
 
 #[async_trait]
 impl CspSite for GuiGui {
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy { self.client.set_discovery_proxy(proxy); }
+        true
+    }
     fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
         self.client.set_proxy(proxy, provider);
     }
@@ -354,6 +358,8 @@ impl CspSite for GuiGui {
         let _ = ext; // 本类没有 ext（站点写死）
         self.search_at(&search_url(kw), kw, page).await
     }
+
+    fn is_search_only(&self) -> bool { true }
 
     fn supports_search(&self) -> bool {
         true

@@ -55,6 +55,7 @@ Future<void> _mount(
   PopoverController controller,
   List<String> actions, {
   double playerHeight = _playerHeight,
+  bool openOnMount = true,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(860, 904);
@@ -117,6 +118,7 @@ Future<void> _mount(
   );
   bottomInset.value = tester.getSize(find.byType(PlayerBottomBar)).height;
   await tester.pump();
+  if (!openOnMount) return;
   controller.toggleOpen(PlayerPopoverIds.more);
   await tester.pump();
   await tester.pump(Motion.fast);
@@ -135,6 +137,44 @@ Future<void> _unmount(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'choosing a More action from the keyboard returns to its button',
+    (tester) async {
+      final controller = PopoverController();
+      addTearDown(controller.dispose);
+      final actions = <String>[];
+      try {
+        await _mount(tester, controller, actions, openOnMount: false);
+        final anchor = tester.widget<PopoverAnchorButton>(
+          find.byWidgetPredicate(
+            (widget) =>
+                widget is PopoverAnchorButton &&
+                widget.id == PlayerPopoverIds.more,
+          ),
+        );
+        final focus = anchor.focusNode!;
+        focus.requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(controller.openId, PlayerPopoverIds.more);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(Focus.of(tester.element(_label('截图'))).hasPrimaryFocus, isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(actions, ['截图:closed']);
+        expect(focus.hasPrimaryFocus, isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(controller.openId, PlayerPopoverIds.more);
+      } finally {
+        await _unmount(tester);
+      }
+    },
+  );
+
   testWidgets(
     'short player More menu keeps all groups and scrolls by mouse wheel to the last action',
     (tester) async {

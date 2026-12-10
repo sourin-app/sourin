@@ -12,7 +12,7 @@
 //   ⇒ host 与 token 只能来自 ext。缺 ext ⇒ **没有任何东西可请求**。
 // ```
 //
-// # ★ 为什么不注册（`register_site!` 缺席，这是**被判据逼出来的**）
+// # 历史未注册原因（已由 needs_ext、远程配置加载和订阅相对地址解析解决）
 //
 // ```text
 // 本仓判例（`2026-10-28-csp-25-classes-implement-vs-register.md`）的判据②：
@@ -64,11 +64,16 @@
 // ```
 
 use async_trait::async_trait;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
+use tokio::sync::OnceCell;
 
 use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPlay, CspSite};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
+const FILE_METADATA_TTL: Duration = Duration::from_secs(60);
+const FILE_METADATA_LIMIT: usize = 256;
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                   (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
@@ -90,12 +95,9 @@ pub struct AlistDrive {
     pub token: String,
     /// 起始路径（`/` 默认）
     pub root: String,
-}
-
-fn brief(s: &str) -> String {
-    let t = s.trim();
-    let cut = t.char_indices().nth(160).map(|(i, _)| i).unwrap_or(t.len());
-    format!("{}…（共 {} 字节）", &t[..cut], t.len())
+    pub username: String,
+    pub password: String,
+    pub path_password: String,
 }
 
 /// 去掉结尾斜杠（`https://x/` 与 `https://x` 必须是同一个 base，否则拼出 `//api/…`）
@@ -146,7 +148,7 @@ fn normalize_path(p: &str) -> String {
 /// ```json
 /// {"drives":[{"name":"我的","server":"https://alist.example","token":"…","root":"/"}]}
 /// {"server":"https://alist.example","token":"…"}
-/// {"server":"https://alist.example","username":"u","password":"p"}   // 需登录换 token（未实现）
+/// {"server":"https://alist.example","username":"u","password":"p"}
 /// ```
 pub fn parse_conf(ext: &str) -> Result<Vec<AlistDrive>, String> {
     let t = ext.trim();
@@ -158,10 +160,10 @@ pub fn parse_conf(ext: &str) -> Result<Vec<AlistDrive>, String> {
         );
     }
     if t.starts_with('{') || t.starts_with('[') {
-        let v: serde_json::Value = serde_json::from_str(t)
-            .map_err(|e| format!("ext 看起来是 JSON 但解析失败（{e}）：{}", brief(t)))?;
+        let v = crate::tvbox::parse_loose_json(t)
+            .map_err(|_| "AList 配置不是有效 JSON".to_string())?;
         let mut out = Vec::new();
-        if let Some(arr) = v.get("drives").and_then(|d| d.as_array()) {
+        if let Some(arr) = v.get("drives").and_then(|d| d.as_array()).or_else(|| v.as_array()) {
             for it in arr {
                 out.push(drive_of(it)?);
             }
@@ -195,8 +197,9 @@ fn drive_of(v: &serde_json::Value) -> Result<AlistDrive, String> {
     if base.is_empty() {
         return Err("这一项没有 server（你的 AList 地址）—— 不许猜域名".to_string());
     }
-    if !(base.starts_with("http://") || base.starts_with("https://")) {
-        return Err(format!("server 必须是 http(s) 绝对地址，收到 `{base}`"));
+    if !reqwest::Url::parse(base).is_ok_and(|url| matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some() && url.username().is_empty() && url.password().is_none()) {
+        return Err("server 必须是 http(s) 绝对地址".into());
     }
     Ok(AlistDrive {
         name: v
@@ -214,6 +217,9 @@ fn drive_of(v: &serde_json::Value) -> Result<AlistDrive, String> {
         root: normalize_path(
             v.get("root").and_then(|x| x.as_str()).unwrap_or("/"),
         ),
+        username: v.get("username").and_then(|x| x.as_str()).unwrap_or("").into(),
+        password: v.get("password").and_then(|x| x.as_str()).unwrap_or("").into(),
+        path_password: v.get("pathPassword").and_then(|x| x.as_str()).unwrap_or("").into(),
     })
 }
 
@@ -221,23 +227,64 @@ fn drive_of(v: &serde_json::Value) -> Result<AlistDrive, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlistFile {
     pub name: String,
-    pub is_dir: bool,
+    pub is_dir: Option<bool>,
     pub size: u64,
+    pub parent: Option<String>,
+    pub thumb: Option<String>,
 }
 
 /// 响应信封：AList 是 `{"code":200,"message":"success","data":{…}}`
 fn check(v: &serde_json::Value, http: u16) -> Result<(), String> {
-    let code = v.get("code").and_then(|c| c.as_i64()).unwrap_or(200);
+    if http == 429 {
+        return Err("network: AList 上游限流（HTTP 429），请稍后重试".into());
+    }
+    if !(200..300).contains(&http) {
+        return Err(status_error(http, None));
+    }
+    let code = v.get("code").and_then(|c| c.as_i64()).ok_or("parse: AList 响应缺少状态码")?;
     if code != 200 {
         let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("");
-        let hint = if msg.contains(GUEST_DISABLED) {
-            "（这台服务关了访客访问 ⇒ 需要在 ext 里给 token）"
-        } else {
-            ""
-        };
-        return Err(format!("AList 返回 code={code}（HTTP {http}）：{msg}{hint}"));
+        if code == 429 || ((500..600).contains(&code)
+            && msg.to_ascii_lowercase().contains("the request has been throttled"))
+        {
+            return Err(format!("network: AList 上游限流（HTTP {http}，code={code}），请稍后重试"));
+        }
+        if msg.contains(GUEST_DISABLED) {
+            return Err(format!("unauthorized: AList 已关闭访客访问（{GUEST_DISABLED}），请检查源配置中的账号或 token"));
+        }
+        return Err(status_error(http, Some(code)));
     }
     Ok(())
+}
+
+fn status_error(http: u16, code: Option<i64>) -> String {
+    let status = match code {
+        Some(code) => format!("HTTP {http}，code={code}"),
+        None => format!("HTTP {http}"),
+    };
+    match code.unwrap_or(i64::from(http)) {
+        401 | 403 => format!("unauthorized: AList 拒绝访问（{status}），请检查源账号和目录权限"),
+        404 => format!("not_found: AList 找不到所选路径（{status}）"),
+        _ => format!("network: AList 请求被服务拒绝（{status}）"),
+    }
+}
+
+fn search_failure(errors: &[String]) -> String {
+    let Some(first) = errors.first() else {
+        return "network: AList 没有完成搜索".into();
+    };
+    if errors.iter().all(|error| error == first) {
+        return first.clone();
+    }
+    let known_prefixes = ["network", "unauthorized", "not_found", "parse"];
+    let kind = known_prefixes.iter().find(|kind| {
+        errors.iter().all(|error| error.split_once(':').is_some_and(|(prefix, _)| prefix == **kind))
+    });
+    let summary = format!("AList 有 {} 台服务搜索失败，请分别检查源设置", errors.len());
+    match kind {
+        Some(kind) => format!("{kind}: {summary}"),
+        None => summary,
+    }
 }
 
 /// 抽条目（DEX：`data` → `content`；搜索是 `data.content`，列表也是；`files` 是另一形态）
@@ -262,31 +309,24 @@ fn parse_files(v: &serde_json::Value) -> Vec<AlistFile> {
         }
         out.push(AlistFile {
             name: name.to_string(),
-            is_dir: it.get("is_dir").and_then(|x| x.as_bool()).unwrap_or(false),
+            is_dir: it.get("is_dir").and_then(|x| x.as_bool()),
             size: it.get("size").and_then(|x| x.as_u64()).unwrap_or(0),
+            parent: it.get("parent").and_then(|x| x.as_str()).map(str::to_owned),
+            thumb: it.get("thumb").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(str::to_owned),
         });
     }
     out
 }
 
-/// 直链（DEX：`data` → `raw_url`，可能还带 `sign`）
-///
-/// ★ `?sign=` 的拼法是**推断**（DEX 只有两个字面量），见文件头 ②。
+/// raw_url belongs to the storage driver. The separate sign is for AList's /d
+/// endpoint, not another parameter to append to an upstream signed URL.
 pub fn raw_url_of(v: &serde_json::Value) -> Option<String> {
     let data = v.get("data")?;
     let raw = data.get("raw_url").and_then(|x| x.as_str()).unwrap_or("").trim();
     if raw.is_empty() {
         return None;
     }
-    if raw.contains("sign=") {
-        return Some(raw.to_string());
-    }
-    let sign = data.get("sign").and_then(|x| x.as_str()).unwrap_or("").trim();
-    if sign.is_empty() {
-        return Some(raw.to_string());
-    }
-    let sep = if raw.contains('?') { '&' } else { '?' };
-    Some(format!("{raw}{sep}sign={sign}"))
+    Some(raw.to_string())
 }
 
 /// 人读大小
@@ -307,46 +347,146 @@ fn human_size(b: u64) -> String {
 
 /// csp_AList
 pub struct AList {
-    client: reqwest::Client,
+    client: super::http_context::CspHttpContext,
+    pending_details: Mutex<HashMap<DetailKey, Weak<DetailRead>>>,
+    listed_files: Mutex<VecDeque<ListedFile>>,
+}
+
+type DetailKey = ([u8; 32], String);
+type DetailRead = OnceCell<Result<CspDetail, String>>;
+
+struct ListedFile {
+    key: DetailKey,
+    title: String,
+    cover: Option<String>,
+    seen_at: tokio::time::Instant,
 }
 
 impl AList {
     pub const CLASS: &'static str = "AList";
 
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
+        let client = super::http_context::CspHttpContext::new(|| reqwest::Client::builder()
             .user_agent(UA)
             .timeout(HTTP_TIMEOUT)
-            .no_proxy()
-            .build()
-            .expect("HTTP client 构建失败（TLS 后端不可用）—— 不许退回无 no_proxy 的兜底");
-        Self { client }
+            .no_proxy());
+        Self {
+            client,
+            pending_details: Mutex::new(HashMap::new()),
+            listed_files: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn detail_key(id: &str, ext: &str) -> DetailKey {
+        let fingerprint = ring::digest::digest(&ring::digest::SHA256, ext.as_bytes());
+        let mut config_hash = [0; 32];
+        config_hash.copy_from_slice(fingerprint.as_ref());
+        (config_hash, id.to_owned())
+    }
+
+    fn pending_detail(&self, id: &str, ext: &str) -> Arc<DetailRead> {
+        let key = Self::detail_key(id, ext);
+        let mut pending = self.pending_details.lock().unwrap_or_else(|err| err.into_inner());
+        pending.retain(|_, reads| reads.strong_count() != 0);
+        if let Some(read) = pending.get(&key).and_then(Weak::upgrade) {
+            return read;
+        }
+        let read = Arc::new(OnceCell::new());
+        pending.insert(key, Arc::downgrade(&read));
+        read
+    }
+
+    fn catalogue_item(&self, id: String, file: AlistFile, ext: &str) -> CspItem {
+        if self.accepts_selected_episode_id(&id) {
+            let key = Self::detail_key(&id, ext);
+            let mut files = self.listed_files.lock().unwrap_or_else(|err| err.into_inner());
+            files.retain(|entry| entry.key != key && entry.seen_at.elapsed() < FILE_METADATA_TTL);
+            // A directory can have a video extension. Only trust an explicit file marker.
+            if file.is_dir == Some(false) {
+                if files.len() == FILE_METADATA_LIMIT {
+                    files.pop_front();
+                }
+                files.push_back(ListedFile {
+                    key,
+                    title: file.name.clone(),
+                    cover: file.thumb.clone(),
+                    seen_at: tokio::time::Instant::now(),
+                });
+            }
+        }
+        CspItem {
+            id,
+            title: file.name,
+            cover: file.thumb,
+            subtitle: Some(if file.is_dir == Some(true) {
+                "目录".to_owned()
+            } else {
+                human_size(file.size)
+            }),
+        }
+    }
+
+    fn listed_detail(&self, id: &str, ext: &str) -> Option<CspDetail> {
+        let key = Self::detail_key(id, ext);
+        let files = self.listed_files.lock().unwrap_or_else(|err| err.into_inner());
+        let entry = files.iter().find(|entry| entry.key == key && entry.seen_at.elapsed() < FILE_METADATA_TTL)?;
+        Some(Self::file_detail(id, id, &entry.title, entry.cover.clone()))
+    }
+
+    fn file_detail(id: &str, episode_id: &str, title: &str, cover: Option<String>) -> CspDetail {
+        CspDetail {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            cover,
+            episodes: vec![CspEpisode {
+                id: episode_id.to_owned(),
+                title: title.to_owned(),
+                flag: "AList".to_owned(),
+            }],
+            ..Default::default()
+        }
     }
 
     /// 取配置（内联 JSON 直接用；http(s) 才发请求）
     async fn conf(&self, ext: &str) -> Result<Vec<AlistDrive>, String> {
-        match parse_conf(ext) {
-            Ok(v) => Ok(v),
+        let mut drives = match parse_conf(ext) {
+            Ok(v) => v,
             Err(e) => {
                 let Some(url) = e.strip_prefix("EXT_IS_URL:") else {
                     return Err(e);
                 };
+                self.client.check_url(url)?;
                 let resp = self
-                    .client
+                    .client.client()?
                     .get(url)
                     .header("Accept", "application/json, text/plain, */*")
                     .send()
                     .await
-                    .map_err(|e2| format!("取 AList 配置失败（{url}）：{e2}"))?;
+                    .map_err(|_| "network: AList 配置请求未完成，请稍后重试".to_string())?;
                 let status = resp.status();
-                let body = resp.text().await.map_err(|e2| format!("读响应失败：{e2}"))?;
                 if !status.is_success() {
-                    return Err(format!("取 AList 配置返回 HTTP {status}：{}", brief(&body)));
+                    return Err(match status.as_u16() {
+                        401 | 403 => format!("unauthorized: AList 拒绝访问（HTTP {status}），请检查配置地址的访问权限"),
+                        404 | 410 => format!("not_found: AList 配置地址不存在（HTTP {status}）"),
+                        429 => format!("network: AList 配置下载被限流（HTTP {status}），请稍后重试"),
+                        _ => format!("network: AList 配置下载失败（HTTP {status}）"),
+                    });
                 }
-                // 远端 JSON 与内联 JSON 用**同一个解析器**（少一条分支就少一处漂）
-                parse_conf(body.trim())
+                let text = read_body(resp).await?;
+                parse_conf(&text).map_err(|_| "parse: AList 远程配置格式无效".to_string())?
+            }
+        };
+        for drive in &mut drives {
+            self.client.check_url(&drive.base)?;
+            if drive.token.is_empty() && !drive.username.is_empty() {
+                let response = self.post(drive, "/api/auth/login", serde_json::json!({
+                    "username": drive.username, "password": drive.password,
+                })).await?;
+                drive.token = response["data"]["token"].as_str().filter(|s| !s.is_empty())
+                    .ok_or("AList 登录未返回访问令牌")?.into();
             }
         }
+        Ok(drives)
     }
 
     /// 选一台（`tid` 前缀 `d<idx>:<path>`；没有前缀就认为是第 0 台的路径）
@@ -379,8 +519,9 @@ impl AList {
         body: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         let url = format!("{}{path}", d.base);
+        self.client.check_url(&url)?;
         let mut req = self
-            .client
+            .client.client()?
             .post(&url)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/plain, */*");
@@ -392,14 +533,101 @@ impl AList {
             .body(body.to_string())
             .send()
             .await
-            .map_err(|e| format!("AList 请求失败（{url}）：{e}"))?;
+            .map_err(|_| "network: AList 请求未完成，请检查源连接或代理".to_string())?;
         let status = resp.status();
-        let text = resp.text().await.map_err(|e| format!("读响应失败：{e}"))?;
+        if !status.is_success() {
+            check(&serde_json::Value::Null, status.as_u16())?;
+        }
+        let text = read_body(resp).await?;
         let v: serde_json::Value = serde_json::from_str(&text)
-            .map_err(|e| format!("AList 返回的不是 JSON（{e}）：{}", brief(&text)))?;
+            .map_err(|_| "parse: AList 返回的不是有效 JSON".to_string())?;
         check(&v, status.as_u16())?;
         Ok(v)
     }
+
+    async fn files(&self, drive: &AlistDrive, path: &str, page: u32) -> Result<serde_json::Value, String> {
+        let value = self.post(drive, "/api/fs/list", serde_json::json!({
+            "path":path, "password":drive.path_password, "page":page.max(1), "per_page":PER_PAGE,
+        })).await?;
+        if !value["data"]["content"].is_array() && !value["data"]["files"].is_array()
+            && !value["files"].is_array() {
+            return Err("AList 目录响应缺少文件列表".into());
+        }
+        Ok(value)
+    }
+
+    async fn read_detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
+        if let Some(detail) = self.listed_detail(id, ext) {
+            return Ok(detail);
+        }
+        let drives = self.conf(ext).await?;
+        let (drive, path) = Self::pick(&drives, id)?;
+        let idx = drives.iter().position(|x| std::ptr::eq(x, drive)).unwrap_or(0);
+        let data = self.post(drive, "/api/fs/get", serde_json::json!({
+            "path":path, "password":drive.path_password,
+        })).await?;
+        let name = data["data"]["name"].as_str().filter(|s| !s.is_empty())
+            .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path));
+        let cover = data["data"]["thumb"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        if !data["data"]["is_dir"].as_bool().unwrap_or(false) {
+            if !super::webdav::is_media_name(name) { return Err("当前条目不是媒体文件".into()); }
+            return Ok(Self::file_detail(id, &format!("d{idx}:{path}"), name, cover));
+        }
+        let mut detail = CspDetail { id: id.into(), title: name.into(), cover, ..Default::default() };
+        // The media page presents each nested folder as a line. Bound traversal
+        // so an entire drive cannot hold the detail page indefinitely.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+        let mut queue = VecDeque::from([(path.clone(), 1, 0)]);
+        let mut visited = HashSet::new();
+        let mut requests = 0;
+        let mut partial = false;
+        while let Some((folder, page, depth)) = queue.pop_front() {
+            if requests >= 32 || detail.episodes.len() >= 1000 { partial = true; break; }
+            if !visited.insert((folder.clone(), page)) { continue; }
+            requests += 1;
+            let result = tokio::time::timeout_at(deadline, self.files(drive, &folder, page)).await;
+            let value = match result {
+                Ok(Ok(value)) => value,
+                result => {
+                    if detail.episodes.is_empty() {
+                        return Err(match result { Ok(Err(error)) => error, _ => "AList 目录读取超时，请在搜索中缩小范围后重试".into() });
+                    }
+                    partial = true;
+                    break;
+                }
+            };
+            let files = parse_files(&value);
+            let count = files.len();
+            for file in files {
+                let child = join_path(&folder, &file.name);
+                if file.is_dir == Some(true) {
+                    if depth < 4 { queue.push_back((child, 1, depth + 1)); } else { partial = true; }
+                } else if super::webdav::is_media_name(&file.name) {
+                    if detail.episodes.len() >= 1000 { partial = true; break; }
+                    let line = folder.strip_prefix(&path).unwrap_or(&folder).trim_matches('/');
+                    detail.episodes.push(CspEpisode { id:format!("d{idx}:{child}"), title:file.name,
+                        flag:if line.is_empty() { "AList".into() } else { line.into() } });
+                }
+            }
+            if value["data"]["total"].as_u64().is_some_and(|n| n > (page * PER_PAGE) as u64)
+                || (value["data"]["total"].is_null() && count == PER_PAGE as usize) {
+                queue.push_back((folder, page + 1, depth));
+            }
+        }
+        if detail.episodes.is_empty() { return Err("这个目录里没有可播放的媒体文件".into()); }
+        detail.description = Some(format!("{} 个媒体文件{}", detail.episodes.len(),
+            if partial { "；目录较大或部分请求未完成，当前只显示已读取的内容" } else { "" }));
+        Ok(detail)
+    }
+}
+
+async fn read_body(mut response: reqwest::Response) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "network: AList 响应未完整接收")? {
+        if bytes.len() + chunk.len() > 2 * 1024 * 1024 { return Err("parse: AList 响应超过读取上限".into()); }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|_| "parse: AList 响应编码无效".into())
 }
 
 impl Default for AList {
@@ -412,6 +640,35 @@ impl Default for AList {
 impl CspSite for AList {
     fn class(&self) -> &'static str {
         Self::CLASS
+    }
+
+    fn needs_ext(&self) -> bool { true }
+
+    fn detail_owns_episode_catalogue(&self) -> bool { true }
+
+    fn accepts_selected_episode_id(&self, id: &str) -> bool {
+        let Some((drive, path)) = id.strip_prefix('d').and_then(|rest| rest.split_once(':')) else {
+            return false;
+        };
+        let Some(relative) = path.strip_prefix('/') else {
+            return false;
+        };
+        !drive.is_empty()
+            && drive.bytes().all(|byte| byte.is_ascii_digit())
+            && drive.parse::<usize>().is_ok()
+            && relative.split('/').all(|part| {
+                !part.is_empty() && part != "." && part != ".." && !part.chars().any(char::is_control)
+            })
+            && super::webdav::is_media_name(relative)
+    }
+
+    fn set_http_context(&self, proxy: Arc<crate::proxy::ProxyStore>, provider: &str) {
+        self.client.set_proxy(proxy, provider);
+    }
+
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy { self.client.set_discovery_proxy(proxy); }
+        true
     }
 
     /// 首页 = **每台服务一个分类**（`tid` = `d<idx>:<root>`）
@@ -444,59 +701,31 @@ impl CspSite for AList {
     async fn list(&self, tid: &str, page: u32, ext: &str) -> Result<CspList, String> {
         let drives = self.conf(ext).await?;
         let (d, path) = Self::pick(&drives, tid)?;
-        let body = serde_json::json!({
-            "path": path,
-            "password": "",
-            "page": if page == 0 { 1 } else { page },
-            "per_page": PER_PAGE,
-        });
-        let v = self.post(d, "/api/fs/list", body).await?;
+        let v = self.files(d, &path, page).await?;
         let files = parse_files(&v);
-        if files.is_empty() {
-            return Err(format!(
-                "路径 `{path}` 一条都没解析到 —— 可能是路径不存在、缺 token（访客被关），\
-                 或服务版本改了响应形状（不是「这个目录是空的」）"
-            ));
-        }
-        let idx = drives.iter().position(|x| x.base == d.base).unwrap_or(0);
+        let idx = drives.iter().position(|x| std::ptr::eq(x, d)).unwrap_or(0);
+        let total = v["data"]["total"].as_u64();
         let items = files
             .into_iter()
-            .map(|f| CspItem {
-                id: format!("d{idx}:{}", join_path(&path, &f.name)),
-                title: f.name,
-                cover: None,
-                subtitle: Some(if f.is_dir {
-                    "目录".to_string()
-                } else {
-                    human_size(f.size)
-                }),
+            .filter(|f| f.is_dir == Some(true) || super::webdav::is_media_name(&f.name))
+            .map(|f| {
+                let id = format!("d{idx}:{}", join_path(&path, &f.name));
+                self.catalogue_item(id, f, ext)
             })
             .collect();
         Ok(CspList {
             items,
             page: if page == 0 { 1 } else { page },
-            page_count: None,
-            total: None,
+            page_count: total.map(|total| total.div_ceil(PER_PAGE as u64).max(1) as u32),
+            total,
         })
     }
 
-    async fn detail(&self, id: &str, _ext: &str) -> Result<CspDetail, String> {
-        let id = id.trim();
-        if id.is_empty() {
-            return Err("条目 id 为空".to_string());
-        }
-        let (_, path) = id.split_once(':').unwrap_or(("d0", id));
-        Ok(CspDetail {
-            id: id.to_string(),
-            title: path.to_string(),
-            cover: None,
-            description: None,
-            episodes: vec![CspEpisode {
-                id: id.to_string(),
-                title: "播放".to_string(),
-                flag: "默认".to_string(),
-            }],
-        })
+    async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
+        // The detail pane and autoplay can open the same item concurrently.
+        // Share their read only while a caller holds it. Later retries stay fresh.
+        let read = self.pending_detail(id, ext);
+        read.get_or_init(|| self.read_detail(id, ext)).await.clone()
     }
 
     /// ★ AList **支持搜索**（原版就是这个类在搜自己的盘：`/api/fs/search`）
@@ -528,44 +757,20 @@ impl CspSite for AList {
                 "per_page": PER_PAGE,
             });
             match self.post(d, "/api/fs/search", body).await {
-                Err(e) => errs.push(format!("{}: {e}", d.name)),
+                Err(e) => errs.push(e),
                 Ok(v) => {
                     ok_drives += 1;
                     for f in parse_files(&v) {
-                        items.push(CspItem {
-                            // 搜索结果只给了名字（DEX 里 `searchOne` 用 `name`）⇒
-                            // 路径按"父路径 + 名字"重建；父路径就是这台服务的 root。
-                            id: format!("d{idx}:{}", join_path(&d.root, &f.name)),
-                            title: f.name,
-                            cover: None,
-                            subtitle: Some(if f.is_dir {
-                                "目录".to_string()
-                            } else {
-                                human_size(f.size)
-                            }),
-                        });
+                        if f.is_dir != Some(true) && !super::webdav::is_media_name(&f.name) { continue; }
+                        let parent = f.parent.as_deref().unwrap_or(&d.root);
+                        let id = format!("d{idx}:{}", join_path(parent, &f.name));
+                        items.push(self.catalogue_item(id, f, ext));
                     }
                 }
             }
         }
-        if ok_drives == 0 {
-            return Err(format!(
-                "所有 {} 台 AList 服务都搜失败了：{}",
-                drives.len(),
-                errs.join("；")
-            ));
-        }
-        if items.is_empty() {
-            return Err(format!(
-                "搜索「{kw}」没有结果（{} 台服务里有 {} 台返回成功，{})",
-                drives.len(),
-                ok_drives,
-                if errs.is_empty() {
-                    "没有失败".to_string()
-                } else {
-                    format!("{} 台失败：{}", errs.len(), errs.join("；"))
-                }
-            ));
+        if ok_drives == 0 || (items.is_empty() && !errs.is_empty()) {
+            return Err(search_failure(&errs));
         }
         Ok(CspList {
             items,
@@ -575,12 +780,13 @@ impl CspSite for AList {
         })
     }
 
-    /// 取流：`POST /api/fs/get {path,password}` ⇒ `data.raw_url`（+ `?sign=`）
+    /// Resolve the driver's URL without forwarding the AList login token.
     async fn play(&self, _flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
         let drives = self.conf(ext).await?;
         let (d, path) = Self::pick(&drives, id)?;
-        let body = serde_json::json!({ "path": path, "password": "" });
+        let body = serde_json::json!({ "path": path, "password": d.path_password });
         let v = self.post(d, "/api/fs/get", body).await?;
+        if v["data"]["is_dir"].as_bool() == Some(true) { return Err("请先在目录中选择媒体文件".into()); }
         let Some(raw) = raw_url_of(&v) else {
             return Err(format!(
                 "路径 `{path}` 没有 raw_url（可能不是文件、或这台服务的驱动不支持直链）"
@@ -602,10 +808,11 @@ impl CspSite for AList {
     }
 }
 
-// ⚠️ 本文件**故意不写** `crate::csp::register_site!(AList);`
-//    理由见文件头第二节（host 只能来自 ext + DEX 无域名 ⇒ 注册=给用户一条必然报错的源）。
-//    将来 Owner 的 ext 里真有服务地址时，在下面这行位置补上即可：
-//      crate::csp::register_site!(AList);
+crate::csp::register_site!(AList);
+
+#[cfg(test)]
+#[path = "a_list_http_tests.rs"]
+mod http_tests;
 
 #[cfg(test)]
 mod tests {
@@ -722,7 +929,7 @@ mod tests {
         assert!(check(&v, 200).is_ok());
         let f = parse_files(&v);
         assert_eq!(f.len(), 2, "★ 没有名字的条目必须丢掉");
-        assert!(f[0].is_dir);
+        assert_eq!(f[0].is_dir, Some(true));
         assert_eq!(human_size(f[1].size), "2.0 GB");
 
         // 访客被关闭：必须把上游原话带出来 + 给出"要 token"的提示
@@ -744,7 +951,7 @@ mod tests {
             r#"{"code":200,"data":{"raw_url":"https://cdn/x.mkv?a=1","sign":"S1"}}"#,
         )
         .unwrap();
-        assert_eq!(raw_url_of(&signed).as_deref(), Some("https://cdn/x.mkv?a=1&sign=S1"));
+        assert_eq!(raw_url_of(&signed).as_deref(), Some("https://cdn/x.mkv?a=1"));
 
         // 已经带 sign 的不要再追加（会出现 `sign=` 两次）
         let already: serde_json::Value = serde_json::from_str(
@@ -777,6 +984,7 @@ mod tests {
             base: "https://a.example".into(),
             token: String::new(),
             root: "/".into(),
+            username: String::new(), password: String::new(), path_password: String::new(),
         }];
         let (d, p) = AList::pick(&drives, "d0:/影视").unwrap();
         assert_eq!(d.name, "甲");
@@ -809,20 +1017,12 @@ mod tests {
     ///   本仓已有同族教训（`zz_r3_csp_registry.rs` 的 `m.insert(` 那条被注释喂红）。
     /// ```
     #[test]
-    fn not_registered_because_host_comes_only_from_ext() {
-        let src = include_str!("a_list.rs");
-        let impl_part = src.split("#[cfg(test)]").next().unwrap_or(src);
-        let code = crate::csp::shared::strip_comments(impl_part);
-        assert!(
-            !code.contains("register_site!("),
-            "★★ 本文件不许注册：DEX 里没有域名、ext 又指向本地文件 ⇒ \
-             注册会给用户一条必然报『请填 server』的假源"
-        );
+    fn registered_for_configured_imports_without_empty_builtin_source() {
         assert_eq!(AList::CLASS, "AList");
         assert_eq!(AList::new().class(), "AList");
         assert!(
-            !crate::csp::implemented_classes().contains(&"AList"),
-            "★ 未注册 ⇒ 注册表里不该有它（若将来补了 host，把这条改成 contains）"
+            crate::csp::implemented_classes().contains(&"AList")
         );
+        assert!(crate::csp::class_needs_ext("AList"));
     }
 }

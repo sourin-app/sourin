@@ -86,6 +86,7 @@ fn new_fields_serialize_when_set() {
         drm: true,
         hdr: false,
         codec: None,
+        ..Default::default()
     };
     let v = serde_json::to_value(&c).unwrap();
     assert_eq!(v["needs_host_resolve"], true);

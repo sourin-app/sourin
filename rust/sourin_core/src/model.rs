@@ -430,6 +430,10 @@ mod stream_kind_tests {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StreamFlags {
+    /// Set only by core resolve after the registered local adapter checks its root.
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub core_local_file: bool,
+
     /// ★ 这条流受 DRM 保护
     ///
     /// # 已实测的硬约束（task-33，2026-10-17）
@@ -463,7 +467,7 @@ pub struct StreamFlags {
 impl StreamFlags {
     /// 是否一个位都没设（用于序列化时省略）
     pub fn is_empty(&self) -> bool {
-        !self.drm && !self.hdr && self.codec.is_none()
+        !self.core_local_file && !self.drm && !self.hdr && self.codec.is_none()
     }
 }
 

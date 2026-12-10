@@ -85,6 +85,7 @@ import '../core/app_log.dart';
 //   ⚠️ 不单独 import `../core/models.dart` —— `sourin_api.dart` 已经
 //      re-export 了它（analyze 会报 unnecessary_import）
 import '../core/sourin_api.dart';
+import '../core/stream_prepare.dart';
 import '../core/ui_prefs.dart';
 // ★ 为 `ShellScope` / `AppTab`（task-42 的双来源门控）——
 //   ⚠️ 这是**循环 import**（shell.dart 也 import 本文件）。
@@ -642,6 +643,7 @@ class LivePageState extends State<LivePage> {
   String _selectedProvider = '';
   // Identity alone cannot distinguish A -> B -> A while an older A waits.
   int _streamRequestGeneration = 0;
+  int _streamReload = 0;
   // ★ 2026-09-26【A】用户要求"删除掉节目单" ⇒ `_epg` / `_epgLoading`
   //   / `_epgKey` / `_now` / `_clock` 全部移除（含取数与定时器）
 
@@ -814,12 +816,16 @@ class LivePageState extends State<LivePage> {
   ///   一个频道常常有多条线路（高清/标清/仅音频），用户可能想手动切 ——
   ///   而且**取流失败时**要能回退到别的线路（见 `_loadStream`）。
   List<StreamCandidate> _streams = [];
+  final _failedStartupUrls = <String>{};
+  bool _manualLineSelection = false;
+  String? _lineSwitchNotice;
 
   /// 当前选用哪条线路
   StreamCandidate? _stream;
 
   /// 取流中
   bool _streamLoading = false;
+  String? _streamError;
 
   /// ★★★ 三个"暂停来源"标记 —— **必须独立**（语义完全不同）
   ///
@@ -1918,6 +1924,7 @@ class LivePageState extends State<LivePage> {
           {
             'provider': g.provider,
             'providerName': g.providerName,
+            if (g.probeLiveOnly != null) 'probeLiveOnly': g.probeLiveOnly,
             'channels': [
               for (final c in g.channels)
                 {
@@ -1935,13 +1942,12 @@ class LivePageState extends State<LivePage> {
     }
   }
 
-  /// ★ 探测所有频道的可用性（动态判定"不可用"）
+  /// 探测待检查频道的可用性（动态判定"不可用"）
   ///
   /// 结果进 `_probe` 的 TTL 缓存 —— 10 分钟内重进不再探。
   Future<void> _probeAll({bool force = false}) async {
     if (_groups.isEmpty) return;
-    final total = _groups.fold<int>(0, (n, g) => n + g.channels.length);
-    if (mounted) setState(() => _probeTotal = total);
+    var total = 0;
     /*
      * ══════════════════════════════════════════════════════════════════
      * ★★★ 2026-09-26【E】修「每个频道都 setState」—— 注释与代码原本**矛盾**
@@ -1989,6 +1995,14 @@ class LivePageState extends State<LivePage> {
     final n = await _probe.probe(
       _groups,
       force: force,
+      onStart: (count) {
+        total = count;
+        if (!mounted) return;
+        setState(() {
+          _probeTotal = count;
+          _probeDone = 0;
+        });
+      },
       onProgress: () {
         if (!mounted) return;
         seen++;
@@ -2068,7 +2082,7 @@ class LivePageState extends State<LivePage> {
       items: [
         for (final g in _groups)
           for (final c in g.channels)
-            if (_probe.cached(g.provider, c.id) case final a?)
+            if (_cachedAvailability(g, c) case final a?)
               (g.provider, c.id, a),
       ],
     );
@@ -2103,7 +2117,11 @@ class LivePageState extends State<LivePage> {
     if (loaded.isNotEmpty) {
       _health.restore(loaded);
     }
-    final fresh = LiveHealthCache.freshOnly(loaded);
+    final fresh = LiveHealthCache.freshOnly(loaded)
+      ..removeWhere((key, _) {
+        final parts = liveHealthCacheKeyParts(key);
+        return parts == null || !_canProbeById(parts.$1, parts.$2);
+      });
     if (fresh.isNotEmpty) {
       /*
        * ② 有新鲜缓存 ⇒ 灌进 `_probe` 并**跳过探测**。
@@ -2187,11 +2205,21 @@ class LivePageState extends State<LivePage> {
 
   /// 第一个"默认该显示"的频道（跳过仅音频/不可用的）
   LiveChannel? _firstVisible(List<LiveChannel> all) {
-    for (final c in all) {
-      final a = _probe.cached(_providerOf(c), c.id);
-      if (shouldShowByDefault(a ?? LiveAvailability.unknown)) return c;
+    for (final group in _groups) {
+      for (final channel in group.channels) {
+        final availability = _cachedAvailability(group, channel);
+        if (shouldShowByDefault(availability ?? LiveAvailability.unknown)) {
+          return channel;
+        }
+      }
     }
     return all.isNotEmpty ? all.first : null;
+  }
+
+  LiveAvailability? _cachedAvailability(LiveGroup group, LiveChannel channel) {
+    // An earlier probe may finish after the current schedule has changed.
+    if (!shouldProbeLiveChannel(group, channel)) return null;
+    return _probe.cached(group.provider, channel.id);
   }
 
   /// 频道属于哪个 provider（`_groups` 里反查）
@@ -2249,6 +2277,13 @@ class LivePageState extends State<LivePage> {
     });
   }
 
+  bool _canProbeById(String provider, String channelId) {
+    final group = _groups.where((g) => g.provider == provider).firstOrNull;
+    if (group == null) return false;
+    final channel = group.channels.where((c) => c.id == channelId).firstOrNull;
+    return channel != null && shouldProbeLiveChannel(group, channel);
+  }
+
   /// 定时刷新：重试 idle/broken 的频道，成功后**清掉标记**（N15 ④）
   ///
   /// 用户原话：「定时再刷新掉状态」
@@ -2257,7 +2292,8 @@ class LivePageState extends State<LivePage> {
   ///   而**不是**直接标成 playable —— 因为"这次重试没报错"
   ///   不等于"确认能播"（可能只是又超时了一次的另一种表现）。
   Future<void> _retryUnhealthy() async {
-    final pending = _health.pendingRetries();
+    final pending = _health.pendingRetries()
+      ..removeWhere((item) => !_canProbeById(item.$1, item.$2));
     if (pending.isEmpty) return;
     debugPrint('[LIVE] 定时刷新：重试 ${pending.length} 个已知有问题的频道');
 
@@ -2364,7 +2400,7 @@ class LivePageState extends State<LivePage> {
       // ★ 用户手动关掉的源：不显示它的频道（③ 的启停）
       if (!_providerEnabled(g.provider)) continue;
       for (final c in g.channels) {
-        final a = _probe.cached(g.provider, c.id) ?? LiveAvailability.unknown;
+        final a = _cachedAvailability(g, c) ?? LiveAvailability.unknown;
         if (a == LiveAvailability.unavailable) continue;
         // ★★ task-42：audioOnly 也**直接删掉**（不再给"显示"开关）
         if (a == LiveAvailability.audioOnly) continue;
@@ -2433,7 +2469,7 @@ class LivePageState extends State<LivePage> {
     final g = _groups.where((x) => x.provider == provider).firstOrNull;
     if (g == null || g.channels.isEmpty) return false;
     for (final c in g.channels) {
-      final a = _probe.cached(provider, c.id);
+      final a = _cachedAvailability(g, c);
       // 探到 playable ⇒ 确定有
       if (a == LiveAvailability.playable) return true;
       // 还没探到 ⇒ 保守认为"可能有"（避免闪烁）
@@ -2477,7 +2513,7 @@ class LivePageState extends State<LivePage> {
       if (!_providerEnabled(g.provider)) continue;
       if (!_providerHasVideo(g.provider)) continue;
       for (final c in g.channels) {
-        final a = _probe.cached(g.provider, c.id) ?? LiveAvailability.unknown;
+        final a = _cachedAvailability(g, c) ?? LiveAvailability.unknown;
         // ★ 用户要"把不能有画面的都直接删了" ⇒ audioOnly 也不显示
         if (a == LiveAvailability.audioOnly) continue;
         if (a == LiveAvailability.unavailable) continue;
@@ -2488,8 +2524,13 @@ class LivePageState extends State<LivePage> {
   }
 
   /// 一个频道是不是"仅音频"（用于播放器角标）
-  bool _isAudioOnly(LiveChannel c) =>
-      _probe.cached(_providerOf(c), c.id) == LiveAvailability.audioOnly;
+  bool _isAudioOnly(LiveChannel c) {
+    final provider = _providerOf(c);
+    final group = _groups.where((g) => g.provider == provider).firstOrNull;
+    final current = group?.channels.where((item) => item.id == c.id).firstOrNull;
+    return group != null && current != null &&
+        _cachedAvailability(group, current) == LiveAvailability.audioOnly;
+  }
 
   /// [restoring] = `true` 表示这是**切回本页时找回原来的台**
   /// （`loadAll(keepSelection: true)` 那条路），**不是**用户主动换台。
@@ -2500,6 +2541,8 @@ class LivePageState extends State<LivePage> {
     String? provider,
     bool restoring = false,
     bool preservePlaybackIntent = false,
+    bool reload = false,
+    String? preferredRtmpLabel,
   }) async {
     // ★ 第 15 项缺口：能拿到"用户点的是哪个源"就**必须**用它 ——
     //   `_providerOf` 的兜底仍按 id 扫，两个源同 id 时它会取第一个命中。
@@ -2592,7 +2635,9 @@ class LivePageState extends State<LivePage> {
       // ★ 换台 ⇒ 清掉上一条流（避免播放器还挂着上一个台的声音）
       _streams = [];
       _stream = null;
+      _lineSwitchNotice = null;
       _streamLoading = true;
+      _streamError = null;
       // 主动换台恢复播放；全屏返回接管频道时保留返回的暂停意图。
       if (!preservePlaybackIntent) _userPaused = false;
     });
@@ -2607,7 +2652,12 @@ class LivePageState extends State<LivePage> {
      *   ⇒ 首帧更快；且不再有"节目单迟到"引起的额外 setState/重建
      * ```
      */
-    unawaited(_loadStream(prov, ch.id));
+    unawaited(_loadStream(
+      prov,
+      ch.id,
+      reload: reload,
+      preferredRtmpLabel: preferredRtmpLabel,
+    ));
   }
 
   /// ★ 取这个频道的流，并选出**第一条能播的**线路
@@ -2619,7 +2669,13 @@ class LivePageState extends State<LivePage> {
   ///   ★ 这正是 `player_page.dart` 那条日志的成因
   /// ⇒ 与它保持一致：`list.find((x) => !x.drm_protected) ?? list[0]`
   /// ```
-  Future<void> _loadStream(String provider, String channelId) async {
+  Future<void> _loadStream(
+    String provider,
+    String channelId, {
+    required bool reload,
+    String? preferredRtmpLabel,
+    bool keepCurrentOnFailure = false,
+  }) async {
     final generation = ++_streamRequestGeneration;
     try {
       final list = await SourinApi.getLiveStream(provider, channelId);
@@ -2632,13 +2688,28 @@ class LivePageState extends State<LivePage> {
         return;
       }
       final playable = list.where((s) => s.isPlayable).toList();
+      final matchingLines = preferredRtmpLabel == null
+          ? const <StreamCandidate>[]
+          : playable.where((line) =>
+              line.label == preferredRtmpLabel &&
+              StreamPreparer.isLiveRtmp(line.url)).toList();
+      final preferredLine = matchingLines.length == 1 ? matchingLines.single : null;
+      if (keepCurrentOnFailure && preferredLine == null) {
+        setState(() => _lineSwitchNotice = '所选线路暂不可用');
+        return;
+      }
       setState(() {
+        if (reload) _streamReload++;
+        _lineSwitchNotice = null;
         _streams = list;
+        _failedStartupUrls.clear();
+        _manualLineSelection = preferredLine != null;
         // ★ 优先带视频的线路；都没有才退回音频线（至少能听）
-        _stream =
+        _stream = preferredLine ??
             playable.where((s) => !isAudioOnlyLine(s)).firstOrNull ??
             playable.firstOrNull;
         _streamLoading = false;
+        _streamError = _stream == null ? '当前直播没有可用线路' : null;
       });
       debugPrint(
         '[LIVE] $channelId 取到 ${list.length} 条线路，'
@@ -2652,12 +2723,92 @@ class LivePageState extends State<LivePage> {
           (_selectedProvider.isNotEmpty && _selectedProvider != provider)) {
         return;
       }
+      if (keepCurrentOnFailure) {
+        final error = PlaybackErrorText.forDisplay(e.toString());
+        setState(() => _lineSwitchNotice = '切换线路失败：$error');
+        return;
+      }
       setState(() {
         _streams = [];
         _stream = null;
         _streamLoading = false;
+        _streamError = PlaybackErrorText.forDisplay(e.toString());
       });
     }
+  }
+
+  bool _tryNextStartupLine(String failedUrl) {
+    if (!mounted ||
+        _stream?.url != failedUrl ||
+        _manualLineSelection ||
+        _userPauseRequested ||
+        !(widget.visible?.value ?? true) ||
+        _pausedForFullscreen) {
+      return false;
+    }
+    _failedStartupUrls.add(failedUrl);
+    final candidates = _streams.where(
+      (line) => line.isPlayable && !_failedStartupUrls.contains(line.url),
+    );
+    final next =
+        candidates.where((line) => !isAudioOnlyLine(line)).firstOrNull ??
+        candidates.firstOrNull;
+    if (next == null) return false;
+    debugPrint('[LIVE] 当前线路打开失败，尝试 ${next.displayName}');
+    setState(() => _stream = next);
+    return true;
+  }
+
+  void _selectLiveLine(StreamCandidate line) {
+    if (_stream?.url == line.url) {
+      if (_lineSwitchNotice != null) {
+        _streamRequestGeneration++;
+        setState(() => _lineSwitchNotice = null);
+      }
+      return;
+    }
+    final label = line.label;
+    if (label != null &&
+        StreamPreparer.isLiveRtmp(line.url) &&
+        _streams.where((candidate) =>
+            candidate.isPlayable &&
+            candidate.label == label &&
+            StreamPreparer.isLiveRtmp(candidate.url)).length == 1) {
+      final selected = _selected;
+      if (selected == null) return;
+      final provider = _providerOf(selected);
+      SourinApi.invalidateLiveStream(provider, selected.id);
+      setState(() => _lineSwitchNotice = '正在切换线路…');
+      unawaited(_loadStream(
+        provider,
+        selected.id,
+        reload: false,
+        preferredRtmpLabel: label,
+        keepCurrentOnFailure: true,
+      ));
+      return;
+    }
+    _streamRequestGeneration++;
+    setState(() {
+      _lineSwitchNotice = null;
+      _manualLineSelection = true;
+      _stream = line;
+    });
+  }
+
+  void _refreshSelectedLiveStream({
+    String? preferredRtmpLabel,
+  }) {
+    final selected = _selected;
+    if (selected == null) return;
+    final provider = _providerOf(selected);
+    SourinApi.invalidateLiveStream(provider, selected.id);
+    unawaited(_select(
+      selected,
+      provider: provider,
+      reload: true,
+      preferredRtmpLabel: preferredRtmpLabel,
+    ));
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -2842,7 +2993,9 @@ class LivePageState extends State<LivePage> {
        */
       _streams = [];
       _stream = null;
+      _lineSwitchNotice = null;
       _streamLoading = true;
+      _streamError = null;
       // ★ 换台是主动行为 ⇒ 清掉"用户暂停"（与 `_select` 同一条纪律）
       _userPaused = false;
     });
@@ -3357,6 +3510,17 @@ class LivePageState extends State<LivePage> {
       visible: widget.visible,
       playWhenReady: !_userPauseRequested,
       stream: _stream,
+      streamProvider: _selected == null ? null : _providerOf(_selected!),
+      streamReload: _streamReload,
+      streamError: _streamError,
+      onRetryStream: () {
+        final stream = _stream;
+        final label = _manualLineSelection && stream != null &&
+                StreamPreparer.isLiveRtmp(stream.url)
+            ? stream.label
+            : null;
+        _refreshSelectedLiveStream(preferredRtmpLabel: label);
+      },
       title: _selected?.name ?? '未选择频道',
       subtitle: _selected == null
           ? null
@@ -3368,6 +3532,7 @@ class LivePageState extends State<LivePage> {
       audioOnly:
           _selected != null && !_streamLoading && _isAudioOnly(_selected!),
       onToggleFullscreen: _selected == null ? null : _watchLive,
+      onStartupOpenFailure: _tryNextStartupLine,
       /*
        * ★★★ N15 ③：**动态标记**（用户原话「打开如果不能播放,动态标记」）
        *
@@ -3411,6 +3576,17 @@ class LivePageState extends State<LivePage> {
          *   不是每频道一次 —— 用户点开一个台才触发一次，量极小。
          */
         if (mounted) setState(() {});
+      },
+      onPlaybackProgress: (url) {
+        final selected = _selected;
+        if (!mounted || selected == null || _stream?.url != url) return;
+        _health.record(
+          provider: _providerOf(selected),
+          channelId: selected.id,
+          health: LivePlaybackHealth.playable,
+        );
+        _persistHealth();
+        setState(() {});
       },
       /*
        * ★★ 用户要求【B】：双击进全屏
@@ -3478,7 +3654,7 @@ class LivePageState extends State<LivePage> {
         final picked = _streams.where((s) => s.url == o.value).firstOrNull;
         if (picked == null || picked.url == _stream?.url) return;
         debugPrint('[LIVE] 切清晰度：${picked.displayName}');
-        setState(() => _stream = picked);
+        _selectLiveLine(picked);
       },
     );
 
@@ -3578,19 +3754,28 @@ class LivePageState extends State<LivePage> {
      * ★ 只列**可播**的 —— 列上 DRM 线路等于给用户一个必然黑屏的按钮。
      */
     final playableLines = _streams.where((s) => s.isPlayable).toList();
-    final lineSwitcher = playableLines.length > 1
+    final lineSwitcher = playableLines.length > 1 || _lineSwitchNotice != null
         ? Padding(
             padding: const EdgeInsets.only(top: Sp.x2),
-            child: Wrap(
-              spacing: Sp.x2,
-              runSpacing: Sp.x2,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                for (final s in playableLines)
-                  _LineChip(
-                    label: s.displayName,
-                    active: s.url == _stream?.url,
-                    onTap: () => setState(() => _stream = s),
+                if (playableLines.length > 1)
+                  Wrap(
+                    spacing: Sp.x2,
+                    runSpacing: Sp.x2,
+                    children: [
+                      for (final s in playableLines)
+                        _LineChip(
+                          label: s.displayName,
+                          active: s.url == _stream?.url,
+                          onTap: () => _selectLiveLine(s),
+                        ),
+                    ],
                   ),
+                if (_lineSwitchNotice case final notice?)
+                  Text(notice, maxLines: 2, overflow: TextOverflow.ellipsis),
               ],
             ),
           )
@@ -6635,6 +6820,7 @@ class LiveSearchField extends StatelessWidget {
             child: ui.TextField(
               key: const ValueKey('live-search-field'),
               controller: controller,
+              semanticLabel: '搜频道',
               onChanged: onChanged,
               textInputAction: TextInputAction.search,
               style: TextStyle(fontSize: FontSizes.sm, color: colors.onSurface),

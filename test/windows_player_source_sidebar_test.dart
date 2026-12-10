@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,14 +16,20 @@ import 'package:sourin_spike/core/source_health.dart';
 import 'package:sourin_spike/core/playback_disk_cache.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/ui/player_page.dart';
+import 'package:sourin_spike/ui/player/player_popover.dart';
+import 'package:sourin_spike/ui/player/player_bottom_bar.dart'
+    show PlayerBottomBar;
 import 'package:sourin_spike/ui/media_page.dart';
 import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
+import 'package:sourin_spike/ui/widgets/tvbox_tool_entries.dart';
 import 'package:sourin_spike/ui/detail_page.dart';
 import 'package:sourin_spike/ui/cache_page.dart';
 import 'package:sourin_spike/core/clip_download.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/core/playback_entry_snapshot.dart';
 import 'package:sourin_spike/ui/remote_bridge.dart';
+import 'package:sourin_spike/ui/theme_bridge.dart';
+import 'package:sourin_spike/ui/tokens.dart';
 
 // Source ownership through the real MediaPage, PlayerPage and DetailPage.
 // This reuses the established native-player fixture: real libmpv construction and
@@ -42,6 +49,7 @@ const _episodes = [
 ];
 const _miss = <String, dynamic>{'cache_hit': false};
 const _videoChannel = MethodChannel('com.alexmercerind/media_kit_video');
+const _windowChannel = MethodChannel('window_manager');
 
 typedef _CacheCall = ({String command, Map<String, dynamic> arguments});
 typedef _ResolveCall = ({
@@ -60,6 +68,7 @@ final _openCalls = <_OpenCall>[];
 final _events = <String>[];
 final _finishMounted = Expando<Future<void> Function()>();
 Future<dynamic> Function()? _resolve;
+Map<String, dynamic>? _detailResponse;
 Future<void> Function()? _repoint;
 final _repointCalls = <Map<String, dynamic>>[];
 
@@ -141,17 +150,23 @@ class _Operation {
   }
 }
 
-Future<void> _mount(WidgetTester tester) async {
+Future<void> _mount(
+  WidgetTester tester, {
+  Size size = const Size(1280, 800),
+  Brightness? brightness,
+  List<Episode> episodes = _episodes,
+}) async {
   tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = const Size(1280, 800);
+  tester.view.physicalSize = size;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
     MaterialApp(
+      theme: brightness == null ? null : buildAppTheme(brightness),
       home: MediaPage(
         provider: _provider,
         id: _contentId,
         title: 'Original title',
-        episodes: _episodes,
+        episodes: episodes,
         episodeIndex: 0,
         episodeId: 'episode-1',
         episodeTitle: 'Episode 1',
@@ -159,10 +174,10 @@ Future<void> _mount(WidgetTester tester) async {
         entrySnapshot: PlaybackEntrySnapshot(
           provider: _provider,
           id: _contentId,
-          detail: const MediaDetail(
+          detail: MediaDetail(
             id: _contentId,
             title: 'Original title',
-            episodes: _episodes,
+            episodes: episodes,
           ),
         ),
       ),
@@ -268,6 +283,7 @@ void main() {
     _openCalls.clear();
     _events.clear();
     _resolve = null;
+    _detailResponse = null;
     _repoint = null;
     _repointCalls.clear();
     final scratch = Directory.systemTemp.createTempSync('sourin-sidebar-v234-');
@@ -291,6 +307,13 @@ void main() {
           } else if (call.method == 'VideoOutputManager.Dispose') {
             _disposedHandles.add(call.arguments['handle'] as String);
           }
+          return null;
+        });
+    // The widget process has no OS window. Keep the real fullscreen state and
+    // callback path, replacing only the unavailable window-manager endpoint.
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_windowChannel, (call) async {
+          if (call.method == 'isFullScreen') return false;
           return null;
         });
     RemoteBridge.instance.stop();
@@ -344,6 +367,7 @@ void main() {
         return <String, dynamic>{};
       }
       if (command == 'get_detail') {
+        if (_detailResponse != null) return _detailResponse;
         throw StateError('Switch must reuse the already fetched detail');
       }
       if (command == 'pan_cleanup_temp' || command == 'end_yield_for_seek') {
@@ -358,6 +382,8 @@ void main() {
     DiskCache.debugResetForTest();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_videoChannel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_windowChannel, null);
     RemoteBridge.instance.stop();
     debugPlayerSkipOpenForProbe = false;
     PlaybackDiskCache.debugTransport = null;
@@ -366,6 +392,517 @@ void main() {
     SourinCore.debugCallAsyncTransport = null;
     _resolve = null;
   });
+
+  for (final local in [false, true]) {
+    testWidgets('push tool opens the submitted ${local ? 'file' : 'URL'}', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 800);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: PushLinkToolButton())),
+      );
+      await tester.tap(find.text('打开推送链接'));
+      await tester.pumpAndSettle();
+      final uri = local
+          ? Uri.file('${Directory.systemTemp.path}${Platform.pathSeparator}push fixture.mp4').toString()
+          : 'https://media.fixture.invalid/push.mp4?signature=fixture';
+      await tester.enterText(find.byType(EditableText), uri);
+      await tester.tap(find.text('打开'));
+      await tester.pump();
+      await _waitFor(tester, () => _createdHandles.isNotEmpty, 'push player');
+      final page = tester.widget<PlayerPage>(find.byType(PlayerPage));
+      expect(page.title, local ? 'push fixture.mp4' : 'push.mp4');
+      if (local) {
+        expect(page.localPath, Uri.parse(uri).toFilePath());
+      } else {
+        expect(page.pushedStream?.url, uri);
+      }
+      expect(debugPlayerSetOpenForProbe((media, {required play}) async {
+        _openCalls.add((uri: media.uri, headers: const {}, play: play));
+        if (!local && _openCalls.length == 1) {
+          throw StateError('Isolated native open failure');
+        }
+      }), isTrue);
+      final native = tester.widget<Video>(find.byType(Video)).controller.player.platform as NativePlayer;
+      final handle = _createdHandles.single;
+      try {
+        await _waitFor(tester, () => _openCalls.length == 1, 'push transport');
+        if (local) {
+          final expectedPath = Uri.parse(uri).toFilePath().replaceAll('\\', '/');
+          expect(_openCalls.single.uri.replaceAll('\\', '/'), expectedPath);
+        } else {
+          expect(_openCalls.single.uri, uri);
+        }
+        expect(_openCalls.single.play, isTrue);
+        if (!local) {
+          await _waitFor(tester, () => debugPlayerErrorForProbe() != null, 'first push failure');
+          await tester.tap(find.widgetWithText(ui.FilledButton, '重试'));
+          await _waitFor(tester, () => _openCalls.length == 2, 'push retry');
+          expect(_openCalls.last.uri, uri);
+        }
+        expect(_resolveCalls, isEmpty);
+        expect(_cacheCalls, isEmpty);
+      } finally {
+        debugPlayerSetOpenForProbe(null);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _waitFor(tester, () => native.disposed && _disposedHandles.contains(handle), 'push player disposal');
+        await tester.pump(const Duration(seconds: 7));
+      }
+    });
+  }
+
+  for (final fullscreen in [false, true]) {
+    for (final id in [PlayerPopoverIds.rate, PlayerPopoverIds.more]) {
+      testWidgets(
+        'bottom control $id owns keyboard activation in the actual page fullscreen=$fullscreen',
+        (tester) async {
+          await _mount(
+            tester,
+            size: fullscreen ? const Size(1440, 900) : const Size(900, 600),
+            episodes: fullscreen
+                ? List.generate(
+                    36,
+                    (i) => Episode(
+                      id: 'episode-${i + 1}',
+                      title: 'Episode ${i + 1}',
+                      index: i,
+                      flag: _line,
+                    ),
+                  )
+                : _episodes,
+          );
+          final detailState = tester.state(find.byType(DetailPage));
+          final playerState = tester.state(find.byType(PlayerPage));
+          if (fullscreen) {
+            var toggled = false;
+            final toggle = debugPlayerAwaitToggleFullscreenForProbe().then(
+              (_) => toggled = true,
+            );
+            await _waitFor(
+              tester,
+              () => toggled,
+              'production fullscreen toggle',
+            );
+            await toggle;
+            await tester.pump(const Duration(milliseconds: 300));
+            expect(debugPlayerIsFullscreen(), isTrue);
+            expect(find.byType(DetailPage), findsNothing);
+            expect(
+              find.byType(DetailPage, skipOffstage: false),
+              findsOneWidget,
+            );
+          }
+          // Only make the controls visible. Keyboard dispatch and menu callbacks
+          // remain the production MediaPage / PlayerPage paths.
+          expect(debugPlayerForceBarsForShot(), isTrue);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          final anchor = find.byWidgetPredicate(
+            (widget) => widget is PopoverAnchorButton && widget.id == id,
+          );
+          expect(anchor, findsOneWidget);
+          final controller = tester
+              .widget<PopoverAnchorButton>(anchor)
+              .controller;
+          bool focusInside(Finder finder) {
+            final ancestors = finder.evaluate().toSet();
+            final focused = FocusManager.instance.primaryFocus?.context;
+            if (focused is! Element) return false;
+            var found = ancestors.contains(focused);
+            focused.visitAncestorElements((element) {
+              found = found || ancestors.contains(element);
+              return !found;
+            });
+            return found;
+          }
+
+          // Traverse from the page to the actual control without directly opening
+          // the menu or dispatching its callback.
+          var reached = false;
+          for (var i = 0; i < 45; i++) {
+            if (focusInside(anchor)) {
+              reached = true;
+              break;
+            }
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+            await tester.pump(const Duration(milliseconds: 20));
+            if (fullscreen) {
+              expect(
+                focusInside(find.byType(DetailPage, skipOffstage: false)),
+                isFalse,
+                reason:
+                    'Hidden fullscreen details must not take keyboard focus.',
+              );
+            }
+          }
+          expect(reached, isTrue, reason: 'Tab must reach the $id control.');
+          final fullscreenBefore = debugPlayerFullscreenCalls();
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pump(const Duration(milliseconds: 250));
+          expect(
+            controller.openId,
+            id,
+            reason: 'Enter must open the focused control.',
+          );
+          expect(debugPlayerFullscreenCalls(), fullscreenBefore);
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump(const Duration(milliseconds: 250));
+          expect(
+            focusInside(find.byType(PopoverKeepAlive)),
+            isTrue,
+            reason: 'The first Tab after opening must enter the $id menu.',
+          );
+          final target = id == PlayerPopoverIds.rate
+              ? find.byWidgetPredicate(
+                  (widget) => widget is PopoverRow && widget.label == '1.5x',
+                )
+              : find.byType(PopoverKeepAlive);
+          var menuReached = false;
+          for (var i = 0; i < 45; i++) {
+            if (focusInside(target)) {
+              menuReached = true;
+              break;
+            }
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+            await tester.pump(const Duration(milliseconds: 20));
+            expect(
+              focusInside(find.byType(PopoverKeepAlive)),
+              isTrue,
+              reason:
+                  'Each Tab before the target must stay inside the $id menu.',
+            );
+          }
+          expect(
+            menuReached,
+            isTrue,
+            reason: 'Tab must enter the open $id menu.',
+          );
+          if (id == PlayerPopoverIds.rate) {
+            await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+            await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+            await tester.pump(const Duration(milliseconds: 500));
+            expect(focusInside(find.byType(PopoverKeepAlive)), isTrue);
+            expect(controller.openId, id);
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+            await tester.pump(const Duration(milliseconds: 500));
+            expect(focusInside(target), isTrue);
+          }
+          await tester.pump(const Duration(seconds: 1));
+          expect(
+            controller.openId,
+            id,
+            reason: 'Keyboard focus keeps its menu open.',
+          );
+          if (id == PlayerPopoverIds.rate) {
+            await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+            await tester.pump(const Duration(milliseconds: 250));
+            expect(
+              tester.widget<PlayerBottomBar>(find.byType(PlayerBottomBar)).rate,
+              1.5,
+            );
+            expect(controller.openId, isNull);
+            expect(debugPlayerFullscreenCalls(), fullscreenBefore);
+          } else {
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+            await tester.pump(const Duration(milliseconds: 250));
+            expect(controller.openId, isNull);
+          }
+          expect(
+            focusInside(anchor),
+            isTrue,
+            reason: 'Closing the $id menu should return focus to its button.',
+          );
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pump(const Duration(milliseconds: 250));
+          expect(
+            controller.openId,
+            id,
+            reason:
+                'The same button must reopen without tabbing through the bar.',
+          );
+          expect(find.byType(PlayerPage), findsOneWidget);
+          expect(tester.takeException(), isNull);
+          if (fullscreen) {
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+            await tester.pump(const Duration(milliseconds: 250));
+            var restored = false;
+            final toggle = debugPlayerAwaitToggleFullscreenForProbe().then(
+              (_) => restored = true,
+            );
+            await _waitFor(
+              tester,
+              () => restored,
+              'production fullscreen exit',
+            );
+            await toggle;
+            await tester.pump(const Duration(milliseconds: 300));
+            expect(debugPlayerIsFullscreen(), isFalse);
+            expect(tester.state(find.byType(DetailPage)), same(detailState));
+            expect(tester.state(find.byType(PlayerPage)), same(playerState));
+            var reachedDetail = false;
+            for (var i = 0; i < 45; i++) {
+              await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+              await tester.pump(const Duration(milliseconds: 20));
+              if (focusInside(find.byType(DetailPage))) {
+                reachedDetail = true;
+                break;
+              }
+            }
+            expect(
+              reachedDetail,
+              isTrue,
+              reason: 'Restored details must accept keyboard focus again.',
+            );
+          }
+          await _finishMounted[tester]!();
+        },
+      );
+    }
+  }
+
+  for (final id in [PlayerPopoverIds.rate, PlayerPopoverIds.more]) {
+    testWidgets(
+      'Escape closes $id above zoom before closing the zoom bar',
+      (tester) async {
+        await _mount(tester, size: const Size(901, 800));
+        expect(debugPlayerForceBarsForShot(), isTrue);
+        await tester.pump(const Duration(milliseconds: 300));
+        PopoverAnchorButton anchorFor(String menu) => tester.widget(
+          find.byWidgetPredicate(
+            (widget) => widget is PopoverAnchorButton && widget.id == menu,
+          ),
+        );
+        PlayerBottomBar bar() => tester.widget(find.byType(PlayerBottomBar));
+        final more = anchorFor(PlayerPopoverIds.more);
+        more.focusNode!.requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(bar().zoomOpen, isTrue);
+        expect(more.controller.openId, isNull);
+        expect(more.focusNode!.hasPrimaryFocus, isTrue);
+
+        final anchor = anchorFor(id);
+        anchor.focusNode!.requestFocus();
+        await tester.pump();
+        final fullscreenBefore = debugPlayerFullscreenCalls();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(anchor.controller.openId, id);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(anchor.controller.openId, isNull,
+            reason: 'Escape must dismiss the menu above the zoom bar.');
+        expect(bar().zoomOpen, isTrue);
+        expect(anchor.focusNode!.hasPrimaryFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(anchor.controller.openId, id);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(anchor.controller.openId, isNull);
+        expect(bar().zoomOpen, isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(bar().zoomOpen, isFalse);
+        expect(find.byType(PlayerPage), findsOneWidget);
+        expect(debugPlayerFullscreenCalls(), fullscreenBefore);
+        expect(tester.takeException(), isNull);
+        await _finishMounted[tester]!();
+      },
+    );
+  }
+
+  for (final brightness in Brightness.values) {
+    for (final size in [const Size(1280, 800), const Size(900, 600)]) {
+      testWidgets(
+        'player repaints do not repaint the unchanged detail clip $brightness $size',
+        (tester) async {
+          await _mount(tester, size: size, brightness: brightness);
+          await tester.pump(const Duration(seconds: 1));
+          final detailClipFinder = find.ancestor(
+            of: find.byType(DetailPage),
+            matching: find.byType(ClipRRect),
+          );
+          expect(detailClipFinder, findsOneWidget);
+          final detailClip = tester.renderObject<RenderClipRRect>(
+            detailClipFinder,
+          );
+          final radius = detailClip.borderRadius.resolve(TextDirection.ltr);
+          expect(radius.topLeft, const Radius.circular(Radii.lg));
+          expect(radius.topRight, const Radius.circular(Radii.lg));
+          expect(radius.bottomLeft, const Radius.circular(Radii.lg));
+          expect(radius.bottomRight, Radius.zero);
+          expect(detailClip.size.width, 440);
+          final player = tester.renderObject(find.byType(PlayerPage));
+          final previous = debugOnProfilePaint;
+          var detailPaints = 0;
+          debugOnProfilePaint = (object) {
+            previous?.call(object);
+            if (identical(object, detailClip)) detailPaints++;
+          };
+          addTearDown(() => debugOnProfilePaint = previous);
+          // Drive a real player subtree paint, as controls/overlays do. This counts
+          // actual paints in MediaPage, not merely widget builds or layer existence.
+          for (var i = 0; i < 12; i++) {
+            player.markNeedsPaint();
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+          final paintsFromPlayer = detailPaints;
+          detailClip.markNeedsPaint();
+          await tester.pump();
+          expect(
+            detailPaints,
+            greaterThan(paintsFromPlayer),
+            reason: 'The probe must observe a genuine detail repaint.',
+          );
+          debugOnProfilePaint = previous;
+          expect(
+            paintsFromPlayer,
+            0,
+            reason:
+                'An unchanged sidebar must not redraw for every player paint.',
+          );
+          expect(tester.takeException(), isNull);
+          await _finishMounted[tester]!();
+        },
+      );
+    }
+  }
+
+  for (final (startTitle, startNumber, targetNumbers, targetNumber) in [
+    ('第8集', 8, [1, 7, 9], 7),
+    ('31', 31, List.generate(30, (index) => index + 1), 30),
+  ]) {
+    testWidgets(
+      'detail source switch selects nearest episode and retains it on retry ($startNumber)',
+      (tester) async {
+        final targetId = 'new-$targetNumber';
+        await _mount(tester, episodes: [
+          Episode(id: 'episode-1', title: startTitle, flag: _line, index: 0),
+        ]);
+        final playerState = tester.state(find.byType(PlayerPage));
+        _detailResponse = {
+          'id': 'new-work',
+          'title': 'Nearest source title',
+          'episodes': [
+            for (final number in targetNumbers)
+              {'id': 'new-$number', 'title': '第$number集', 'flag': 'new-line'},
+          ],
+        };
+        _resolve = () async => <Object>[];
+        tester.widget<DetailPage>(find.byType(DetailPage)).onOpenDetail!(
+          'new-provider', 'new-work', episodeIndex: startNumber,
+          resumeFrom: const Duration(seconds: 123),
+        );
+        await _waitFor(
+          tester,
+          () => _resolveCalls.isNotEmpty &&
+              debugPlayerErrorForProbe() == '新源没有可播放的地址',
+          'detail source failure',
+        );
+        expect(_resolveCalls.single.request['episode_id'], targetId);
+        expect(_openCalls, isEmpty);
+        expect(_repointCalls, isEmpty);
+        expect(tester.widget<DetailPage>(find.byType(DetailPage)).provider, _provider);
+        expect((playerState as MediaSession).currentEpisodeId, 'episode-1');
+
+        _resolve = () async => [
+          {'url': 'https://media.fixture.invalid/nearest.mp4', 'kind': 'mp4'},
+        ];
+        await tester.tap(find.widgetWithText(ui.FilledButton, '重试'));
+        await _waitFor(tester, () => _openCalls.length == 1, 'detail source retry');
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(_resolveCalls, hasLength(2));
+        expect(_resolveCalls.map((call) => call.request['episode_id']), [targetId, targetId]);
+        expect(_repointCalls, hasLength(1));
+        final detail = tester.widget<DetailPage>(find.byType(DetailPage));
+        expect(detail.provider, 'new-provider');
+        expect(detail.currentEpisodeId, targetId);
+        expect((playerState as MediaSession).currentEpisodeId, targetId);
+        final targetButton = find.ancestor(
+          of: find.descendant(
+            of: find.byType(DetailPage),
+            matching: find.text('第$targetNumber集'),
+          ),
+          matching: find.byWidgetPredicate(
+            (widget) => widget.runtimeType.toString() == '_EpisodeButton',
+          ),
+        );
+        expect(targetButton, findsOneWidget);
+        // ignore: avoid_dynamic_calls
+        expect((tester.widget(targetButton) as dynamic).active, isTrue);
+        expect(debugPlayerPendingSeekForProbe(), const Duration(seconds: 123));
+        expect(tester.state(find.byType(PlayerPage)), same(playerState));
+        expect(tester.takeException(), isNull);
+        await _finishMounted[tester]!();
+      },
+    );
+  }
+
+  testWidgets(
+    'detail source switch keeps the current episode on a later line',
+    (tester) async {
+      await _mount(tester, episodes: [
+        const Episode(id: 'episode-1', title: '31', flag: _line, index: 0),
+      ]);
+      _detailResponse = {
+        'id': 'new-work',
+        'title': 'New source title',
+        'meta': {'episode_catalogue_in_detail': true},
+        'sources': [
+          {'code': 'first', 'title': 'First line', 'count': 2},
+          {'code': 'later', 'title': 'Later line', 'count': 2},
+        ],
+        'episodes': [
+          {'id': 'first-29', 'title': '第29集', 'flag': 'first'},
+          {'id': 'first-30', 'title': '第30集', 'flag': 'first'},
+          {'id': 'later-30', 'title': '第30集', 'flag': 'later'},
+          {'id': 'later-31', 'title': '第31集', 'flag': 'later'},
+        ],
+      };
+      _resolve = () async => <Object>[];
+      tester.widget<DetailPage>(find.byType(DetailPage)).onOpenDetail!(
+        'new-provider', 'new-work', episodeIndex: 31,
+      );
+      await _waitFor(
+        tester,
+        () => _resolveCalls.isNotEmpty &&
+            debugPlayerErrorForProbe() == '新源没有可播放的地址',
+        'source switch request',
+      );
+      expect(_resolveCalls.single.request['episode_id'], 'later-31');
+      expect(_resolveCalls.single.request['flag'], 'later');
+      expect(_repointCalls, isEmpty);
+      expect(tester.widget<DetailPage>(find.byType(DetailPage)).provider, _provider);
+
+      _resolve = () async => [
+        {'url': 'https://media.fixture.invalid/later.mp4', 'kind': 'mp4'},
+      ];
+      await tester.tap(find.widgetWithText(ui.FilledButton, '重试'));
+      await _waitFor(tester, () => _openCalls.length == 1, 'later-line retry');
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(_resolveCalls.map((call) => call.request['episode_id']), [
+        'later-31', 'later-31',
+      ]);
+      expect(_repointCalls, hasLength(1));
+      final detail = tester.widget<DetailPage>(find.byType(DetailPage));
+      expect(detail.provider, 'new-provider');
+      expect(detail.currentEpisodeId, 'later-31');
+      expect(tester.takeException(), isNull);
+      await _finishMounted[tester]!();
+    },
+  );
 
   testWidgets(
     'accepted player source switch updates actual detail without rebuilding player or resolving again',
@@ -490,6 +1027,35 @@ void main() {
         identical(tester.state(find.byType(PlayerPage)), originalState),
         isTrue,
       );
+      expect(tester.takeException(), isNull);
+      await _finishMounted[tester]!();
+    },
+  );
+
+  testWidgets(
+    'declared HTML playback page stops before the native player opens it',
+    (tester) async {
+      await _mount(tester);
+      _resolve = () async => [
+        {
+          'url': 'https://media.fixture.invalid/watch.html',
+          'kind': 'mp4',
+          'label': '线路（需 parse）',
+        },
+      ];
+      // The widget binding returns HTTP 400 for HTTP requests in this fixture.
+      final pending = _Operation(_switch('new-provider', 'new-work'));
+      await pending.finish(tester);
+      await _waitFor(
+        tester,
+        () => debugPlayerErrorForProbe()?.contains('播放网页') ?? false,
+        'playback page rejected before native open',
+      );
+      await tester.pump();
+
+      expect(debugPlayerErrorForProbe(), contains('请换一条线路'));
+      expect(find.textContaining('未解析出可播放的媒体流'), findsOneWidget);
+      expect(_openCalls, isEmpty);
       expect(tester.takeException(), isNull);
       await _finishMounted[tester]!();
     },

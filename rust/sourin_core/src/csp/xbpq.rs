@@ -61,8 +61,7 @@
 // ```text
 // ✅ home / list / detail / play：配置② 真网全通（50 条 + 真 mp4）
 // ✅ 无 ext ⇒ 可读 Err（说明该类是配置驱动，需要配置 URL/JSON）—— 这也是内置源形态下的表现
-// ❌ search：两份配置都没有搜索键（XBPQ 的搜索另需 搜索url/搜索数组 一族），
-//    本实现不猜 ⇒ search 明确 Err、supports_search=false
+// ✅ 有完整内联搜索规则的源可使用 GET 搜索；两份参考配置未配置搜索。
 // ❌ 只有 分类url 的配置（配置①）：缺 数组/标题/链接 ⇒ 可读 Err（不猜内置默认选择器）
 // ❌ 非 UTF-8 编码（配置键 `编码`）：本仓没有 GBK 解码器 ⇒ 可读 Err（不静默乱码）
 // ```
@@ -73,6 +72,7 @@ use serde_json::Value;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use super::http_context::{bounded_response_text, CspHttpContext};
 use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPlay, CspSite};
 
 /// 配置里 `请求头` 的 `MOBILE_UA` 占位值（DEX 常量里就是这个占位名）
@@ -84,61 +84,66 @@ const DESKTOP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
 
 const TIMEOUT: Duration = Duration::from_secs(25);
+const MAX_CONFIG: usize = 128 * 1024;
+const MAX_PAGE: usize = 4 * 1024 * 1024;
 
 pub struct Xbpq {
-    client: reqwest::Client,
-    proxy: Option<(Arc<crate::proxy::ProxyStore>, String)>,
+    http: CspHttpContext,
+    probe_client: Option<reqwest::Client>,
 }
 
 impl Xbpq {
     pub const CLASS: &'static str = "XBPQ";
+    pub(crate) const RULE_HTTP_ERROR: &'static str = "network: XBPQ 规则文件返回 HTTP ";
+    pub(crate) const PAGE_HTTP_ERROR: &'static str = "network: XBPQ 内容返回 HTTP ";
 
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .user_agent(DESKTOP_UA)
-            .timeout(TIMEOUT)
-            // Standalone callers have no application policy. Production factories
-            // supply either the probe client or the shared ProxyStore below.
-            .no_proxy()
-            .build()
-            .expect("build xbpq http client");
-        Self::with_client(client)
+        Self {
+            http: CspHttpContext::new(|| reqwest::Client::builder()
+                .user_agent(DESKTOP_UA)
+                .timeout(TIMEOUT)),
+            probe_client: None,
+        }
     }
 
     pub(crate) fn with_client(client: reqwest::Client) -> Self {
-        Self { client, proxy: None }
+        Self { probe_client: Some(client), ..Self::new() }
     }
 
-    pub(crate) fn with_proxy(mut self, proxy: Arc<crate::proxy::ProxyStore>, id: String) -> Self {
-        self.proxy = Some((proxy, id));
+    #[cfg(test)]
+    fn with_proxy(self, proxy: Arc<crate::proxy::ProxyStore>, id: String) -> Self {
+        self.set_http_context(proxy, &id);
         self
     }
 
-    async fn fetch(&self, url: &str, ua: &str) -> Result<String, String> {
-        let client = match &self.proxy {
-            Some((proxy, id)) => proxy.client_for(id, None).map_err(|e| e.message)?,
-            None => self.client.clone(),
+    async fn fetch(&self, url: &str, ua: &str, limit: usize, status_prefix: &str) -> Result<String, String> {
+        self.http.check_url(url)?;
+        let client = match &self.probe_client {
+            Some(client) => client.clone(),
+            None => self.http.client()?,
         };
         let resp = client
             .get(url)
-            .timeout(TIMEOUT)
             .header(reqwest::header::ACCEPT, "*/*")
             .header(reqwest::header::USER_AGENT, ua)
             .send()
             .await
-            .map_err(|e| format!("请求失败（{url}）：{e}"))?;
+            .map_err(|_| "network: XBPQ 请求未完成")?;
         let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| format!("读取失败（{url}）：{e}"))?;
         if !status.is_success() {
-            return Err(format!(
-                "HTTP {status}（{url}）· 前 120 字：{}",
-                head(&text)
-            ));
+            return Err(format!("{status_prefix}{}", status.as_u16()));
         }
-        Ok(text)
+        bounded_response_text(resp, limit, "XBPQ").await
+    }
+
+    pub(crate) async fn read_remote_rule(&self, url: &str) -> Result<Value, String> {
+        let config = self.load_remote(url).await?;
+        Ok(Value::Object(config.map))
+    }
+
+    async fn load_remote(&self, url: &str) -> Result<Cfg, String> {
+        let text = self.fetch(url, DESKTOP_UA, MAX_CONFIG, Self::RULE_HTTP_ERROR).await?;
+        Cfg::parse(&text)
     }
 
     /// 载配置：ext 是 URL 就取回来，否则当成内联 JSON 文本
@@ -152,12 +157,11 @@ impl Xbpq {
                     .to_string(),
             );
         }
-        let text = if ext.starts_with("http://") || ext.starts_with("https://") {
-            self.fetch(ext, DESKTOP_UA).await?
+        if ext.starts_with("http://") || ext.starts_with("https://") {
+            self.load_remote(ext).await
         } else {
-            ext.to_string()
-        };
-        Cfg::parse(&text)
+            Cfg::parse(ext)
+        }
     }
 
     /// 取一页分类列表的原始响应
@@ -166,7 +170,7 @@ impl Xbpq {
             .s("分类url")
             .ok_or_else(|| "配置缺「分类url」——没有分类页模板，取不到列表".to_string())?;
         let url = fill_url(tpl, cate_id, pg);
-        let body = self.fetch(&url, cfg.ua()).await?;
+        let body = self.fetch(&url, cfg.ua(), MAX_PAGE, Self::PAGE_HTTP_ERROR).await?;
         Ok(body)
     }
 }
@@ -175,10 +179,6 @@ impl Default for Xbpq {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn head(s: &str) -> String {
-    s.chars().take(120).collect::<String>().replace('\n', " ")
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -197,13 +197,16 @@ impl Cfg {
     /// ★ 真实配置里有 **整行 `//` 注释**（订阅里的第二份配置第 2 行就是），
     ///   而 `serde_json` 不认注释 ⇒ 先按「整行注释」剥掉（**不碰 `http://` 里的双斜杠**）。
     pub fn parse(text: &str) -> Result<Self, String> {
+        if text.len() > MAX_CONFIG {
+            return Err("XBPQ 配置超过大小上限".into());
+        }
         let cleaned: String = text
             .lines()
             .filter(|l| !l.trim_start().starts_with("//"))
             .collect::<Vec<_>>()
             .join("\n");
         let v = crate::tvbox::parse_loose_json(&cleaned)
-            .map_err(|e| format!("配置不是合法 JSON：{e}（前 120 字：{}）", head(text)))?;
+            .map_err(|_| "XBPQ 配置不是合法 JSON".to_string())?;
         let map = v
             .as_object()
             .ok_or_else(|| "配置顶层不是对象（应为 {键: 值}）".to_string())?
@@ -266,6 +269,56 @@ impl Cfg {
     }
 }
 
+pub(crate) fn matches_inline_config(ext: &str) -> bool {
+    if !ext.trim_start().starts_with('{') {
+        return false;
+    }
+    let Ok(config) = Cfg::parse(ext) else { return false };
+    let has_rule = |key| config.s(key).and_then(cut_pattern).is_some();
+    !config.pairs("分类").is_empty()
+        && config.s("分类url").is_some_and(|pattern| {
+            reqwest::Url::parse(&fill_url(pattern, "1", 1)).is_ok_and(|url| {
+                matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
+                    && url.username().is_empty() && url.password().is_none()
+            })
+        })
+        && has_rule("数组")
+        && (has_rule("标题") || has_rule("副标题"))
+        && has_rule("链接")
+        && has_rule("播放链接")
+        && check_encoding(&config).is_ok()
+}
+
+fn search_template(cfg: &Cfg) -> Option<&str> {
+    let template = cfg.s("搜索url")?;
+    if cfg.s("搜索模式").is_some_and(|mode| mode != "1")
+        || cfg.s("搜索请求头").is_some()
+        || cfg.s("搜索二次截取").is_some()
+        || cfg.s("搜索后缀").is_some()
+        || cfg.s("搜索链接前缀").is_some()
+    {
+        return None;
+    }
+    let (_, template_path) = template.split_once("://")?;
+    let authority = template_path.split(['/', '?', '#']).next()?;
+    if authority.contains(['{', '}']) || !template.contains("{wd}") {
+        return None;
+    }
+    let sample = template.replace("{wd}", "text").replace("{pg}", "1");
+    if sample.contains(['{', '}', ';']) {
+        return None;
+    }
+    let url = reqwest::Url::parse(&sample).ok()?;
+    if !matches!(url.scheme(), "https" | "http") || url.host_str().is_none()
+        || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some()
+    {
+        return None;
+    }
+    ["搜索数组", "搜索标题", "搜索链接"].iter().all(|key| {
+        cfg.s(key).and_then(cut_pattern).is_some()
+    }).then_some(template)
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 //  取值方言（纯函数，全部可离线测）
 // ═══════════════════════════════════════════════════════════════════════
@@ -295,14 +348,17 @@ fn find_pre(text: &str, pre: &str) -> Option<(usize, usize)> {
     Some((m.start(), m.end()))
 }
 
-/// `A&&B` 取一段；支持 `P+前缀`、`*` 通配、`[包含:x]` 过滤
-pub fn cut(text: &str, spec: &str) -> Option<String> {
+fn cut_pattern(spec: &str) -> Option<(&str, &str, &str, Option<&str>)> {
     let (spec, contains) = split_contains(spec);
     let (pre, suf) = spec.split_once("&&")?;
-    let (add, pre) = match pre.split_once('+') {
-        Some((a, b)) => (a, b),
-        None => ("", pre),
-    };
+    let (add, pre) = pre.split_once('+').unwrap_or(("", pre));
+    // A repeated cut must consume a full marker and advance on a char boundary.
+    (!pre.is_empty() && !suf.is_empty()).then_some((add, pre, suf, contains))
+}
+
+/// `A&&B` 取一段；支持 `P+前缀`、`*` 通配、`[包含:x]` 过滤
+pub fn cut(text: &str, spec: &str) -> Option<String> {
+    let (add, pre, suf, contains) = cut_pattern(spec)?;
     let (_, mend) = find_pre(text, pre)?;
     let rest = text.get(mend..)?;
     let e = rest.find(suf)?;
@@ -317,13 +373,8 @@ pub fn cut(text: &str, spec: &str) -> Option<String> {
 
 /// 反复按 `A&&B` 切出所有块（`数组`/`播放数组`/`播放列表` 都用它）
 pub fn cut_all(text: &str, spec: &str) -> Vec<String> {
-    let (spec, contains) = split_contains(spec);
-    let Some((pre, suf)) = spec.split_once("&&") else {
+    let Some((add, pre, suf, contains)) = cut_pattern(spec) else {
         return Vec::new();
-    };
-    let (add, pre) = match pre.split_once('+') {
-        Some((a, b)) => (a, b),
-        None => ("", pre),
     };
     let mut out = Vec::new();
     let mut pos = 0usize;
@@ -339,12 +390,12 @@ pub fn cut_all(text: &str, spec: &str) -> Vec<String> {
         let val = format!("{add}{}", &text[abs_start..abs_end]);
         if let Some(c) = contains {
             if !val.contains(c) {
-                pos = abs_end + suf.len().max(1);
+                pos = abs_end + suf.len();
                 continue;
             }
         }
         out.push(val);
-        pos = abs_end + suf.len().max(1);
+        pos = abs_end + suf.len();
     }
     out
 }
@@ -381,8 +432,13 @@ fn json_unescape_slash(s: &str) -> String {
 
 /// 解析一页列表
 pub fn parse_items(cfg: &Cfg, body: &str) -> Result<Vec<CspItem>, String> {
+    parse_rows(cfg, body, ["数组", "链接", "标题", "副标题", "图片"])
+}
+
+fn parse_rows(cfg: &Cfg, body: &str, keys: [&str; 5]) -> Result<Vec<CspItem>, String> {
+    let [array_key, link_key, title_key, subtitle_key, cover_key] = keys;
     let body = &json_unescape_slash(body);
-    let Some(arr) = cfg.s("数组") else {
+    let Some(arr) = cfg.s(array_key) else {
         return Err(
             "配置缺「数组」：这一类配置只给了「分类url」，需要 XBPQ 的「内置默认选择器」；\
              本仓没有该默认选择器的参考形态（DEX 常量里只有配置键、没有内置选择器），\
@@ -393,26 +449,25 @@ pub fn parse_items(cfg: &Cfg, body: &str) -> Result<Vec<CspItem>, String> {
     let blocks = cut_all(body, arr);
     if blocks.is_empty() {
         return Err(format!(
-            "按配置的「数组」切出 0 条（模板可能改版/风控壳页）· 页面长度 {} 字节 · 数组前标记=`{}`",
-            body.len(),
-            arr.split("&&").next().unwrap_or("")
+            "按配置的「数组」切出 0 条（模板可能改版/风控壳页）· 页面长度 {} 字节",
+            body.len()
         ));
     }
     let mut out: Vec<CspItem> = Vec::new();
     for b in blocks {
-        let Some(link) = cfg.s("链接").and_then(|s| cut(&b, s)) else {
+        let Some(link) = cfg.s(link_key).and_then(|s| cut(&b, s)).filter(|s| !s.trim().is_empty()) else {
             continue;
         };
         let title = cfg
-            .s("标题")
+            .s(title_key)
             .and_then(|s| cut(&b, s))
-            .or_else(|| cfg.s("副标题").and_then(|s| cut(&b, s)));
+            .or_else(|| cfg.s(subtitle_key).and_then(|s| cut(&b, s)));
         let Some(title) = title.filter(|t| !t.trim().is_empty()) else {
             continue;
         };
-        let cover = cfg.s("图片").and_then(|s| cut(&b, s));
+        let cover = cfg.s(cover_key).and_then(|s| cut(&b, s));
         let subtitle = cfg
-            .s("副标题")
+            .s(subtitle_key)
             .and_then(|s| cut(&b, s))
             .filter(|s| s != &title);
         out.push(CspItem {
@@ -431,6 +486,44 @@ pub fn parse_items(cfg: &Cfg, body: &str) -> Result<Vec<CspItem>, String> {
         );
     }
     Ok(out)
+}
+
+fn parse_list(cfg: &Cfg, body: &str, page: u32) -> Result<CspList, String> {
+    let mut result = CspList { page, ..CspList::default() };
+    let json = crate::tvbox::strip_jsonp(body.trim_start_matches('\u{feff}').trim());
+    if json.trim_start().starts_with('{') {
+        if let Ok(value) = serde_json::from_str::<Value>(json) {
+            let data = &value["data"];
+            if data.get("page_total").is_some() || data.get("page_curret").is_some() {
+                if value["errno"].as_i64() != Some(0) {
+                    return Err("上游分页接口未返回成功状态".into());
+                }
+                if data["page_curret"].as_u64() != Some(u64::from(page)) {
+                    return Err("上游返回的页码与请求不符".into());
+                }
+                let (Some(items), Some(total), Some(page_count)) = (
+                    data["list"].as_array(),
+                    data["total"].as_u64(),
+                    data["page_total"].as_u64().and_then(|n| u32::try_from(n).ok()),
+                ) else {
+                    return Err("上游返回的分页数据无效".into());
+                };
+                result.total = Some(total);
+                result.page_count = Some(page_count);
+                if items.is_empty() {
+                    let has_rule = |key| cfg.s(key).and_then(cut_pattern).is_some();
+                    if !has_rule("数组") || !has_rule("链接")
+                        || !(has_rule("标题") || has_rule("副标题"))
+                    {
+                        return Err("配置需要有效的「数组」「链接」与标题规则".into());
+                    }
+                    return Ok(result);
+                }
+            }
+        }
+    }
+    result.items = parse_items(cfg, body)?;
+    Ok(result)
 }
 
 /// 解析详情页里的播放列表
@@ -485,6 +578,26 @@ impl CspSite for Xbpq {
         Self::CLASS
     }
 
+    fn set_http_context(&self, proxy: Arc<crate::proxy::ProxyStore>, provider: &str) {
+        self.http.set_proxy(proxy, provider);
+    }
+
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy {
+            self.http.set_discovery_proxy(proxy);
+        }
+        true
+    }
+
+    fn validate_config(&self, ext: &str) -> Result<(), String> {
+        let ext = ext.trim();
+        if ext.starts_with("http://") || ext.starts_with("https://") {
+            self.http.check_url(ext)
+        } else {
+            check_encoding(&Cfg::parse(ext)?)
+        }
+    }
+
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
         let cfg = self.load(ext).await?;
         let cats = cfg.pairs("分类");
@@ -500,7 +613,7 @@ impl CspSite for Xbpq {
             .collect();
         let body = self.page_text(&cfg, &cats[0].1, 1).await?;
         check_encoding(&cfg)?;
-        let items = parse_items(&cfg, &body)?;
+        let items = parse_list(&cfg, &body, 1)?.items;
         Ok(CspHome { categories, items })
     }
 
@@ -513,25 +626,33 @@ impl CspSite for Xbpq {
         let page = page.max(1);
         let body = self.page_text(&cfg, tid, page).await?;
         check_encoding(&cfg)?;
-        let items =
-            parse_items(&cfg, &body).map_err(|e| format!("分类 {tid} 第 {page} 页：{e}"))?;
-        Ok(CspList {
-            items,
-            page,
-            page_count: None,
-            total: None,
-        })
+        parse_list(&cfg, &body, page).map_err(|e| format!("分类 {tid} 第 {page} 页：{e}"))
     }
 
-    async fn search(&self, _kw: &str, _page: u32, _ext: &str) -> Result<CspList, String> {
-        Err("XBPQ 的搜索需要配置里的「搜索url/搜索数组」一族键；\
-             订阅里的两份配置都没有这些键（它们只配了分类页），\
-             本实现不猜测搜索入口 ⇒ 不声明搜索能力。"
-            .to_string())
+    async fn search(&self, kw: &str, page: u32, ext: &str) -> Result<CspList, String> {
+        let cfg = Cfg::parse(ext).map_err(|_| "XBPQ 搜索需要内联规则")?;
+        check_encoding(&cfg)?;
+        let template = search_template(&cfg).ok_or("XBPQ 缺少受支持的搜索规则")?;
+        let page = page.max(1);
+        let one_page = !template.contains("{pg}");
+        let mut result = CspList { page, page_count: one_page.then_some(1), ..Default::default() };
+        if kw.trim().is_empty() || (one_page && page > 1) {
+            return Ok(result);
+        }
+        let url = template.replace("{wd}", &urlencoding::encode(kw.trim()))
+            .replace("{pg}", &page.to_string());
+        let body = self.fetch(&url, cfg.ua(), MAX_PAGE, Self::PAGE_HTTP_ERROR).await?;
+        result.items = parse_rows(&cfg, &body,
+            ["搜索数组", "搜索链接", "搜索标题", "搜索副标题", "搜索图片"])?;
+        Ok(result)
     }
 
     fn supports_search(&self) -> bool {
-        false
+        true
+    }
+
+    fn supports_configured_search(&self, ext: &str) -> bool {
+        Cfg::parse(ext).is_ok_and(|cfg| check_encoding(&cfg).is_ok() && search_template(&cfg).is_some())
     }
     /// ★ 2026-10-28（Owner：「要逐类标注」）：本类**不填 ext 不能用**
     ///
@@ -557,7 +678,7 @@ impl CspSite for Xbpq {
                 "详情 id 不是完整地址，且配置没有「链接前缀」——无法拼出详情地址：`{id}`"
             ));
         };
-        let body = self.fetch(&url, cfg.ua()).await?;
+        let body = self.fetch(&url, cfg.ua(), MAX_PAGE, Self::PAGE_HTTP_ERROR).await?;
         check_encoding(&cfg)?;
 
         let episodes = parse_play(&cfg, &body);
@@ -746,6 +867,15 @@ mod tests {
     }
 
     #[test]
+    fn cut_rejects_empty_markers_without_splitting_unicode_characters() {
+        for rule in ["&&尾", "头&&", "头&&[包含:x]", "前缀+&&尾"] {
+            assert!(cut("头多字尾", rule).is_none());
+            assert!(cut_all("头多字尾", rule).is_empty());
+        }
+        assert_eq!(cut_all("头甲尾头乙尾", "头&&尾"), ["甲", "乙"]);
+    }
+
+    #[test]
     fn fill_url_replaces_placeholders_and_blanks_filters() {
         let t = "https://h/vodshow/{cateId}-{area}-{by}---{catePg}---{year}.html";
         assert_eq!(
@@ -790,6 +920,39 @@ mod tests {
     }
 
     #[test]
+    fn structured_pagination_preserves_counts_and_accepts_a_successful_empty_page() {
+        let config = cfg();
+        let first = r#"{"errno":0,"data":{"list":[{"data":{"title":"Episode","text":"Episode 1","open_url":"https:\/\/item.btime.com\/episode1","s_log":""}}],"total":346,"page_total":1,"page_curret":1}}"#;
+        let result = parse_list(&config, first, 1).unwrap();
+        assert_eq!(result.items[0].id, "episode1");
+        assert_eq!((result.page_count, result.total), (Some(1), Some(346)));
+
+        let empty = r#"jQueryCallback({"errno":0,"msg":"操作成功","data":{"list":[],"total":346,"page_total":1,"page_curret":2}});"#;
+        let result = parse_list(&config, empty, 2).unwrap();
+        assert!(result.items.is_empty());
+        assert_eq!((result.page, result.page_count, result.total), (2, Some(1), Some(346)));
+        assert!(parse_list(&Cfg::default(), empty, 2).is_err());
+    }
+
+    #[test]
+    fn structured_pagination_does_not_hide_upstream_or_selector_errors() {
+        let config = cfg();
+        for body in [
+            r#"cb({"errno":1,"data":{"list":[],"total":0,"page_total":0,"page_curret":2}})"#,
+            r#"cb({"errno":0,"data":{"list":[],"total":0,"page_total":0,"page_curret":1}})"#,
+            r#"cb({"errno":0,"data":{"list":null,"total":0,"page_total":0,"page_curret":2}})"#,
+            r#"cb({"errno":0,"data":{"list":[{}],"total":1,"page_total":2,"page_curret":2}})"#,
+            r#"cb({"errno":0,"data":{"list":[],"total":0,"page_total":0,"page_curret":2}}) extra()"#,
+            "<html>Blocked</html>",
+        ] {
+            assert!(parse_list(&config, body, 2).is_err(), "{body}");
+        }
+        let fallback = parse_list(&config, FIX_BODY, 1).unwrap();
+        assert_eq!(fallback.items.len(), 2);
+        assert_eq!((fallback.page_count, fallback.total), (None, None));
+    }
+
+    #[test]
     fn play_list_parses_the_real_play_response() {
         let c = cfg();
         let eps = parse_play(&c, FIX_PLAY);
@@ -821,9 +984,9 @@ mod tests {
             assert!(m.contains("配置"), "{m}");
             assert!(m.contains("ext"), "{m}");
         }
-        assert!(!s.supports_search());
+        assert!(!s.supports_configured_search(""));
         let se = s.search("x", 1, "").await.expect_err("搜索必须 Err");
-        assert!(se.contains("搜索url"), "{se}");
+        assert!(se.contains("内联规则"), "{se}");
     }
 
     #[test]

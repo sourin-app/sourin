@@ -76,11 +76,13 @@ void main() {
   });
   setUp(() {
     RemoteBridge.instance.stop();
+    PlaybackDiskCache.debugTransport = (_, __) async => null;
     debugPlayerSkipOpenForProbe = true;
     SourinApi.debugSkipMarkerFetcher = (_, __) async => null;
   });
   tearDown(() {
     RemoteBridge.instance.stop();
+    PlaybackDiskCache.debugTransport = null;
     debugPlayerSkipOpenForProbe = false;
     SourinApi.debugResolveStreamFetcher = null;
     SourinApi.debugSkipMarkerFetcher = null;
@@ -179,7 +181,7 @@ void main() {
     await _dispose(t);
   });
 
-  testWidgets('missing current episode never resolves another line with the old id',
+  testWidgets('missing current episode selects the nearest target using its own id',
       (t) async {
     final requests = <PlayRequest?>[];
     SourinApi.debugResolveStreamFetcher = (_, __, {PlayRequest? req}) async {
@@ -191,12 +193,13 @@ void main() {
     await t.pump();
     final before = requests.length;
     await _pickLine(t, '线路B');
-    expect(requests.length, before);
-    expect(debugPlayerEpisodeIndexForProbe(), 1);
-    expect(debugPlayerErrorForProbe(), contains('没有当前集'));
-    await _pickLine(t, '线路A');
     expect(requests.length, before + 1);
-    expect(requests.last?.episodeId, 'A2');
+    expect(requests.last?.episodeId, 'B1');
+    expect(requests.last?.episodeTitle, '第01集');
+    expect(debugPlayerEpisodeIndexForProbe(), 2);
+    await _pickLine(t, '线路A');
+    expect(requests.length, before + 2);
+    expect(requests.last?.episodeId, 'A1');
     await _dispose(t);
   });
 
@@ -250,7 +253,7 @@ void main() {
     await _dispose(t);
   });
 
-  testWidgets('same-year movie names do not imply the same episode', (t) async {
+  testWidgets('unnumbered movie titles fall back to position rather than their year', (t) async {
     const eps = [
       Episode(id: 'A', title: '2024电影甲', index: 0, flag: '线路A'),
       Episode(id: 'B', title: '2024电影乙', index: 1, flag: '线路B'),
@@ -264,9 +267,9 @@ void main() {
     expect(debugPlayerOpenEpisodesForProbe(), isTrue);
     await t.pump(const Duration(milliseconds: 400));
     await _pickLine(t, '线路B');
-    expect(requests, hasLength(1));
-    expect(debugPlayerEpisodeIndexForProbe(), 0);
-    expect(debugPlayerErrorForProbe(), contains('没有当前集'));
+    expect(requests, hasLength(2));
+    expect(requests.last?.episodeId, 'B');
+    expect(debugPlayerEpisodeIndexForProbe(), 1);
     await _dispose(t);
   });
 
@@ -278,7 +281,10 @@ void main() {
       requests.add(req);
       return [];
     };
-    await _mount(t, episodes: _episodes.sublist(0, 3));
+    await _mount(t, episodes: const [
+      Episode(id: 'A2', title: '第一季第2集', index: 0, flag: '线路A'),
+      Episode(id: 'B2', title: '第二季第2集', index: 1, flag: '线路B'),
+    ], episodeIndex: 0);
     for (var i = 0; i < 5; i++) {
       await t.pump(const Duration(milliseconds: 50));
     }

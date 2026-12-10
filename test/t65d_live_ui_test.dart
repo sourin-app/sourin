@@ -16,6 +16,7 @@
 // `LiveChannelList` 是**公开**组件，可以直接喂假 channels 真渲染。
 // ```
 
+import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -185,6 +186,30 @@ void main() {
           .colorScheme;
       expect(txt.style?.color, colors.error,
           reason: '★★ 0 命中必须显著不同（否则用户分不清"没搜到"和"没在搜"）');
+    });
+
+    testWidgets('频道搜索的可编辑节点有独立名称', (t) async {
+      final semantics = t.ensureSemantics();
+      final ctrl = TextEditingController();
+      addTearDown(ctrl.dispose);
+      try {
+        await tallViewport(t, h: 400);
+        await t.pumpWidget(host(build(ctrl: ctrl)));
+        final editorLabels = <String>[];
+        bool visit(SemanticsNode node) {
+          final data = node.getSemanticsData();
+          if (data.flagsCollection.isTextField) editorLabels.add(data.label);
+          node.visitChildren(visit);
+          return true;
+        }
+
+        visit(
+          t.binding.renderViews.single.owner!.semanticsOwner!.rootSemanticsNode!,
+        );
+        expect(editorLabels, ['搜频道']);
+      } finally {
+        semantics.dispose();
+      }
     });
 
     testWidgets('★★ 打字 ⇒ onChanged 真的被调用（受控链的起点）', (t) async {

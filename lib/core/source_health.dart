@@ -70,7 +70,7 @@ class SourceFailure {
     final raw = error is SourinCoreException ? error.message : error.toString();
     // Query parameters and credential/header text are not response facts.
     final facts = raw
-        .replaceAll(RegExp(r'https?://[^\s<>]+', caseSensitive: false), '')
+        .replaceAll(RegExp(r'(?:https?|rtmps?|rtsps?)://[^\s<>]+', caseSensitive: false), '')
         .replaceAll(
           RegExp(
             r'\b(?:authorization|cookie|set-cookie|x-api-key)\s*[:=][^\r\n]*',
@@ -84,7 +84,7 @@ class SourceFailure {
     ).firstMatch(facts);
     final code = error is SourinCoreException
         ? RegExp(
-            r'(?:^|[\s{,;；，])["\x27]?code["\x27]?\s*[:=：]\s*["\x27]?(-?\d{1,12})(?=["\x27}\s,;；，]|$)',
+            r'(?:^|[\s{(（,;；，])["\x27]?code["\x27]?\s*[:=：]\s*["\x27]?(-?\d{1,12})(?=["\x27})）\s,;；，]|$)',
             caseSensitive: false,
           ).firstMatch(facts)
         : null;

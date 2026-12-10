@@ -1513,6 +1513,44 @@ impl CspSite for PanDrive {
 }
 
 impl PanDrive {
+    // The reference Quark plugin obtains an optional download token before
+    // requesting the selected file. Failure must leave ordinary downloads usable.
+    async fn download_token(&self, cookie: &str) -> (Option<String>, Vec<String>) {
+        if self.spec.kind != PanKind::Quark {
+            return (None, Vec::new());
+        }
+        let base = if cfg!(test) {
+            Self::test_api_base_for(self.spec.api_host)
+                .unwrap_or_else(|| "https://drive-social-api.quark.cn".into())
+        } else {
+            "https://drive-social-api.quark.cn".into()
+        };
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+        let result = async {
+            let response = self.client.post(format!(
+                "{base}/1/clouddrive/chat/conv/file/acquire_dl_token?pr=ucpro&fr=pc&sys=darwin&ve=3.19"
+            ))
+                .timeout(Duration::from_secs(4))
+                .header("Referer", self.spec.share_host)
+                .header("Cookie", cookie)
+                .json(&serde_json::json!({
+                    "conversation_id": format!("300000{timestamp}"),
+                    "conversation_type": 3,
+                    "msg_id": format!("{timestamp}000"),
+                }))
+                .send().await.ok()?;
+            let updates = response_cookies(response.headers());
+            if !response.status().is_success() { return None; }
+            let value: serde_json::Value = response.json().await.ok()?;
+            if value["status"] != 200 || value["code"] != 0 { return None; }
+            let token = value["data"]["token"].as_str()?.trim();
+            if token.is_empty() { return None; }
+            Some((Some(token.to_string()), updates))
+        }.await;
+        result.unwrap_or_default()
+    }
+
     /// 同次解析的转存、重试和取流沿用原 Cookie；不能在 await 后读取新登录。
     async fn play_with_cookie(&self, cookie: &str, id: &str) -> Result<Vec<CspPlay>, String> {
         super::pan_playback_guard::check_current()?;
@@ -1545,18 +1583,19 @@ impl PanDrive {
         };
         let url = self.api(&format!("file/download?{}", self.spec.pr_fr));
         super::pan_playback_guard::check_current()?;
-        let body = format!(
-            "{{\"fids\":[{}]}}",
-            serde_json::Value::String(fid.to_string())
-        );
+        let (token, token_cookies) = self.download_token(cookie).await;
+        super::pan_playback_guard::check_current()?;
+        let cookie = playback_cookie(cookie, &token_cookies);
+        let mut body = serde_json::json!({"fids": [&fid]});
+        if let Some(token) = token { body["token"] = token.into(); }
         let resp = self
             .client
             .post(&url)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/plain, */*")
             .header("Referer", self.spec.share_host)
-            .header("Cookie", cookie)
-            .body(body)
+            .header("Cookie", &cookie)
+            .json(&body)
             .send()
             .await
             .map_err(|e| format!("{} 取下载地址请求失败：{e}", self.spec.kind.display()))?;
@@ -1567,7 +1606,11 @@ impl PanDrive {
         super::pan_playback_guard::check_current()?;
         if self.spec.kind == PanKind::Quark && serde_json::from_str::<serde_json::Value>(&text)
             .ok().and_then(|value| value.get("code").and_then(serde_json::Value::as_i64)) == Some(23018) {
-            return self.video_play(&fid, &playback_cookie(cookie, &set_cookie)).await;
+            return self.video_play(&fid, &playback_cookie(&cookie, &set_cookie)).await
+                .map_err(|error| {
+                    if error.starts_with("NEED_LOGIN:") || error == "播放解析请求已过期" { error }
+                    else { format!("该文件超过夸克账号的下载上限（code=23018）；备用在线播放也失败：{error}") }
+                });
         }
         if !status.is_success() {
             // ★ N-23018（2026-11-01，lead 批复③）：夸克 21001「file not found」=
@@ -1627,7 +1670,7 @@ impl PanDrive {
             ));
         }
         // 把 Set-Cookie（主要是 `__puus`）并进 Cookie —— 缺它 CDN 一律 403
-        let merged = playback_cookie(cookie, &set_cookie);
+        let merged = playback_cookie(&cookie, &set_cookie);
         Ok(vec![CspPlay {
             url: direct.to_string(),
             headers: vec![

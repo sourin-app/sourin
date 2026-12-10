@@ -341,6 +341,10 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
   bool get _loginBusy => _qrBusy || _webBusy;
   String _webError = '';
   String _qrError = '';
+  final _baiduToken = TextEditingController();
+  bool? _baiduConfigured;
+  bool _baiduBusy = false;
+  String _baiduError = '';
 
   // ── ③ 分享文件浏览 ──
   final TextEditingController _shareText = TextEditingController();
@@ -383,7 +387,40 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
     _shareText.dispose();
     _pwdAccount.dispose();
     _pwdPassword.dispose();
+    _baiduToken.dispose();
     super.dispose();
+  }
+
+  Future<void> _baiduAuthorization(String action, {String? token}) async {
+    if (_baiduBusy) return;
+    setState(() {
+      _baiduBusy = true;
+      _baiduError = '';
+    });
+    try {
+      final result = await SourinCore.callAsync('pan_baidu_open_$action', {
+        if (token != null) 'token': token,
+      }).timeout(panLoginRequestTimeout);
+      if (!mounted) return;
+      setState(() {
+        _baiduConfigured = result is Map && result['configured'] == true;
+        if (action == 'save') _baiduToken.clear();
+      });
+    } catch (error) {
+      if (!mounted || (action == 'status' && panCommandMissing(error))) return;
+      setState(() => _baiduError = userErrorText(error, fallback: '无法读取或更新百度授权'));
+    } finally {
+      if (mounted) setState(() => _baiduBusy = false);
+    }
+  }
+
+  void _saveBaiduAuthorization() {
+    final token = _baiduToken.text.trim();
+    if (token.isEmpty) {
+      setState(() => _baiduError = '请输入百度开放平台授权令牌');
+      return;
+    }
+    unawaited(_baiduAuthorization('save', token: token));
   }
 
   // ── ① 登录状态：只信钥匙串链路，读不到就如实说 ──
@@ -395,11 +432,13 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
     try {
       final f = debugPanCredentialStatusFetcher;
       final List<PanAccountStatus> accounts;
+      bool? baiduConfigured;
       if (f != null) {
         accounts = await f().timeout(panLoginRequestTimeout);
       } else {
         final request = SourinCore.callAsync('pan_auth_status', const {});
         final r = await request.timeout(panLoginRequestTimeout);
+        if (r is Map) baiduConfigured = r['baiduOpenConfigured'] == true;
         final raw = (r is Map ? r['accounts'] : null) as List?;
         accounts = <PanAccountStatus>[
           if (raw != null)
@@ -412,6 +451,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
       setState(() {
         _accounts = accounts;
         _statusLoading = false;
+        if (!_baiduBusy && baiduConfigured != null) _baiduConfigured = baiduConfigured;
       });
     } catch (e) {
       if (!mounted) return;
@@ -923,6 +963,43 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
            * ```
            */
           if (a.kind == pan123KindCode) _passwordLoginForm(colors),
+          if (a.kind == 'baidu' && a.keyringAvailable) ...[
+            const SizedBox(height: Sp.x2),
+            if (_baiduConfigured == true) const Text('已保存百度开放平台授权'),
+            Material(
+              type: MaterialType.transparency,
+              child: ui.TextField(
+                key: const ValueKey('pan-baidu-open-token'),
+                controller: _baiduToken,
+                enabled: !_baiduBusy,
+                obscureText: true,
+                keyboardType: TextInputType.visiblePassword,
+                decoration: const InputDecoration(
+                  labelText: '百度开放平台授权令牌',
+                  isDense: true,
+                ),
+                onSubmitted: (_) => _saveBaiduAuthorization(),
+              ),
+            ),
+            Wrap(
+              spacing: Sp.x1,
+              children: [
+                AppTextButton(
+                  key: const ValueKey('pan-baidu-open-save'),
+                  onPressed: _baiduBusy ? null : _saveBaiduAuthorization,
+                  child: Text(_baiduBusy ? '正在处理…' : '校验并保存'),
+                ),
+                if (_baiduConfigured == true)
+                  AppTextButton(
+                    key: const ValueKey('pan-baidu-open-clear'),
+                    onPressed: _baiduBusy ? null : () => unawaited(_baiduAuthorization('clear')),
+                    child: const Text('移除授权'),
+                  ),
+              ],
+            ),
+            if (_baiduError.isNotEmpty)
+              Text(_baiduError, style: TextStyle(color: colors.error)),
+          ],
         ],
       ),
     );

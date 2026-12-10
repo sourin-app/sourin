@@ -14,11 +14,8 @@
 // 2. 与主题解耦：同一段代码在深色主题下读数**完全一样**（底色决定，不是主题决定）。
 // 3. 反方向也对：浅色底（白卡）+ 深色主题 ⇒ 取「浅底档」，不是无脑 #FAFAFA。
 // 4. 优先级：显式 `ground:` 压过祖先 ColoredBox；两者都没有才回落主题明暗。
-// 5. 源码门禁：播放页只差**一行** ——
-//    · `_LoadingOverlay` **一个字都不用改**：它的 `ColoredBox(color: Colors.black54)`
-//      就是祖先链上的那块底，走 ② 自动命中；
-//    · 缓冲指示那一处**必须显式声明** `ground: Colors.black` —— 它的底色是
-//      `Video(fill: Colors.black)` 画的，**不是 widget**，祖先探测拿不到。
+// 5. 源码门禁：播放等待和缓冲共用 `_LoadingOverlay`，其 `AppLoading`
+//    从祖先 `ColoredBox(color: Colors.black54)` 读取底色。
 // ```
 //
 // ⚠ 像素读数怎么来的（为什么不是 golden 文件）：
@@ -244,32 +241,37 @@ void main() {
       File('lib/ui/player_page.dart').readAsStringSync(),
     );
 
-    test('_LoadingOverlay 仍是「黑54 ColoredBox + AppLoading」—— 它靠祖先探测修好，零改动', () {
+    test('_LoadingOverlay 在黑色 ColoredBox 内使用 AppLoading', () {
       final m = RegExp(
         r'class _LoadingOverlay\b.*?\n\}',
         dotAll: true,
       ).firstMatch(player);
       expect(m, isNotNull, reason: '播放页遮罩类不见了，这条门禁要重写');
       final body = m!.group(0)!;
-      expect(body.contains('ColoredBox'), isTrue);
-      expect(body.contains('Colors.black54'), isTrue);
-      expect(body.contains('AppLoading'), isTrue);
-    });
-
-    test('缓冲指示底下那层黑是 `Video(fill: Colors.black)` 画的（所以探不到）', () {
       expect(
-        player.contains('fill: Colors.black'),
-        isTrue,
-        reason: '视频层黑底是缓冲指示的底色来源；它没了，这条门禁要重写',
+        body,
+        matches(r'ColoredBox\(\s*color:\s*Colors\.black54,[\s\S]*?AppLoading\('),
       );
     });
-    test('缓冲指示**显式声明**了黑底 —— 它没有 ColoredBox 祖先，探测不到', () {
-      // 视频黑底是 `Video(fill: Colors.black)` 画的，**不是 widget**，
-      // 祖先探测拿不到 ⇒ 这一处只能由调用方声明。
-      final ok = RegExp(
-        r'_buffering && !_loading\)[\s\S]{0,120}?AppLoading\(ground: Colors\.black\)',
-      ).hasMatch(player);
-      expect(ok, isTrue, reason: '缓冲指示没声明黑底 ⇒ 浅色主题下它会退回 #70727A 灰圈压黑底');
+
+    test('播放时未暂停的缓冲等待使用同一个黑色遮罩', () {
+      expect(
+        player,
+        matches(RegExp(r'^\s*_attemptLoading\(\),\s*$', multiLine: true)),
+        reason: '播放页应挂载等待遮罩',
+      );
+      final builder = RegExp(
+        r'Widget _attemptLoading\(\)\s*=>[\s\S]*?\n\s*\);',
+      ).firstMatch(player);
+      expect(builder, isNotNull);
+      expect(
+        builder!.group(0)!,
+        matches(r'_attempt\.waiting\b[\s\S]*?return _LoadingOverlay\('),
+        reason: '缓冲等待应经过带黑底的共享遮罩',
+      );
+    });
+    test('播放器视频层设置黑色填充', () {
+      expect(player, contains('fill: Colors.black'));
     });
   });
 }

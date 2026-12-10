@@ -152,7 +152,7 @@ pub async fn get_list(
     category_id: &str,
     page: u32,
 ) -> Result<crate::model::Page<crate::model::MediaItem>, String> {
-    get_list_with_health(state, provider, category_id, page).await.result
+    get_list_with_health(state, provider, category_id, page).await.result.map_err(|error| error.message)
 }
 
 pub async fn get_list_with_health(
@@ -160,7 +160,7 @@ pub async fn get_list_with_health(
     provider: &str,
     category_id: &str,
     page: u32,
-) -> crate::health_config::HealthOutcome<crate::model::Page<crate::model::MediaItem>> {
+) -> crate::health_config::HealthOutcome<crate::model::Page<crate::model::MediaItem>, crate::model::ProviderError> {
     get_filtered_list_with_health(state, provider, category_id, page, Default::default()).await
 }
 
@@ -170,19 +170,19 @@ pub async fn get_filtered_list_with_health(
     category_id: &str,
     page: u32,
     filters: std::collections::HashMap<String, String>,
-) -> crate::health_config::HealthOutcome<crate::model::Page<crate::model::MediaItem>> {
+) -> crate::health_config::HealthOutcome<crate::model::Page<crate::model::MediaItem>, crate::model::ProviderError> {
     let lease = state.registry.get_lease(provider);
     let health = lease.as_ref().and_then(|lease| lease.health.clone());
     let result = async {
-        let p = lease.ok_or_else(|| format!("找不到 Provider: {provider}"))?.provider;
+        let p = lease.ok_or_else(|| crate::model::ProviderError::new(crate::model::ErrorKind::Other,
+            format!("找不到 Provider: {provider}")))?.provider;
         let mut r = p
             .list(crate::provider::ListRequest {
                 category_id: category_id.to_string(),
                 page,
                 filters,
             })
-            .await
-            .map_err(|e| e.message)?;
+            .await?;
         proxy_covers(state, provider, &mut r.items).await;
         Ok(r)
 
@@ -236,7 +236,7 @@ mod tests {
         // 找到 get_home 函数体
         let start = src.find("pub async fn get_home").expect("找不到 get_home");
         let rest = &src[start..];
-        let end = rest.find("\n}\n").unwrap_or(rest.len());
+        let end = rest.find("\n}").expect("找不到 get_home 的结束行");
         let body = &rest[..end];
 
         /*

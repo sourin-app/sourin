@@ -165,6 +165,9 @@ class SourinPageTransitionsBuilder extends ZoomPageTransitionsBuilder {
     }
 
     final curve = MotionPrefs.curve(context, Motion.easeOut);
+    final retainPaint =
+        style == PageTransitionStyle.fade &&
+        Theme.of(context).platform == TargetPlatform.windows;
 
     // ① 新页：按用户选的风格入场
     final entering = PageTransition.apply(
@@ -176,6 +179,7 @@ class SourinPageTransitionsBuilder extends ZoomPageTransitionsBuilder {
           : _ExitSnapshot(
               animation: secondaryAnimation,
               primaryAnimation: animation,
+              retainPaint: retainPaint,
               child: child,
             ),
       style: style,
@@ -320,11 +324,13 @@ class _ExitSnapshot extends StatefulWidget {
   const _ExitSnapshot({
     required this.animation,
     required this.primaryAnimation,
+    required this.retainPaint,
     required this.child,
   });
 
   final Animation<double> animation;
   final Animation<double> primaryAnimation;
+  final bool retainPaint;
   final Widget child;
 
   @override
@@ -408,9 +414,11 @@ class _ExitSnapshotState extends State<_ExitSnapshot> {
     // A top page exits through its primary reverse animation. Incoming pages
     // stay live; only exiting/covered content is cached inside the outer motion.
     final secondary = widget.animation.status;
-    final flying = secondary == AnimationStatus.forward ||
-        secondary == AnimationStatus.reverse ||
-        widget.primaryAnimation.status == AnimationStatus.reverse;
+    final flying =
+        !widget.retainPaint &&
+        (secondary == AnimationStatus.forward ||
+            secondary == AnimationStatus.reverse ||
+            widget.primaryAnimation.status == AnimationStatus.reverse);
     if (flying == _snapshotting) return;
     /*
      * ★★ 唯一开关：改 controller 的 `allowSnapshotting`（不是只 setState）。
@@ -444,7 +452,11 @@ class _ExitSnapshotState extends State<_ExitSnapshot> {
       controller: _c,
       mode: SnapshotMode.permissive,
       autoresize: true,
-      child: widget.child,
+      // Windows fade keeps the recorded paint layer. The compositor still
+      // animates it, without first copying the previous page to an image.
+      child: widget.retainPaint
+          ? RepaintBoundary(child: widget.child)
+          : widget.child,
     );
   }
 }

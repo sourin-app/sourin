@@ -71,6 +71,11 @@ mod cover_diagnostics;
 
 #[path = "streamproxy_playlist_sniff.rs"]
 mod playlist_sniff;
+#[path = "streamproxy_webdav_startup.rs"]
+mod webdav_startup;
+#[cfg(test)]
+#[path = "streamproxy_complete_range_tests.rs"]
+mod complete_range_tests;
 
 #[path = "playback_disk_cache.rs"]
 pub mod playback_disk_cache;
@@ -378,6 +383,7 @@ pub struct StreamProxy {
     /// Production shares the live global configuration. Legacy constructors are
     /// retained for isolated tests of the former direct/fallback behavior.
     proxy_store: Option<Arc<crate::proxy::ProxyStore>>,
+    webdav_startup_enabled: bool,
     /*
      * ═══════════════════════════════════════════════════════════════════
      * ★★★ 并行预取的开关 —— **每实例**，不是进程级环境变量
@@ -488,6 +494,12 @@ pub struct StreamProxy {
 const UPSTREAM_CONNECT_SECS: u64 = 3;
 /// 等**响应头**的上限（拿到头就立刻交给播放器；超时按"连接类失败"走回退）
 const UPSTREAM_HEADER_SECS: u64 = 3;
+// AList keeps its existing budget. WebDAV registrations give the player a matching
+// longer budget; both deadlines cover headers only, never the long response body.
+const FILE_GATEWAY_HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(4_500);
+pub(super) const WEBDAV_NETWORK_TIMEOUT_SECONDS: u64 = 50;
+const WEBDAV_HEADER_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(WEBDAV_NETWORK_TIMEOUT_SECONDS - 5);
 
 /// 流表上限
 ///
@@ -521,8 +533,14 @@ const LIVENESS_PROBE_MS: u64 = 300;
 
 impl StreamProxy {
     /// Persistent playback-cache commands use the already-owned core data root.
-    pub async fn playback_cache_command(self: &Arc<Self>, data_dir: &std::path::Path, action: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
-        playback_disk_cache::command(self, data_dir, action, args).await
+    pub async fn playback_cache_command(
+        self: &Arc<Self>,
+        data_dir: &std::path::Path,
+        registry: &crate::registry::Registry,
+        action: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        playback_disk_cache::command(self, data_dir, registry, action, args).await
     }
 }
 
@@ -607,6 +625,7 @@ impl StreamProxy {
             client,
             proxied,
             proxy_store: None,
+            webdav_startup_enabled: std::env::var("SOURIN_WEBDAV_MKV_STARTUP").as_deref() == Ok("1"),
             /*
              * ★ 从环境变量初始化 —— 保留生产上的回滚开关
              *   （`SOURIN_PREFETCH_DISABLE=1` 完全回到改动前的串行透传），
@@ -2336,24 +2355,28 @@ fn debug_prefetch(plan: &PrefetchPlan, first_len: u64) {
 ///
 /// ⚠️ 这里用 `tokio::time::timeout` 只包**等头**这一小段；
 ///    `Client::timeout` 是整条请求（含 body）的总时限 —— 那会切断长流。
+#[derive(Debug)]
+struct HeaderFailure {
+    message: String,
+    connection: bool,
+    deadline: bool,
+}
+
 async fn send_headers(
     rb: reqwest::RequestBuilder,
-) -> Result<reqwest::Response, (String, bool)> {
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(UPSTREAM_HEADER_SECS),
-        rb.send(),
-    )
-    .await
-    {
+    timeout: std::time::Duration,
+) -> Result<reqwest::Response, HeaderFailure> {
+    match tokio::time::timeout(timeout, rb.send()).await {
         Ok(Ok(r)) => Ok(r),
         Ok(Err(e)) => {
             let conn = e.is_connect() || e.is_timeout();
-            Err((e.without_url().to_string(), conn))
+            Err(HeaderFailure { message: e.without_url().to_string(), connection: conn, deadline: false })
         }
-        Err(_) => Err((
-            format!("等响应头超过 {UPSTREAM_HEADER_SECS}s（连接类失败 ⇒ 回退）"),
-            true,
-        )),
+        Err(_) => Err(HeaderFailure {
+            message: format!("等响应头超过 {:.1}s", timeout.as_secs_f64()),
+            connection: true,
+            deadline: true,
+        }),
     }
 }
 
@@ -2491,9 +2514,15 @@ async fn forward_request(
      * ⚠️ 与「插件 API 可能要走代理」是两件事：那条链路是 `http_call`，
      *   本函数只影响**取流**。
      */
-    let mut upstream = match send_headers(rb).await {
+    let range_gateway = disk_session.as_ref().and_then(|session| session.range_gateway);
+    let header_timeout = match range_gateway {
+        Some(playback_disk_cache::RangeGateway::WebDav) => WEBDAV_HEADER_TIMEOUT,
+        Some(playback_disk_cache::RangeGateway::AList) => FILE_GATEWAY_HEADER_TIMEOUT,
+        None => std::time::Duration::from_secs(UPSTREAM_HEADER_SECS),
+    };
+    let mut upstream = match send_headers(rb, header_timeout).await {
         Ok(r) => r,
-        Err((e, is_conn)) => {
+        Err(HeaderFailure { message: e, connection: is_conn, deadline }) => {
             if is_conn {
                 if let Some(session) = &disk_session {
                     if let Some(response) = playback_disk_cache::offline_playlist(
@@ -2514,6 +2543,9 @@ async fn forward_request(
             // Production obeys the selected policy, including ApiOnly's direct
             // media path. Connection errors never select a different route.
             if proxy.proxy_store.is_some() {
+                if deadline && range_gateway == Some(playback_disk_cache::RangeGateway::WebDav) {
+                    return (StatusCode::GATEWAY_TIMEOUT, "等待媒体响应超时，请重试").into_response();
+                }
                 return (StatusCode::BAD_GATEWAY, "取流失败，请检查网络或全局代理设置").into_response();
             }
             if !is_conn {
@@ -2537,7 +2569,7 @@ async fn forward_request(
                     rb2 = rb2.header(header::RANGE, sv);
                 }
             }
-            match send_headers(rb2).await {
+            match send_headers(rb2, header_timeout).await {
                 Ok(r) => {
                     splog!(
                         "[streamproxy] 经系统代理重试成功（{}ms）；host={}",
@@ -2546,13 +2578,15 @@ async fn forward_request(
                     );
                     r
                 }
-                Err((e2, _)) => {
+                Err(HeaderFailure { message: e2, deadline, .. }) => {
                     splog!(
                         "[streamproxy] 经系统代理也失败（{e2}）；host={}；直连错误={e}",
                         redact_url(upstream_url),
                     );
                     return (
-                        StatusCode::BAD_GATEWAY,
+                        if deadline && range_gateway == Some(playback_disk_cache::RangeGateway::WebDav) {
+                            StatusCode::GATEWAY_TIMEOUT
+                        } else { StatusCode::BAD_GATEWAY },
                         format!("取流失败（直连与系统代理均失败）：直连错误: {e}；系统代理错误: {e2}"),
                     )
                         .into_response();
@@ -2716,8 +2750,11 @@ async fn forward_request(
     let mut sniffed_prefix = VecDeque::new();
     let encoding = up_headers.get(header::CONTENT_ENCODING)
         .and_then(|value| value.to_str().ok()).unwrap_or("");
-    if !is_playlist && matches!(kind, ForwardKind::Media) && status == StatusCode::OK
-        && !up_headers.contains_key(header::CONTENT_RANGE)
+    let complete_range = (status == StatusCode::PARTIAL_CONTENT && !is_playlist)
+        .then(|| playlist_sniff::complete_range_length(&up_headers)).flatten();
+    if !is_playlist && matches!(kind, ForwardKind::Media)
+        && ((status == StatusCode::OK && !up_headers.contains_key(header::CONTENT_RANGE))
+            || complete_range.is_some())
         && playlist_sniff::eligible(&ctype, encoding)
     {
         match playlist_sniff::sniff(&mut upstream).await {
@@ -2727,7 +2764,12 @@ async fn forward_request(
     }
 
     if is_playlist {
-        let text = match read_playlist_text_with_prefix(upstream, sniffed_prefix).await {
+        let text_result = if let Some(length) = complete_range {
+            playlist_sniff::read_complete_range(upstream, sniffed_prefix, length).await
+        } else {
+            read_playlist_text_with_prefix(upstream, sniffed_prefix).await
+        };
+        let text = match text_result {
             Ok(t) => t,
             Err(e) => {
                 // ★ issue #9：改前这条**没有日志**（502 只在播放器那边看到）
@@ -2786,13 +2828,44 @@ async fn forward_request(
             });
     }
 
-    if let Some(session) = disk_session {
-        if let Some(capture) = playback_disk_cache::response_capture(
-            session, upstream_url, final_upstream_url.as_str(), headers, status, &up_headers, req_headers,
-        ).await {
-            return out.body(playback_disk_cache::tee_response(capture, upstream, sniffed_prefix))
-                .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "组装媒体响应失败").into_response());
+    let transfer_session = disk_session.as_ref().filter(|_| ctype.starts_with("video/")
+        || ctype.starts_with("audio/") || ctype.starts_with("application/octet-stream")) .cloned();
+    let secondary = if proxy.webdav_startup_enabled && proxy.proxy_store.is_some()
+        && hls_query_policy.is_none() && sniffed_prefix.is_empty()
+        && req_headers.get(header::RANGE).is_some_and(|range| range == "bytes=0-")
+    {
+        if let Some(session) = disk_session.as_ref() {
+            match webdav_startup::prepare(&client, session, upstream_url, headers, &upstream).await {
+                Ok(part) => part,
+                Err(response) => return response,
+            }
+        } else {
+            None
         }
+    } else {
+        None
+    };
+    let capture = if let Some(session) = &disk_session {
+        playback_disk_cache::response_capture(
+            session.clone(), upstream_url, final_upstream_url.as_str(), headers, status, &up_headers, req_headers,
+        ).await
+    } else {
+        None
+    };
+    if secondary.is_some() || capture.is_some() {
+        let body = match secondary {
+            Some(secondary) => webdav_startup::join(upstream, secondary),
+            None => Body::from_stream(playlist_sniff::Replay {
+                prefix: sniffed_prefix,
+                rest: Box::pin(upstream.bytes_stream()),
+            }),
+        };
+        let body = match capture {
+            Some(capture) => playback_disk_cache::tee_response(capture, body.into_data_stream()),
+            None => body,
+        };
+        return out.body(playback_disk_cache::observe_transfer(body, transfer_session, upstream_url, status))
+            .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "组装媒体响应失败").into_response());
     }
 
     /*
@@ -2925,7 +2998,8 @@ async fn forward_request(
                     .await;
                 });
                 return out
-                    .body(Body::from_stream(ChannelStream { rx }))
+                    .body(playback_disk_cache::observe_transfer(
+                        Body::from_stream(ChannelStream { rx }), transfer_session, upstream_url, status))
                     .unwrap_or_else(|e| {
                         (
                             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2965,7 +3039,7 @@ async fn forward_request(
         prefix: sniffed_prefix,
         rest: Box::pin(upstream.bytes_stream()),
     });
-    out.body(body).unwrap_or_else(|e| {
+    out.body(playback_disk_cache::observe_transfer(body, transfer_session, upstream_url, status)).unwrap_or_else(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("组装响应失败: {e}"),
@@ -3813,9 +3887,9 @@ mod tests {
             let url = format!("http://{}/stall", l.local_addr().unwrap());
             let c = reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(UPSTREAM_CONNECT_SECS)).build().unwrap();
             let t = std::time::Instant::now();
-            let r = send_headers(c.get(url)).await;
+            let r = send_headers(c.get(url), std::time::Duration::from_secs(UPSTREAM_HEADER_SECS)).await;
             let e = t.elapsed();
-            (r.is_ok(), e, r.err().map(|(_, conn)| conn).unwrap_or(false))
+            (r.is_ok(), e, r.err().is_some_and(|error| error.connection))
         });
         assert!(!ok, "对方不回响应头 ⇒ 必须失败，不能无限等");
         assert!(

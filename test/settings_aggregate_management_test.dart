@@ -172,7 +172,8 @@ void main() {
         expect(row(firstId), findsOneWidget);
         expect(row(secondId), findsNothing);
         expect(row(unrelatedId), findsNothing);
-        expect(find.text('来自 订阅甲'), findsOneWidget);
+        await tester.ensureVisible(row(firstId));
+        expect(find.descendant(of: row(firstId), matching: find.textContaining('来自 订阅甲')), findsOneWidget);
       }
 
       Future<void> openProviders(int count) async {

@@ -1,5 +1,9 @@
 import 'dart:async';
+import 'dart:typed_data';
+import 'dart:ui' show SemanticsAction;
 
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
+import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:material_ui/material_ui.dart';
@@ -11,16 +15,19 @@ import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/settings/source_discovery_page.dart';
 import 'package:sourin_spike/ui/settings/global_proxy_settings_page.dart';
 import 'package:sourin_spike/ui/widgets/proxy_panel.dart';
+import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 
 Map<String, dynamic> _snapshot({
   bool automatic = false,
   bool running = false,
   bool installed = false,
   bool unread = true,
+  bool tokenConfigured = false,
   int lastScan = 100,
 }) => {
   'automatic': automatic,
   'running': running,
+  'tokenConfigured': tokenConfigured,
   'lastScan': lastScan,
   'candidates': [
     {
@@ -49,8 +56,12 @@ void _transport(
   });
 }
 
-Future<void> _showDiscovery(WidgetTester t, {VoidCallback? onChanged}) async {
-  t.view.physicalSize = const Size(1280, 1100);
+Future<void> _showDiscovery(
+  WidgetTester t, {
+  VoidCallback? onChanged,
+  Size size = const Size(1280, 1100),
+}) async {
+  t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.resetPhysicalSize);
   addTearDown(t.view.resetDevicePixelRatio);
@@ -68,11 +79,192 @@ bool _automatic(WidgetTester t) => t.widget<miuix.MiuixSwitchPreference>(
 ).value;
 
 void main() {
+  testWidgets('GitHub token is obscured, saved, cleared from the editor and removable', (t) async {
+    var configured = false;
+    final calls = <String>[];
+    _transport((command, args) async {
+      calls.add(command);
+      if (command == 'source_discovery_token_save') {
+        expect(args, {'token': 'fixture_token'});
+        configured = true;
+      } else if (command == 'source_discovery_token_clear') {
+        configured = false;
+      }
+      return _snapshot(tokenConfigured: configured);
+    });
+    await _showDiscovery(t);
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('github-token-configure')));
+    await t.pumpAndSettle();
+    final input = find.byKey(const ValueKey('github-token-input'));
+    expect(t.widget<ui.TextField>(input).obscureText, isTrue);
+    await t.enterText(input, ' fixture_token ');
+    await t.tap(find.byKey(const ValueKey('github-token-save')));
+    await t.pumpAndSettle();
+    expect(find.text('已配置 Token'), findsOneWidget);
+    expect(input, findsNothing);
+    await t.tap(find.byKey(const ValueKey('github-token-configure')));
+    await t.pumpAndSettle();
+    expect(t.widget<ui.TextField>(input).controller!.text, isEmpty);
+    await t.tap(find.byKey(const ValueKey('github-token-clear')));
+    await t.pumpAndSettle();
+    expect(find.text('未配置 Token'), findsOneWidget);
+    expect(calls.where((s) => s == 'source_discovery_token_save'), hasLength(1));
+    expect(calls.where((s) => s == 'source_discovery_token_clear'), hasLength(1));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('rejected replacement preserves saved token state and shows the reason', (t) async {
+    _transport((command, args) async {
+      if (command == 'source_discovery_token_save') {
+        throw SourinCoreException('GitHub Token 无效或已过期（HTTP 401）', 'other');
+      }
+      return _snapshot(tokenConfigured: true);
+    });
+    await _showDiscovery(t);
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('github-token-configure')));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const ValueKey('github-token-input')), 'fixture_bad');
+    await t.tap(find.byKey(const ValueKey('github-token-save')));
+    await t.pumpAndSettle();
+    expect(find.textContaining('HTTP 401'), findsOneWidget);
+    expect(find.text('已配置 Token'), findsOneWidget);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('discovery shows missing configuration separately from request failures', (t) async {
+    _transport((command, args) async {
+      expect(command, 'source_discovery_status');
+      return {
+        'candidates': [
+          {'id': 'csp', 'name': '盘搜', 'status': 'needsConfiguration', 'message': '缺少搜索接口地址'},
+          {'id': 'remote', 'name': '远程源', 'status': 'failed', 'message': '上游请求失败'},
+        ],
+      };
+    });
+    await _showDiscovery(t);
+    await t.pumpAndSettle();
+    expect(find.textContaining('校验失败 1 · 待配置 1'), findsOneWidget);
+    expect(find.text('缺少搜索接口地址'), findsOneWidget);
+    final pending = find.widgetWithText(ui.FilledButton, '待配置');
+    expect(pending, findsOneWidget);
+    expect(t.widget<ui.FilledButton>(pending).onPressed, isNull);
+    final failed = find.widgetWithText(ui.FilledButton, '校验失败');
+    expect(failed, findsOneWidget);
+    expect(t.widget<ui.FilledButton>(failed).onPressed, isNull);
+    expect(find.text('上游请求失败'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final input in ['touch drag', 'mouse wheel', 'accessibility action']) {
+    testWidgets(
+      'discovery scrolls 50 candidates with $input and enables only the last',
+      (t) async {
+        final candidates = <Map<String, dynamic>>[
+          for (var i = 0; i < 50; i++)
+            {
+              'id': 'source-$i',
+              'name': 'Fixture source $i',
+              'repository': 'fixture/public-config',
+              'status': i == 49 ? 'ready' : 'failed',
+              'message': 'Fixture status',
+            },
+        ];
+        var sourceChanges = 0;
+        final enabled = <String>[];
+        _transport((command, args) async {
+          if (command == 'source_discovery_enable') {
+            enabled.add(args!['id'] as String);
+            candidates.last['installed'] = true;
+            candidates.last['providerId'] = 'github-source-49';
+          }
+          return {..._snapshot(), 'candidates': candidates};
+        });
+
+        await _showDiscovery(
+          t,
+          onChanged: () => sourceChanges++,
+          size: input == 'touch drag'
+              ? const Size(1280, 1100)
+              : const Size(1280, 800),
+        );
+        await t.pumpAndSettle();
+        final enable = find.widgetWithText(ui.FilledButton, '启用');
+        expect(enable.hitTestable(), findsNothing);
+
+        final scrollView = find.byType(CustomScrollView);
+        expect(scrollView, findsOneWidget);
+        final position = t.state<ScrollableState>(find.byType(Scrollable)).position;
+        for (var i = 0; i < 25 && enable.hitTestable().evaluate().isEmpty; i++) {
+          final before = position.pixels;
+          if (input == 'accessibility action') {
+            final owner = t.binding.renderViews.single.owner!.semanticsOwner!;
+            final scrollNodes = <SemanticsNode>[];
+            void visit(SemanticsNode node) {
+              if (!node.isMergedIntoParent &&
+                  node.getSemanticsData().hasAction(
+                    SemanticsAction.scrollToOffset,
+                  )) {
+                scrollNodes.add(node);
+              }
+              node.visitChildren((child) {
+                visit(child);
+                return true;
+              });
+            }
+
+            visit(owner.rootSemanticsNode!);
+            final scrollNode = scrollNodes.single;
+            final data = scrollNode.getSemanticsData();
+            expect(
+              data.hasAction(SemanticsAction.scrollUp) ||
+                  data.hasAction(SemanticsAction.scrollDown),
+              isTrue,
+            );
+            expect(data.scrollPosition, closeTo(before, 1));
+            expect(data.scrollExtentMax, closeTo(position.maxScrollExtent, 1));
+            final target = (before + 600).clamp(before, data.scrollExtentMax!);
+            owner.performAction(
+              scrollNode.id,
+              SemanticsAction.scrollToOffset,
+              Float64List.fromList([0, target.toDouble()]),
+            );
+          } else if (input == 'mouse wheel') {
+            await t.sendEventToBinding(
+              PointerScrollEvent(
+                position: t.getCenter(scrollView),
+                scrollDelta: const Offset(0, 600),
+              ),
+            );
+          } else {
+            await t.drag(scrollView, const Offset(0, -750));
+          }
+          await t.pumpAndSettle();
+          expect(position.pixels, greaterThan(before));
+        }
+        expect(find.text('Fixture source 49').hitTestable(), findsOneWidget);
+        expect(enable.hitTestable(), findsOneWidget);
+        expect(enabled, isEmpty);
+
+        await t.tap(enable.hitTestable());
+        await t.pumpAndSettle();
+        expect(enabled, ['source-49']);
+        expect(sourceChanges, 1);
+        expect(SourceDiscoveryService.current.value!.candidates.last.installed, isTrue);
+        await t.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
   final actions = <String, Future<DiscoverySnapshot> Function()>{
     'configure': () => SourceDiscoveryService.configure(true),
     'scan': SourceDiscoveryService.scan,
     'enable': () => SourceDiscoveryService.enable('ready'),
     'read': SourceDiscoveryService.markRead,
+    'token_save': () => SourceDiscoveryService.saveToken('fixture_token'),
+    'token_clear': SourceDiscoveryService.clearToken,
   };
   for (final action in actions.entries) {
     for (final statusDuringAction in [false, true]) {
@@ -83,6 +275,7 @@ void main() {
           final mutation = Completer<dynamic>();
           final oldData = _snapshot(running: action.key == 'scan');
           final updatedData = _snapshot(
+            tokenConfigured: action.key == 'token_save',
             automatic: action.key == 'configure',
             installed: action.key == 'enable',
             unread: action.key != 'read',

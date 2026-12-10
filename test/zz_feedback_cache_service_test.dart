@@ -24,6 +24,8 @@ Future<String> wrap({
   bool live = false,
   bool drm = false,
   String episode = 'episode-1',
+  void Function(int)? onNetworkTimeout,
+  void Function(String)? onTransferHandle,
 }) => PlaybackDiskCache.wrap(
   sourceId: 'fixture-source',
   contentId: 'content-1',
@@ -37,6 +39,8 @@ Future<String> wrap({
   title: 'Fixture video',
   episodeTitle: 'Episode 1',
   headers: const {'Referer': 'https://source.invalid/'},
+  onNetworkTimeout: onNetworkTimeout,
+  onTransferHandle: onTransferHandle,
 );
 void main() {
   setUp(() {
@@ -48,6 +52,46 @@ void main() {
     PlaybackDiskCache.debugTransport = null;
     AppLog.debugClear();
     AppLog.debugSetEnabled(true);
+  });
+
+  test('transfer handle is accepted only for matching file registration', () async {
+    const local = 'http://127.0.0.1:34567/s/abcdef/';
+    final handles = <String>[];
+    for (final handle in [local, 'https://remote.invalid/file', '$local?x=1']) {
+      PlaybackDiskCache.debugTransport = (_, _) async => {
+        'cache_enabled':true, 'stage':'registered', 'url':local, 'progress_handle':handle,
+      };
+      await wrap(onTransferHandle: handles.add);
+      await wrap(kind: 'vod_hls', onTransferHandle: handles.add);
+    }
+    expect(handles, [local]);
+  });
+
+  test('transfer reads validate ownership counts and failures without leaking', () async {
+    const local = 'http://127.0.0.1:34567/s/abcdef/';
+    var calls = 0;
+    PlaybackDiskCache.debugTransport = (command, args) async {
+      calls++;
+      expect(command, 'playback_cache_progress');
+      expect(args, {'handle':local});
+      return {'available':true, 'handle':local, 'bytes':256, 'idle_ms':10};
+    };
+    expect(await PlaybackDiskCache.transferProgress('https://private.invalid/file'), isNull);
+    expect(calls, 0);
+    final fresh = await PlaybackDiskCache.transferProgress(local);
+    expect(fresh?.bytes, 256);
+    expect(fresh?.idle, const Duration(milliseconds:10));
+    for (final changes in [
+      {'available':false}, {'handle':'other'}, {'bytes':-1}, {'bytes':1.5}, {'idle_ms':null}, {'idle_ms':-1},
+    ]) {
+      PlaybackDiskCache.debugTransport = (_, _) async => {
+        'available':true, 'handle':local, 'bytes':256, 'idle_ms':10, ...changes,
+      };
+      expect(await PlaybackDiskCache.transferProgress(local), isNull);
+    }
+    PlaybackDiskCache.debugTransport = (_, _) async => throw StateError('private-error');
+    expect(await PlaybackDiskCache.transferProgress(local), isNull);
+    expect(AppLog.lines.map((line) => line.text).join('\n'), isNot(contains('private-error')));
   });
 
   test('cache registration carries stable episode identity and the complete signed URL separately', () async {
@@ -132,6 +176,30 @@ void main() {
       PlaybackDiskCache.debugTransport = (_, _) async => result;
       expect(await wrap(), original);
     }
+  });
+
+  test('network policy comes only from a valid registration and a bounded integer', () async {
+    final accepted = <int>[];
+    final valid = <String, dynamic>{
+      'cache_enabled': true, 'stage': 'registered',
+      'url': 'http://127.0.0.1:34567/s/fixture/',
+    };
+    for (final value in <dynamic>[50, null, 0, -1, 61, '50', 50.5]) {
+      PlaybackDiskCache.debugTransport = (_, _) async => {
+        ...valid, 'network_timeout_seconds': value,
+      };
+      await wrap(onNetworkTimeout: accepted.add);
+    }
+    for (final change in [
+      {'cache_enabled': false}, {'stage': 'bypassed'},
+      {'url': 'https://other.invalid/movie'},
+    ]) {
+      PlaybackDiskCache.debugTransport = (_, _) async => {
+        ...valid, 'network_timeout_seconds': 50, ...change,
+      };
+      await wrap(onNetworkTimeout: accepted.add);
+    }
+    expect(accepted, [50]);
   });
 
   test('snapshot keeps actual payload, index, reservations and range units distinct', () async {
@@ -223,7 +291,8 @@ void main() {
         };
         String? published;
         var completions = 0;
-        final pending = wrap().then((value) {
+        final policies = <int>[];
+        final pending = wrap(onNetworkTimeout: policies.add).then((value) {
           published = value;
           completions++;
           return value;
@@ -261,11 +330,13 @@ void main() {
             'stage': 'registered',
             'url': 'http://127.0.0.1:34567/s/late-fixture/',
             'cache_hit': false,
+            'network_timeout_seconds': 50,
           });
         }
         await tester.pump();
         expect(published, original);
         expect(completions, 1);
+        expect(policies, isEmpty);
         expect(tester.takeException(), isNull);
         expect(
           AppLog.lines.map((line) => line.text).join('\n'),

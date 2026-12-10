@@ -438,12 +438,12 @@ async fn tvbox_parent_clock_retained_configuration_probe_failure_also_marks_pare
     let result = crate::tvbox::update_tvbox_source(&state, parent, true, false)
         .await
         .unwrap();
-    assert_eq!(result["updated"], true);
-    assert_eq!(result["failed"], serde_json::json!([]));
-    assert_eq!(result["changed"].as_array().unwrap().len(), 1);
-    assert_eq!(result["changed"][0]["id"], vod);
+    assert_eq!(result["updated"], false);
+    assert_eq!(result["changed"], serde_json::json!([]));
+    assert_eq!(result["failed"].as_array().unwrap().len(), 1);
+    assert_eq!(result["failed"][0]["name"], "Configured VOD");
     assert!(
-        result["changed"][0]["probeFailed"]
+        result["failed"][0]["reason"]
             .as_str()
             .is_some_and(|why| !why.is_empty()),
         "the structured row must retain the actual probe failure"
@@ -454,8 +454,8 @@ async fn tvbox_parent_clock_retained_configuration_probe_failure_also_marks_pare
         crate::model::PersistedProvider::Tvbox { ext: Some(ext), .. } => {
             let ext: serde_json::Value = serde_json::from_str(ext).unwrap();
             assert_eq!(
-                ext["revision"], 2,
-                "probe failure must not discard accepted configuration changes"
+                ext["revision"], 1,
+                "a failed replacement must preserve the saved configuration"
             );
         }
         _ => panic!("the accepted configured VOD must remain persisted"),
@@ -464,7 +464,7 @@ async fn tvbox_parent_clock_retained_configuration_probe_failure_also_marks_pare
     assert!(saved["lastUpdateAt"].as_i64().is_some_and(|at| at > 1234));
     assert_eq!(
         saved["lastUpdateOk"], false,
-        "added/changed probeFailed is an actual failure even when failed[] is empty"
+        "a failed replacement must mark the parent update as failed"
     );
     assert!(saved["lastUpdateError"]
         .as_str()

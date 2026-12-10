@@ -33,14 +33,16 @@ Map<String, Object?> _reply(
   String? tag, {
   Object? data = const <Object>[],
   int? failure,
+  String? networkError,
 }) => {
   '_sourin_health': 1,
   'health_lease': tag == null
       ? null
       : {'provider_id': provider, 'config_tag': tag},
-  if (failure == null) 'data': data,
-  if (failure != null) 'error': 'HTTP $failure',
-  if (failure != null) 'kind': 'network',
+  if (failure == null && networkError == null) 'data': data,
+  if (failure != null || networkError != null)
+    'error': networkError ?? 'HTTP $failure',
+  if (failure != null || networkError != null) 'kind': 'network',
 };
 
 class _Backend {
@@ -49,6 +51,7 @@ class _Backend {
   bool managed = true;
   int notifications = 0;
   final calls = <({String command, Map<String, dynamic> args})>[];
+  Future<dynamic> Function(String id)? home;
   Future<dynamic> Function(String command, String resource, String tag)?
   content;
 
@@ -88,6 +91,8 @@ class _Backend {
         return 0;
       case 'get_provider_home':
         final id = args!['provider'] as String;
+        final override = home;
+        if (override != null) return override(id);
         return _reply(
           id,
           managed ? tag : null,
@@ -233,7 +238,7 @@ void main() {
     if (persistenceDrained) await scratch.delete(recursive: true);
   });
 
-  Future<void> mount(WidgetTester tester) async {
+  Future<void> mount(WidgetTester tester, {bool expectHomeSnapshot = true}) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1280, 1200);
     addTearDown(tester.view.reset);
@@ -260,7 +265,7 @@ void main() {
       Object? drainError;
       final snapshots = [
         'shelf-cache.json',
-        'home-cache-$_target.json',
+        if (expectHomeSnapshot) 'home-cache-$_target.json',
         'home-cache-$_other.json',
       ];
       unawaited(
@@ -321,6 +326,80 @@ void main() {
     });
     await _frames(tester);
   }
+
+  for (final fixture in [
+    (
+      error: 'AppGet 返回 HTTP 403 Forbidden',
+      summary: '源请求返回 HTTP 403',
+      status: 403,
+    ),
+    (
+      error: 'AppGet 分类连接上游失败',
+      summary: '本次网络请求未完成',
+      status: null,
+    ),
+  ]) {
+    testWidgets('AppGet home retry and source card report ${fixture.summary}', (
+      tester,
+    ) async {
+      backend.home = (id) async => _reply(id, _tagA, networkError: fixture.error);
+      await mount(tester, expectHomeSnapshot: false);
+      final retry = find.text('重试').hitTestable();
+      expect(retry, findsOneWidget);
+      expect(find.text(fixture.summary), findsOneWidget);
+      expect(find.text('暂无内容'), findsNothing);
+      expect(backend.count('get_provider_home'), 1);
+
+      await tester.tap(retry);
+      await _frames(tester);
+      expect(backend.count('get_provider_home'), 2);
+      expect(find.text(fixture.summary), findsOneWidget);
+      expect(retry, findsOneWidget);
+
+      harnessKey.currentState!.sources();
+      await _frames(tester);
+      final row = find.byKey(const ValueKey('source-last-request-$_target'));
+      expect(row, findsOneWidget);
+      expect(
+        find.descendant(of: row, matching: find.textContaining(fixture.summary)),
+        findsOneWidget,
+      );
+      final failure = SourceHealthStore.instance.snapshot(_target).latestFailure;
+      expect(failure?.operation, SourceOperation.home);
+      expect(failure?.failure?.kind, 'network');
+      expect(failure?.failure?.httpStatus, fixture.status);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'source card shows the latest home failure without another content request',
+    (tester) async {
+      final requestedProviders = <String>[];
+      backend.home = (id) async {
+        requestedProviders.add(id);
+        return _reply(id, _tagA, networkError: requestedProviders.length == 1
+            ? 'HTTP 502 Bad Gateway'
+            : 'AppGet 分类连接上游失败');
+      };
+      await mount(tester, expectHomeSnapshot: false);
+      expect(find.text('源请求返回 HTTP 502'), findsOneWidget);
+      await tester.tap(find.text('重试').hitTestable());
+      await _frames(tester);
+      expect(find.text('本次网络请求未完成'), findsOneWidget);
+      expect(find.textContaining('HTTP 502'), findsNothing);
+
+      harnessKey.currentState!.sources();
+      await _frames(tester);
+      final targetRow = find.byKey(const ValueKey('source-last-request-$_target'));
+      expect(find.descendant(of: targetRow, matching: find.textContaining('本次网络请求未完成')),
+          findsOneWidget);
+      expect(find.textContaining('HTTP 502'), findsNothing);
+      expect(requestedProviders, [_target, _target]);
+      expect(backend.count('get_list') + backend.count('get_rank'), 0);
+      expect(SourceHealthStore.instance.snapshot(_other).latestFailure, isNull);
+    },
+  );
 
   testWidgets(
     'source card retries retained list and rank; empty success keeps detail failure',

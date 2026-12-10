@@ -293,6 +293,9 @@ flutter:
   assets:
     - assets/tray.ico
     - assets/logos/
+    # Captured with the pinned Windows engine; precompiled before first paint.
+    - path: io.flutter.shaders.json
+      platforms: [windows]
 
   # To add assets to your application, add an assets section, like this:
   # assets:

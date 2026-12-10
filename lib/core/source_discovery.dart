@@ -18,7 +18,20 @@ class DiscoveredSource {
   final String? providerId;
   final int checkedAt;
   final bool installed;
-  bool get canEnable => status == 'ready' && !installed;
+  bool get opensPanAccounts => status == 'panAccounts';
+  bool get opensPushLink => status == 'pushLink';
+  bool get isTool => opensPanAccounts || opensPushLink;
+  bool get requiresAuthorization => status == 'manualAuthorization';
+  bool get needsConfiguration => status == 'needsConfiguration';
+  bool get canEnable => (status == 'ready' || requiresAuthorization) && !installed;
+  String get statusLabel => installed ? '已加入源页面' : switch (status) {
+    'ready' => '启用',
+    'manualAuthorization' => '校验并启用',
+    'needsConfiguration' => '待配置',
+    'unsupported' => '类型不支持',
+    'failed' => '校验失败',
+    _ => '待校验',
+  };
 }
 
 class DiscoveryNotice {
@@ -36,6 +49,8 @@ class DiscoverySnapshot {
     : proxyUrl = json['proxyUrl'] as String? ?? '',
       automatic = json['automatic'] == true,
       running = json['running'] == true,
+      tokenConfigured = json['tokenConfigured'] == true,
+      tokenError = json['tokenError'] as String? ?? '',
       lastError = json['lastError'] as String? ?? '',
       lastScan = json['lastScan'] as int? ?? 0,
       candidates = (json['candidates'] as List? ?? [])
@@ -44,12 +59,18 @@ class DiscoverySnapshot {
       notices = (json['notices'] as List? ?? [])
           .map((e) => DiscoveryNotice(Map<String, dynamic>.from(e as Map)))
           .toList();
-  final String proxyUrl, lastError;
-  final bool automatic, running;
+  final String proxyUrl, lastError, tokenError;
+  final bool automatic, running, tokenConfigured;
   final int lastScan;
   final List<DiscoveredSource> candidates;
   final List<DiscoveryNotice> notices;
   int get unread => notices.where((n) => n.unread).length;
+  int get readyCount => candidates.where((c) => c.status == 'ready').length;
+  int get toolCount => candidates.where((c) => c.isTool).length;
+  int get unsupportedCount => candidates.where((c) => c.status == 'unsupported').length;
+  int get failedCount => candidates.where((c) => c.status == 'failed').length;
+  int get authorizationCount => candidates.where((c) => c.requiresAuthorization).length;
+  int get configurationCount => candidates.where((c) => c.needsConfiguration).length;
 }
 
 abstract final class SourceDiscoveryService {
@@ -117,6 +138,9 @@ abstract final class SourceDiscoveryService {
   static Future<DiscoverySnapshot> configure(bool automatic) =>
       _update('source_discovery_configure', {'automatic': automatic});
   static Future<DiscoverySnapshot> scan() => _update('source_discovery_scan');
+  static Future<DiscoverySnapshot> saveToken(String token) =>
+      _update('source_discovery_token_save', {'token': token});
+  static Future<DiscoverySnapshot> clearToken() => _update('source_discovery_token_clear');
   static Future<DiscoverySnapshot> enable(String id) =>
       _update('source_discovery_enable', {'id': id});
   static Future<DiscoverySnapshot> markRead() => _update('source_discovery_read');

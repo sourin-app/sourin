@@ -1,8 +1,10 @@
 @Tags(['native-media'])
 library;
 
+import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -22,6 +24,8 @@ const _episodes = [
   Episode(id: 'b1', title: '第一季第1集', flag: 'B', index: 1),
   Episode(id: 'c2', title: '第一季第2集', flag: 'C', index: 2),
 ];
+const _videoChannel = MethodChannel('com.alexmercerind/media_kit_video');
+const _windowChannel = MethodChannel('window_manager');
 
 void main() {
   setUpAll(() => MediaKit.ensureInitialized(
@@ -30,6 +34,24 @@ void main() {
   ));
 
   testWidgets('Windows: a failed source keeps resume when returning to a playable source', (tester) async {
+    // The widget runner has no desktop plugin host. Keep the native player,
+    // replacing only the texture and window method channels.
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    String? textureHandle;
+    messenger.setMockMethodCallHandler(_videoChannel, (call) async {
+      if (call.method == 'VideoOutputManager.Create') {
+        textureHandle = call.arguments['handle'] as String;
+      }
+      return null;
+    });
+    messenger.setMockMethodCallHandler(_windowChannel, (call) async {
+      if (call.method == 'isFullScreen') return false;
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(_videoChannel, null);
+      messenger.setMockMethodCallHandler(_windowChannel, null);
+    });
     final scratch = Directory.systemTemp.createTempSync('sourin-source-resume-');
     CachePage.debugScanRootOverride = scratch.path;
     UiPrefs.debugResetForTest({
@@ -43,6 +65,8 @@ void main() {
     SourinApi.debugSkipMarkerFetcher = (_, __) async => null;
     final requests = <Map<String, dynamic>>[];
     final directories = <String>[];
+    final initialResolve = Completer<void>();
+    final opened = <String>[];
     final eps = _episodes.map((e) => {
       'id': e.id, 'title': e.title, 'flag': e.flag, 'index': e.index,
     }).toList();
@@ -69,6 +93,7 @@ void main() {
           return <Object>[];
         case 'save_progress':
         case 'pan_cleanup_temp':
+        case 'end_yield_for_seek':
           return <String, dynamic>{};
         case 'resolve_stream':
           final request = Map<String, dynamic>.from(args!['req'] as Map);
@@ -76,6 +101,7 @@ void main() {
           if (request['episode_id'] == 'c2') {
             throw SourinCoreException('Owned source C cannot resolve', 'parse');
           }
+          await initialResolve.future;
           return [{'url': 'https://fixture.invalid/not-opened.mp4', 'kind': 'mp4'}];
         default:
           throw SourinCoreException('Fixture has no data: $command', 'other');
@@ -103,11 +129,34 @@ void main() {
         episodeId: 'b2', episodeTitle: '第一季第2集', episodeIndex: 0,
         sourceCode: 'B', episodes: _episodes,
       )));
-      await advance();
+      expect(debugPlayerSetOpenForProbe((media, {required play}) async {
+        opened.add(media.uri);
+      }), isTrue);
+      initialResolve.complete();
+      var textureAcknowledged = false;
+      for (var i = 0; i < 250 && opened.isEmpty; i++) {
+        final handle = textureHandle;
+        if (handle != null && !textureAcknowledged) {
+          textureAcknowledged = true;
+          await messenger.handlePlatformMessage(
+            _videoChannel.name,
+            _videoChannel.codec.encodeMethodCall(MethodCall('VideoOutput.Resize', {
+              'handle': int.parse(handle),
+              'id': 7,
+              'rect': {'left': 0.0, 'top': 0.0, 'width': 0.0, 'height': 0.0},
+            })),
+            null,
+          );
+        }
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(opened, ['https://fixture.invalid/not-opened.mp4']);
       expect(requests.last['episode_id'], 'b2');
       // Native position is the only controlled input; real MediaPage, player
       // session publication, DetailPage and original source buttons stay wired.
       debugPlayerPushPositionForProbe(const Duration(seconds: 221));
+      expect(debugPlayerSessionCurrentPositionForProbe(), const Duration(seconds: 221));
       await advance();
       await pick('Source C');
       expect(requests.last['episode_id'], 'c2');

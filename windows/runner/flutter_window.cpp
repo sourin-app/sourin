@@ -33,6 +33,8 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   windows_motion_ = std::make_unique<WindowsMotion>(
       flutter_controller_->engine()->messenger());
+  windows_restore_ = std::make_unique<WindowsRestore>(
+      flutter_controller_->engine()->messenger(), GetHandle());
 
   // window_manager 0.5.2 ignores its Dart show(inactive:) argument on Windows.
   // Keep initial presentation in the runner; normal user restore/focus remains
@@ -122,6 +124,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  windows_restore_.reset();
   windows_motion_.reset();
   DisposePanWebLoginComposer();
   if (flutter_controller_) {
@@ -142,6 +145,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
   if (windows_motion_) windows_motion_->HandleMessage(message);
+  if (windows_restore_ && windows_restore_->HandleMessage(message)) return 0;
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

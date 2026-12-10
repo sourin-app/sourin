@@ -10,6 +10,43 @@ const BOM: &[u8] = b"\xef\xbb\xbf";
 // BOM + signature + newline: never scan arbitrary media bodies for a tag.
 const PREFIX_BYTES: usize = 11;
 const PREFIX_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+const COMPLETE_RANGE_MAX: u64 = 512 * 1024;
+
+/// A computed total for `bytes .../*` cannot establish a complete entity.
+pub(super) fn complete_range_length(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE};
+    let range = headers.get(CONTENT_RANGE)?.to_str().ok()?.trim().strip_prefix("bytes ")?;
+    let (span, total) = range.split_once('/')?;
+    let (start, end) = span.split_once('-')?;
+    let total = total.parse::<u64>().ok()?;
+    let length = headers.get(CONTENT_LENGTH)?.to_str().ok()?.parse::<u64>().ok()?;
+    (start.parse::<u64>().ok()? == 0 && total > 0 && total <= COMPLETE_RANGE_MAX
+        && end.parse::<u64>().ok()?.checked_add(1)? == total && length == total)
+        .then_some(total)
+}
+
+pub(super) async fn read_complete_range(
+    mut response: reqwest::Response,
+    prefix: VecDeque<Bytes>,
+    expected: u64,
+) -> Result<String, String> {
+    let read = async {
+        let mut bytes = Vec::new();
+        for chunk in prefix {
+            if bytes.len() + chunk.len() > expected as usize { return Err("播放列表长度不符".into()); }
+            bytes.extend_from_slice(&chunk);
+        }
+        while let Some(chunk) = response.chunk().await.map_err(|_| "读取播放列表失败")? {
+            if bytes.len() + chunk.len() > expected as usize { return Err("播放列表长度不符".into()); }
+            bytes.extend_from_slice(&chunk);
+        }
+        if bytes.len() != expected as usize { return Err("播放列表长度不符".into()); }
+        String::from_utf8(bytes).map(|text| text.trim_start_matches('\u{feff}').to_owned())
+            .map_err(|_| "播放列表文本无效".into())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), read).await
+        .map_err(|_| "读取播放列表超时".to_string())?
+}
 
 enum Recognition {
     Possible,

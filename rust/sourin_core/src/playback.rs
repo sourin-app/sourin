@@ -33,7 +33,7 @@
 
 use std::sync::Arc;
 
-use crate::model::{Episode, MediaDetail, MediaId, PlayRequest, PlaySource, StreamCandidate};
+use crate::model::{Episode, MediaDetail, MediaId, PlayRequest, PlaySource, ProviderError, StreamCandidate};
 use crate::state::AppState;
 
 /// 取媒体详情
@@ -52,19 +52,20 @@ pub async fn get_detail(
     provider: &str,
     id: &str,
 ) -> Result<MediaDetail, String> {
-    get_detail_with_health(state, provider, id).await.result
+    get_detail_with_health(state, provider, id).await.result.map_err(|error| error.message)
 }
 
 pub async fn get_detail_with_health(
     state: &AppState,
     provider: &str,
     id: &str,
-) -> crate::health_config::HealthOutcome<MediaDetail> {
+) -> crate::health_config::HealthOutcome<MediaDetail, ProviderError> {
     let lease = state.registry.route_lease(&MediaId::new(provider, id));
     let health = lease.as_ref().and_then(|lease| lease.health.clone());
     let result = async {
         let mid = MediaId::new(provider, id);
-        let p = lease.ok_or_else(|| format!("无法路由: {provider}:{id}"))?.provider;
+        let p = lease.ok_or_else(|| ProviderError::new(crate::model::ErrorKind::Other,
+            format!("无法路由: {provider}:{id}")))?.provider;
         let mut d = p.detail(&mid).await.map_err(|e| {
             /*
              * ★★★ T4-C 附带（2026-10-31，lead addendum：csp-appget 静默失败必留痕）
@@ -75,7 +76,7 @@ pub async fn get_detail_with_health(
              * 落盘口径与 resolve 完全同款：tag=PLAY、scrub_err_msg 脱敏、id 截 24 字符。
              */
             log_detail_failure(provider, id, &e);
-            e.message
+            e
         })?;
         proxy_cover_one(state, provider, id, &mut d.cover).await;
         Ok(d)
@@ -225,21 +226,35 @@ pub(crate) fn provider_err_to_string(e: &crate::model::ProviderError) -> String 
     }
 }
 
+pub(crate) enum ResolveError {
+    Provider(ProviderError),
+    Internal(String),
+}
+
+impl From<String> for ResolveError {
+    fn from(message: String) -> Self {
+        Self::Internal(message)
+    }
+}
+
 pub async fn resolve_stream(
     state: &AppState,
     provider: &str,
     id: &str,
     req: Option<PlayRequest>,
 ) -> Result<Vec<StreamCandidate>, String> {
-    resolve_stream_with_health(state, provider, id, req).await.result
+    resolve_stream_with_health(state, provider, id, req).await.result.map_err(|error| match error {
+        ResolveError::Provider(error) => provider_err_to_string(&error),
+        ResolveError::Internal(message) => message,
+    })
 }
 
-pub async fn resolve_stream_with_health(
+pub(crate) async fn resolve_stream_with_health(
     state: &AppState,
     provider: &str,
     id: &str,
     req: Option<PlayRequest>,
-) -> crate::health_config::HealthOutcome<Vec<StreamCandidate>> {
+) -> crate::health_config::HealthOutcome<Vec<StreamCandidate>, ResolveError> {
     let lease = state.registry.route_lease(&MediaId::new(provider, id));
     let health = lease.as_ref().and_then(|lease| lease.health.clone());
     let result = async {
@@ -264,7 +279,9 @@ pub async fn resolve_stream_with_health(
             Some(lease) => state.registry.ensure_session_for_lease(lease).await,
             None => None,
         } {
-            return Err("登录已失效，请到「设置 → 账号登录」重新登录".into());
+            return Err(ResolveError::Internal(
+                "登录已失效，请到「设置 → 账号登录」重新登录".to_owned(),
+            ));
         }
 
         let mid = MediaId::new(provider, id);
@@ -301,19 +318,7 @@ pub async fn resolve_stream_with_health(
                         e.kind, e.needs_login
                     ),
                 );
-                /*
-                 * ★★★ T9 连带修复·互检打回（2026-10-31）：login_kind 必须越过这条边界。
-                 * 原来只返回 e.message ⇒ ProviderError.login_kind（classify_err 翻好的
-                 * "哪个盘要登录"）在这里被丢掉 ⇒ ffi err_json 拿不到 ⇒ Dart 恒 null
-                 * ⇒ 播放页"点一下直接登录"永远走不到网盘扫码（互检实证：假绿）。
-                 *
-                 * 私有序列化标记（lead 定的形态）：`\u{1f}login_kind=<盘种>` 追加在
-                 * 消息尾部（\x1f = ASCII 单元分隔符，错误正文不可能出现）⇒
-                 * dispatch 通用出口 err_json（ffi.rs）统一剥离并发射成可选字段，
-                 * **不动 FFI 错误信封的大形状**。⚠️ 追加在落盘**之后**：
-                 * 上面的排障日志不吃标记，scrub 后的 message 保持人话。
-                 */
-                provider_err_to_string(&e)
+                ResolveError::Provider(e)
             })?;
 
         /*
@@ -370,6 +375,13 @@ pub async fn resolve_stream_with_health(
         // ②③ 逐个候选流处理：流地址 + 独立音轨
         let mut seg_proxied = 0usize;
         for c in &mut list {
+            c.stream_flags.core_local_file =
+                p.playback_csp_class(&mid) == Some(crate::csp::local_file::LocalFile::CLASS)
+                && reqwest::Url::parse(&c.url).is_ok_and(|url| {
+                    url.scheme() == "file" && url.host_str().is_none()
+                        && url.query().is_none() && url.fragment().is_none()
+                        && url.to_file_path().is_ok()
+                });
             if let Some(local) =
                 crate::streamproxy::maybe_proxy(&state.stream_proxy, &c.url, &c.headers, c.not_web_ready)
                     .await?
@@ -462,6 +474,10 @@ pub async fn resolve_first_playable(
     let list = resolve_stream(state, provider, id, req).await?;
     Ok(list.into_iter().find(|c| !c.drm_protected))
 }
+
+#[cfg(test)]
+#[path = "playback_local_file_tests.rs"]
+mod playback_local_file_tests;
 
 #[cfg(test)]
 mod detail_failure_log_tests {

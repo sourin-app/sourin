@@ -55,15 +55,20 @@ void main() {
         await Future.any<void>([started.future, quitting])
             .timeout(const Duration(seconds: 2));
         AppTray.instance.onWindowClose();
+        final quitFromAnotherEntry = AppTray.instance.quitNow();
         await Future<void>.delayed(const Duration(milliseconds: 50));
         expect(calls, isNot(contains('setPreventClose')));
         expect(calls, isNot(contains('close')));
         expect(calls, isNot(contains('destroy')));
         expect(releases, 1);
         release.complete();
-        await quitting;
+        await Future.wait([quitting, quitFromAnotherEntry]);
         await Future<void>.delayed(const Duration(milliseconds: 150));
-        expect(calls, contains('close'));
+        expect(
+          calls.where((method) => method == 'setPreventClose'),
+          hasLength(1),
+        );
+        expect(calls.where((method) => method == 'close'), hasLength(1));
         expect(releases, 1);
         await UiPrefs.flush();
       } finally {

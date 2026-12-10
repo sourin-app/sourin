@@ -100,6 +100,8 @@ class AppTray with TrayListener, WindowListener {
       GlobalKey<NavigatorState>();
 
   bool _started = false;
+  static const _restoreChannel = MethodChannel('sourin/window_restore');
+  Future<void>? _restoreFuture;
   Future<void> _iconUpdate = Future<void>.value();
 
   void _onLogoChanged() {
@@ -134,7 +136,7 @@ class AppTray with TrayListener, WindowListener {
   /// ★ 没有它就会**递归**：`_quit()` 调 `windowManager.close()` ⇒ 触发
   ///   `onWindowClose()` ⇒ 又走一遍「要不要问」的逻辑 ⇒ 如果用户选的是
   ///   quit，就会再次 `close()` …… 死循环。
-  bool _quitting = false;
+  Future<void>? _quitFuture;
 
   /// 当前生效的关闭行为
   CloseAction get action {
@@ -159,6 +161,18 @@ class AppTray with TrayListener, WindowListener {
     }
     if (_started) return;
     _started = true;
+    if (Platform.isWindows) {
+      _restoreChannel.setMethodCallHandler((call) async {
+        if (call.method == 'restore' && _started && _quitFuture == null) {
+          await restoreWindow();
+        }
+      });
+      try {
+        await _restoreChannel.invokeMethod<void>('ready');
+      } catch (e) {
+        debugPrint('[TRAY] 重复启动恢复通道注册失败: $e');
+      }
+    }
     AppLogoPreference.current.addListener(_onLogoChanged);
     try {
       /*
@@ -195,6 +209,7 @@ class AppTray with TrayListener, WindowListener {
   Future<void> dispose() async {
     if (!_started) return;
     _started = false;
+    if (Platform.isWindows) _restoreChannel.setMethodCallHandler(null);
     AppLogoPreference.current.removeListener(_onLogoChanged);
     await _iconUpdate;
     try {
@@ -240,11 +255,8 @@ class AppTray with TrayListener, WindowListener {
 
   @override
   void onWindowClose() {
-    if (_quitting) {
-      // 已经在退出流程里 ⇒ 放行（真正关掉）
-      unawaited(_destroyAndClose());
-      return;
-    }
+    // The existing quit flow will allow and close the window after cleanup.
+    if (_quitFuture != null) return;
     unawaited(_handleClose());
   }
 
@@ -493,14 +505,20 @@ class AppTray with TrayListener, WindowListener {
   /// ⚠️ 为什么把 `focus()` 放在最后而不是紧跟 `show()`：
   ///    `AddTab` 会短暂改变 Shell 的焦点归属；先 focus 再 AddTab 的话，
   ///    焦点可能被 Shell 抢走（表现为「恢复后窗口不在最前」）。
-  Future<void> restoreWindow() async {
+  Future<void> restoreWindow() => _restoreFuture ??= _restoreWindow()
+      .whenComplete(() => _restoreFuture = null);
+
+  Future<void> _restoreWindow() async {
     try {
-      // ① 最小化的先还原（还原本身也会触发一次 Shell 刷新，放在最前）
-      if (await windowManager.isMinimized()) {
-        await windowManager.restore();
+      if (Platform.isWindows) {
+        // The owning Windows thread finishes showing before taskbar AddTab.
+        await _restoreChannel.invokeMethod<void>('show');
+      } else {
+        if (await windowManager.isMinimized()) {
+          await windowManager.restore();
+        }
+        await windowManager.show();
       }
-      // ② 先真的显示窗口（Show 内部：样式 + 位置 + ShowWindowAsync）
-      await windowManager.show();
       // ③ 窗口可见之后才把它加回任务栏（★ 顺序修正点）
       await windowManager.setSkipTaskbar(false);
       // ④ 最后抢焦点
@@ -511,8 +529,9 @@ class AppTray with TrayListener, WindowListener {
   }
 
   /// 彻底退出（托盘菜单「退出」与关闭确认都走这里）
-  Future<void> quitNow() async {
-    _quitting = true;
+  Future<void> quitNow() => _quitFuture ??= Future<void>.microtask(_quit);
+
+  Future<void> _quit() async {
     /*
      * ══════════════════════════════════════════════════════════════════
      * ★★★ 2026-10-13（Owner）：退出前**先停掉在飞的测速**
@@ -565,11 +584,10 @@ class AppTray with TrayListener, WindowListener {
   }
 
   Future<void> _destroyAndClose() async {
-    // 退出前的最后一班岗：`_quitting` 重入分支（onWindowClose）直接跳到这里，
-    // 不经过 quitNow()，所以这里再兜一次。flush() 幂等：没有脏数据立即返回。
+    // Also save writes that arrived while the tray was being disposed.
     await _flushPrefsBeforeExit();
     // Native wakeup callbacks must detach while the Dart isolate and video
-    // plugin are still alive. Reentrant close requests share this same fence.
+    // plugin are still alive.
     await AppPlayer.lifecycle.shutdown();
     SourinCore.detachCallbacksBeforeExit();
     try {

@@ -553,33 +553,21 @@ impl Duboku {
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await
-            .map_err(|e| format!("请求 Duboku 失败（{url}）：{e}"))?;
+            .map_err(|e| format!("请求 Duboku 失败：{}", e.without_url()))?;
         let status = resp.status();
         let body = resp
             .text()
             .await
-            .map_err(|e| format!("读取 Duboku 响应失败（{url}）：{e}"))?;
+            .map_err(|e| format!("读取 Duboku 响应失败：{}", e.without_url()))?;
         if !status.is_success() {
-            /*
-             * ★ 实测本站当前就是 HTTP 400 + body `Failure`。
-             *   把 body 带出来 —— 让"上游不可用"与"我们参数错"在读数上**能分开**
-             *   （`Failure` 这种 7 字节英文 body 不像"参数校验失败"那种 JSON）。
-             */
-            let head = body.chars().take(60).collect::<String>();
+            // An error response can echo the signed request. Only expose the known short marker.
+            let marker = if body.trim() == "Failure" { "（Failure）" } else { "" };
             return Err(format!(
-                "上游 Duboku 返回 HTTP {status}（{url}）：body={head:?} —— {}；\
-                 分档：400=我方缺参数（本站要 DEX 的 b() 三段）；417/5xx=上游不可用\
-                 （实测 2026-10-29 就是这条：带 b() 三段后由 400 变 417）\
-                 （证据：.probe/api-fix/duboku_token_probe.out.txt）",
+                "上游 Duboku 返回 HTTP {status}{marker}。{}",
                 classify_upstream(status.as_u16(), &body)
             ));
         }
-        serde_json::from_str(&body).map_err(|e| {
-            format!(
-                "上游 {what} 响应不是合法 JSON（{e}）；前 100 字：{}",
-                body.chars().take(100).collect::<String>()
-            )
-        })
+        serde_json::from_str(&body).map_err(|e| format!("上游 {what} 响应不是合法 JSON（{e}）"))
     }
 }
 
@@ -1007,77 +995,6 @@ mod tests {
         // ③ 有段但没地址 ⇒ Err
         let e2 = s.play("", "1104007@duboku|0|", "").await.expect_err("★ 没地址必须 Err");
         assert!(e2.contains("没有地址"), "{e2}");
-    }
-
-    #[test]
-    /// ★ 上游不可用时错误文案**必须能让读者区分"上游死"与"我们参数错"**
-    ///
-    /// 实测：本站当前返 400 + body `Failure`（7 字节英文），而"参数校验失败"通常返 JSON。
-    ///
-    /// # ⚠️ 这条门禁**第一版没有牙**（注入 H 真不红 ⇒ 我按纪律查了原因，并修好）
-    /// ```text
-    /// 第一版判据：`include_str!("duboku.rs").contains("Failure")` /
-    ///             `.contains("上游不可用")` / `.contains("body=")`
-    /// 问题：`"Failure"` 与 `"上游不可用"` 在**文件别处**也有（文件头文档块、以及本测试自己）
-    ///       ⇒ 把 `get_json` 里**真正构造错误文案**那一处删掉，这三条断言**照样全绿**。
-    ///       ⇒ 那是"打在文档上"而不是"打在代码路径上"的判据（**假绿**）。
-    /// 修法：判据改成两条**只能由那段实现满足**的形态：
-    ///   ① `let head = body.chars()…`（取 body 前缀那一句）+ 紧随的 `body={head:?}`
-    ///      必须是**同一段连续文本**（把这两句连起来做单次 `contains`）；
-    ///   ② 实现里必须真的把 `Failure` 与「上游不可用」**放进同一个 format!**
-    ///      （即错误串里同时出现这两者 —— 用"那段 format 的连续文本"做判据）。
-    /// ```
-    /// 注入 H（把带 body 的 format! 换成只报状态码）⇒ 本条必须红。
-    #[test]
-    fn upstream_down_is_distinguishable_from_our_param_error() {
-        let src = include_str!("duboku.rs");
-        // ① 取 body 前缀那句 + 用它拼错误串 —— 必须**连续出现**在同一段实现里
-        let pair = [
-            "let head = body.chars().take(60).collect::<String>();",
-            "body={head:?}",
-        ];
-        assert!(
-            src.contains(pair[0]),
-            "★ 必须先把 body 前缀取出来（注入 H 就是删掉这一句）"
-        );
-        assert!(
-            src.contains(pair[1]),
-            "★ 错误串里必须把 body 带出来（`body={{head:?}}`）"
-        );
-        // ② 判据必须与**实现那段代码**绑定 —— 且要防"自证陷阱"
-        /*
-         * ⚠️ 这一条我修了**两次**，两次都是"判据没打在实现上"（如实留档）：
-         *   第一版：`src.contains("Failure")` / `.contains("上游不可用")` —— 假绿，
-         *           因为这两个词在**文件头文档**与**本测试自己**里都有。
-         *   第二版：按行找 `body={head:?}` 且同行/邻行含结论词 —— **仍然假绿**，
-         *           因为**本测试的判据行自己**就同时含这两个词（`764/768` 行），
-         *           而 `include_str!` 读到的是**整份源码（含测试）** ⇒ 自证陷阱。
-         *   ⇒ 第三版（现在）：**先按函数切开**，只在 `get_json` 的函数体里找。
-         *      判据 = 「取 body 前缀」那句 + 「用它拼错误串」那句，必须落在**同一个函数体**内。
-         */
-        let body_impl = src
-            .split("async fn get_json")
-            .nth(1)
-            .and_then(|rest| rest.split("impl Default for Duboku").next())
-            .unwrap_or("");
-        assert!(
-            body_impl.contains("let head = body.chars()"),
-            "★★ `get_json` 里必须先把 body 前缀取出来（注入 H 就是删掉这一句）—— \
-             注意：判据只在函数体里找，不许被文件别处/本测试的字面量满足"
-        );
-        assert!(
-            body_impl.contains("body={head:?}"),
-            "★★ `get_json` 的错误串里必须把 body 带出来"
-        );
-        assert!(
-            body_impl.contains("上游不可用"),
-            "★★ `get_json` 的错误串里必须给出「上游不可用」这个结论（读得出是哪一种错）"
-        );
-        // ③ 反面：文件头文档里也提到 `Failure` 是会发生的 —— 所以**不能**只判它出现
-        assert!(
-            src.matches("Failure").count() >= 2,
-            "★ 文件里应同时有「实测记录」与「实现引用」两处 `Failure`（判据要能区分它们）"
-        );
     }
 
     // ── 真网络（CSP_LIVE=1 + --ignored）──

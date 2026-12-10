@@ -8,6 +8,44 @@ use crate::{
 use axum::{http::Uri, response::IntoResponse, routing::get};
 use std::sync::Mutex;
 
+#[tokio::test]
+async fn configured_search_is_per_source_and_reuses_the_provider_path() {
+    use crate::provider::MediaProvider;
+
+    let fixture = super::super::http_context::test_support::serve(|request| {
+        if request.uri.path_and_query().unwrap().as_str() == "/search?q=A%20%26%20B&page=2" {
+            "<entry><title>Match</title><url>https://example.test/detail</url></entry>".into_response()
+        } else {
+            axum::http::StatusCode::BAD_REQUEST.into_response()
+        }
+    }).await;
+    let mut config: Value = serde_json::from_str(&rules(&fixture.url)).unwrap();
+    let create = |ext: &str, searchable| {
+        super::super::provider::CspProvider::new("xbpq-search", "XBPQ search", "csp_XBPQ",
+            ext, Vec::new(), true, false).unwrap().with_searchable(searchable)
+    };
+    assert!(!create(&config.to_string(), None).manifest().capabilities.search);
+    config["搜索模式"] = Value::from("1");
+    config["搜索url"] = Value::from(format!("{}/search?q={{wd}}&page={{pg}}", fixture.url));
+    config["搜索数组"] = Value::from("<entry>&&</entry>");
+    config["搜索标题"] = Value::from("<title>&&</title>");
+    config["搜索链接"] = Value::from("<url>&&</url>");
+    let ext = config.to_string();
+    let disabled = create(&ext, Some(0));
+    assert!(!disabled.manifest().capabilities.search);
+    assert!(disabled.search("A & B", 2).await.is_err());
+    let enabled = create(&ext, None);
+    assert!(enabled.manifest().capabilities.search);
+    assert!(enabled.search(" ", 1).await.unwrap().items.is_empty());
+    let found = enabled.search(" A & B ", 2).await.unwrap();
+    assert_eq!(found.page, 2);
+    assert_eq!(found.items[0].id.native, "https://example.test/detail");
+    assert_eq!(fixture.hits.lock().unwrap().len(), 1);
+    assert!(!create("https://example.test/rules.json", None).manifest().capabilities.search);
+    config["搜索url"] = Value::from("https://{wd}.example.test/search");
+    assert!(!create(&config.to_string(), None).manifest().capabilities.search);
+}
+
 fn rules(base: &str) -> String {
     serde_json::json!({
         "分类": "Movies$1", "分类url": format!("{base}/items/{{cateId}}/{{catePg}}"),
@@ -80,7 +118,7 @@ async fn global_proxy_covers_import_content_policy_changes_restart_and_disabled_
     assert_eq!(provider.list(request()).await.unwrap().items[0].title, "Second proxy content");
     assert_eq!(first_hits.lock().unwrap().len(), first_count);
     assert_eq!(*second_hits.lock().unwrap(), vec![
-        "http://xbpq.invalid/rules.json", "http://xbpq.invalid/items/1/1",
+        "http://xbpq.invalid/items/1/1",
     ]);
     crate::commands_provider::set_enabled_persisted(&state, &id, false).unwrap();
     // An empty saved category cache makes home issue real requests when enabled.
@@ -107,10 +145,10 @@ async fn global_proxy_covers_import_content_policy_changes_restart_and_disabled_
     let home = state.registry.home_all().await;
     assert_eq!(home.len(), 1);
     assert_eq!(home[0].0, id);
-    assert_eq!(second_hits.lock().unwrap().len(), before + 2, "enabled home must fetch ext and content");
+    assert_eq!(second_hits.lock().unwrap().len(), before + 1, "enabled home uses saved rules and fetches content");
     let page = state.registry.get(&id).unwrap().list(request()).await.unwrap();
     assert_eq!(page.items[0].title, "Second proxy content");
-    assert_eq!(second_hits.lock().unwrap().len(), before + 4);
+    assert_eq!(second_hits.lock().unwrap().len(), before + 2);
     drop(state);
     first_server.abort();
     second_server.abort();

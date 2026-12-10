@@ -1,8 +1,8 @@
 // ═══════════════════════════════════════════════════════════════════════
-//  csp_Bdjmcc —— 「图片卡片式影视站」的 Rust 实现（**本批不注册**）
+//  csp_Bdjmcc —— 图片卡片式影视站，需要订阅提供站点地址。
 // ═══════════════════════════════════════════════════════════════════════
 //
-// # ★ 为什么**没有** `register_site!`（三条判据逐条对照）
+// # 参考订阅的地址取证（2026-10-29）
 // ```text
 // ① 订阅（100 站）里 `csp_Bdjmcc` = **1 站**（🛸北斗丨蓝光秒播，searchable=0/quickSearch=0）✅
 // ② host：**拿不到**
@@ -15,7 +15,7 @@
 //        （`__<clinit>__` 只有 8 条正则；`<init>` 一条常量都没有）
 //    ⇒ 字段 `SITE` 只能来自 `ext`（父类 `Pan.init`）——而订阅里 ext = null
 // ③ 真网取数：无 host ⇒ **无可打的地址** ⇒ 无法取证
-// ⇒ **做实现、不注册**（注册 = 交付"看起来支持但无法验证"的类）
+// ⇒ 参考条目需另行配置，真实上游未验证。
 // ```
 // ★ 我**没有**把"猜的域名"写进代码：候选域名（bdjm.cc / bdjmcc.com / bdjm.tv …）
 //   全部 DNS 不解析（2026-10-28 实测），把其中一个写死只会制造"能注册"的假象。
@@ -37,9 +37,8 @@
 //    （`<script>window.location.href="/lander"</script>`，114 字节，`.probe/bdjmcc-bdjm-xyz.txt`）
 // ⑤ 参考 APK（139MB）的 3 个 dex + **全部 zip 条目**里没有 `csp_Bdjmcc` / `北斗` / `bdjm`
 //    ⇒ 客户端不内置站点表（`.probe/bdjmcc-apk-scan.py`）
-// ⇒ 结论：**该类的 host 在任何可得产物里都不存在**（原配置作者漏了 ext）⇒ 仍**不注册**。
-//    一旦拿到 host（例如 lead 从别处补 `{"url":"https://…"}`），本实现即可用；
-//    真网联调用例 `bdjmcc_live_segments_if_host_given` 用环境变量 `BDJMCC_HOST` 直接验。
+// ⇒ 当时取得的配置和参考产物均没有提供站点地址。
+//    拿到 host 后，可用 `BDJMCC_HOST` 复验真实目录与详情。
 // ```
 //
 // # 协议（DEX 常量逐字还原，按行为重写）
@@ -63,20 +62,18 @@
 // play    ★ GET {host}/p/<code>/<n>/<m>.html → <iframe src="…">
 //           再从 iframe src 里取 `v=<id>` 或 `?url=<url>`，交给**站点下发的解析接口**
 //         ⚠️ 解析接口地址**不在 DEX 常量里**（`searchvodname` 只是参数名）
-//            ⇒ 本实现**拒绝伪造**：没有解析配置就如实报错（见 `play`）。
+//            ⇒ 当前支持 iframe 直接返回媒体的线路，其余线路仍需取证。
 // search  DEX 的 searchContent 只出现参数名 `searchvodname`（无路径常量）
 //         ⇒ 路径**未取证**；`supports_search()` 声明 false，`search()` 手写可读 Err。
 // ```
 //
-// # 代理纪律
-// ```text
-// client 在 `.timeout(TIMEOUT)` 之后、`.build()` 之前显式 `.no_proxy()`
-// （本机代理的 502 会把"站点可用"测成"站点死"；诚实契约第 3 条）。
-// ```
+// 请求遵循应用源代理和 GitHub 发现的公开地址策略。
 
 use async_trait::async_trait;
+use std::sync::Arc;
 use std::time::Duration;
 
+use super::http_context::{bounded_response_text, CspHttpContext};
 use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPlay, CspSite};
 
 /// DEX `UA` 字段逐字（Android Chrome/120）
@@ -95,27 +92,23 @@ const CATEGORIES: &[(&str, &str)] = &[
 ];
 
 pub struct Bdjmcc {
-    client: reqwest::Client,
+    http: CspHttpContext,
 }
 
 impl Bdjmcc {
     pub const CLASS: &'static str = "Bdjmcc";
 
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .user_agent(UA)
-            .timeout(TIMEOUT)
-            // ★ 直连（顺序有门禁扫：timeout → no_proxy → build）
-            .no_proxy()
-            .build()
-            .expect("build bdjmcc http client");
-        Self { client }
+        Self {
+            http: CspHttpContext::new(|| {
+                reqwest::Client::builder().user_agent(UA).timeout(TIMEOUT)
+            }),
+        }
     }
 
     /// 从 ext 取 host（`site` 数组 / `host` / `url` / 任意含 http 的字符串 / 裸字符串）
     ///
-    /// ★ 本类是「**做实现、不注册**」：订阅里 ext 为 null，DEX 里也没有站点常量。
-    ///   一旦某份配置给了 `{"site":["https://…"]}`，本实现就能直接用。
+    /// 参考订阅里的 ext 为 null。配置提供有效站点地址后才能请求内容。
     ///
     /// # 2026-10-29 扩展：真实订阅里 ext 的三种写法都要认
     /// ```text
@@ -144,29 +137,31 @@ impl Bdjmcc {
         None
     }
 
-    fn need_host(ext: &str) -> Result<String, String> {
-        Self::host_of(ext).ok_or_else(|| {
-            "Bdjmcc 需要 ext 里的站点地址（键 `site` 或 `host`）——订阅里本类 ext=null，\
-             且 DEX 里全类「没有」站点常量（`SITE` 字段从未被赋字符串）⇒ 当前真网络无可打的地址。\
-             该类为「做实现、不注册」状态（见文件头三条判据）"
-                .to_string()
-        })
+    pub(crate) fn need_host(ext: &str) -> Result<String, String> {
+        Self::host_of(ext)
+            .ok_or_else(|| "北斗需要在 ext 中配置有效的站点地址（site、host 或 url）".to_string())
     }
 
-    async fn get_html(&self, url: &str) -> Result<String, String> {
+    async fn get_html(&self, url: &str) -> Result<(String, String), String> {
+        self.http.check_url(url)?;
         let resp = self
-            .client
+            .http
+            .client()?
             .get(url)
-            .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml,application/json")
+            .header(
+                reqwest::header::ACCEPT,
+                "text/html,application/xhtml+xml,application/json",
+            )
             .send()
             .await
-            .map_err(|e| format!("请求失败（{url}）：{e}"))?;
+            .map_err(|e| format!("network: 北斗请求失败：{}", e.without_url()))?;
         let status = resp.status();
-        let text = resp.text().await.map_err(|e| format!("读取失败（{url}）：{e}"))?;
         if !status.is_success() {
-            return Err(format!("HTTP {}（{url}）：{}", status.as_u16(), head(&text)));
+            return Err(format!("HTTP {status}（北斗）"));
         }
-        Ok(text)
+        let page = resp.url().to_string();
+        let html = bounded_response_text(resp, 2 * 1024 * 1024, "北斗页面").await?;
+        Ok((html, page))
     }
 }
 
@@ -178,10 +173,37 @@ impl Default for Bdjmcc {
 
 fn norm(raw: &str) -> Option<String> {
     let u = raw.trim().trim_end_matches('/');
-    if u.starts_with("http") && u.len() > 7 {
-        Some(u.to_string())
-    } else {
-        None
+    let url = reqwest::Url::parse(u).ok()?;
+    (web_url(&url) && url.query().is_none() && url.fragment().is_none())
+        .then(|| url.as_str().trim_end_matches('/').to_owned())
+}
+
+fn web_url(url: &reqwest::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn page_resource(page: &str, value: &str) -> Option<reqwest::Url> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let url = reqwest::Url::parse(page)
+        .ok()?
+        .join(&crate::tvbox::decode_entities(value))
+        .ok()?;
+    web_url(&url).then_some(url)
+}
+
+fn resolve_item_covers(page: &str, items: &mut [CspItem]) {
+    for item in items {
+        item.cover = item
+            .cover
+            .as_deref()
+            .and_then(|cover| page_resource(page, cover))
+            .map(Into::into);
     }
 }
 
@@ -240,10 +262,6 @@ pub fn play_path(id: &str) -> String {
     } else {
         format!("/p/{id}")
     }
-}
-
-fn head(s: &str) -> String {
-    s.chars().take(140).collect::<String>().replace('\n', " ")
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -340,8 +358,7 @@ pub fn home_from_html(html: &str) -> Result<CspHome, String> {
 /// 详情页：标题 / 封面 / 线路（playlist-group-btn）/ 集（`/p/<code>/<n>/<m>.html`）
 pub fn detail_from_html(html: &str, id: &str) -> CspDetail {
     let re_title = regex::Regex::new(r#"(?is)<h1 class="title">([^<]*)</h1>"#).expect("bd title");
-    let re_thumb =
-        regex::Regex::new(r#"(?is)thumbnailUrl":\["([^"]+)""#).expect("bd thumb");
+    let re_thumb = regex::Regex::new(r#"(?is)thumbnailUrl":\["([^"]+)""#).expect("bd thumb");
     let re_ep = regex::Regex::new(r#"(?is)href="(/p/[^"]+\.html)"[^>]*>([^<]+)<"#).expect("bd ep");
     let re_line = regex::Regex::new(r#"(?is)playlist-group-btn[^>]*>([^<]+)<"#).expect("bd line");
 
@@ -412,7 +429,7 @@ fn clean_text(s: &str) -> String {
         .join(" ")
 }
 
-// ══ ⚠️ **没有 `register_site!`**（原因见文件头）══
+crate::csp::register_site!(Bdjmcc);
 
 #[async_trait]
 impl CspSite for Bdjmcc {
@@ -420,10 +437,36 @@ impl CspSite for Bdjmcc {
         Self::CLASS
     }
 
+    fn needs_ext(&self) -> bool {
+        true
+    }
+
+    fn validate_config(&self, ext: &str) -> Result<(), String> {
+        Self::need_host(ext).map(drop)
+    }
+
+    fn set_http_context(&self, proxy: Arc<crate::proxy::ProxyStore>, provider: &str) {
+        self.http.set_proxy(proxy, provider);
+    }
+
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy {
+            self.http.set_discovery_proxy(proxy);
+        }
+        true
+    }
+
+    fn accepts_selected_episode_id(&self, id: &str) -> bool {
+        id.starts_with("/p/") && id.ends_with(".html")
+    }
+
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
         let host = Self::need_host(ext)?;
-        let html = self.get_html(&format!("{host}/")).await?;
-        home_from_html(&html)
+        let page = format!("{host}/");
+        let (html, page) = self.get_html(&page).await?;
+        let mut home = home_from_html(&html)?;
+        resolve_item_covers(&page, &mut home.items);
+        Ok(home)
     }
 
     async fn list(&self, tid: &str, page: u32, ext: &str) -> Result<CspList, String> {
@@ -433,10 +476,10 @@ impl CspSite for Bdjmcc {
         }
         let host = Self::need_host(ext)?;
         let page = if page == 0 { 1 } else { page };
-        let html = self
-            .get_html(&format!("{host}{}", list_path(tid, page)))
-            .await?;
-        let items = parse_cards(&html);
+        let page_url = format!("{host}{}", list_path(tid, page));
+        let (html, page_url) = self.get_html(&page_url).await?;
+        let mut items = parse_cards(&html);
+        resolve_item_covers(&page_url, &mut items);
         if items.is_empty() {
             if page > 1 {
                 return Ok(CspList {
@@ -466,8 +509,14 @@ impl CspSite for Bdjmcc {
         let host = Self::need_host(ext)?;
         // id 可能是列表给的完整路径（`/v/<slug>.html`），也可能只是 slug
         let path = detail_path(id);
-        let html = self.get_html(&format!("{host}{path}")).await?;
-        let d = detail_from_html(&html, id);
+        let page = format!("{host}{path}");
+        let (html, page) = self.get_html(&page).await?;
+        let mut d = detail_from_html(&html, id);
+        d.cover = d
+            .cover
+            .as_deref()
+            .and_then(|cover| page_resource(&page, cover))
+            .map(Into::into);
         if d.episodes.is_empty() {
             return Err(format!(
                 "Bdjmcc 条目 {id} 的详情页能打开，但没找到任何 `/p/…html` 播放页链接（模板可能已改版）"
@@ -483,34 +532,27 @@ impl CspSite for Bdjmcc {
 
     async fn search(&self, _kw: &str, _page: u32, _ext: &str) -> Result<CspList, String> {
         // 不写一个"看起来能搜"的猜测路径：路径没取证，猜错会把 404 说成"没结果"
-        Err("Bdjmcc 不支持搜索：DEX 的 searchContent 只有参数名 `searchvodname`、\
-             没有路径常量，且本类当前无 host 可验证 ⇒ 不声明假能力（`supports_search` = false）"
-            .to_string())
+        Err("北斗参考配置关闭了搜索".to_string())
     }
 
-    /// 取流：播放页 → iframe → 解析参数；**解析接口地址未取证** ⇒ 如实拒绝
+    /// 取流：从所选集的播放页读取 iframe 直链。
     async fn play(&self, _flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
         let host = Self::need_host(ext)?;
         let path = play_path(id);
-        let html = self.get_html(&format!("{host}{path}")).await?;
-        let src = iframe_src(&html).ok_or_else(|| {
-            format!("Bdjmcc 播放页 {path} 里没有 iframe src（页面结构可能改版，或该播放页已失效）")
-        })?;
-        let token = parse_token(&src).unwrap_or_else(|| src.clone());
-        // 直链媒体：原样给（真地址，不编造）
-        let lower = src.to_ascii_lowercase();
-        if lower.contains(".m3u8") || lower.contains(".mp4") {
-            return Ok(vec![CspPlay {
-                url: src,
-                headers: vec![("User-Agent".to_string(), UA.to_string())],
-                label: Some("直链".to_string()),
-            }]);
-        }
-        Err(format!(
-            "Bdjmcc 取流依赖站点下发的「解析接口」（iframe 里只有解析参数 `{token}`，\
-             接口地址不在 DEX 常量里、本类也无 host 可验证）⇒ 不做假通；\
-             已实现的链路：home → list → detail（未取证 search / play）"
-        ))
+        let page = format!("{host}{path}");
+        let (html, page) = self.get_html(&page).await?;
+        let src = iframe_src(&html).ok_or_else(|| "parse: 北斗播放页没有返回线路".to_string())?;
+        let stream = page_resource(&page, &src)
+            .filter(|url| {
+                let path = url.path().to_ascii_lowercase();
+                path.ends_with(".m3u8") || path.ends_with(".mp4")
+            })
+            .ok_or("parse: 北斗线路需要站点解析，未返回媒体地址")?;
+        Ok(vec![CspPlay {
+            url: stream.into(),
+            headers: vec![("User-Agent".into(), UA.into()), ("Referer".into(), page)],
+            label: Some("直链".into()),
+        }])
     }
 }
 
@@ -532,6 +574,157 @@ mod tests {
     /// 按 DEX 选择器构造的详情块（**非真响应**）
     const DETAIL: &str = r#"<h1 class="title">示例剧集</h1><script>{"thumbnailUrl":["https://img.example/a.jpg"]}</script><div class="playlist-group-btn" data-id="1">线路一</div><a href="/p/ab12cd/1/1.html">第01集</a><a href="/p/ab12cd/1/2.html">第02集</a>"#;
 
+    fn fixture_config(ext: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"sites":[{
+            "key":"北斗", "name":"北斗", "api":"csp_Bdjmcc", "type":3, "searchable":0, "ext":ext,
+        }]})
+    }
+
+    #[tokio::test]
+    async fn subscription_import_restart_details_selected_play_and_missing_ext_update() {
+        use crate::csp::http_context::test_support::{scratch, serve};
+        use crate::{
+            model::{ErrorKind, PlayRequest},
+            provider::ListRequest,
+        };
+        use axum::{http::StatusCode, response::IntoResponse, Json};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let configured = Arc::new(AtomicBool::new(true));
+        let fixture_configured = Arc::clone(&configured);
+        let fixture = serve(move |request| match request.uri.path() {
+            "/sub.json" => {
+                let ext = if fixture_configured.load(Ordering::Relaxed) {
+                    serde_json::json!({"site":[format!("http://{}", request.headers["host"].to_str().unwrap())]})
+                } else {
+                    serde_json::Value::Null
+                };
+                Json(fixture_config(ext)).into_response()
+            }
+            "/" | "/list/A051pCM47kBg2/1.html" => CARDS.replace("https://img.example/a.jpg", "/assets/a.jpg").into_response(),
+            "/v/ab12cd.html" => DETAIL.replace("https://img.example/a.jpg", "../assets/detail.jpg").into_response(),
+            "/p/ab12cd/1/1.html" => r#"<iframe src="/embed?v=abc"></iframe>"#.into_response(),
+            "/p/ab12cd/1/2.html" => r#"<iframe src="../../../media/second.mp4?part=2&amp;format=mp4"></iframe>"#.into_response(),
+            _ => (StatusCode::NOT_FOUND, "unexpected request").into_response(),
+        }).await;
+        let data = scratch("bdjmcc-import");
+        let state = crate::state::AppState::bootstrap(data.clone())
+            .await
+            .unwrap();
+        let url = format!("{}/sub.json", fixture.url);
+        let imported = crate::tvbox::import_tvbox_config(&state, &url)
+            .await
+            .unwrap();
+        let row = &imported["imported"][0];
+        assert_eq!(row["categories"], 4, "{imported}");
+        assert_eq!(row["persisted"], true);
+        let id = row["id"].as_str().unwrap();
+        let origin_id = imported["originId"].as_str().unwrap();
+        drop(state);
+
+        let restored = crate::state::AppState::bootstrap(data).await.unwrap();
+        let source = restored.registry.get(id).unwrap();
+        assert!(source.manifest().capabilities.vod);
+        assert!(!source.manifest().capabilities.search);
+        let categories = source.categories().await.unwrap();
+        assert_eq!(categories.len(), 4);
+        let listing = source
+            .list(ListRequest {
+                category_id: categories[0].id.clone(),
+                page: 1,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let item = &listing.items[0];
+        assert_eq!(
+            item.cover.as_deref(),
+            Some(format!("{}/assets/a.jpg", fixture.url).as_str())
+        );
+        let detail = source.detail(&item.id).await.unwrap();
+        assert_eq!(
+            detail.cover.as_deref(),
+            Some(format!("{}/assets/detail.jpg", fixture.url).as_str())
+        );
+        assert_eq!(detail.episodes.len(), 2);
+        let play = |index: usize| PlayRequest {
+            episode_id: Some(detail.episodes[index].id.clone()),
+            episode_order: Some(index as u32 + 1),
+            flag: Some(detail.episodes[index].flag.clone()),
+            ..Default::default()
+        };
+        let before = fixture.hits.lock().unwrap().len();
+        let streams = source.resolve(&item.id, &play(1)).await.unwrap();
+        assert_eq!(
+            streams[0].url,
+            format!("{}/media/second.mp4?part=2&format=mp4", fixture.url)
+        );
+        assert!(streams[0].headers.contains(&(
+            "Referer".into(),
+            format!("{}/p/ab12cd/1/2.html", fixture.url)
+        )));
+        {
+            let hits = fixture.hits.lock().unwrap();
+            assert_eq!(
+                hits.len(),
+                before + 1,
+                "selected episode must go straight to its page"
+            );
+            assert_eq!(hits[before].uri.path(), "/p/ab12cd/1/2.html");
+        }
+        let error = source.resolve(&item.id, &play(0)).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Parse);
+        assert!(error.message.contains("未返回媒体地址"));
+
+        configured.store(false, Ordering::Relaxed);
+        let pending_report = crate::tvbox::import_tvbox_config(
+            &restored,
+            &fixture_config(serde_json::Value::Null).to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pending_report["skipped"][0]["stage"], "config");
+        assert_eq!(pending_report["skipped"][0]["api"], "csp_Bdjmcc");
+        let check = crate::tvbox::check_tvbox_updates(&restored, Some(origin_id))
+            .await
+            .unwrap();
+        assert_eq!(check["items"][0]["remoteNeedsConfiguration"], 1, "{check}");
+        assert_eq!(check["items"][0]["removed"], serde_json::json!([]));
+        let updated = crate::tvbox::update_tvbox_source(&restored, origin_id, true, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            updated["needsConfiguration"][0]["stage"], "config",
+            "{updated}"
+        );
+        assert!(restored.registry.get(id).is_some());
+    }
+
+    #[tokio::test]
+    async fn discovery_uses_its_proxy_and_checks_the_configured_address() {
+        use crate::csp::http_context::test_support::serve;
+        use axum::response::IntoResponse;
+
+        let proxy = serve(|request| {
+            assert_eq!(request.uri.host(), Some("fixture.invalid"));
+            CARDS.into_response()
+        })
+        .await;
+        let site = Bdjmcc::new();
+        assert!(site.discovery_proxy(Some(reqwest::Proxy::all(&proxy.url).unwrap())));
+        let home = site
+            .home(r#"{"url":"http://fixture.invalid"}"#)
+            .await
+            .unwrap();
+        assert_eq!(home.categories.len(), 4);
+        let error = site
+            .home(r#"{"site":["http://127.0.0.1"]}"#)
+            .await
+            .unwrap_err();
+        assert!(error.contains("非公开地址"));
+        assert_eq!(proxy.hits.lock().unwrap().len(), 1);
+    }
+
     #[test]
     fn class_name_is_exact() {
         assert_eq!(Bdjmcc::CLASS, "Bdjmcc");
@@ -539,9 +732,18 @@ mod tests {
 
     #[test]
     fn host_only_from_ext_and_absent_everywhere_else() {
-        assert_eq!(Bdjmcc::host_of(r#"{"site":["https://h.example/"]}"#).as_deref(), Some("https://h.example"));
-        assert_eq!(Bdjmcc::host_of(r#"{"host":"https://h2.example"}"#).as_deref(), Some("https://h2.example"));
-        assert_eq!(Bdjmcc::host_of("https://h3.example").as_deref(), Some("https://h3.example"));
+        assert_eq!(
+            Bdjmcc::host_of(r#"{"site":["https://h.example/"]}"#).as_deref(),
+            Some("https://h.example")
+        );
+        assert_eq!(
+            Bdjmcc::host_of(r#"{"host":"https://h2.example"}"#).as_deref(),
+            Some("https://h2.example")
+        );
+        assert_eq!(
+            Bdjmcc::host_of("https://h3.example").as_deref(),
+            Some("https://h3.example")
+        );
         // 订阅里就是 null ⇒ None（这正是判据 ② 不成立的原因）
         assert_eq!(Bdjmcc::host_of("null"), None);
         assert_eq!(Bdjmcc::host_of(""), None);
@@ -607,16 +809,13 @@ mod tests {
         assert!(iframe_src("<div></div>").is_none());
     }
 
-    /// ★ 三条判据缺 ②③ ⇒ 必须**不注册**
     #[test]
-    fn bdjmcc_must_not_be_registered_this_batch() {
-        let flat = crate::csp::shared::impl_src_only(include_str!("bdjmcc.rs"));
-        assert!(!flat.contains("register_site!(Bdjmcc)"), "★ 本批 Bdjmcc 不注册");
-        assert!(
-            !crate::csp::is_implemented("csp_Bdjmcc"),
-            "★ 不许进注册表（无 host ⇒ 无法验证）"
-        );
-        assert_eq!(Bdjmcc::new().supports_search(), false, "★ 未取证 ⇒ 不声明搜索能力");
+    fn registered_adapter_requires_config_and_keeps_search_disabled() {
+        let site = crate::csp::route("csp_Bdjmcc").expect("configured adapter");
+        assert_eq!(site.class(), Bdjmcc::CLASS);
+        assert!(site.needs_ext());
+        assert!(site.discovery_proxy(None));
+        assert!(!site.supports_search());
     }
 
     #[tokio::test]
@@ -630,17 +829,8 @@ mod tests {
         ] {
             let msg = e.expect("无 host 必须 Err");
             assert!(msg.contains("ext"), "{msg}");
-            assert!(msg.contains("不注册"), "{msg}");
+            assert!(msg.contains("站点地址"), "{msg}");
         }
-    }
-
-    #[test]
-    fn http_client_disables_proxy_after_timeout() {
-        let flat = crate::csp::shared::impl_src_only(include_str!("bdjmcc.rs"));
-        let t = flat.find(".timeout(TIMEOUT)").expect("timeout");
-        let p = flat.find(".no_proxy()").expect("★ no_proxy 必须存在");
-        let b = flat.find(".build()").expect("build");
-        assert!(t < p && p < b, "timeout → no_proxy → build");
     }
 
     #[test]
@@ -651,10 +841,16 @@ mod tests {
     /// 注入：把 `collect_host` 的对象分支删掉（只留 Array/String）⇒ 本条红。
     fn host_of_accepts_common_ext_shapes() {
         let cases = [
-            (r#"{"site":["https://a.example/"]}"#, Some("https://a.example")),
+            (
+                r#"{"site":["https://a.example/"]}"#,
+                Some("https://a.example"),
+            ),
             (r#"{"host":"https://b.example"}"#, Some("https://b.example")),
             (r#"{"url":"http://c.example"}"#, Some("http://c.example")),
-            (r#"{"url":"http://c.example","other":1}"#, Some("http://c.example")),
+            (
+                r#"{"url":"http://c.example","other":1}"#,
+                Some("http://c.example"),
+            ),
             (r#"["https://d.example"]"#, Some("https://d.example")),
             ("https://e.example", Some("https://e.example")),
             ("null", None),
@@ -683,44 +879,28 @@ mod tests {
     /// 注入：把 `list_path` 的 `.html` 去掉 ⇒ 本条红。
     fn paths_match_dex_shapes() {
         assert_eq!(list_path("A051pCM47kBg2", 1), "/list/A051pCM47kBg2/1.html");
-        assert_eq!(list_path(" A051pCM47kBg2 ", 0), "/list/A051pCM47kBg2/1.html");
+        assert_eq!(
+            list_path(" A051pCM47kBg2 ", 0),
+            "/list/A051pCM47kBg2/1.html"
+        );
         assert_eq!(detail_path("/v/ab12cd.html"), "/v/ab12cd.html");
         assert_eq!(detail_path("ab12cd"), "/v/ab12cd.html");
         assert_eq!(play_path("/p/ab12cd/1/2.html"), "/p/ab12cd/1/2.html");
         assert_eq!(play_path("ab12cd/1/2.html"), "/p/ab12cd/1/2.html");
     }
 
-    /// ★★ 真网络联调（`BDJMCC_HOST` 给了才跑）：一旦有 host，一条命令就能验证全链路
-    ///
-    /// 判据（不做假成功）：
-    /// ```text
-    /// ① 没给 BDJMCC_HOST ⇒ 打印"该类当前无 host"并 return（不给假绿）
-    /// ② 给了 host ⇒ home 必须能解析出卡片或**明确报错**；list 同；detail 同
-    ///    （报错必须带状态码/原因，不许含糊）
-    /// ```
     #[tokio::test]
     #[ignore = "真网络：BDJMCC_HOST=https://… cargo test --lib bdjmcc_live -- --ignored --nocapture"]
     async fn bdjmcc_live_segments_if_host_given() {
-        let host = match std::env::var("BDJMCC_HOST") {
-            Ok(h) if !h.trim().is_empty() => h,
-            _ => {
-                eprintln!(
-                    "[LIVE] BDJMCC_HOST 未设置 ⇒ 该类 2026-10-29 仍无 host（四路追猎全空，见文件头）"
-                );
-                return;
-            }
-        };
-        let ext = format!("{{\"url\":\"{}\"}}", host.trim());
-        eprintln!("[LIVE] ext = {ext}");
+        let host = std::env::var("BDJMCC_HOST").expect("需提供已确认的北斗站点地址");
+        let ext = serde_json::json!({"url": host}).to_string();
         let s = Bdjmcc::new();
-        match s.home(&ext).await {
-            Ok(h) => eprintln!("[LIVE] home: 分类 {} 个，卡片 {} 条", h.categories.len(), h.items.len()),
-            Err(e) => eprintln!("[LIVE] home 如实失败：{e}"),
-        }
-        let code = CATEGORIES[0].0;
-        match s.list(code, 1, &ext).await {
-            Ok(l) => eprintln!("[LIVE] list({code}): {} 条", l.items.len()),
-            Err(e) => eprintln!("[LIVE] list 如实失败：{e}"),
-        }
+        let home = s.home(&ext).await.expect("北斗首页");
+        let list = s
+            .list(&home.categories[0].id, 1, &ext)
+            .await
+            .expect("北斗分类列表");
+        let detail = s.detail(&list.items[0].id, &ext).await.expect("北斗详情");
+        assert!(!detail.episodes.is_empty());
     }
 }

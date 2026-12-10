@@ -1,382 +1,341 @@
-// ═══════════════════════════════════════════════════════════════════════
-//  csp_PanBaidu —— 网盘族：**做实现、不注册**（缺 host，判据见下）
-// ═══════════════════════════════════════════════════════════════════════
-//
-// # ★★★ 为什么本类**没有** `register_site!`（三条判据缺第 ②条）
-//
-// ```text
-// 本批对"能不能注册"的判据是三条：
-//   ① 订阅里有站（`csp_PanBaidu` 在订阅里，`"searchable":0`）           ⇒ ✓ 有
-//   ② DEX 里有可用的 host / 端点常量                                   ⇒ ✗ **没有**
-//   ③ 有取数路径（能列目录，或能从 ext 拿到 host + 端点）              ⇒ ✗ 没有
-// ⇒ 缺 ②（host）⇒ 按"不许猜域名"的纪律，**不注册**。
-// ```
-//
-// # ② 到底缺什么（把取证结果摊开，别让后来人以为我偷懒）
-//
-// ```text
-// `.probe/csp-parity/PanBaidu.txt` 里**全部**字面量（707 B，逐字）：
-//   [c]      "/"  "/"  + 两张图标 URL
-//   [<init>] "/"  "/"  "#"  "$"  "/"  "$$$"  + 一张头像 URL  + "folder"
-//   [c]      "/"  "我的…"  "1"  "0"  + 逐字登录提示  + "1"
-// ⇒ 里面**一个 host、一个接口路径都没有**：只有"根目录 = `/`"那个字面量是硬的。
-//
-// 端点确实存在于**同一个 jar 里**，但都在**别的类**：
-//   · 分享解析那一族（`PanShare` 之类）里有分享列表 / 转存 / 删除的端点与参数；
-//   · 阿里、123 的助手类里也能看到 123pan / alipan 的下载端点。
-// ⇒ 那是**跨类**的东西，而这个类的继承关系是 `extends` 一个基类，
-//   基类的取数走的是**分享链接解析 + 本地转发服务**（基类里逐字 `127.0.0.1:5266`），
-//   不是"列出我的盘"的 API。
-// ⇒ 照着别的类的端点"补"一个，就是在**猜协议**：猜出来的东西跑不通时，
-//   用户看到的是"我的盘坏了"，而不是"这个类还没做"。⇒ 不做。
-// ```
-//
-// # 那这个文件交付了什么（别把"没注册"读成"什么都没做"）
-//
-// ```text
-// ① 把**能逐字确认的**东西钉死：货架名、根目录 `/`、逐字登录提示、
-//    以及"缺哪一条"的可读 Err —— 将来谁补 host，把断言改成 Ok 就行；
-// ② 给出 host 的**唯一合法来源**：ext（`{"site":…}` / `{"host":…}` / `{"url":…}`），
-//    并**测了**这条解析（纯函数，不依赖网络）；
-// ③ 把"缺 ② 之后不许做的事"写成判据：
-//    · 不许注册（否则它会成为一条**用户可见的源**，点进去全是错）；
-//    · 不许把分享页当视频流；
-//    · 不许返回空列表冒充"盘是空的"。
-// ```
-//
-// # 参考实现里这个类的真实形态（取证结论）
-//
-// ```text
-// 它在 DEX 里只有 3 个方法：`<init>` / 两个 `homeContent` 形态的 `c`。
-// 列目录 / 详情 / 播放**全部继承自基类** ⇒ 本类自己**没有**"我的盘列表"能力。
-// ⇒ 这与"我们没做"是两件事：**原版这个类也只到这一步**（其余靠基类 + 本地转发）。
-// ```
-//
-// # ⚠️ 播放相关的边界（与同批其它网盘类一致）
-//
-// ```text
-// · 直链要靠账号 ⇒ 没有账号时 play **必须**可读 Err，**不许**把分享页当视频流。
-// · 原版播放靠它自己起的本地转发服务（基类逐字 `127.0.0.1:5266`）；
-//   本仓等价物是 `streamproxy::register(url, headers)` —— 本批未接通，
-//   类里**不自己起服务**（那会重复造一套）。
-// ```
-
-use std::time::Duration;
+//! Personal file access via the Baidu Netdisk Open Platform (OAuth 2.0).
+//! The reference uses a personal bookshelf and disables global search.
 
 use async_trait::async_trait;
+use reqwest::Url;
+use serde::Deserialize;
+use std::collections::{HashSet, VecDeque};
+use std::time::Duration;
 
-use crate::pan::PanKind;
-
+use super::http_context::{bounded_response_text, CspHttpContext};
 use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPlay, CspSite};
 
-const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+const API_BASE: &str = "https://pan.baidu.com/rest/2.0/xpan/";
+const UA: &str = "pan.baidu.com";
+const PAGE_SIZE: usize = 100;
+const DIRECTORY_REQUEST_LIMIT: usize = 12;
+const FLAG: &str = "百度网盘";
+const AUTH_TARGET: &str = "pan/baidu-open-platform";
+pub(crate) const AUTH_HINT: &str = "请在网盘账号中添加百度开放平台授权令牌";
 
-/// UA（同族共用那条浏览器串；本类没有自己的 `[head]`，取同批一致值）
-const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-                  (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
+#[cfg(test)]
+thread_local! {
+    static TEST_TOKEN: std::cell::RefCell<Option<Option<String>>> = const { std::cell::RefCell::new(None) };
+}
 
-/// 无登录态时的提示 —— **逐字**取参考实现
-const LOGIN_HINT: &str = "还未登录百度账号,请前往【配置中心】登录";
+fn token_entry() -> Result<keyring::Entry, String> {
+    let service = crate::credential_namespace::service_name(
+        "dsh-media-client-pan", crate::credential_namespace::CredentialRole::Pan,
+    )?;
+    keyring::Entry::new(&service, AUTH_TARGET).map_err(|_| "无法打开系统凭据库".into())
+}
 
-/// 首页货架名 —— **逐字**取参考实现
-const SHELF_NAME: &str = "我的百度网盘";
+pub(crate) fn has_token() -> bool {
+    load_token().is_ok()
+}
 
-/// 根目录路径 —— **逐字**取参考实现（`"/"` 在这个类里出现了 6 次，是本类唯一的硬常量）
-const ROOT_FOLDER: &str = "/";
+fn load_token() -> Result<String, String> {
+    let missing = || format!("unauthorized: {AUTH_HINT}");
+    #[cfg(test)]
+    if let Some(token) = TEST_TOKEN.with(|slot| slot.borrow().clone()) {
+        return token.ok_or_else(missing);
+    }
+    token_entry()?.get_password().ok().filter(|s| valid_token(s))
+        .ok_or_else(missing)
+}
 
-/// "缺 host"时的可读原因（**用户可见** ⇒ 不许 markdown 强调）
-///
-/// ★ 文案要写清三件事：缺什么、为什么不去别处拿、怎么补。
-///   少任何一件，用户/后来人都只能猜。
-const NO_HOST_HINT: &str = "本类没有可用端点：参考实现的这个类里没有任何 host 常量\
-     （端点在同 jar 的别的类里，属跨类），而订阅这条的 ext 也为空\
-     ⇒ 按「不许猜端点」不搬别的类的协议。若你有正确端点，请在本源的 ext 里给出\
-     {\"site\":\"https://…\"}";
+fn valid_token(token: &str) -> bool {
+    (1..=1024).contains(&token.len()) && token.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'~')
+    })
+}
 
-/// `csp_PanBaidu`
+pub(crate) async fn save_token(token: &str) -> Result<(), String> {
+    let token = token.trim();
+    if !valid_token(token) { return Err("请输入有效的百度开放平台授权令牌".into()); }
+    let site = PanBaidu::new();
+    site.query(token, "file", "授权校验", &[("method", "list"), ("limit", "1")]).await?;
+    token_entry()?.set_password(token).map_err(|_| "无法保存百度开放平台授权".into())
+}
+
+pub(crate) fn clear_token() -> Result<(), String> {
+    match token_entry()?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err("无法移除百度开放平台授权".into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct FileEntry {
+    #[serde(default)]
+    fs_id: u64,
+    #[serde(default)]
+    isdir: u8,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    server_filename: String,
+    #[serde(default)]
+    filename: String,
+    #[serde(default)]
+    errno: i64,
+    #[serde(default)]
+    thumbs: Option<serde_json::Value>,
+    #[serde(default)]
+    dlink: Option<String>,
+}
+
+impl FileEntry {
+    fn name(&self) -> &str {
+        if !self.server_filename.is_empty() { &self.server_filename }
+        else if !self.filename.is_empty() { &self.filename }
+        else { self.path.rsplit('/').next().unwrap_or_default() }
+    }
+
+    fn video(&self) -> bool {
+        self.errno == 0 && self.isdir == 0 && self.fs_id != 0
+            && super::pan_drive::is_video_name(self.name())
+    }
+
+    fn folder(&self) -> bool {
+        self.errno == 0 && self.isdir == 1 && !self.name().is_empty() && valid_path(&self.path)
+    }
+
+    fn cover(&self) -> Option<String> {
+        let thumbs = self.thumbs.as_ref()?;
+        ["url3", "url2", "url1"].iter().filter_map(|key| thumbs.get(*key)?.as_str())
+            .find_map(baidu_resource).map(|url| url.to_string())
+    }
+}
+
+#[derive(Deserialize)]
+struct FileList {
+    errno: i64,
+    #[serde(default)]
+    list: Option<Vec<FileEntry>>,
+}
+
+fn valid_path(path: &str) -> bool {
+    path.starts_with('/') && path.len() <= 4096 && !path.contains('\\')
+        && !path.chars().any(char::is_control)
+        && !path.split('/').any(|part| matches!(part, "." | ".."))
+}
+
+fn configured_root(ext: &str) -> Result<String, String> {
+    if ext.trim().is_empty() { return Ok("/".into()); }
+    let conf: serde_json::Value = crate::tvbox::parse_loose_json(ext)
+        .map_err(|_| "百度个人网盘的配置需要 JSON 对象".to_string())?;
+    let conf = conf.as_object().ok_or("百度个人网盘的配置需要 JSON 对象")?;
+    if conf.keys().any(|key| !matches!(key.as_str(), "folder" | "root")) {
+        return Err("百度个人网盘的源配置只接受目录路径".into());
+    }
+    match conf.get("folder").or_else(|| conf.get("root")) {
+        None => Ok("/".into()),
+        Some(value) => value.as_str().filter(|p| valid_path(p))
+            .map(|p| format!("/{}", p.trim_matches('/')))
+            .ok_or_else(|| "百度网盘目录必须是以 / 开头的路径".into()),
+    }
+}
+
+fn in_root(path: &str, root: &str) -> bool {
+    valid_path(path) && (root == "/" || path == root
+        || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/')))
+}
+
+fn file_id(id: &str) -> Option<u64> {
+    id.strip_prefix("bd-file:")?.parse::<u64>().ok().filter(|id| *id != 0)
+}
+
+fn baidu_resource(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw).ok()?;
+    let host = url.host_str()?;
+    let allowed = ["baidu.com", "baidupcs.com", "bdstatic.com"]
+        .iter().any(|root| host == *root || host.strip_suffix(root).is_some_and(|v| v.ends_with('.')));
+    (allowed && url.scheme() == "https" && url.port().is_none() && url.username().is_empty()
+        && url.password().is_none() && url.fragment().is_none()).then_some(url)
+}
+
+fn check_errno(code: i64, operation: &str) -> Result<(), String> {
+    match code {
+        0 => Ok(()),
+        110 | 111 | 31045 | -6 => Err(format!("unauthorized: 百度开放平台授权已失效（{code}），请更新授权令牌")),
+        -9 | 31066 => Err(format!("not_found: 百度网盘{operation}未找到文件（{code}）")),
+        _ => Err(format!("network: 百度网盘{operation}被上游拒绝（errno={code}）")),
+    }
+}
+
 pub struct PanBaidu {
-    client: reqwest::Client,
+    http: CspHttpContext,
+    api: Url,
 }
 
 impl PanBaidu {
     pub const CLASS: &'static str = "PanBaidu";
 
     pub fn new() -> Self {
-        // 同批纪律：no_proxy 在 timeout 之后、build 之前；用 expect 而不是
-        // `unwrap_or_else(Client::new)`（后者会悄悄丢掉 no_proxy）。
-        let client = reqwest::Client::builder()
-            .user_agent(UA)
-            .timeout(HTTP_TIMEOUT)
-            .no_proxy()
-            .build()
-            .expect("build pan_baidu http client");
-        Self { client }
+        Self {
+            api: Url::parse(API_BASE).expect("valid Baidu Open Platform base"),
+            http: CspHttpContext::new(|| reqwest::Client::builder().user_agent(UA)
+                .timeout(Duration::from_secs(10))).without_redirects(),
+        }
     }
 
-    fn cookie() -> Option<String> {
-        crate::pan_auth::load(PanKind::Baidu)
-            .map(|c| c.cookie.trim().to_string())
-            .filter(|s| !s.is_empty())
+    async fn query(&self, token: &str, endpoint: &str, operation: &str,
+        parameters: &[(&str, &str)]) -> Result<Vec<FileEntry>, String> {
+        let url = self.api.join(endpoint).map_err(|_| "百度网盘接口地址无效")?;
+        let response = self.http.client()?.get(url).query(&[("access_token", token)])
+            .query(parameters).send().await
+            .map_err(|e| format!("network: 百度网盘{operation}请求失败：{}", e.without_url()))?;
+        if !response.status().is_success() {
+            return Err(format!("network: 百度网盘{operation}返回 HTTP {}", response.status().as_u16()));
+        }
+        let text = bounded_response_text(response, 2 * 1024 * 1024, "百度网盘").await?;
+        let payload: FileList = serde_json::from_str(&text)
+            .map_err(|_| format!("parse: 百度网盘{operation}响应格式不正确"))?;
+        check_errno(payload.errno, operation)?;
+        payload.list.ok_or_else(|| format!("parse: 百度网盘{operation}响应缺少文件列表"))
     }
 
-    /// host 的**唯一合法来源**：ext
-    ///
-    /// # 为什么只认 ext（三条键都试，但绝不内置默认值）
-    /// ```text
-    /// 内置一个默认 host = 把"我猜的"当成"配置给的" ⇒ 用户改不了、也查不到。
-    /// ⇒ 只从配置读；读不到就如实报"缺 host"（文案见 NO_HOST_HINT）。
-    /// ★ 三个键都试是因为订阅/配置的作者们写法不一（同批别的类里三种都见过）。
-    /// ```
-    pub fn host_of(ext: &str) -> Option<String> {
-        let j = crate::tvbox::parse_loose_json(ext).ok()?;
-        let pick = |k: &str| -> Option<String> {
-            j.get(k)
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().trim_end_matches('/').to_string())
-                .filter(|s| s.starts_with("http"))
-        };
-        pick("site").or_else(|| pick("host")).or_else(|| pick("url"))
+    async fn directory_page(&self, token: &str, path: &str, start: usize) -> Result<Vec<FileEntry>, String> {
+        self.query(token, "file", "目录", &[("method", "list"), ("dir", path),
+            ("start", &start.to_string()), ("limit", &PAGE_SIZE.to_string()), ("order", "name")]).await
     }
 
-    /// 根目录路径（ext 可覆盖；默认逐字 `"/"`）
-    pub fn root_folder(ext: &str) -> String {
-        crate::tvbox::parse_loose_json(ext)
-            .ok()
-            .and_then(|j| {
-                j.get("folder")
-                    .or_else(|| j.get("root"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.trim().to_string())
-            })
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| ROOT_FOLDER.to_string())
+    async fn metadata(&self, token: &str, fs_id: u64, download: bool) -> Result<FileEntry, String> {
+        let entries = self.query(token, "multimedia", if download { "取流" } else { "详情" }, &[
+            ("method", "filemetas"), ("fsids", &format!("[{fs_id}]")),
+            ("dlink", if download { "1" } else { "0" }), ("thumb", if download { "0" } else { "1" }),
+        ]).await?;
+        if let [entry] = entries.as_slice() { check_errno(entry.errno, "文件查询")?; }
+        entries.into_iter().find(|entry| entry.fs_id == fs_id && entry.errno == 0)
+            .ok_or_else(|| "not_found: 百度网盘没有返回所选文件".into())
     }
 
-    /// 本类"取数未接通"的统一说明（**纯函数**，便于在无网络下断言）
-    ///
-    /// ★ 为什么把这段话抽成函数：它会被 list/detail/play 三处复用，
-    ///   而三处的**前置条件不同**（detail 要有 id、play 要有集参数）⇒
-    ///   抽出来才能在不依赖凭据的情况下测"文案对不对"。
-    pub fn not_wired_reason(what: &str) -> String {
-        format!(
-            "百度：{what}未接通 —— 参考实现的这个类里没有对应端点\
-             （列目录/取址都在基类 + 本地转发服务那条链路上，属跨类取证），\
-             按「不许猜端点」不搬别的类的协议；不伪造地址、不把分享页当视频流"
-        )
+    async fn folder_episodes(&self, token: &str, path: &str) -> Result<(Vec<CspEpisode>, bool), String> {
+        let mut queue = VecDeque::from([(path.to_owned(), 0)]);
+        let mut paths = HashSet::from([path.to_owned()]);
+        let mut files = HashSet::new();
+        let mut episodes = Vec::new();
+        let mut partial = false;
+        let mut first_error = None;
+        for _ in 0..DIRECTORY_REQUEST_LIMIT {
+            let Some((dir, start)) = queue.pop_front() else { break };
+            let page = match self.directory_page(token, &dir, start).await {
+                Ok(page) => page,
+                Err(error) => { first_error.get_or_insert(error); partial = true; continue; }
+            };
+            if page.len() == PAGE_SIZE { queue.push_front((dir.clone(), start + PAGE_SIZE)); }
+            for entry in page {
+                if !in_root(&entry.path, &dir) || entry.path == dir { continue; }
+                if entry.folder() && paths.insert(entry.path.clone()) {
+                    queue.push_back((entry.path, 0));
+                } else if entry.video() && files.insert(entry.fs_id) {
+                    episodes.push(Self::episode(&entry));
+                }
+            }
+        }
+        if episodes.is_empty() {
+            if let Some(error) = first_error { return Err(error); }
+        }
+        Ok((episodes, partial || !queue.is_empty()))
+    }
+
+    fn episode(entry: &FileEntry) -> CspEpisode {
+        CspEpisode { id: format!("bd-file:{}", entry.fs_id), title: entry.name().into(), flag: FLAG.into() }
+    }
+
+    pub(crate) fn check_subscription_config(ext: &str) -> Result<(), String> {
+        configured_root(ext).map(drop)
+    }
+
+    async fn authorized_download(&self, id: &str, ext: &str) -> Result<Url, String> {
+        let root = configured_root(ext)?;
+        let token = load_token()?;
+        let entry = self.metadata(&token, file_id(id).ok_or("请选择百度网盘视频文件")?, true).await?;
+        if !entry.video() || !in_root(&entry.path, &root) { return Err("百度网盘条目不是源目录中的视频".into()); }
+        let mut url = entry.dlink.as_deref().and_then(baidu_resource)
+            .filter(|url| !url.query_pairs().any(|(key, _)| key == "access_token"))
+            .ok_or("parse: 百度没有返回有效的授权下载地址")?;
+        url.query_pairs_mut().append_pair("access_token", &token);
+        Ok(url)
+    }
+
+    async fn proxy_download(url: &Url, proxy: &std::sync::Arc<crate::streamproxy::StreamProxy>) -> Result<Vec<CspPlay>, String> {
+        let headers = vec![("User-Agent".to_owned(), UA.to_owned())];
+        let url = crate::streamproxy::maybe_proxy(proxy, url.as_str(), &headers, true).await?
+            .ok_or("百度网盘播放需要本地代理")?;
+        Ok(vec![CspPlay { url, headers: Vec::new(), label: Some(FLAG.into()) }])
     }
 }
 
 #[async_trait]
 impl CspSite for PanBaidu {
-    fn class(&self) -> &'static str {
-        Self::CLASS
+    fn class(&self) -> &'static str { Self::CLASS }
+    fn needs_ext(&self) -> bool { true }
+    fn supports_search(&self) -> bool { false }
+    fn accepts_selected_episode_id(&self, id: &str) -> bool { file_id(id).is_some() }
+    fn detail_owns_episode_catalogue(&self) -> bool { true }
+    fn validate_config(&self, ext: &str) -> Result<(), String> { Self::check_subscription_config(ext) }
+
+    fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
+        self.http.set_proxy(proxy, provider);
     }
 
-    /// 首页 = 一个货架（**不需要网络**：名字与根路径都是逐字常量）
-    ///
-    /// ⚠️ 仍然先过登录闸：没有账号时，"我的盘"这个货架点进去必然失败
-    ///   ⇒ 提前给出"去登录"这句能指导行动的话，比让用户点了再看到接口错误好。
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
-        if Self::cookie().is_none() {
-            return Err(LOGIN_HINT.to_string());
-        }
-        // 有账号但没端点 ⇒ 也必须如实说缺什么（不能给一个"看着正常但点不动"的货架）
-        let _host = Self::host_of(ext).ok_or_else(|| NO_HOST_HINT.to_string())?;
-        Ok(CspHome {
-            categories: vec![CspCategory {
-                id: Self::root_folder(ext),
-                name: SHELF_NAME.to_string(),
-            }],
-            items: Vec::new(),
-        })
+        let root = configured_root(ext)?;
+        let listed = self.list(&root, 1, ext).await?;
+        Ok(CspHome { categories: vec![CspCategory { id: root, name: "我的百度网盘".into() }], items: listed.items })
     }
 
-    async fn list(&self, _tid: &str, _page: u32, ext: &str) -> Result<CspList, String> {
-        if Self::cookie().is_none() {
-            return Err(LOGIN_HINT.to_string());
-        }
-        // 就算 ext 给了 host，本类**也没有路径**（DEX 里没有）⇒ 仍然未接通
-        if Self::host_of(ext).is_none() {
-            return Err(NO_HOST_HINT.to_string());
-        }
-        Err(Self::not_wired_reason("列目录"))
-    }
-
-    async fn detail(&self, id: &str, _ext: &str) -> Result<CspDetail, String> {
-        if id.trim().is_empty() {
-            return Err("条目 id 为空".to_string());
-        }
-        if Self::cookie().is_none() {
-            return Err(LOGIN_HINT.to_string());
-        }
-        Err(Self::not_wired_reason("详情"))
-    }
-
-    fn supports_search(&self) -> bool {
-        false
+    async fn list(&self, tid: &str, page: u32, ext: &str) -> Result<CspList, String> {
+        let root = configured_root(ext)?;
+        let path = if tid.trim().is_empty() { &root } else { tid.strip_prefix("bd-dir:").unwrap_or(tid) };
+        if !in_root(path, &root) { return Err("百度网盘目录超出源配置范围".into()); }
+        let page = page.max(1);
+        let start = (page as usize - 1).checked_mul(PAGE_SIZE).ok_or("百度网盘页码超出范围")?;
+        let listed = self.directory_page(&load_token()?, path, start).await?;
+        let has_next = listed.len() == PAGE_SIZE;
+        let items = listed.into_iter().filter_map(|entry| {
+            if !in_root(&entry.path, path) || entry.path == path { return None; }
+            let (id, subtitle) = if entry.folder() { (format!("bd-dir:{}", entry.path), Some("文件夹".into())) }
+                else if entry.video() { (Self::episode(&entry).id, None) }
+                else { return None; };
+            Some(CspItem { id, title: entry.name().into(), cover: entry.cover(), subtitle })
+        }).collect();
+        Ok(CspList { items, page, page_count: Some(page.saturating_add(u32::from(has_next))), total: None })
     }
 
     async fn search(&self, _kw: &str, _page: u32, _ext: &str) -> Result<CspList, String> {
-        Err("百度 不支持搜索（它只列你自己账号里的目录）".to_string())
+        Err("百度个人网盘源仅按已授权目录浏览".into())
     }
 
-    /// 取播放地址：**没有账号 ⇒ 逐字登录提示**；有账号 ⇒ 如实报未接通
-    ///
-    /// ★ 这条是本类最不能"顺手编"的地方：把分享页 URL 当视频流返回，
-    ///   播放器会 404/黑屏，而用户会以为"这个文件坏了"。
-    async fn play(&self, _flag: &str, id: &str, _ext: &str) -> Result<Vec<CspPlay>, String> {
-        if Self::cookie().is_none() {
-            return Err(LOGIN_HINT.to_string());
+    async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
+        let root = configured_root(ext)?;
+        let token = load_token()?;
+        if let Some(path) = id.strip_prefix("bd-dir:").filter(|path| in_root(path, &root)) {
+            let (episodes, partial) = self.folder_episodes(&token, path).await?;
+            if episodes.is_empty() {
+                return Err(if partial { "只读取了部分目录，暂未找到视频文件" } else { "目录里没有视频文件" }.into());
+            }
+            return Ok(CspDetail { id: id.into(), title: path.trim_end_matches('/').rsplit('/').next()
+                .filter(|name| !name.is_empty()).unwrap_or("我的百度网盘").into(), cover: None,
+                description: partial.then(|| "只读取了部分目录，已显示找到的视频文件".into()), episodes });
         }
-        if id.trim().is_empty() {
-            return Err(Self::not_wired_reason("取流（条目 id 为空）"));
-        }
-        Err(Self::not_wired_reason("取流"))
+        let entry = self.metadata(&token, file_id(id).ok_or("百度网盘条目标识无效")?, false).await?;
+        if !entry.video() || !in_root(&entry.path, &root) { return Err("百度网盘条目不是源目录中的视频".into()); }
+        Ok(CspDetail { id: id.into(), title: entry.name().into(), cover: entry.cover(),
+            description: None, episodes: vec![Self::episode(&entry)] })
+    }
+
+    async fn play(&self, _flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
+        let url = self.authorized_download(id, ext).await?;
+        let state = crate::ffi::state().ok_or("百度网盘播放代理尚未启动")?;
+        Self::proxy_download(&url, &state.stream_proxy).await
     }
 }
 
-/// 本类**故意不注册** —— 见文件头第 ① 节
-///
-/// ```text
-/// 写这一行注释是为了让"为什么没有 register_site!"在代码里也能被看到（不是只在文档里）。
-/// ★ 判定由测试保证：`must_not_be_registered_this_batch` 断言
-///   ① 源码里**没有**注册宏调用；② 注册表里**查不到** csp_PanBaidu。
-/// ```
+crate::csp::register_site!(PanBaidu);
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn class_name_is_exact() {
-        assert_eq!(PanBaidu::CLASS, "PanBaidu");
-    }
-
-    /// ★★★ 三条判据缺第 ② 条 ⇒ **不许注册**
-    ///
-    /// ```text
-    /// 后果很具体：`state.rs` 会为每个注册的类自动暴露一条**用户可见的源**，
-    /// 点进去永远只有错 ⇒ 不许把它放进注册表。
-    /// ```
-    #[test]
-    fn must_not_be_registered_this_batch() {
-        let flat = crate::csp::shared::impl_src_only(include_str!("pan_baidu.rs"));
-        assert!(
-            !flat.contains("register_site!(PanBaidu)"),
-            "★ 缺 host（判据②）⇒ 本批不许注册"
-        );
-        assert!(
-            !crate::csp::is_implemented("csp_PanBaidu"),
-            "★ 不许进注册表（订阅这条没有 ext，也没有可用端点）"
-        );
-        // 反空真：同一个判据对**已注册**的类必须给出相反结果，
-        // 否则说明"is_implemented 恒 false"，上面那条断言等于没测。
-        assert!(
-            crate::csp::is_implemented("csp_Pan115"),
-            "★ 对照：已注册的类必须查得到（否则 is_implemented 恒 false，本条判据失效）"
-        );
-    }
-
-    #[test]
-    fn visible_wording_matches_reference() {
-        assert_eq!(LOGIN_HINT, "还未登录百度账号,请前往【配置中心】登录");
-        assert_eq!(SHELF_NAME, "我的百度网盘");
-        // 根目录逐字 "/"（本类 6 处出现的那个字面量）
-        assert_eq!(ROOT_FOLDER, "/");
-        for s in [LOGIN_HINT, SHELF_NAME, NO_HOST_HINT] {
-            assert!(!s.contains("**"), "★ 用户可见文案不许有 markdown 强调：{s}");
-        }
-    }
-
-    /// ★★ host 只能来自 ext（三种键都认，坏数据不 panic，且**不许**内置默认值）
-    #[test]
-    fn host_only_comes_from_ext() {
-        assert_eq!(
-            PanBaidu::host_of(r#"{"site":"https://pan.example.com/"}"#).as_deref(),
-            Some("https://pan.example.com"),
-            "★ 结尾斜杠要削掉（拼路径时才不会出现 //）"
-        );
-        assert_eq!(
-            PanBaidu::host_of(r#"{"host":"https://h.example.com"}"#).as_deref(),
-            Some("https://h.example.com")
-        );
-        assert_eq!(
-            PanBaidu::host_of(r#"{"url":"https://u.example.com"}"#).as_deref(),
-            Some("https://u.example.com")
-        );
-        // ★ 没有就真的是 None（不许编一个默认 host —— 那正是"猜域名"）
-        assert_eq!(PanBaidu::host_of(""), None);
-        assert_eq!(PanBaidu::host_of("{}"), None);
-        assert_eq!(PanBaidu::host_of("坏 json"), None);
-        assert_eq!(PanBaidu::host_of(r#"{"site":"not-a-url"}"#), None);
-        assert_eq!(PanBaidu::host_of(r#"{"site":"ftp://x"}"#), None);
-    }
-
-    #[test]
-    fn root_folder_defaults_to_evidence_value_and_ext_overrides() {
-        assert_eq!(PanBaidu::root_folder(""), "/");
-        assert_eq!(PanBaidu::root_folder(r#"{"folder":"/剧集"}"#), "/剧集");
-    }
-
-    /// ★★ "未接通"的说明里必须同时有【缺什么】与【没做什么】（后者防的是伪造地址）
-    #[test]
-    fn not_wired_reason_says_what_is_missing_and_what_is_not_done() {
-        let r = PanBaidu::not_wired_reason("取流");
-        assert!(r.contains("取流"), "★ 要说是哪一步：{r}");
-        assert!(r.contains("没有对应端点") || r.contains("跨类"), "★ 要说缺什么：{r}");
-        assert!(r.contains("不伪造") || r.contains("不猜"), "★ 要说不做什么：{r}");
-        assert!(r.contains("分享页"), "★ 必须点明「不许把分享页当视频流」：{r}");
-        assert!(!r.contains("**"), "★ 用户可见文案不许有 markdown 强调：{r}");
-    }
-
-    /// ★★★ 无 cookie 时四条路径都必须如实报登录（不许返回空/假成功）
-    #[tokio::test]
-    async fn without_cookie_every_path_says_login_not_empty() {
-        if crate::pan_auth::load(PanKind::Baidu).is_some() {
-            eprintln!("本机钥匙串已有百度凭据 ⇒ 跳过『无 cookie』用例（避免假绿/假红）");
-            return;
-        }
-        let s = PanBaidu::new();
-        assert_eq!(s.home("").await.expect_err("必须 Err"), LOGIN_HINT);
-        assert_eq!(s.list("/", 1, "").await.expect_err("必须 Err"), LOGIN_HINT);
-        assert_eq!(s.detail("x", "").await.expect_err("必须 Err"), LOGIN_HINT);
-        assert_eq!(s.play("默认", "x", "").await.expect_err("必须 Err"), LOGIN_HINT);
-    }
-
-    /// ★★ 有 ext 给了 host 也**不许**假装能列目录（本类没有路径）
-    ///
-    /// 这条是"缺 ② 的诚实性"的核心：给了 host ≠ 有协议。
-    /// 若哪天有人补上了真实端点，这条会红，提醒他把断言改成"真的能列"。
-    #[tokio::test]
-    async fn host_from_ext_alone_still_does_not_pretend_to_list() {
-        if crate::pan_auth::load(PanKind::Baidu).is_some() {
-            eprintln!("本机钥匙串已有百度凭据 ⇒ 跳过本用例（它会走到「有账号」分支）");
-            return;
-        }
-        let s = PanBaidu::new();
-        let ext = r#"{"site":"https://pan.example.com"}"#;
-        // 无账号 ⇒ 仍然是登录提示（登录闸在前）
-        let e = s.list("/", 1, ext).await.expect_err("必须 Err");
-        assert_eq!(e, LOGIN_HINT);
-    }
-
-    #[tokio::test]
-    async fn search_says_unsupported_not_empty_result() {
-        let s = PanBaidu::new();
-        let e = s.search("任意词", 1, "").await.expect_err("★ 必须 Err");
-        assert!(e.contains("不支持搜索"), "{e}");
-    }
-
-    #[test]
-    fn client_disables_proxy_between_timeout_and_build() {
-        let flat = crate::csp::shared::impl_src_only(include_str!("pan_baidu.rs"));
-        let t = flat.find(".timeout(HTTP_TIMEOUT)").expect("必须有 .timeout");
-        let n = flat.find(".no_proxy()").expect("★ 必须 .no_proxy()");
-        let b = flat.find(".build()").expect("必须有 .build()");
-        assert!(t < n && n < b, "★ 位置必须是 timeout → no_proxy → build");
-        assert!(
-            flat.contains("Client::builder().user_agent(UA).timeout(HTTP_TIMEOUT).no_proxy().build()"),
-            "★ 必须是同一条 builder 链"
-        );
-    }
-}
+#[path = "pan_baidu_tests.rs"]
+mod tests;

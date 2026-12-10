@@ -109,6 +109,29 @@ typedef StreamResolver = Future<String?> Function(
 class StreamPreparer {
   StreamPreparer._();
 
+  static final _rtmpShape = RegExp(
+    r'^rtmp://(?:[a-z0-9.-]+|\[[a-f0-9:.]+\])(?::([0-9]{1,5}))?/',
+    caseSensitive: false,
+  );
+  static final _rtmpInvalidCharacters = RegExp(
+    r'[\s\x00-\x1f\x7f\\]|%(?:0[0-9a-f]|1[0-9a-f]|7f|5c)',
+    caseSensitive: false,
+  );
+
+  static bool isLiveRtmp(String url) {
+    if (_rtmpInvalidCharacters.hasMatch(url)) return false;
+    final shape = _rtmpShape.firstMatch(url);
+    if (shape == null) return false;
+    final explicitPort = shape.group(1);
+    if (explicitPort != null) {
+      final port = int.parse(explicitPort);
+      if (port == 0 || port > 65535) return false;
+    }
+    final uri = Uri.tryParse(url);
+    return uri != null && uri.host.isNotEmpty && uri.path.length > 1 &&
+        !uri.hasFragment;
+  }
+
   /// 注入的解析器（生产默认为 null ⇒ 未选型，见 [StreamResolver]）
   static StreamResolver? resolver;
 
@@ -350,8 +373,10 @@ class StreamPreparer {
   ///    但也不静默 —— 该候选会被 [StreamCandidate.isPlayable] 拦下，
   ///    UI 因此会显示「所有线路都不可播（可能受 DRM 保护）」而不是播成黑屏。
   static Future<List<StreamCandidate>> prepare(
-    List<StreamCandidate> list,
-  ) async {
+    List<StreamCandidate> list, {
+    bool allowCoreLocalFiles = false,
+    bool allowLiveRtmp = false,
+  }) async {
     final needIdx = <int>[];
     for (var i = 0; i < list.length; i++) {
       if (list[i].needsHostResolve) needIdx.add(i);
@@ -390,6 +415,19 @@ class StreamPreparer {
     final kept = <StreamCandidate>[];
     var keptNeedsResolve = 0;
     for (final c in list) {
+      if (allowLiveRtmp && !c.needsHostResolve && isLiveRtmp(c.url)) {
+        kept.add(c);
+        continue;
+      }
+      final uri = allowCoreLocalFiles && c.streamFlags.coreLocalFile
+          ? Uri.tryParse(c.url)
+          : null;
+      if (!c.needsHostResolve && uri != null && uri.scheme == 'file' &&
+          uri.host.isEmpty && uri.path.startsWith('/') && uri.path.length > 1 &&
+          !uri.hasQuery && !uri.hasFragment && !uri.pathSegments.contains('..')) {
+        kept.add(c);
+        continue;
+      }
       final v = verdictOf(c.url);
       if (v == PrepareVerdict.drop) {
         dropped.add(
@@ -443,7 +481,8 @@ class StreamPreparer {
 
       try {
         final resolved = await r(c.url, siteId: c.siteId);
-        if (resolved == null || resolved.isEmpty) {
+        if (resolved == null || resolved.isEmpty ||
+            Uri.tryParse(resolved)?.scheme == 'rtmp') {
           // 解不出来 ⇒ 保持 needsHostResolve=true（仍不可播）
           out[i] = c;
           continue;

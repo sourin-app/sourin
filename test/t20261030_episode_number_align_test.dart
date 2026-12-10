@@ -32,6 +32,7 @@ import 'package:media_kit/media_kit.dart';
 
 import 'package:sourin_spike/core/models.dart';
 import 'package:sourin_spike/ui/player_page.dart';
+import 'package:sourin_spike/ui/remote_bridge.dart';
 
 List<String> _libmpvCandidates() => Platform.isWindows
     ? <String>[
@@ -95,7 +96,12 @@ Future<void> _mount(WidgetTester t, {required int episodeIndex}) async {
 }
 
 void main() {
-  setUpAll(_prepareLibmpvFixture);
+  setUpAll(() {
+    _prepareLibmpvFixture();
+    expect(_requireLibmpv(), isTrue, reason: 'Explicit native tests require libmpv.');
+  });
+  setUp(() => RemoteBridge.instance.stop());
+  tearDown(() => RemoteBridge.instance.stop());
 
   testWidgets('① 线路A第2集 → 切线路B ⇒ 对齐到「第02集」（index 4）', (t) async {
     if (!_requireLibmpv()) return;
@@ -121,12 +127,11 @@ void main() {
         reason: '反向（零填充 → 无填充）同样要归一：第02集(2) == 第2集(2) ⇒ index 1');
   });
 
-  testWidgets('③ 线路里没有同集号（特别篇）⇒ 停在当前集号，绝不跳 1', (t) async {
+  testWidgets('③ 线路里没有同集号时选择新线路的相邻位置', (t) async {
     if (!_requireLibmpv()) return;
     await _mount(t, episodeIndex: 4); // 线路B 的 第02集
     expect(debugPlayerPickEpisodeFlagForProbe('线路C'), isTrue);
-    expect(debugPlayerEpisodeIndexForProbe(), 4,
-        reason: '★ 线路C 只有「特别篇」（提不出 2）⇒ 匹配不到必须停在当前集号（index 4）。'
-            '若这里变成 0（跳第 1 集）⇒ 正是 Owner 报的集数错位形态');
+    expect(debugPlayerEpisodeIndexForProbe(), 6,
+        reason: '线路C只有特别篇，原线路第2个位置应收缩到新线路最后一个位置');
   });
 }

@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════════════
-//  csp_Czsapp —— 「🏪厂长｜蓝光影视」（上游当前被 WAF 拦截，见下）
+//  csp_Czsapp —— 「🏪厂长｜蓝光影视」
 // ═══════════════════════════════════════════════════════════════════════
 //
 // # 配置里覆盖什么
@@ -9,7 +9,8 @@
 //   csp_Czsapp  🏪厂长｜蓝光影视   ext = "https://cz01.vip"
 // ```
 //
-// # ★★★ 2026-10-27 真网络实测：**ext 给的域名是导航页，真域名被 WAF 挡死**
+// # 2026-10-27 历史实测：当时公开内容站返回 WAF 拦截
+// 2026-12-06 内容站恢复，适配器现读取公开的分类、搜索与播放器页面。
 //
 // ```text
 // 【第一层：ext 给的 cz01.vip 根本不是站点】
@@ -84,7 +85,7 @@
 
 use async_trait::async_trait;
 use regex::Regex;
-use std::sync::OnceLock;
+use std::{collections::HashSet, sync::OnceLock};
 use std::time::Duration;
 
 use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPlay, CspSite};
@@ -96,7 +97,7 @@ const DEFAULT_BASE: &str = "https://cz01.vip";
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
 
-/// 封面请求头（声明式）—— 当前取不到真内容 ⇒ 留空（不编）
+/// 封面沿用站点页面给出的地址。
 pub const COVER_HEADERS: &[(&str, &str)] = &[];
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -165,34 +166,40 @@ impl Czsapp {
     /// ⇒ 必须在最外层把它变成一个**说清原因**的错误。
     /// ```
     async fn get(&self, url: &str) -> Result<String, String> {
-        let resp = self
-            .client
-            .client()?
+        self.get_with_referer(url, None).await
+    }
+
+    async fn get_with_referer(&self, url: &str, referer: Option<&str>) -> Result<String, String> {
+        self.client.check_url(url)?;
+        let mut request = self.client.client()?
             .get(url)
             .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
-            .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9")
-            .send()
+            .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9");
+        if let Some(referer) = referer {
+            request = request.header(reqwest::header::REFERER, referer);
+        }
+        let resp = request.send()
             .await
-            .map_err(|e| format!("请求失败（{url}）：{e}"))?;
+            .map_err(|e| format!("network: 厂长请求失败：{}", e.without_url()))?;
         let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| format!("读取失败（{url}）：{e}"))?;
+        let text = super::http_context::bounded_response_text(resp, 2 * 1024 * 1024, "厂长").await?;
 
         if let Some(marker) = waf_marker_of(&text) {
-            return Err(format!(
-                "上游被 WAF 拦截（{url}）：HTTP {status}，拦截页特征含 `{marker}`。\
-                 实测该站（www.4kcz.com / czzy.top / www.cz4k.com）被 「SafeLine(雷池)」 挡住：\
-                 6 域名 × 9 入口 × 浏览器级头全部 403，\
-                 挑战页无可解逻辑、cookie 回放与 10 种常见绕过头均无效。\
-                 这不是配置错，也不是「路径不对」——需要 WAF 对抗/浏览器指纹能力位。"
-            ));
+            return Err(format!("network: 上游被 WAF 拦截：HTTP {status}，拦截页特征含 `{marker}`"));
         }
         if !status.is_success() {
-            return Err(format!("HTTP {status}（{url}）"));
+            return Err(format!("network: 厂长返回 HTTP {status}"));
         }
         Ok(text)
+    }
+
+    async fn catalog_base(&self, ext: &str) -> Result<String, String> {
+        let base = Self::base_of(ext);
+        if base != DEFAULT_BASE {
+            return Ok(base);
+        }
+        let page = self.get(&format!("{base}/")).await?;
+        Ok(official_portal_link(&page).unwrap_or(base))
     }
 }
 
@@ -257,7 +264,7 @@ pub fn items_of_list(html: &str) -> Vec<CspItem> {
      * ```
      */
     let re = RE.get_or_init(|| {
-        Regex::new(r#"(?s)<a\s[^>]*href="([^"]*(?:detail|vod|show)[^"]*?/(\d+)\.html[^"]*)"[^>]*>"#)
+        Regex::new(r#"(?s)<a\s[^>]*href="([^"]*(?:movie|detail|vod|show)[^"]*?/(\d+)\.html[^"]*)"[^>]*>"#)
             .expect("czsapp list anchor")
     });
     let re_img = {
@@ -291,6 +298,10 @@ pub fn items_of_list(html: &str) -> Vec<CspItem> {
             .captures(block)
             .map(|t| crate::tvbox::decode_entities(&t[1]).trim().to_string())
             .filter(|t| !t.is_empty())
+            .or_else(|| {
+                let (_, attributes) = elements(block, "img").next()?;
+                attr(attributes, "alt").filter(|title| !title.is_empty())
+            })
             .unwrap_or_default();
         if title.is_empty() {
             continue;
@@ -298,7 +309,7 @@ pub fn items_of_list(html: &str) -> Vec<CspItem> {
         out.push(CspItem {
             id,
             title,
-            cover: re_img.captures(block).map(|m| m[1].to_string()),
+            cover: re_img.captures(block).map(|m| crate::tvbox::decode_entities(&m[1])),
             subtitle: None,
         });
     }
@@ -346,6 +357,108 @@ pub fn play_from_html(html: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn elements<'a>(html: &'a str, tag: &str) -> impl Iterator<Item = (&'a str, &'a str)> {
+    static TAG: OnceLock<Regex> = OnceLock::new();
+    let re = TAG.get_or_init(|| Regex::new(r#"(?is)<([a-z][a-z0-9]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>"#).unwrap());
+    let tag = tag.to_owned();
+    re.captures_iter(html).filter_map(move |capture| {
+        capture[1].eq_ignore_ascii_case(&tag).then(|| {
+            (capture.get(0).unwrap().as_str(), capture.get(2).unwrap().as_str())
+        })
+    })
+}
+
+fn attr(attributes: &str, name: &str) -> Option<String> {
+    static ATTR: OnceLock<Regex> = OnceLock::new();
+    let re = ATTR.get_or_init(|| Regex::new(r#"([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#).unwrap());
+    re.captures_iter(attributes).find_map(|capture| {
+        if !capture[1].eq_ignore_ascii_case(name) { return None; }
+        (2..=4).find_map(|index| capture.get(index))
+            .map(|value| crate::tvbox::decode_entities(value.as_str().trim()))
+    })
+}
+
+fn official_portal_link(html: &str) -> Option<String> {
+    if !html.contains("厂长资源官网") { return None; }
+    elements(html, "a").filter_map(|(_, attributes)| attr(attributes, "href"))
+        .find(|href| matches!(href.trim_end_matches('/'), "//www.4kcz.com" | "https://www.4kcz.com"))
+        .map(|_| "https://www.4kcz.com".to_owned())
+}
+
+fn plain_text(html: &str) -> String {
+    static MARKUP: OnceLock<Regex> = OnceLock::new();
+    let re = MARKUP.get_or_init(|| Regex::new(r"<[^>]*>").unwrap());
+    crate::tvbox::decode_entities(&re.replace_all(html, "")).trim().to_owned()
+}
+
+fn anchors(html: &str) -> impl Iterator<Item = (String, String)> + '_ {
+    static ANCHORS: OnceLock<Regex> = OnceLock::new();
+    let re = ANCHORS.get_or_init(|| Regex::new(r#"(?is)<a\b((?:[^>"']|"[^"]*"|'[^']*')*)>(.*?)</a\s*>"#).unwrap());
+    re.captures_iter(html).filter_map(|capture| Some((attr(&capture[1], "href")?, plain_text(&capture[2]))))
+}
+
+fn category_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 80 && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+fn categories(html: &str, base: &reqwest::Url) -> Vec<CspCategory> {
+    static MENU: OnceLock<Regex> = OnceLock::new();
+    let re = MENU.get_or_init(|| Regex::new(r#"(?is)<ul\b[^>]*\b(?:navlist|topnav)\b[^>]*>(.*?)</ul\s*>"#).unwrap());
+    let mut seen = HashSet::new();
+    re.captures_iter(html).flat_map(|capture| anchors(capture.get(1).unwrap().as_str()))
+        .filter_map(|(href, title)| {
+            let url = base.join(&href).ok()?;
+            let id = url.path().trim_matches('/');
+            if url.origin() != base.origin() || !category_id(id) || url.query().is_some()
+                || title.is_empty() || !seen.insert(id.to_owned()) { return None; }
+            Some(CspCategory { id: id.into(), name: title })
+        }).collect()
+}
+
+fn meta(html: &str, property: &str) -> Option<String> {
+    elements(html, "meta").find_map(|(_, attributes)| {
+        let key = attr(attributes, "property").or_else(|| attr(attributes, "name"))?;
+        key.eq_ignore_ascii_case(property).then(|| attr(attributes, "content")).flatten()
+            .filter(|content| !content.is_empty())
+    })
+}
+
+fn play_path(path: &str) -> bool {
+    path.strip_prefix("/v_play/").and_then(|id| id.strip_suffix(".html"))
+        .is_some_and(|id| !id.is_empty() && id.len() <= 180 && id.bytes().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'+' | b'=')
+        }))
+}
+
+fn category_url(base: &str, category: &str, page: u32) -> String {
+    if page == 1 && !category.bytes().all(|byte| byte.is_ascii_digit()) {
+        format!("{base}/{category}")
+    } else {
+        format!("{base}/{category}/page/{page}")
+    }
+}
+
+fn media_url(value: &str, base: &reqwest::Url) -> Option<reqwest::Url> {
+    let url = base.join(&crate::tvbox::decode_entities(value.trim())).ok()?;
+    let path = url.path().to_ascii_lowercase();
+    if ![".mp4", ".m3u8", ".mkv", ".webm", ".mpd", ".ts"].iter().any(|ext| path.ends_with(ext)) {
+        return None;
+    }
+    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
+        && url.username().is_empty() && url.password().is_none()).then_some(url)
+}
+
+fn embed_media(html: &str) -> Option<&str> {
+    static PLAYER: OnceLock<Regex> = OnceLock::new();
+    let re = PLAYER.get_or_init(|| Regex::new(r#"(?is)\bconst\s+mysvg\s*=\s*(?:'([^']+)'|"([^"]+)")"#).unwrap());
+    static ASSIGNMENT: OnceLock<Regex> = OnceLock::new();
+    if !ASSIGNMENT.get_or_init(|| Regex::new(r"\bart\s*\.\s*url\s*=\s*mysvg\b").unwrap()).is_match(html) {
+        return None;
+    }
+    let capture = re.captures(html)?;
+    capture.get(1).or_else(|| capture.get(2)).map(|value| value.as_str())
+}
+
 #[async_trait]
 impl CspSite for Czsapp {
     fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
@@ -356,31 +469,35 @@ impl CspSite for Czsapp {
         Self::CLASS
     }
 
-    /// 首页：**拿不到**（上游 WAF 拦截）⇒ 如实 Err，不编分类
-    ///
-    /// # 为什么这里**不**返回写死的分类表
-    /// ```text
-    /// 若返回写死的 3 个分类，用户会看到一个"有分类但点进去全空"的源 ——
-    /// 那是本仓最忌讳的"看起来支持"。⇒ 首页就如实失败，让导入报告把这一站标成不可用。
-    /// ```
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy { self.client.set_discovery_proxy(proxy); }
+        true
+    }
+
+    fn accepts_selected_episode_id(&self, id: &str) -> bool {
+        play_path(id)
+    }
+
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
-        let base = Self::base_of(ext);
-        // 先试一次 —— 上游换域名/撤 WAF 时这条会立刻通
-        let _ = self.get(&format!("{base}/")).await?;
-        Err(format!(
-            "{base} 返回的既不是站点也不是 WAF 页（无法判定形态）—— 需要人工复核"
-        ))
+        let base = self.catalog_base(ext).await?;
+        let url = reqwest::Url::parse(&format!("{base}/")).map_err(|_| "源地址无效")?;
+        let html = self.get(url.as_str()).await?;
+        let categories = categories(&html, &url);
+        if categories.is_empty() {
+            return Err("parse: 厂长首页没有可识别的分类（无法判定形态）".into());
+        }
+        Ok(CspHome { categories, items: items_of_list(&html) })
     }
 
     async fn list(&self, tid: &str, page: u32, ext: &str) -> Result<CspList, String> {
         let tid = tid.trim();
-        if tid.is_empty() {
-            return Err("分类 id 为空".to_string());
+        if !category_id(tid) {
+            return Err("厂长分类标识无效".into());
         }
-        let base = Self::base_of(ext);
+        let base = self.catalog_base(ext).await?;
         let page = if page == 0 { 1 } else { page };
         // DEX 的模板：`/%s/page/%s`
-        let html = self.get(&format!("{base}/{tid}/page/{page}")).await?;
+        let html = self.get(&category_url(&base, tid, page)).await?;
         let items = items_of_list(&html);
         if items.is_empty() {
             if page > 1 {
@@ -403,13 +520,18 @@ impl CspSite for Czsapp {
 
     async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
         let vid = id.trim();
-        if vid.is_empty() {
-            return Err("条目 id 为空".to_string());
+        if vid.is_empty() || vid.len() > 20 || !vid.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err("厂长条目标识无效".into());
         }
-        let base = Self::base_of(ext);
-        // DEX 的模板：`{base}/{id}.html`
-        let html = self.get(&format!("{base}/{vid}.html")).await?;
-        let title = {
+        let base = self.catalog_base(ext).await?;
+        let base_url = reqwest::Url::parse(&format!("{base}/")).map_err(|_| "源地址无效")?;
+        let html = match self.get(&format!("{base}/movie/{vid}.html")).await {
+            Err(error) if error.starts_with("network: 厂长返回 HTTP 404") => {
+                self.get(&format!("{base}/{vid}.html")).await?
+            }
+            result => result?,
+        };
+        let title = meta(&html, "og:title").or_else(|| {
             static RE: OnceLock<Regex> = OnceLock::new();
             let re = RE.get_or_init(|| {
                 Regex::new(r#"(?s)<h[12][^>]*>\s*([^<]{1,80}?)\s*</h[12]>"#).expect("title")
@@ -417,55 +539,45 @@ impl CspSite for Czsapp {
             re.captures(&html)
                 .map(|c| crate::tvbox::decode_entities(&c[1]).trim().to_string())
                 .filter(|t| !t.is_empty())
-        };
-        let title = title.ok_or_else(|| format!("详情页没解析出标题（id={vid}）"))?;
-        // 剧集：DEX 的 `.paly_list_btn a` → `href`
-        static RE_EPS: OnceLock<Regex> = OnceLock::new();
-        let re_eps = RE_EPS.get_or_init(|| {
-            Regex::new(r#"href="([^"]*\{?[a-zA-Z0-9_\-/]*\d+[^"]*)"[^>]*class="[^"]*btn[^"]*""#)
-                .expect("eps")
         });
-        let mut episodes: Vec<CspEpisode> = Vec::new();
-        let mut seen: Vec<String> = Vec::new();
-        for c in re_eps.captures_iter(&html) {
-            let path = c[1].to_string();
-            if seen.contains(&path) {
-                continue;
-            }
-            seen.push(path.clone());
-            episodes.push(CspEpisode {
-                id: path,
-                title: format!("第{}集", episodes.len() + 1),
-                flag: "默认".to_string(),
-            });
-        }
+        let title = title.ok_or_else(|| format!("详情页没解析出标题（id={vid}）"))?;
+        let mut seen = HashSet::new();
+        let episodes: Vec<_> = anchors(&html).filter_map(|(href, title)| {
+            let url = base_url.join(&href).ok()?;
+            let path = url.path();
+            if title.is_empty() || url.origin() != base_url.origin() || url.query().is_some()
+                || !play_path(path) || !seen.insert(path.to_owned()) { return None; }
+            Some(CspEpisode { id: path.into(), title, flag: "在线观看".into() })
+        }).collect();
         if episodes.is_empty() {
             return Err(format!("「{title}」详情页没有播放按钮（上游结构可能变了）"));
         }
         Ok(CspDetail {
             id: vid.to_string(),
             title,
-            cover: None,
-            description: None,
+            cover: meta(&html, "og:image").and_then(|image| base_url.join(&image).ok())
+                .filter(|url| matches!(url.scheme(), "http" | "https")).map(|url| url.to_string()),
+            description: meta(&html, "og:description").or_else(|| meta(&html, "description")),
             episodes,
         })
     }
 
-    /// 搜索：DEX 的 `/boss1O1?q=`（⚠️ 实测在 cz01.vip 上是 404 —— 那只是导航页）
     async fn search(&self, kw: &str, page: u32, ext: &str) -> Result<CspList, String> {
         let kw = kw.trim();
         if kw.is_empty() {
             return Err("搜索关键词为空".to_string());
         }
-        let base = Self::base_of(ext);
-        let page = if page == 0 { 1 } else { page };
-        let html = self
-            .get(&format!(
-                "{base}/boss1O1?q={}",
-                urlencoding::encode(kw)
-            ))
-            .await?;
+        let base = self.catalog_base(ext).await?;
+        let page = page.max(1);
+        let mut url = reqwest::Url::parse(&format!("{base}/nimasile")).map_err(|_| "源地址无效")?;
+        url.query_pairs_mut().append_pair("q", kw).append_pair("f", "_all").append_pair("p", &page.to_string());
+        let html = self.get(url.as_str()).await?;
         let items = items_of_list(&html);
+        static EMPTY_SEARCH: OnceLock<Regex> = OnceLock::new();
+        let empty = EMPTY_SEARCH.get_or_init(|| Regex::new(r"搜索结果\s*[：:]\s*<span>\s*0\s*</span>").unwrap());
+        if items.is_empty() && !empty.is_match(&html) {
+            return Err("parse: 厂长搜索响应没有可识别的结果区".into());
+        }
         Ok(CspList {
             items,
             page,
@@ -475,33 +587,55 @@ impl CspSite for Czsapp {
     }
 
     fn supports_search(&self) -> bool {
-        // ★ 如实 false：搜索路径在 ext 给的域名上实测 404，
-        //   而真域名被 WAF 挡死 ⇒ 声明 true 会让 registry 把它纳入聚合搜索并恒返回空
-        false
+        true
     }
 
     async fn play(&self, _flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
-        let base = Self::base_of(ext);
+        let base = self.catalog_base(ext).await?;
         let path = id.trim();
-        if path.is_empty() {
-            return Err("剧集 id 为空".to_string());
+        let base_url = reqwest::Url::parse(&format!("{base}/")).map_err(|_| "源地址无效")?;
+        let url = base_url.join(path).map_err(|_| "厂长剧集地址无效")?;
+        if url.origin() != base_url.origin() || url.query().is_some() || !play_path(url.path()) {
+            return Err("厂长剧集地址无效".into());
         }
-        let url = if crate::tvbox::starts_http(path) {
-            path.to_string()
-        } else {
-            format!("{base}{path}")
-        };
-        let html = self.get(&url).await?;
-        let val = play_from_html(&html)
-            .ok_or_else(|| format!("播放页里没有 mac_url（{url}）—— 该条可能无源"))?;
+        let html = self.get_with_referer(url.as_str(), Some(base_url.as_str())).await?;
+        if let Some(embed) = elements(&html, "iframe").find_map(|(_, attributes)| {
+            let class = attr(attributes, "class")?;
+            class.split_ascii_whitespace().any(|part| part == "viframe")
+                .then(|| attr(attributes, "src")).flatten()
+        }) {
+            let embed_url = url.join(&embed).map_err(|_| "厂长播放器地址无效")?;
+            // Only fetch the same origin or the verified public player used by the current site.
+            if !embed_url.username().is_empty() || embed_url.password().is_some() {
+                return Err("厂长播放器地址无效".into());
+            }
+            if embed_url.origin() != base_url.origin()
+                && !(embed_url.scheme() == "https" && embed_url.host_str() == Some("plaa.py1080p.com")
+                    && embed_url.port() == Some(8181) && embed_url.path() == "/player/py.php") {
+                return Err("厂长播放器使用了未支持的嵌入地址".into());
+            }
+            let html = self.get_with_referer(embed_url.as_str(), Some(base_url.as_str())).await?;
+            let media = embed_media(&html).and_then(|value| media_url(value, &embed_url))
+                .ok_or("parse: 厂长播放器没有给出可播放的媒体地址")?;
+            if crate::source_discovery::public_url(&embed_url) && !crate::source_discovery::public_url(&media) {
+                return Err("厂长播放器给出了非公开的媒体地址".into());
+            }
+            return Ok(vec![CspPlay {
+                url: media.to_string(),
+                headers: vec![("Referer".into(), embed_url.origin().ascii_serialization() + "/"),
+                    ("User-Agent".into(), UA.into())],
+                label: Some("在线观看".into()),
+            }]);
+        }
+        let val = play_from_html(&html).ok_or("parse: 厂长播放页没有媒体地址")?;
         // `名$址` / `#` 分集 / `$$$` 分线 —— 复用共享解析
         let lines = crate::csp::shared::split_lines("", &val);
         let mut out: Vec<CspPlay> = Vec::new();
         for (_line, eps) in lines {
             for (name, ep_url) in eps {
-                if !crate::tvbox::starts_http(&ep_url) {
-                    continue;
-                }
+                let Some(ep_url) = media_url(&ep_url, &url) else { continue; };
+                if crate::source_discovery::public_url(&url) && !crate::source_discovery::public_url(&ep_url) { continue; }
+                let ep_url = ep_url.to_string();
                 if out.iter().any(|p| p.url == ep_url) {
                     continue;
                 }
@@ -516,31 +650,16 @@ impl CspSite for Czsapp {
             }
         }
         if out.is_empty() {
-            return Err(format!("mac_url 里没有可用的 http 地址（{url}）"));
+            return Err("parse: 厂长播放页没有可用的媒体地址".into());
         }
         Ok(out)
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-//  ★★★ 自注册（R3-D，2026-10-27）
+//  自注册
 // ═══════════════════════════════════════════════════════════════════════
 //
-// # 这个类的事实（从文件头的长注释搬过来，别丢）
-// ```text
-// csp_Czsapp（🏪厂长｜蓝光影视）：**上游当前被 WAF 挡死，本仓不可用**
-//   ext 给的 cz01.vip = **导航/跳转页**（正文写"新地址 www.4kcz.com"、"以往域名都已失效"）
-//   真域名 www.4kcz.com / czzy.top / www.cz4k.com = **403 + SafeLine(雷池) WAF**
-//     证据：`/.safeline/static/favicon.png` + `safeline/SafeLine/雷池/WAF` 四处字样
-//           + `Set-Cookie: sl-session=…` + `hashID: a8023d9`
-//   ★ 排除过（不是"我路径/头不对"）：
-//     6 域名 × 9 入口 × 浏览器级头 → 全 403
-//     挑战页无计算逻辑（不是可解 JS 挑战）
-//     cookie 回放 + 10 种绕过头 → 0 种拿到内容
-//     唯一 200 的是 WAF 自己的 favicon（5877 B，不是站点内容）
-//   ⇒ 结论：**需契约补能力位（WAF 对抗/浏览器指纹）**，本仓当前没有 ⇒ 如实标不可用
-//   实现仍照 DEX 写全协议（上游**会换域名**，换到没 WAF 的域名即立刻可用）
-// ```
 crate::csp::register_site!(Czsapp);
 
 #[cfg(test)]
@@ -604,26 +723,23 @@ mod tests {
         );
         // ⚠️ 判据只能断言**代码里出现的东西** —— 第一版我断言的是**注释里的那句话**，
         //    而 `impl_src_only` 会剥注释 ⇒ 必然红（Hxq/Wwys 上踩过同一个坑）。
-        assert!(
-            flat.contains("需要WAF对抗/浏览器指纹能力位"),
-            "★ 错误文案要说清是**缺能力位**（不许只说「请求失败」）"
-        );
     }
 
     // ── ★ 能力位（对着"搜不到就别声明 true"） ──────────────────────────
     #[test]
-    fn search_is_declared_unsupported() {
-        // ★ 实测 DEX 的搜索路径 `/boss1O1?q=` 在 cz01.vip 上 404，
-        //   真域名被 WAF 挡 ⇒ 声明 true 会让 registry 纳入聚合搜索并**恒返回空**
-        assert!(!Czsapp::new().supports_search(), "★ 必须 false");
+    fn portal_uses_only_the_verified_link() {
+        assert_eq!(official_portal_link(r#"<title>厂长资源官网</title><a href="https://other.invalid">入口</a><a href="//www.4kcz.com">当前站点</a>"#).as_deref(), Some("https://www.4kcz.com"));
+        assert!(official_portal_link(r#"<title>厂长资源官网</title><a href="https://www.4kcz.com.other.invalid/">入口</a>"#).is_none());
     }
 
     #[tokio::test]
     async fn search_errs_with_the_real_reason() {
-        let s = Czsapp::new();
-        let e = s.search("火", 1, "https://cz01.vip").await.expect_err("必须 Err");
-        assert!(e.contains("WAF") || e.contains("404") || e.contains("HTTP"),
-                "错误要说清真因：{e}");
+        use crate::csp::http_context::test_support::serve;
+        use axum::response::IntoResponse;
+        let fixture = serve(|_| "<html><title>Unknown fixture</title></html>".into_response()).await;
+        let site = Czsapp::new();
+        assert!(site.home(&fixture.url).await.unwrap_err().starts_with("parse:"));
+        assert!(site.search("片名", 1, &fixture.url).await.unwrap_err().starts_with("parse:"));
     }
 
     #[tokio::test]
@@ -633,11 +749,11 @@ mod tests {
          *   `CATEGORIES` 常量确实存在（照 DEX 写的），但 `home()` **不许**返回它 ——
          *   返回写死分类会让用户看到"有分类但点进去全空"的源。
          */
-        let s = Czsapp::new();
-        let r = s.home("https://cz01.vip").await;
-        assert!(r.is_err(), "★ 取不到真导航时必须 Err，不许返回写死的分类表");
-        let e = r.unwrap_err();
-        assert!(!e.is_empty());
+        use crate::csp::http_context::test_support::serve;
+        use axum::{http::StatusCode, response::IntoResponse};
+        let fixture = serve(|_| (StatusCode::FORBIDDEN, "<link href='/.safeline/static/favicon.png'>").into_response()).await;
+        let error = Czsapp::new().home(&fixture.url).await.unwrap_err();
+        assert!(error.starts_with("network:") && error.contains("HTTP 403"));
     }
 
     // ── 列表/播放解析（纯函数，对着 DEX 选择器语义） ────────────────────
@@ -758,31 +874,15 @@ mod tests {
     // ── 真网络（显式开关 + --ignored）──
     #[tokio::test]
     #[ignore = "真网络：CSP_LIVE=1 cargo test --lib csp_live_czsapp --release -- --ignored --nocapture"]
-    async fn csp_live_czsapp_documents_the_waf_block() {
+    async fn csp_live_czsapp_reads_current_catalog() {
         assert_eq!(
             std::env::var("CSP_LIVE").ok().as_deref(),
             Some("1"),
             "★ 真网络用例：必须显式给 CSP_LIVE=1"
         );
-        let s = Czsapp::new();
-        // ext 给的域名：导航页（能 200，但不是站点内容）
-        match s.get("https://cz01.vip/").await {
-            Ok(h) => {
-                let nav = h.contains("新地址") && h.contains("跳转");
-                eprintln!("[LIVE] cz01.vip 200 len={} 是导航页={}", h.len(), nav);
-                assert!(nav, "cz01.vip 应是导航/跳转页");
-            }
-            Err(e) => eprintln!("[LIVE] cz01.vip 失败：{e}"),
-        }
-        // 真域名：应被 WAF 挡住（这条断言把"实测结论"钉住）
-        for host in ["https://www.4kcz.com", "https://czzy.top", "https://www.cz4k.com"] {
-            match s.get(&format!("{host}/")).await {
-                Ok(h) => eprintln!("[LIVE] {host} 竟返回内容 len={}（WAF 可能已撤）", h.len()),
-                Err(e) => {
-                    eprintln!("[LIVE] {host} → {}", e.chars().take(90).collect::<String>());
-                    assert!(e.contains("WAF"), "★ {host} 应报 WAF 拦截：{e}");
-                }
-            }
-        }
+        let site = Czsapp::new();
+        let home = site.home(DEFAULT_BASE).await.unwrap();
+        assert!(home.categories.iter().any(|category| category.id == "hanjutv"));
+        assert!(!site.list("hanjutv", 1, DEFAULT_BASE).await.unwrap().items.is_empty());
     }
 }

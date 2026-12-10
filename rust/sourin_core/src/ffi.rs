@@ -2425,11 +2425,12 @@ async fn dispatch_inner(req: &str) -> String {
             }).await
         }
         "playback_cache_configure" | "playback_cache_stats"
-        | "playback_cache_clear" | "playback_cache_register" | "playback_cache_reopen" => {
+        | "playback_cache_clear" | "playback_cache_register" | "playback_cache_reopen"
+        | "playback_cache_progress" => {
             let action = cmd.trim_start_matches("playback_cache_").to_owned();
             let args = v.get("args").cloned().unwrap_or_else(|| serde_json::json!({}));
             with_state_async(move |st| async move {
-                st.stream_proxy.playback_cache_command(&st.data_dir, &action, args).await
+                st.stream_proxy.playback_cache_command(&st.data_dir, &st.registry, &action, args).await
             }).await
         }
         "install_plugin" => {
@@ -2530,9 +2531,25 @@ async fn dispatch_inner(req: &str) -> String {
                 crate::tvbox::import_tvbox_config_with_options(st, &config, &backups, name.as_deref()).await
             }).await
         }
+        "import_local_directory" => {
+            let path = match a.str("path") {
+                Ok(s) => s.to_string(),
+                Err(e) => return err_json(&e, "other"),
+            };
+            with_state_async(move |st| async move {
+                crate::tvbox::import_local_directory(st, &path).await
+            }).await
+        }
         "source_discovery_status" => with_state(crate::source_discovery::status),
         "source_discovery_read" => with_state(crate::source_discovery::mark_read),
         "source_discovery_scan" => with_state_async(crate::source_discovery::scan).await,
+        "source_discovery_token_save" => {
+            let token = match a.str("token") {
+                Ok(value) => value.to_string(), Err(e) => return err_json(&e, "other"),
+            };
+            with_state_async(move |st| async move { crate::source_discovery::save_token(st, &token).await }).await
+        }
+        "source_discovery_token_clear" => with_state(crate::source_discovery::clear_token),
         "source_discovery_configure" => {
             let proxy = a.str_or("proxy_url", "").to_string();
             let automatic = v.get("args").and_then(|v| v.get("automatic")).and_then(|v| v.as_bool()).unwrap_or(false);
@@ -2624,6 +2641,20 @@ async fn dispatch_inner(req: &str) -> String {
         //  ★ 实现全在 `pan_login`（可单测）；这里**只做参数取值 + 转发**，
         //    与其它命令同一分工（不在 ffi 层写业务）。
         "pan_auth_status" => with_state(|_st| Ok::<_, String>(crate::pan_login::command_status())),
+        "pan_baidu_open_save" => {
+            let token = match a.str("token") {
+                Ok(token) => token.to_owned(),
+                Err(e) => return err_json(&e, "other"),
+            };
+            with_state_async(move |_st| async move {
+                crate::csp::pan_baidu::save_token(&token).await?;
+                Ok(serde_json::json!({"configured": true}))
+            }).await
+        }
+        "pan_baidu_open_clear" => with_state(|_st| {
+            crate::csp::pan_baidu::clear_token()?;
+            Ok::<_, String>(serde_json::json!({"configured": false}))
+        }),
         "pan_qr_login_start" => {
             let kind = match a.str("kind") {
                 Ok(s) => s.to_string(),
@@ -2916,6 +2947,15 @@ impl FfiRequestError for crate::model::ProviderError {
             value["login_kind"] = serde_json::json!(kind.trim());
         }
         value.to_string()
+    }
+}
+
+impl FfiRequestError for crate::playback::ResolveError {
+    fn into_ffi_json(self) -> String {
+        match self {
+            Self::Provider(error) => error.into_ffi_json(),
+            Self::Internal(message) => message.into_ffi_json(),
+        }
     }
 }
 
@@ -3298,6 +3338,10 @@ mod windows_catalogue_error_boundary_tests {
                 js_mutation_epoch: AtomicU64::new(0), js_reload_sequence: AtomicU64::new(0),
             });
             state.registry.register(Arc::new(crate::tvbox::TvboxAppleCmsProvider::new("boundary", "边界测试", &api, vec![]).unwrap()));
+            let dav_config = json!({"server": api}).to_string();
+            state.registry.register(Arc::new(crate::csp::provider::CspProvider::for_test(
+                "dav-boundary", Arc::new(crate::csp::webdav::WebDAV::new()), &dav_config,
+            )));
             assert!(STATE.set(state).is_ok());
             for (status, body, expected_kind) in [
                 (StatusCode::OK, json!({"class":null}), Some("parse")),
@@ -3325,6 +3369,25 @@ mod windows_catalogue_error_boundary_tests {
                 }
             }
             assert_eq!(*hits.lock().unwrap(), vec!["/api?ac=list";12]);
+            *response.lock().unwrap() = (StatusCode::INTERNAL_SERVER_ERROR, json!({"private":"fixture"}));
+            for with_health in [false, true] {
+                let request = json!({"cmd": "resolve_stream", "args": {
+                    "provider": "dav-boundary", "id": "0|/api/sample.mkv", "with_health_lease": with_health,
+                }});
+                let raw = dispatch_inner(&request.to_string()).await;
+                let result: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                assert_eq!(result["kind"], "network", "health={with_health}: {result}");
+                let message = result["error"].as_str().unwrap();
+                assert!(message.starts_with("HTTP 500"));
+                assert!(!message.contains("private"));
+                assert!(result.get("data").is_none());
+                assert!(result.get("login_kind").is_none());
+                if with_health {
+                    assert_eq!(result["_sourin_health"], 1);
+                    assert!(result.get("health_lease").is_some());
+                }
+            }
+            assert_eq!(&hits.lock().unwrap()[12..], &["/api/sample.mkv", "/api/sample.mkv"]);
             server.abort();
         });
     }

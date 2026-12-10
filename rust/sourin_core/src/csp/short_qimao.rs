@@ -1,85 +1,10 @@
-// ═══════════════════════════════════════════════════════════════════════
-//  csp_ShortQimao —— 七猫短剧（**本批不注册**：验签方案未复现，真网取不到数据）
-// ═══════════════════════════════════════════════════════════════════════
-//
-// # 这个类在配置里覆盖什么
-//
-// ```text
-// 订阅（`.probe/ref-subscription.json` 逐字）：
-//   {"type":3, "api":"csp_ShortQimao", "key":"七猫短剧", "name":"🐱七猫丨短剧爽看", "ext": null}
-// ⇒ ext 为 null ⇒ host 只能写死。
-// ```
-//
-// # ★ 为什么**没有** `register_site!`（三条判据缺第 ③ 条）
-//
-// ```text
-// ① 订阅里这 1 站                ✅
-// ② 有可用 host                  ✅（api-store / api-read 都是 DEX 常量，另有 neptune 域名表）
-// ③ 真网**真的取到数据**          ❌ —— 端点活着，但服务端回**验签失败**（见读数）
-// ```
-//
-// # 协议取证（`.probe/csp26-downloads/lmw_classes.dex` 直读，**未起 jadx**）
-//
-// 常量：`.probe/csp25/ShortQimao.txt`（129 条）+ `r3_disasm_v2.py` 的逐方法反汇编。
-//
-// ```text
-// 两个 base（`<init>` 逐字）
-//   a = https://api-store.qmplaylet.com     ← 内容接口（index / search）
-//   b = https://api-read.qmplaylet.com      ← 阅读侧（本类主要用不到；实测它没有这些路径）
-// 另有域名表 https://neptune.qmplaylet.com/playlet-domain-android.json
-//   → {"data":{"main":"https://api.qmplaylet.com","ks":"https://api-read.qmplaylet.com",…}}
-//   （实测 200 · 587 B；本实现只用 DEX 里写死的 a，域名表仅作排障线索）
-//
-// qm-params（`a()` 逐字，这是最"怪"的一处）
-//   device 18 键 {static_score,uuid,device-id,mac,sourceuid,refresh-type,model,wlb-imei,
-//                 AUTHORIZATION,brand,oaid,oaid-no-cache,sys-ver,trusted-id,phone-level,
-//                 imei,wlb-uid,session-id}
-//   → Gson 序列化 → Base64 → **按自定义字母表逐字符替换**：
-//       '+'→'P'  '/'→'X'
-//       数字 0-9 → "MUlErYWbdJ"
-//       A-Z     → "9saI0oy_HGitgNA8Fk3hfRqC4p"
-//       a-z     → "mBOuc6Kx5T-2zSZ1VvjQ7DwnLe"
-//   这就是 header `qm-params` 的值（**不是**标准 base64，别直接 base64 出去）
-//
-// 头（`a()` 逐字 11 项）
-//   authorization=6bcc46919d10d06a  reg=''  is-white=''  user-agent=webviewversion/0
-//   net-env=1  channel=va-vivo_lf  platform=android  application-id=com.duoduo.read
-//   app-version=10001  qm-params=<上面那串>  no-permiss=3
-//   另有 sign：md5(参数按 key 排序后拼 "k=v" + 密钥 "d3dGiJc651gSQ8w1")
-//
-// 端点
-//   list/home  GET {a}/api/v1/playlet/index        参数 tag_id / next_id / sign
-//   detail     GET {a}/player/api/v1/playlet/info  参数 playlet_id / sign
-//   search     GET {a}/api/v1/playlet/search       参数 wd / page / read_preference / sign
-// ```
-//
-// # 真网读数（2026-10-27 实测，直连；原始行见 `.probe/csp-short-live.log`）
-//
-// ```text
-// GET https://api-store.qmplaylet.com/api/v1/playlet/index
-//     （无签名）→ 200 · 131 B · {"errors":{"code":"44010120","title":"验签失败","details":"验签失败"}}
-// GET https://api-read.qmplaylet.com/api/v1/playlet/index
-//     → **404** · 18 B · "404 page not found"（读侧没有这个路径 —— 说明 a/b 分工是真的）
-// GET https://neptune.qmplaylet.com/playlet-domain-android.json → 200 · 587 B · 域名表可用
-// 试了 8 种签名/头部组合（含 qm-params scramble + sign 查询串 + AUTHORIZATION=md5(标准串)）
-//     → **全部仍是 44010120 验签失败**
-// ```
-//
-// ★ 这条**不是**"站点挂了"：它给的是**结构化业务错误**（44010120 + title/details），
-//   而 404 只出现在"读侧 + store 路径"这种**我打错**的组合上。结论：签名方案没复现，
-//   缺的很可能是一个**服务端下发的 app 密钥**（DEX 里只有 `6bcc46919d10d06a` 与
-//   `d3dGiJc651gSQ8w1` 两个常量）。⇒ 如实不注册，不把"我打错"写成"站点死"。
-//
-// # 契约边界
-// ```text
-// · 空 ⇒ Err（文案含"可能模板改版/风控壳页"）
-// · `.timeout()` 之后、`.build()` 之前必须 `.no_proxy()`
-// · 不新增依赖（md5 用 shared::md5_hex，base64 用 shared::b64_encode）
-// ```
-
+// csp_ShortQimao: native protocol verified against reference JAR 360d7339.
+// The two independent signatures cover query parameters and headers.
+// The previous request omitted the header signature and mixed store/read hosts.
 use async_trait::async_trait;
 use serde_json::Value;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPlay, CspSite};
 use crate::csp::shared::{b64_encode, md5_hex, pick_arr, pick_id_str, pick_str};
@@ -87,9 +12,9 @@ use crate::tvbox::parse_loose_json;
 
 /// 内容侧 base（DEX `<init>` 字段 `a`）
 pub const BASE_STORE: &str = "https://api-store.qmplaylet.com";
-/// 阅读侧 base（DEX `<init>` 字段 `b`；实测该 base 上没有 index 路径 ⇒ 本类不用它取内容）
+/// 阅读侧 base（DEX `<init>` 字段 `b`；用于详情及分集）
 pub const BASE_READ: &str = "https://api-read.qmplaylet.com";
-/// 域名表（排障线索，不在主链路）
+/// 当前 store/read 域名配置。
 pub const DOMAIN_TABLE: &str = "https://neptune.qmplaylet.com/playlet-domain-android.json";
 
 pub const API_INDEX: &str = "/api/v1/playlet/index";
@@ -98,7 +23,7 @@ pub const API_SEARCH: &str = "/api/v1/playlet/search";
 
 /// 签名密钥（DEX 逐字）
 pub const SIGN_KEY: &str = "d3dGiJc651gSQ8w1";
-/// 固定 authorization 值（DEX 逐字）
+/// 公开参考设备体中的 AUTHORIZATION/wlb-uid，HTTP authorization 保持空。
 pub const AUTH: &str = "6bcc46919d10d06a";
 
 /// qm-params 的字母表（DEX 逐字，三张表 + 两个单字符替换）
@@ -110,31 +35,97 @@ const UA_HDR: &str = "webviewversion/0";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 pub struct ShortQimao {
-    client: reqwest::Client,
+    client: super::http_context::CspHttpContext,
+    domains: Mutex<Option<(Instant, Domains)>>,
+    domain_table: String,
+}
+
+#[derive(Clone)]
+struct Domains { store: String, reader: String }
+
+fn base_url(raw: &str) -> Result<String, String> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| "parse: 七猫服务地址无效")?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none()
+        || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some() || url.fragment().is_some() || !matches!(url.path(), "" | "/") {
+        return Err("parse: 七猫服务地址无效".into());
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
+fn media_url(raw: &str) -> Option<String> {
+    let url = reqwest::Url::parse(raw.trim()).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
+        && url.username().is_empty() && url.password().is_none()).then(|| url.to_string())
+}
+
+fn number_id(raw: &str) -> Result<&str, String> {
+    let id = raw.trim();
+    if id.is_empty() || id.len() > 20 || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("parse: 七猫内容或分类编号无效".into());
+    }
+    Ok(id)
 }
 
 impl ShortQimao {
     pub const CLASS: &'static str = "ShortQimao";
 
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .user_agent(UA_HDR)
-            .timeout(TIMEOUT)
-            // ★ 不读系统代理（全仓判据会扫这一行）：代理会把"站点可用"测成"全宕"。
-            .no_proxy()
-            .build()
-            .expect("build short_qimao http client");
-        Self { client }
+        Self {
+            client: super::http_context::CspHttpContext::new(|| reqwest::Client::builder()
+                .user_agent(UA_HDR).timeout(TIMEOUT).no_proxy().referer(false))
+                .without_redirects(),
+            domains: Mutex::new(None), domain_table: DOMAIN_TABLE.to_owned(),
+        }
     }
 
-    /// 一次 GET（带 sign 参数 + 11 个头）
+    async fn response(&self, request: reqwest::RequestBuilder) -> Result<Value, String> {
+        let response = request.send().await.map_err(|_| "network: 七猫请求未完成")?;
+        if !response.status().is_success() {
+            return Err(format!("network: 七猫返回 HTTP {}", response.status().as_u16()));
+        }
+        let text = super::http_context::bounded_response_text(response, 1024 * 1024, "七猫").await?;
+        let value = parse_loose_json(&text).map_err(|_| "parse: 七猫响应不是有效 JSON")?;
+        require_no_errors(&value)?;
+        if !value.get("data").is_some_and(Value::is_object) {
+            return Err("parse: 七猫响应缺少业务数据".into());
+        }
+        Ok(value)
+    }
+
+    async fn domains(&self) -> Result<Domains, String> {
+        if let Some((at, domains)) = self.domains.lock().map_err(|_| "network: 七猫域名缓存忙")?.as_ref() {
+            if at.elapsed() < Duration::from_secs(600) { return Ok(domains.clone()); }
+        }
+        self.client.check_url(&self.domain_table)?;
+        let value = self.response(self.client.client()?.get(&self.domain_table)
+            .header("User-Agent", "okhttp/4.10.0")).await?;
+        let data = &value["data"];
+        let configured = |key: &str, fallback: &str| -> Result<String, String> {
+            let raw = match data.get(key) {
+                None | Some(Value::Null) => fallback,
+                Some(Value::String(raw)) if raw.trim().is_empty() => fallback,
+                Some(Value::String(raw)) => raw,
+                _ => return Err("parse: 七猫域名配置格式无效".into()),
+            };
+            let base = base_url(raw)?;
+            self.client.check_url(&base)?;
+            Ok(base)
+        };
+        let domains = Domains { store: configured("bc", BASE_STORE)?, reader: configured("ks", BASE_READ)? };
+        *self.domains.lock().map_err(|_| "network: 七猫域名缓存忙")? = Some((Instant::now(), domains.clone()));
+        Ok(domains)
+    }
+
+    /// Query and header signatures are separate fields in the reference.
     async fn get(&self, url: &str, params: &[(String, String)]) -> Result<Value, String> {
+        self.client.check_url(url)?;
         let sign = sign_of(params);
         let qm = qm_params(now_millis());
         let mut req = self
-            .client
+            .client.client()?
             .get(url)
-            .header("authorization", AUTH)
+            .header("authorization", "")
             .header("reg", "")
             .header("is-white", "")
             .header("user-agent", UA_HDR)
@@ -143,6 +134,7 @@ impl ShortQimao {
             .header("platform", "android")
             .header("application-id", "com.duoduo.read")
             .header("app-version", "10001")
+            .header("sign", header_sign(&qm))
             .header("qm-params", qm)
             .header("no-permiss", "3")
             .header(reqwest::header::ACCEPT, "application/json, text/plain, */*");
@@ -150,22 +142,7 @@ impl ShortQimao {
             req = req.query(&[(k.as_str(), v.as_str())]);
         }
         req = req.query(&[("sign", sign.as_str())]);
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| format!("请求失败（{url}）：{e}"))?;
-        let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| format!("读取失败（{url}）：{e}"))?;
-        if !status.is_success() {
-            return Err(format!("HTTP {status}（{url}）：{}", head(&text)));
-        }
-        let v = parse_loose_json(&text)
-            .map_err(|e| format!("{url} 不是 JSON：{e}（前 160 字：{}）", head(&text)))?;
-        require_no_errors(&v, url)?;
-        Ok(v)
+        self.response(req).await
     }
 }
 
@@ -180,10 +157,6 @@ fn now_millis() -> u128 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0)
-}
-
-fn head(s: &str) -> String {
-    s.chars().take(160).collect::<String>().replace('\n', " ")
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -209,7 +182,7 @@ pub fn device_json(millis: u128) -> Value {
         "trusted-id": "",
         "phone-level": "H",
         "imei": "",
-        "wlb-uid": "",
+        "wlb-uid": AUTH,
         "session-id": millis.to_string(),
     })
 }
@@ -246,9 +219,6 @@ pub fn qm_params(millis: u128) -> String {
 }
 
 /// sign：**按 key 排序**后拼 `k=v`（无分隔符），末尾接密钥，再 md5
-///
-/// ★ 这是我从 DEX 读出的形状（TreeMap + `key` `'='` `value` + 常量密钥 + `J.e.a`=MD5）。
-///   真站点**没认**（见文件头读数）—— 说明还缺一个服务端侧的密钥/时间窗。
 pub fn sign_of(params: &[(String, String)]) -> String {
     let mut sorted: Vec<&(String, String)> = params.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
@@ -262,18 +232,17 @@ pub fn sign_of(params: &[(String, String)]) -> String {
     md5_hex(&s)
 }
 
-/// 业务错误封套：`errors` 存在 ⇒ Err（带 code/title/details）
-///
-/// 实测原文：`{"errors":{"id":"0","code":"44010120","level":"1","status":"200","title":"验签失败",…}}`
-pub fn require_no_errors(v: &Value, url: &str) -> Result<(), String> {
+fn header_sign(qm: &str) -> String {
+    md5_hex(&format!("AUTHORIZATION=app-version=10001application-id=com.duoduo.readchannel=va-vivo_lfis-white=net-env=1platform=androidqm-params={qm}reg={SIGN_KEY}"))
+}
+
+/// Only expose the numeric upstream error code, never its arbitrary response text.
+pub fn require_no_errors(v: &Value) -> Result<(), String> {
     if let Some(e) = v.get("errors").filter(|e| e.is_object()) {
-        let code = pick_str(e, &["code"]).unwrap_or("");
-        let title = pick_str(e, &["title"]).unwrap_or("");
-        let details = pick_str(e, &["details"]).unwrap_or("");
-        return Err(format!(
-            "七猫接口 {url} 返回业务错误 code={code} title={title} details={details}\
-             （不是站点死：这是结构化验签失败，说明缺服务端密钥/时间窗）"
-        ));
+        let code = pick_id_str(e, &["code"]).filter(|value|
+            value.len() <= 12 && value.bytes().all(|byte| byte.is_ascii_digit()))
+            .unwrap_or_else(|| "未知".into());
+        return Err(format!("network: 七猫上游拒绝请求（code={code}），请稍后重试"));
     }
     Ok(())
 }
@@ -285,6 +254,7 @@ pub fn categories_of(v: &Value) -> Vec<CspCategory> {
             a.iter()
                 .filter_map(|t| {
                     let id = pick_id_str(t, &["tag_id"])?;
+                    number_id(&id).ok()?;
                     let name = pick_str(t, &["tag_name"]).unwrap_or("").trim().to_string();
                     if name.is_empty() {
                         None
@@ -310,12 +280,12 @@ fn item_of(row: &Value) -> Option<CspItem> {
     if title.is_empty() {
         return None;
     }
+    if number_id(&id).is_err() { return None; }
     let cover = ["image_link", "image", "cover", "vertical_cover", "playlet_cover"]
         .iter()
         .filter_map(|k| pick_str(row, &[k]))
-        .map(|s| s.trim().to_string())
-        .find(|s| !s.is_empty());
-    let sub = ["total_num", "sub_title"]
+        .find_map(media_url);
+    let sub = ["total_episode_num", "total_num", "sub_title"]
         .iter()
         .filter_map(|k| pick_str(row, &[k]))
         .map(|s| s.trim().to_string())
@@ -350,17 +320,17 @@ pub fn detail_of(v: &Value, id: &str) -> Result<CspDetail, String> {
     let d = v
         .get("data")
         .filter(|d| d.is_object())
-        .ok_or_else(|| format!("详情没有 data（id={id}，可能改版/风控壳页）"))?;
+        .ok_or_else(|| "parse: 七猫详情没有业务数据".to_owned())?;
+    if pick_id_str(d, &["playlet_id"]).is_some_and(|value| value != id) {
+        return Err("parse: 七猫返回了其他作品详情".into());
+    }
     let title = strip_tags(pick_str(d, &["title"]).unwrap_or(""));
     if title.is_empty() {
-        return Err(format!("详情 title 为空（id={id}）"));
+        return Err("parse: 七猫详情标题为空".into());
     }
     let mut eps: Vec<CspEpisode> = Vec::new();
     for row in pick_arr(d, &["play_list"]).map(|a| a.as_slice()).unwrap_or(&[]) {
-        let url = pick_str(row, &["video_url"]).unwrap_or("").trim().to_string();
-        if url.is_empty() {
-            continue;
-        }
+        let Some(url) = pick_str(row, &["video_url"]).and_then(media_url) else { continue };
         let sort = pick_id_str(row, &["sort"]).unwrap_or_default();
         eps.push(CspEpisode {
             id: url,
@@ -373,7 +343,7 @@ pub fn detail_of(v: &Value, id: &str) -> Result<CspDetail, String> {
         });
     }
     if eps.is_empty() {
-        return Err(format!("「{title}」没有可播剧集（play_list 为空）"));
+        return Err("parse: 七猫没有可播放分集（play_list 为空）".into());
     }
     eps.sort_by_key(|e| {
         e.title
@@ -388,8 +358,7 @@ pub fn detail_of(v: &Value, id: &str) -> Result<CspDetail, String> {
         cover: ["image_link", "cover", "image"]
             .iter()
             .filter_map(|k| pick_str(d, &[k]))
-            .map(|s| s.trim().to_string())
-            .find(|s| !s.is_empty()),
+            .find_map(media_url),
         description: pick_str(d, &["intro"])
             .map(strip_tags)
             .filter(|s| !s.is_empty()),
@@ -401,21 +370,31 @@ pub fn detail_of(v: &Value, id: &str) -> Result<CspDetail, String> {
 
 #[async_trait]
 impl CspSite for ShortQimao {
+    fn set_http_context(&self, proxy: Arc<crate::proxy::ProxyStore>, provider: &str) {
+        self.client.set_proxy(proxy, provider);
+    }
+
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy { self.client.set_discovery_proxy(proxy); }
+        true
+    }
+
     fn class(&self) -> &'static str {
         Self::CLASS
     }
 
     async fn home(&self, _ext: &str) -> Result<CspHome, String> {
-        let url = format!("{BASE_STORE}{API_INDEX}");
+        let url = format!("{}{API_INDEX}", self.domains().await?.store);
         let v = self
             .get(
                 &url,
-                &[("tag_id".into(), "0".into()), ("next_id".into(), "0".into())],
+                &[("tag_id".into(), "0".into()), ("playlet_privacy".into(), "1".into()),
+                  ("operation".into(), "1".into())],
             )
             .await?;
         let categories = categories_of(&v);
         if categories.is_empty() {
-            return Err("七猫首页没有 data.tag_items（可能模板改版/风控壳页）".to_string());
+            return Err("parse: 七猫首页没有分类数据".to_string());
         }
         Ok(CspHome {
             categories,
@@ -424,52 +403,33 @@ impl CspSite for ShortQimao {
     }
 
     async fn list(&self, tid: &str, page: u32, _ext: &str) -> Result<CspList, String> {
-        let tag = tid.trim();
-        if tag.is_empty() {
-            return Err("分类 id 为空".to_string());
-        }
+        let tag = number_id(tid)?;
         let page = page.max(1);
-        // DEX：第一页 next_id=0，之后用上一页返回的 next_id（本仓没有跨页游标 ⇒ 按 page-1 近似）
-        let next = if page <= 1 {
-            "0".to_string()
-        } else {
-            (page - 1).to_string()
-        };
-        let url = format!("{BASE_STORE}{API_INDEX}");
+        let url = format!("{}{API_INDEX}", self.domains().await?.store);
         let v = self
             .get(
                 &url,
-                &[("tag_id".into(), tag.to_string()), ("next_id".into(), next)],
+                &[("tag_id".into(), tag.to_string()), ("next_id".into(), page.to_string()),
+                  ("playlet_privacy".into(), if tag == "0" { "0" } else { "1" }.into())],
             )
             .await?;
+        if !v["data"]["list"].is_array() { return Err("parse: 七猫目录列表格式无效".into()); }
         let items = items_of(&v);
-        if items.is_empty() {
-            if page > 1 {
-                return Ok(CspList {
-                    items: Vec::new(),
-                    page,
-                    page_count: Some(page - 1),
-                    total: None,
-                });
-            }
-            return Err(format!(
-                "分类 {tag} 第 1 页没解析出条目（可能模板改版/风控壳页）"
-            ));
-        }
+        let next = pick_id_str(&v["data"], &["next_id"]).and_then(|value| value.parse::<u32>().ok());
+        let page_count = Some(if items.is_empty() || next.is_none_or(|next| next <= page) {
+            page
+        } else { page.saturating_add(1) });
         Ok(CspList {
             items,
             page,
-            page_count: Some(page + 1),
+            page_count,
             total: None,
         })
     }
 
     async fn detail(&self, id: &str, _ext: &str) -> Result<CspDetail, String> {
-        let pid = id.trim();
-        if pid.is_empty() {
-            return Err("playlet_id 为空".to_string());
-        }
-        let url = format!("{BASE_STORE}{API_INFO}");
+        let pid = number_id(id)?;
+        let url = format!("{}{API_INFO}", self.domains().await?.reader);
         let v = self
             .get(&url, &[("playlet_id".into(), pid.to_string())])
             .await?;
@@ -482,55 +442,52 @@ impl CspSite for ShortQimao {
             return Err("搜索关键词为空".to_string());
         }
         let page = page.max(1);
-        let url = format!("{BASE_STORE}{API_SEARCH}");
+        let url = format!("{}{API_SEARCH}", self.domains().await?.store);
         let v = self
             .get(
                 &url,
                 &[
+                    ("extend".into(), "".into()),
                     ("wd".into(), kw.to_string()),
                     ("page".into(), page.to_string()),
                     ("read_preference".into(), "0".into()),
+                    ("0".into(), format!("{AUTH}{}", now_millis())),
                 ],
             )
             .await?;
-        let items = items_of(&v);
-        if items.is_empty() {
-            return Err(format!(
-                "搜索「{kw}」没解析出条目（可能模板改版/风控壳页）"
-            ));
-        }
+        if !v["data"]["list"].is_array() { return Err("parse: 七猫搜索列表格式无效".into()); }
+        // The upstream also returns unrelated recommendations for zero matches.
+        let keyword = kw.to_lowercase();
+        let items = items_of(&v).into_iter().filter(|item| item.title.to_lowercase().contains(&keyword)).collect();
+        let total_pages = pick_id_str(&v["data"]["meta"], &["total_pages"])
+            .and_then(|value| value.parse::<u32>().ok()).unwrap_or(page).max(page);
         Ok(CspList {
             items,
             page,
-            page_count: Some(page + 1),
+            page_count: Some(total_pages),
             total: None,
         })
     }
 
     fn supports_search(&self) -> bool {
-        // ★ 未实测成功（验签挡住）⇒ 不声明 true（否则 registry 会把这个源拉进搜索，每次 Err）
-        false
+        true
     }
 
     async fn play(&self, _flag: &str, id: &str, _ext: &str) -> Result<Vec<CspPlay>, String> {
-        let raw = id.trim();
-        if raw.is_empty() {
-            return Err("播放 id 为空".to_string());
-        }
-        if !crate::tvbox::starts_http(raw) {
-            return Err(format!("播放 id 不是 http 地址：{raw}"));
-        }
+        let raw = media_url(id).ok_or("parse: 七猫播放地址无效")?;
         Ok(vec![CspPlay {
-            url: raw.to_string(),
+            url: raw,
             headers: vec![("User-Agent".to_string(), UA_HDR.to_string())],
             label: Some("七猫".to_string()),
         }])
     }
 }
 
-// ══ ⚠️ **没有 `register_site!`** ══
-//
-// 缺第 ③ 条：真网回 `44010120 验签失败`（结构化业务错误，端点活着）。
+super::register_site!(ShortQimao);
+
+#[cfg(test)]
+#[path = "short_qimao_protocol_tests.rs"]
+mod protocol_tests;
 
 #[cfg(test)]
 mod tests {
@@ -544,15 +501,15 @@ mod tests {
     #[test]
     fn real_sign_failure_is_an_error_with_code() {
         let v = parse_loose_json(REAL_SIGN_FAIL).expect("真实响应必须是合法 JSON");
-        let e = require_no_errors(&v, API_INDEX).expect_err("★ 验签失败必须 Err");
+        let e = require_no_errors(&v).expect_err("★ 验签失败必须 Err");
         assert!(e.contains("44010120"), "{e}");
-        assert!(e.contains("验签失败"), "{e}");
-        assert!(e.contains("不是站点死"), "要写清这是业务错误而不是死站：{e}");
+        assert!(e.starts_with("network:"), "{e}");
+        assert!(!e.contains(API_INDEX), "{e}");
     }
 
     #[test]
     fn success_shaped_payload_parses() {
-        // 成功形态**未实测**（验签挡住），按 DEX 字段构造
+        // Reduced fixture for the verified catalogue response shape.
         let v = json!({"data":{
             "tag_items":[{"tag_id":1,"tag_name":"热播"},{"tag_id":2,"tag_name":"新剧"}],
             "list":[{"playlet_id":"9175494588921467958","title":"<b>剧一</b>","image_link":"https://p/1.jpg","total_num":"80"}]}});
@@ -580,7 +537,7 @@ mod tests {
 
     #[test]
     fn empty_or_broken_detail_is_error() {
-        assert!(detail_of(&json!({}), "1").unwrap_err().contains("data"));
+        assert!(detail_of(&json!({}), "1").unwrap_err().contains("业务数据"));
         let e = detail_of(&json!({"data":{"title":"空"}}), "1").unwrap_err();
         assert!(e.contains("play_list"), "{e}");
     }
@@ -610,10 +567,14 @@ mod tests {
     #[test]
     fn qm_params_is_scrambled_base64_of_the_device_json() {
         let qm = qm_params(1793116874758);
-        // 逆变换不存在，但可以确认：没有 '+' '/'，且长度与 base64 一致（含 '=' 填充）
+        // Padding depends on the serialized byte count; verify the decoded body.
         assert!(!qm.contains('+') && !qm.contains('/'), "{qm}");
-        assert!(qm.ends_with('='), "base64 带填充：{qm}");
+        let alphabet = b"+/0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        let mapped = b"PXMUlErYWbdJ9saI0oy_HGitgNA8Fk3hfRqC4pmBOuc6Kx5T-2zSZ1VvjQ7DwnLe";
+        let decoded = qm.bytes().map(|byte| mapped.iter().position(|other| *other == byte)
+            .map(|index| alphabet[index] as char).unwrap_or(byte as char)).collect::<String>();
         let raw = serde_json::to_string(&device_json(1793116874758)).unwrap();
+        assert_eq!(super::super::shared::b64_decode(&decoded).unwrap(), raw.as_bytes());
         assert_eq!(qm.len(), b64_encode(raw.as_bytes()).len());
     }
 
@@ -663,13 +624,11 @@ mod tests {
         assert!(DOMAIN_TABLE.contains("neptune.qmplaylet.com"));
     }
 
-    // ── ③ **不注册** + 契约形态 ──
+    // Registration and input contracts.
 
     #[test]
-    fn must_not_register_this_batch() {
-        let flat = crate::csp::shared::impl_src_only(include_str!("short_qimao.rs"));
-        assert!(!flat.contains("register_site!(ShortQimao)"), "★ 验签挡住 ⇒ 不注册");
-        assert!(!crate::csp::is_implemented("csp_ShortQimao"), "★ 不许进注册表");
+    fn registered_with_exact_reference_class() {
+        assert!(crate::csp::is_implemented("csp_ShortQimao"));
     }
 
     #[test]
@@ -682,13 +641,12 @@ mod tests {
         let src = crate::csp::shared::impl_src_only(include_str!("short_qimao.rs"));
         let t = src.find(".timeout(TIMEOUT)").expect("必须有 timeout");
         let n = src.find(".no_proxy()").expect("★ 必须有 .no_proxy()");
-        let b = src.find(".build()").expect("必须有 build");
-        assert!(t < n && n < b, "★ .no_proxy() 必须在 timeout 之后、build 之前");
+        assert!(t < n);
     }
 
     #[test]
-    fn search_is_declared_unsupported_because_never_verified() {
-        assert!(!ShortQimao::new().supports_search());
+    fn search_is_declared_supported() {
+        assert!(ShortQimao::new().supports_search());
     }
 
     #[tokio::test]

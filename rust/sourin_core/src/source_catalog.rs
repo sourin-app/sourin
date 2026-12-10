@@ -66,9 +66,20 @@ pub struct SourceOrigin {
     pub last_update_ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_update_error: Option<String>,
+    /// Present only when the subscription was read and its entries were processed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_update_summary: Option<TvboxUpdateSummary>,
     pub provider_ids: Vec<String>,
     /// TVBox live descendants have their own playlist/address origin.
     pub related_provider_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TvboxUpdateSummary {
+    pub failed: usize,
+    pub unsupported: usize,
+    pub pending: usize,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -271,19 +282,24 @@ pub(crate) fn catalog_locked(state: &AppState) -> Result<SourceCatalog, String> 
                         .unwrap_or_else(|| "TVBox 订阅".into())
                 };
                 sources.push(legacy_origin("tvbox", &label, url, id));
-                // A CSP API identifies an implementation; different ext values
-                // can select unrelated upstreams despite a shared site key.
                 let key = meta
                     .map(|m| m.site_key.as_str())
                     .filter(|s| !s.is_empty())
                     .unwrap_or(name);
                 let base_identity = format!("{key}\n{}", crate::tvbox::normalize_api_url(api));
-                // Keep the existing group identity when no ext is configured.
-                let identity = match ext.as_deref().map(str::trim).filter(|ext| !ext.is_empty()) {
-                    Some(ext) => format!("{base_identity}\n{ext}"),
-                    None => base_identity,
-                };
-                let gid = format!("site-{}", crate::m3u::stable_key(&identity));
+                let current_rule_url = ext.as_deref().and_then(|ext| {
+                    let site = serde_json::json!({"type":3,"api":api,"ext":ext});
+                    crate::tvbox::remote_xbpq_rule_url(&site, url)
+                }).and_then(|rule_url| crate::tvbox::norm_tvbox_rule_url(Some(&rule_url)));
+                let gid = current_rule_url.as_deref()
+                    .map(|url| crate::tvbox::tvbox_rule_group_id(url, key, api))
+                    .or_else(|| meta.and_then(|meta| meta.group_id.clone()))
+                    .or_else(|| meta.and_then(|meta| meta.rule_url.as_deref()
+                        .map(|url| crate::tvbox::tvbox_rule_group_id(url, key, api))))
+                    .unwrap_or_else(|| match ext.as_deref().map(str::trim).filter(|ext| !ext.is_empty()) {
+                        Some(ext) => format!("site-{}", crate::m3u::stable_key(&format!("{base_identity}\n{ext}"))),
+                        None => format!("site-{}", crate::m3u::stable_key(&base_identity)),
+                    });
                 let group = groups
                     .entry(gid.clone())
                     .or_insert_with(|| SourceOriginGroup {
@@ -564,6 +580,7 @@ pub fn record_import(
     live_ids: &[String],
     name: Option<&str>,
     backups: &[String],
+    probe_failure: Option<(&str, usize)>,
 ) -> Result<String, String> {
     let _guard = WRITE.lock().map_err(|_| "源配置写入锁不可用")?;
     let mut out = catalog_locked(state)?;
@@ -603,8 +620,12 @@ pub fn record_import(
     origin.last_success_at = completed_at;
     if !primary.trim().is_empty() {
         origin.last_update_at = Some(completed_at);
-        origin.last_update_ok = true;
-        origin.last_update_error = None;
+        origin.last_update_ok = probe_failure.is_none();
+        origin.last_update_error = probe_failure.map(|(reason, _)| reason.to_owned());
+        origin.last_update_summary = probe_failure.map(|(_, failed)| TvboxUpdateSummary {
+            failed,
+            ..Default::default()
+        });
     }
     let id = origin.id.clone();
     save(&state.data_dir, &out)?;
@@ -619,6 +640,7 @@ pub(crate) fn stamp_tvbox_update(
     at: i64,
     ok: bool,
     error: Option<String>,
+    summary: Option<TvboxUpdateSummary>,
 ) -> Result<(), String> {
     let _guard = WRITE.lock().map_err(|_| "源配置写入锁不可用")?;
     let mut out = load(&state.data_dir);
@@ -630,6 +652,7 @@ pub(crate) fn stamp_tvbox_update(
     origin.last_update_at = Some(at);
     origin.last_update_ok = ok;
     origin.last_update_error = if ok { None } else { error };
+    origin.last_update_summary = summary;
     save(&state.data_dir, &out)
 }
 

@@ -2,13 +2,7 @@
 //  csp_Mipansou —— 「觅盘」网盘聚合搜索（**纯搜索源**）的 Rust 重写
 // ═══════════════════════════════════════════════════════════════════════
 //
-// # 这个类为什么**没有** `register_site!`（三条判据缺第 ②条）
-// ```text
-// ① 订阅里这 1 站           ✓（`.probe/ref-subscription.json`：{"key":"觅盘","api":"csp_Mipansou"}）
-// ② 有可用 host             ✗ ★ 缺的是这一条
-// ③ 真网真的取到数据         ✗（②不成立 ⇒ 无从取数）
-// ```
-// host 从哪来：DEX 里 `Mipansou` **一个 host 字面量都没有**（逐条列过：
+// 参考实现没有内置地址（逐条列过：
 // `.probe/csp24-dex-Mipansou.txt` 里只有 `""`/`quark`/`X-Mipan-Token`/`/api/search`…），
 // 它继承 `Lcom/github/catvod/spider/Pan;`，站点由父类 `init(Context, String ext)` 从
 // **ext** 取（`site`）。而订阅这条 **没有 ext**：
@@ -16,7 +10,7 @@
 // {"key":"觅盘","name":"🔍觅盘｜网盘搜索","api":"csp_Mipansou","searchable":1,
 //  "quickSearch":0,"filterable":0,"timeout":60}      ← 没有 ext ⇒ 没有 host
 // ```
-// ⇒ 按本批纪律：**做实现、不注册**（注册 = 交付"看起来支持但无法验证"的类）。
+// 订阅填入有效地址后才能搜索。此参考条目仍待配置。
 //
 // # 协议（DEX 方法级常量逐字还原）
 // ```text
@@ -47,6 +41,8 @@ use async_trait::async_trait;
 use serde_json::Value;
 use std::time::Duration;
 
+use super::http_context::{CspHttpContext, bounded_response_text};
+use super::pan_sou::{configured_host, merged_map, share_detail, share_play, share_url};
 use super::{CspDetail, CspHome, CspItem, CspList, CspPlay, CspSite};
 
 /// DEX `[head]` 的 UA（逐字）
@@ -57,6 +53,8 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// 一次搜索最多收多少条（纯内存上限，防某天上游一次回几万条）
 const MAX_ITEMS: usize = 300;
+const MAX_SEARCH_BODY: usize = 2 * 1024 * 1024;
+const MAX_TOKEN_BODY: usize = 16 * 1024;
 
 // ── 盘名与图标（DEX `[label]` / `[icon]` 逐字）──
 const CLOUDS: &[(&str, &str, &str)] = &[
@@ -113,102 +111,93 @@ const CLOUDS: &[(&str, &str, &str)] = &[
 ];
 
 pub struct Mipansou {
-    client: reqwest::Client,
+    http: CspHttpContext,
 }
 
 impl Mipansou {
     pub const CLASS: &'static str = "Mipansou";
 
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .user_agent(UA)
-            .timeout(TIMEOUT)
-            // 与 pan_web_share / zhinan 同一条纪律：不读系统代理
-            //（代理会把"站点可用"测成"全宕"，且错误文本不含真因）
-            .no_proxy()
-            .build()
-            .expect("build mi_pan_sou http client");
-        Self { client }
+        Self {
+            http: CspHttpContext::new(|| reqwest::Client::builder().user_agent(UA).timeout(TIMEOUT))
+                .without_redirects(),
+        }
     }
 
     /// host 只能从 ext 取（DEX 里零 host 字面量；站点由父类 `Pan.init` 从 ext 的 `site` 拿）
     pub fn host_of(ext: &str) -> Option<String> {
-        let j = crate::tvbox::parse_loose_json(ext).ok()?;
-        let pick = |k: &str| -> Option<String> {
-            j.get(k)
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().trim_end_matches('/').to_string())
-                .filter(|s| s.starts_with("http"))
-        };
-        pick("site").or_else(|| pick("host")).or_else(|| pick("url"))
+        configured_host(ext, &["site", "host", "url"])
     }
 
-    fn need_host(ext: &str) -> Result<String, String> {
+    pub(crate) fn need_host(ext: &str) -> Result<String, String> {
         Self::host_of(ext).ok_or_else(|| {
-            "Mipansou 需要 ext 里的站点地址（键 `site`，形如 {\"site\":\"https://…\"}）—— \
-             DEX 里没有 host 字面量（站点由父类 Pan 从 ext 取），\
-             而订阅这条 `csp_Mipansou` 没有 ext ⇒ 本仓「没有可用 host」，\
-             故本类为「做实现、不注册」状态"
-                .to_string()
+            "觅盘待配置：请在订阅的 ext 中填写有效的 site（HTTP 或 HTTPS 地址）".into()
         })
     }
 
-    /// `token_required` 判据（DEX `[search]` 里就这么判，不是看状态码）
+    /// Only the server's challenge field or a plain challenge body requests a token.
     pub fn needs_token(body: &str) -> bool {
-        body.contains("token_required")
+        if body.trim() == "token_required" {
+            return true;
+        }
+        let Ok(value) = crate::tvbox::parse_loose_json(body) else {
+            return false;
+        };
+        value.as_str() == Some("token_required") || ["error", "message", "msg", "code"]
+            .iter().any(|key| value.get(*key).and_then(Value::as_str) == Some("token_required"))
     }
 
     async fn post_search(
         &self,
+        client: &reqwest::Client,
         host: &str,
-        body: &str,
-        token: Option<&str>,
-    ) -> Result<String, String> {
+        keyword: &str,
+        token: Option<&reqwest::header::HeaderValue>,
+    ) -> Result<(reqwest::StatusCode, String), String> {
         let url = format!("{host}/api/search");
-        let mut req = self
-            .client
-            .post(&url)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
+        self.http.check_url(&url)?;
+        let mut req = client.post(&url)
             .header(reqwest::header::REFERER, format!("{host}/"))
-            .body(body.to_string());
+            .json(&serde_json::json!({"kw": keyword}));
         if let Some(t) = token {
-            req = req.header("X-Mipan-Token", t);
+            req = req.header("X-Mipan-Token", t.clone());
         }
         let resp = req
             .send()
             .await
-            .map_err(|e| format!("请求失败（{url}）：{e}"))?;
+            .map_err(|e| format!("network: 觅盘搜索请求失败：{}", e.without_url()))?;
         let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| format!("读取失败（{url}）：{e}"))?;
-        if !status.is_success() {
-            return Err(format!("HTTP {status}（{url}）：{}", head(&text)));
+        if !status.is_success() && !matches!(status.as_u16(), 401 | 403) {
+            return Err(format!("network: 觅盘搜索返回 HTTP {}", status.as_u16()));
         }
-        Ok(text)
+        Ok((status, response_text(resp, MAX_SEARCH_BODY).await?))
     }
 
     /// `GET {host}/api/token` → `{"token":"…","ttl":N}`
-    async fn fetch_token(&self, host: &str) -> Result<String, String> {
+    async fn fetch_token(
+        &self, client: &reqwest::Client, host: &str,
+    ) -> Result<reqwest::header::HeaderValue, String> {
         let url = format!("{host}/api/token");
-        let text = self
-            .client
-            .get(&url)
+        self.http.check_url(&url)?;
+        let resp = client.get(&url)
             .header(reqwest::header::REFERER, format!("{host}/"))
             .send()
             .await
-            .map_err(|e| format!("取 token 请求失败（{url}）：{e}"))?
-            .text()
-            .await
-            .map_err(|e| format!("取 token 读取失败（{url}）：{e}"))?;
+            .map_err(|e| format!("network: 觅盘令牌请求失败：{}", e.without_url()))?;
+        if !resp.status().is_success() {
+            return Err(format!("network: 觅盘令牌请求返回 HTTP {}", resp.status().as_u16()));
+        }
+        let text = response_text(resp, MAX_TOKEN_BODY).await?;
         let v = crate::tvbox::parse_loose_json(&text)
-            .map_err(|e| format!("token 不是 JSON：{e}（前 120 字：{}）", head(&text)))?;
-        v.get("token")
+            .map_err(|_| "parse: 觅盘令牌响应不是有效 JSON")?;
+        let mut token = v.get("token")
             .and_then(|t| t.as_str())
-            .map(|s| s.trim().to_string())
+            .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| format!("token 响应里没有 token 字段（前 120 字：{}）", head(&text)))
+            .and_then(|s| reqwest::header::HeaderValue::from_str(s).ok())
+            .ok_or("parse: 觅盘令牌响应缺少有效 token")?;
+        token.set_sensitive(true);
+        Ok(token)
     }
 }
 
@@ -218,8 +207,8 @@ impl Default for Mipansou {
     }
 }
 
-fn head(s: &str) -> String {
-    s.chars().take(120).collect::<String>().replace('\n', " ")
+async fn response_text(response: reqwest::Response, limit: usize) -> Result<String, String> {
+    bounded_response_text(response, limit, "觅盘").await
 }
 
 fn icon_of(cloud: &str) -> Option<&'static str> {
@@ -240,7 +229,14 @@ fn label_of(cloud: &str) -> &str {
 /// 把提取码拼进分享链接（DEX `[withPwd]` 逐字：115→`password=`、光鸭→`code=`、其余→`pwd=`）
 pub fn with_pwd(url: &str, cloud: &str, pwd: &str) -> String {
     let pwd = pwd.trim();
-    if pwd.is_empty() || url.contains("pwd=") || url.contains("password=") || url.contains("code=") {
+    let Ok(mut parsed) = reqwest::Url::parse(url) else {
+        return url.to_string();
+    };
+    let has_pwd = |key: &str| ["pwd", "password", "passcode", "code"].contains(&key);
+    if pwd.is_empty() || parsed.query_pairs().any(|(key, _)| has_pwd(&key))
+        || parsed.fragment().is_some_and(|fragment| {
+            fragment.split('&').filter_map(|part| part.split_once('=')).any(|(key, _)| has_pwd(key))
+        }) {
         return url.to_string();
     }
     let key = match cloud {
@@ -248,8 +244,8 @@ pub fn with_pwd(url: &str, cloud: &str, pwd: &str) -> String {
         "guangya" => "code",
         _ => "pwd",
     };
-    let sep = if url.contains('?') { '&' } else { '?' };
-    format!("{url}{sep}{key}={pwd}")
+    parsed.query_pairs_mut().append_pair(key, pwd);
+    parsed.into()
 }
 
 /// `data.merged_by_type` → 条目列表（DEX 的分层：`data` → `merged_by_type` → 每家盘一个数组）
@@ -259,34 +255,30 @@ pub fn with_pwd(url: &str, cloud: &str, pwd: &str) -> String {
 /// 上游把"盘"放在一个 object 里，object 的键序由 JSON 实现决定（不保证稳定）。
 /// DEX `[<clinit>]` 里盘名是**固定顺序**的常量表 ⇒ 这里照着排，
 /// 让"同一份响应每次渲染顺序一致"（用户不会看到列表忽左忽右）。
-/// 表外的盘（上游新增）追加在末尾，**不丢**。
+/// 表外但可识别的网盘追加在末尾。
 /// ```
 pub fn parse_merged(v: &Value) -> Vec<CspItem> {
-    let Some(map) = v
-        .get("data")
-        .and_then(|d| d.get("merged_by_type"))
-        .and_then(|m| m.as_object())
-    else {
+    let Some(map) = merged_map(v) else {
         return Vec::new();
     };
     let mut out: Vec<CspItem> = Vec::new();
-    let mut push_cloud = |cloud: &str, arr: &Vec<Value>, out: &mut Vec<CspItem>| {
+    let mut seen = std::collections::HashSet::new();
+    let mut push_cloud = |cloud: &str, arr: &[Value], out: &mut Vec<CspItem>| {
         for it in arr {
             if out.len() >= MAX_ITEMS {
                 return;
             }
-            let Some(url) = it
-                .get("url")
-                .and_then(|u| u.as_str())
-                .map(|s| s.trim())
-                .filter(|s| s.starts_with("http"))
-            else {
+            let Some((url, _)) = it.get("url").and_then(Value::as_str).and_then(share_url) else {
                 continue;
             };
             let pwd = it
                 .get("password")
                 .and_then(|p| p.as_str())
                 .unwrap_or_default();
+            let url = with_pwd(url.as_str(), cloud, pwd);
+            if !seen.insert(url.clone()) {
+                continue;
+            }
             let title = it
                 .get("note")
                 .and_then(|n| n.as_str())
@@ -294,7 +286,7 @@ pub fn parse_merged(v: &Value) -> Vec<CspItem> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("{}（无标题）", label_of(cloud)));
             out.push(CspItem {
-                id: with_pwd(url, cloud, pwd),
+                id: format!("mipansou:{}", serde_json::json!([&url, &title, cloud])),
                 title,
                 cover: icon_of(cloud).map(|s| s.to_string()),
                 subtitle: it
@@ -322,34 +314,31 @@ pub fn parse_merged(v: &Value) -> Vec<CspItem> {
     out
 }
 
-/// 是不是网盘分享页（play 的自证）
-pub fn is_pan_share(url: &str) -> bool {
-    const HOSTS: &[&str] = &[
-        "pan.quark.cn",
-        "pan.baidu.com",
-        "drive.uc.cn",
-        "aliyundrive.com",
-        "alipan.com",
-        "cloud.189.cn",
-        "cloud.189.com",
-        "115.com",
-        "115cdn.com",
-        "anxia.com",
-        "guangyapan.com",
-        "pan.xunlei.com",
-        "123pan.com",
-        "123684.com",
-        "123865.com",
-    ];
-    HOSTS.iter().any(|h| url.contains(h))
-}
-
-// ══ ⚠️ **没有 `register_site!`**：订阅 ①有站、②无 host、③无从取数 ══
+crate::csp::register_site!(Mipansou);
 
 #[async_trait]
 impl CspSite for Mipansou {
     fn class(&self) -> &'static str {
         Self::CLASS
+    }
+
+    fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
+        self.http.set_proxy(proxy, provider);
+    }
+
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy {
+            self.http.set_discovery_proxy(proxy);
+        }
+        true
+    }
+
+    fn needs_ext(&self) -> bool { true }
+
+    fn is_search_only(&self) -> bool { true }
+
+    fn validate_config(&self, ext: &str) -> Result<(), String> {
+        Self::need_host(ext).map(drop)
     }
 
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
@@ -369,74 +358,51 @@ impl CspSite for Mipansou {
             return Err("搜索关键词为空".to_string());
         }
         let host = Self::need_host(ext)?;
-        let _ = page; // DEX 里没有分页参数（一次给全量）
-        let body = format!("{{\"kw\":\"{kw}\"}}");
-        let mut text = self.post_search(&host, &body, None).await?;
-        // DEX：body 里出现 `token_required` 就去换 token，再重试**一次**
+        if page > 1 {
+            return Ok(CspList { page, page_count: Some(1), ..Default::default() });
+        }
+        let client = self.http.client().map_err(|e| format!("network: 觅盘 {e}"))?;
+        let (mut status, mut text) = self.post_search(&client, &host, kw, None).await?;
         if Self::needs_token(&text) {
-            let token = self.fetch_token(&host).await?;
-            text = self.post_search(&host, &body, Some(&token)).await?;
+            let token = self.fetch_token(&client, &host).await?;
+            (status, text) = self.post_search(&client, &host, kw, Some(&token)).await?;
             if Self::needs_token(&text) {
-                return Err(format!(
-                    "换了 token 仍被要求鉴权（kw={kw}）—— 该搜索后端对匿名调用收紧，\
-                     可能接口改版（body 前 120 字：{}）",
-                    head(&text)
-                ));
+                return Err("network: 觅盘服务重新要求令牌，搜索未通过".into());
             }
+        }
+        if !status.is_success() {
+            return Err(format!("network: 觅盘搜索返回 HTTP {}", status.as_u16()));
         }
         let v = crate::tvbox::parse_loose_json(&text)
-            .map_err(|e| format!("响应不是 JSON：{e}（前 120 字：{}）", head(&text)))?;
-        let items = parse_merged(&v);
-        if items.is_empty() {
-            // 与 QuPanSo 同一条纪律：`merged_by_type` **存在**且为空 = 真没结果；
-            // 不存在 = 接口改版。这里两者分开说。
-            let container = v
-                .get("data")
-                .and_then(|d| d.get("merged_by_type"))
-                .and_then(|m| m.as_object());
-            if container.is_none() {
-                return Err(format!(
-                    "响应里没有 data.merged_by_type（kw={kw}）—— 可能接口改版/风控壳页\
-                     （前 120 字：{}）",
-                    head(&text)
-                ));
-            }
+            .map_err(|_| "parse: 觅盘搜索结果不是有效 JSON")?;
+        if let Some(code) = v.get("code").and_then(Value::as_i64).filter(|code| *code != 200) {
+            return Err(format!("network: 觅盘搜索接口返回 code={code}"));
         }
+        let items = parse_merged(&v);
+        if items.is_empty() && merged_map(&v).is_none() {
+            return Err("parse: 觅盘搜索结果缺少 data.merged_by_type".into());
+        }
+        let total = items.len() as u64;
         Ok(CspList {
             items,
             page: 1,
-            page_count: None,
-            total: None,
+            page_count: Some(1),
+            total: Some(total),
         })
     }
 
     fn supports_search(&self) -> bool {
-        // 实现完整（含 token 换发），但**没有 host ⇒ 未实测**
         true
     }
 
     async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
-        let _ = Self::need_host(ext)?;
-        Err(format!(
-            "Mipansou 没有详情页：搜索结果本身就是网盘分享页（id={}）",
-            id.chars().take(48).collect::<String>()
-        ))
+        Self::need_host(ext)?;
+        share_detail(id, "mipansou:", icon_of)
     }
 
     async fn play(&self, flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
-        let host = Self::need_host(ext)?;
-        let url = id.trim();
-        if !is_pan_share(url) {
-            return Err(format!(
-                "Mipansou 的剧集 id 必须是网盘分享页 URL，实际：{}（线路={flag}）",
-                url.chars().take(48).collect::<String>()
-            ));
-        }
-        Ok(vec![CspPlay {
-            url: url.to_string(),
-            headers: vec![("Referer".to_string(), format!("{host}/"))],
-            label: Some(format!("{flag}（分享页）")),
-        }])
+        Self::need_host(ext)?;
+        share_play(flag, id)
     }
 }
 
@@ -457,16 +423,10 @@ mod tests {
     }
 
     #[test]
-    fn must_not_be_registered_this_batch() {
-        let flat = crate::csp::shared::impl_src_only(include_str!("mi_pan_sou.rs"));
-        assert!(
-            !flat.contains("register_site!(Mipansou)"),
-            "★ 缺 host ⇒ 本批不许注册"
-        );
-        assert!(
-            !crate::csp::is_implemented("csp_Mipansou"),
-            "★ 不许进注册表（订阅里那 1 站没有 ext）"
-        );
+    fn registers_as_a_configured_search_source() {
+        let site = crate::csp::route("csp_Mipansou").unwrap();
+        assert!(site.needs_ext() && site.is_search_only());
+        assert!(site.validate_config("").unwrap_err().contains("待配置"));
     }
 
     #[test]
@@ -485,13 +445,16 @@ mod tests {
         assert_eq!(Mipansou::host_of(r#"{"site":"not-a-url"}"#), None);
     }
 
-    #[test]
-    fn merged_by_type_is_parsed_in_the_dex_cloud_order() {
+    #[tokio::test]
+    async fn merged_by_type_is_parsed_in_the_dex_cloud_order() {
         let v = crate::tvbox::parse_loose_json(SHAPE_FIXTURE).unwrap();
+        let source = Mipansou::new();
+        let ext = r#"{"site":"https://mipan.example.com"}"#;
         let items = parse_merged(&v);
         assert_eq!(items.len(), 2);
         // CLOUDS 的固定顺序是 quark 在 baidu 之前（DEX `[<clinit>]`）
-        assert_eq!(items[0].id, "https://pan.quark.cn/s/90e6692f0e25");
+        assert_eq!(source.detail(&items[0].id, ext).await.unwrap().episodes[0].id,
+            "https://pan.quark.cn/s/90e6692f0e25");
         assert_eq!(items[0].title, "三体 全集 4K");
         assert!(items[0]
             .cover
@@ -500,7 +463,7 @@ mod tests {
             .contains("quark.jpg"));
         // 百度那条带提取码 ⇒ 必须拼进 URL（DEX `[withPwd]`）
         assert_eq!(
-            items[1].id,
+            source.detail(&items[1].id, ext).await.unwrap().episodes[0].id,
             "https://pan.baidu.com/s/1ROthCWgXlaMvGQeb_EmPBA?pwd=i5e4"
         );
         assert_eq!(items[1].subtitle.as_deref(), Some("2026-09-30 09:00:00"));
@@ -579,7 +542,7 @@ mod tests {
         ] {
             let msg = e.expect("无 host 必须 Err");
             assert!(msg.contains("ext"), "{msg}");
-            assert!(msg.contains("不注册"), "{msg}");
+            assert!(msg.contains("待配置"), "{msg}");
         }
     }
 
@@ -594,16 +557,27 @@ mod tests {
             )
             .await
             .expect_err("★ 非分享页必须 Err");
-        assert!(e.contains("必须是网盘分享页"), "{e}");
+        assert!(e.contains("有效的网盘分享地址"), "{e}");
     }
 
-    /// ★ 结构性判据：`.no_proxy()` 必须在 `.timeout(…)` 之后、`.build()` 之前
-    #[test]
-    fn client_disables_proxy_between_timeout_and_build() {
-        let flat = crate::csp::shared::impl_src_only(include_str!("mi_pan_sou.rs"));
-        let t = flat.find(".timeout(TIMEOUT)").expect("必须有 .timeout");
-        let n = flat.find(".no_proxy()").expect("★ 必须 .no_proxy()");
-        let b = flat.find(".build()").expect("必须有 .build()");
-        assert!(t < n && n < b, "★ 位置必须是 timeout → no_proxy → build");
+    #[tokio::test]
+    async fn authenticated_search_stops_at_redirect() {
+        use axum::{http::StatusCode, response::IntoResponse};
+        let fixture = super::super::http_context::test_support::serve(|request| {
+            match request.uri.path() {
+                "/api/token" => r#"{"token":"fixture-token"}"#.into_response(),
+                "/api/search" if request.headers.contains_key("x-mipan-token") => (
+                    StatusCode::TEMPORARY_REDIRECT,
+                    [("location", "http://different.invalid/other")],
+                ).into_response(),
+                "/api/search" => (StatusCode::UNAUTHORIZED, r#"{"error":"token_required"}"#).into_response(),
+                _ => panic!("search must stop at redirect"),
+            }
+        }).await;
+        let site = Mipansou::new();
+        site.discovery_proxy(Some(reqwest::Proxy::all(&fixture.url).unwrap()));
+        let error = site.search("example", 1, r#"{"site":"http://source.invalid"}"#).await.unwrap_err();
+        assert!(error.contains("HTTP 307"), "{error}");
+        assert_eq!(fixture.hits.lock().unwrap().len(), 3);
     }
 }

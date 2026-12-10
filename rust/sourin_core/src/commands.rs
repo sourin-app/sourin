@@ -756,9 +756,13 @@ pub async fn get_live_channels(
     Ok(groups
         .into_iter()
         .map(|(id, name, channels)| {
+            let probe_live_only = state.registry.get(&id).is_some_and(|provider| {
+                provider.csp_class() == Some(crate::csp::sports_feiqiu::SportsFeiqiu::CLASS)
+            });
             serde_json::json!({
                 "provider": id,
                 "providerName": name,
+                "probeLiveOnly": probe_live_only,
                 "channels": channels
             })
         })
@@ -856,7 +860,17 @@ pub async fn get_live_stream(
         .registry
         .get(provider)
         .ok_or_else(|| format!("找不到 Provider: {provider}"))?;
-    p.live_stream(channel_id).await.map_err(|e| e.message)
+    let mut streams = p.live_stream(channel_id).await.map_err(|e| e.message)?;
+    let proxy = state.proxy.get(provider);
+    if proxy.uses_proxy() && proxy.scope == crate::proxy::ProxyScope::All {
+        let before = streams.len();
+        streams.retain(|stream| !reqwest::Url::parse(&stream.url)
+            .is_ok_and(|url| url.scheme() == "rtmp"));
+        if before != 0 && streams.is_empty() {
+            return Err("当前全部流量代理无法转发这条直播线路（RTMP）".into());
+        }
+    }
+    Ok(streams)
 }
 
 /// 取电子节目单（EPG）

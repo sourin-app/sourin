@@ -225,6 +225,16 @@ pub trait MediaProvider: Send + Sync {
     /// 身份与能力声明
     fn manifest(&self) -> &ProviderManifest;
 
+    /// Concrete CSP adapter, independent of the saved source ID.
+    fn csp_class(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Playback policy follows the concrete adapter behind an aggregate entry.
+    fn playback_csp_class(&self, _id: &MediaId) -> Option<&'static str> {
+        self.csp_class()
+    }
+
     // ── 内容发现 ────────────────────────────────────────────
 
     /// 首页分区（横向滚动区块）

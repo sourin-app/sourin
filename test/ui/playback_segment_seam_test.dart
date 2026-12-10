@@ -17,7 +17,7 @@ void main() {
   final detailSrc = File('lib/ui/detail_page.dart').readAsStringSync();
 
   test('T9-P1 分段④：open 之后落 [PLAY] 日志，且每轮起播重置时间锚点', () {
-    final openAt = playerSrc.indexOf('Media(playUrl, httpHeaders: st.httpHeaders)');
+    final openAt = playerSrc.indexOf('_player.open(media, play: play)');
     expect(openAt, greaterThan(0), reason: 'open 调用点必须存在');
     final seg4 = playerSrc.indexOf('起播分段 ④ open 完成');
     expect(seg4, greaterThan(openAt), reason: '④ 必须落在 open 之后（先 open 后打点）');

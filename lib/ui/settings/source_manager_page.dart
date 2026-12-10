@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:material_ui/material_ui.dart';
 
@@ -23,6 +25,7 @@ import '../widgets/source_bar.dart' show sourceDisplayLabel;
 import '../widgets/source_address_fields.dart';
 import '../widgets/tvbox_source_panel.dart';
 import 'source_discovery_page.dart';
+import '../widgets/push_link_dialog.dart';
 
 enum ManagedSourceType {
   all('全部'),
@@ -93,6 +96,7 @@ String sourceOriginDescription(
   SourceOrigin? origin,
   ProviderManifest provider, {
   List<SourceOrigin> origins = const [],
+  bool installedFromDiscovery = false,
 }) {
   final parents = origins.where(
     (o) =>
@@ -113,16 +117,33 @@ String sourceOriginDescription(
   return switch (provider.kind) {
     'js' => remote ? 'JS 源' : '本地 JS',
     'http' => 'HTTP 源',
-    'tvbox' => '本地 TVBox',
+    'tvbox' => installedFromDiscovery ? 'TVBox 源' : '本地 TVBox',
     'm3u_live' => remote ? '直播订阅' : '本地直播',
     _ => provider.capabilities.live ? (remote ? '直播订阅' : '本地直播') : '内置源',
   };
+}
+
+DiscoveredSource? _installedDiscoverySource(
+  DiscoverySnapshot? snapshot,
+  String providerId,
+) => snapshot?.candidates
+    .where(
+      (candidate) => candidate.installed && candidate.providerId == providerId,
+    )
+    .firstOrNull;
+
+String _githubOriginDescription(DiscoveredSource source) {
+  final repository = source.repository.trim();
+  return repository.isEmpty ? '来自 GitHub' : '来自 GitHub · $repository';
 }
 
 /// 仅格式化真实 TVBox 父订阅 clock，不借用播放列表或成功端点的状态。
 String? _sourceOriginLastUpdateText(SourceOrigin? origin) {
   if (origin == null || !isTvboxSubscriptionOrigin(origin)) {
     return null;
+  }
+  if (origin.lastUpdateAt > 0 && origin.lastUpdateSummary?.needsAttention == true) {
+    return '所属订阅已读取 ${tvboxShortTime(origin.lastUpdateAt)} · 有待处理项';
   }
   return tvboxLastUpdateText(
     TvboxSourceInfo(
@@ -139,8 +160,11 @@ String? _sourceOriginLastUpdateText(SourceOrigin? origin) {
 
 String _sourceOriginFailureText(SourceOrigin origin) {
   // 原始原因只用于判断有没有原因；不进入异常、日志、Tooltip 或可见文案。
+  // 仅在整个订阅未读取（无分类统计）时调用；分类统计由调用处单独显示。
   final hasReason = (origin.lastUpdateError ?? '').trim().isNotEmpty;
-  final safeReason = hasReason ? '订阅更新失败，请重试或检查订阅地址' : '后端没有给出原因';
+  final safeReason = hasReason
+      ? '订阅地址读取失败，请检查地址、网络或代理后重试'
+      : '后端没有给出原因';
   return userErrorText(
     SourinCoreException(safeReason, 'other'),
     fallback: '订阅更新失败，请稍后重试',
@@ -190,6 +214,8 @@ class SourceManagerPage extends StatefulWidget {
 }
 
 class _SourceManagerPageState extends State<SourceManagerPage> {
+  static const _inlineSubscriptionLimit = 3;
+
   List<ProviderManifest> _providers = const [];
   SourceCatalog? _catalog;
   Map<String, SourceOrigin> _originsByProvider = const {};
@@ -199,6 +225,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
   String _query = '';
   final _searchController = TextEditingController();
   String? _originId;
+  bool _subscriptionsExpanded = false;
   bool _loading = true;
   bool _busy = false;
   String? _error;
@@ -416,6 +443,27 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     if (changed == true && mounted) await _load();
   }
 
+  Future<void> _importLocalDirectory() => _run(() async {
+    final path = await getDirectoryPath(confirmButtonText: '添加此目录');
+    if (path == null || !mounted) return;
+    final result = await SourinApi.importLocalDirectory(path);
+    if (result.imported.isEmpty) {
+      throw SourinCoreException('无法添加本机目录，请确认目录可读后重试', 'other');
+    }
+    if (!mounted) return;
+    if (_originId != null || _type != ManagedSourceType.all ||
+        _status != ManagedSourceStatus.all || _query.isNotEmpty) {
+      setState(() {
+        _originId = null;
+        _type = ManagedSourceType.all;
+        _status = ManagedSourceStatus.all;
+        _query = '';
+        _searchController.clear();
+      });
+    }
+    widget.onSourcesChanged();
+  });
+
   Future<void> _selectProviders(SourceOriginGroup group) async {
     if (_busy) return;
     final changed = await showAppDialog<bool>(
@@ -454,6 +502,8 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     }
     final colors = Theme.of(context).colorScheme;
     final failed = origin.lastUpdateAt > 0 && !origin.lastUpdateOk;
+    final summary = origin.lastUpdateAt > 0 ? origin.lastUpdateSummary : null;
+    final attention = summary?.needsAttention == true;
     return Column(
       key: const ValueKey('source-origin-update-status'),
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -464,10 +514,21 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
           key: const ValueKey('source-origin-last-update'),
           style: TextStyle(
             fontSize: FontSizes.cap,
-            color: failed ? colors.error : colors.onSurfaceVariant,
+            color: failed && !attention ? colors.error : colors.onSurfaceVariant,
           ),
         ),
-        if (failed)
+        if (attention)
+          Text(
+            [
+              if (summary!.failed > 0) '${summary.failed} 个源请求或配置失败',
+              if (summary.unsupported > 0) '${summary.unsupported} 项尚未兼容',
+              if (summary.pending > 0) '${summary.pending} 项未添加',
+              '此状态属于整个订阅，不代表当前子源不可用',
+            ].join('；'),
+            key: const ValueKey('source-origin-update-summary'),
+            style: TextStyle(fontSize: FontSizes.cap, color: colors.onSurfaceVariant),
+          )
+        else if (failed)
           Text(
             '失败原因：${_sourceOriginFailureText(origin)}',
             key: const ValueKey('source-origin-update-error'),
@@ -478,6 +539,32 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
       ],
     );
   }
+
+  Widget _subscriptionRow(SourceOrigin origin) => Padding(
+            key: ValueKey('subscription-overview-${origin.id}'),
+            padding: const EdgeInsets.only(bottom: Sp.x2),
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: Sp.x2,
+              runSpacing: Sp.x1,
+              children: [
+                ui.TextButton(
+                  onPressed: () => setState(() => _originId = origin.id),
+                  child: Text('${origin.name.trim().isEmpty ? 'TVBox 订阅' : origin.name} · ${origin.providerIds.length} 个子源'),
+                ),
+                ui.TextButton(
+                  key: ValueKey('subscription-edit-${origin.id}'),
+                  onPressed: _busy ? null : () => _editOrigin(origin),
+                  child: const Text('编辑地址'),
+                ),
+                ui.TextButton(
+                  key: ValueKey('subscription-update-${origin.id}'),
+                  onPressed: _busy ? null : () => _updateOrigin(origin),
+                  child: const Text('订阅更新'),
+                ),
+              ],
+            ),
+          );
 
   Widget _filters() => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -580,6 +667,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
           AppMenuButton<String>(
             tooltip: '更多操作',
             onSelected: (value) {
+              if (value == 'local-directory') unawaited(_importLocalDirectory());
               if (value == 'paste') unawaited(_run(widget.onPasteJs));
               if (value == 'health' && widget.onHealthCheck != null) {
                 unawaited(_run(widget.onHealthCheck!));
@@ -588,6 +676,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                 unawaited(_run(widget.onReload!));
               }
               if (value == 'pan') widget.onPanShare?.call();
+              if (value == 'push-link') unawaited(showPushLinkDialog(context));
               if (value == 'auto-update' &&
                   widget.subscriptionSettings != null) {
                 Navigator.of(context).push<void>(
@@ -622,6 +711,9 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                 const AppMenuItem(value: 'auto-update', label: '订阅自动更新'),
               if (widget.onPanShare != null)
                 const AppMenuItem(value: 'pan', label: '识别网盘链接'),
+              const AppMenuItem(value: 'push-link', label: '打开推送链接'),
+              if (defaultTargetPlatform == TargetPlatform.windows)
+                AppMenuItem(value: 'local-directory', label: '添加本机目录', enabled: !_busy),
               const AppMenuItem(value: 'paste', label: '粘贴 JS 源码'),
               const AppMenuItem(value: 'discover', label: 'GitHub 源发现'),
             ],
@@ -781,43 +873,55 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                 ],
               ),
               const SizedBox(height: Sp.x1),
-              Text(
-                '${sourceOriginDescription(origin, provider, origins: _catalog?.origins ?? const [])} · ${provider.enabled ? '已启用' : '已停用'}${provider.capabilities.live && provider.kind != 'm3u_live' ? ' · 直播' : ''}',
-                style: TextStyle(
-                  fontSize: FontSizes.sm,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-              if (followsSubscription)
-                Text(
-                  '随聚合源更新',
-                  key: ValueKey('source-follows-subscription-${provider.id}'),
-                  style: TextStyle(
-                    fontSize: FontSizes.cap,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
               ValueListenableBuilder<DiscoverySnapshot?>(
                 valueListenable: SourceDiscoveryService.current,
                 builder: (context, snapshot, _) {
-                  final discovered = snapshot?.candidates
-                      .where(
-                        (candidate) =>
-                            candidate.installed &&
-                            candidate.providerId == provider.id,
-                      )
-                      .firstOrNull;
-                  if (discovered == null) return const SizedBox.shrink();
-                  final repository = discovered.repository.trim();
-                  return Text(
-                    repository.isEmpty
-                        ? '来自 GitHub'
-                        : '来自 GitHub · $repository',
-                    key: ValueKey('source-github-origin-${provider.id}'),
-                    style: TextStyle(
-                      fontSize: FontSizes.cap,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
+                  final discovered = _installedDiscoverySource(
+                    snapshot,
+                    provider.id,
+                  );
+                  final status = provider.enabled ? '已启用' : '已停用';
+                  final live =
+                      provider.capabilities.live && provider.kind != 'm3u_live'
+                      ? ' · 直播'
+                      : '';
+                  final originText = sourceOriginDescription(
+                    origin,
+                    provider,
+                    origins: _catalog?.origins ?? const [],
+                    installedFromDiscovery: discovered != null,
+                  );
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '$originText · $status$live',
+                        style: TextStyle(
+                          fontSize: FontSizes.sm,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      if (followsSubscription)
+                        Text(
+                          '随聚合源更新',
+                          key: ValueKey(
+                            'source-follows-subscription-${provider.id}',
+                          ),
+                          style: TextStyle(
+                            fontSize: FontSizes.cap,
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      if (discovered != null)
+                        Text(
+                          _githubOriginDescription(discovered),
+                          key: ValueKey('source-github-origin-${provider.id}'),
+                          style: TextStyle(
+                            fontSize: FontSizes.cap,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                        ),
+                    ],
                   );
                 },
               ),
@@ -921,7 +1025,18 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     // On touch-sized pages the multi-row filters must share the scroll area
     // with results, so a soft keyboard cannot consume the whole list viewport.
     final scrollFilters = Layout.isNarrow(MediaQuery.sizeOf(context).width);
-    final rowStart = scrollFilters ? 2 : 1;
+    final subscriptions = _originId == null && _query.trim().isEmpty
+        ? (_catalog?.origins ?? <SourceOrigin>[]).where(isTvboxSubscriptionOrigin).toList()
+        : <SourceOrigin>[];
+    final hasSubscriptionDisclosure =
+        subscriptions.length > _inlineSubscriptionLimit;
+    final shownSubscriptions = hasSubscriptionDisclosure && !_subscriptionsExpanded
+        ? const <SourceOrigin>[]
+        : subscriptions;
+    final filterCount = scrollFilters ? 1 : 0;
+    final subscriptionStart = filterCount + (hasSubscriptionDisclosure ? 1 : 0);
+    final statusIndex = subscriptionStart + shownSubscriptions.length;
+    final rowStart = statusIndex + 1;
     return SettingsSubPage(
       title: '源',
       subtitle: '启用、来源与地址 · 调整后立即应用到首页和搜索',
@@ -931,6 +1046,11 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
           final columns = ReorderableCardGrid.columnsFor(constraints.maxWidth);
           final rows = (visible.length + columns - 1) ~/ columns;
           final rowIndices = <Key, int>{
+            if (hasSubscriptionDisclosure)
+              const ValueKey('source-subscriptions-disclosure'): filterCount,
+            for (var index = 0; index < shownSubscriptions.length; index++)
+              ValueKey('subscription-overview-${shownSubscriptions[index].id}'):
+                  subscriptionStart + index,
             for (var index = 0; index < visible.length; index += columns)
               ValueKey('managed-source-row-${visible[index].id}'):
                   index ~/ columns + rowStart,
@@ -951,6 +1071,26 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                   key: const ValueKey('source-manager-filters'),
                   child: _filters(),
                 );
+              }
+              if (hasSubscriptionDisclosure && index == filterCount) {
+                return Align(
+                  key: const ValueKey('source-subscriptions-disclosure'),
+                  alignment: Alignment.centerLeft,
+                  child: Semantics(
+                    expanded: _subscriptionsExpanded,
+                    child: ui.TextButton.icon(
+                      onPressed: () => setState(
+                        () => _subscriptionsExpanded = !_subscriptionsExpanded,
+                      ),
+                      icon: Icon(_subscriptionsExpanded
+                          ? Icons.expand_less : Icons.expand_more),
+                      label: Text('聚合订阅（${subscriptions.length}）'),
+                    ),
+                  ),
+                );
+              }
+              if (index < statusIndex) {
+                return _subscriptionRow(shownSubscriptions[index - subscriptionStart]);
               }
               if (index >= rowStart) {
                 final first = (index - rowStart) * columns;
@@ -1613,8 +1753,25 @@ class _SourceOrderPageState extends State<SourceOrderPage> {
           child: miuix.MiuixCard(
             child: ui.ListTile(
               title: Text(sourceDisplayLabel(provider.name)),
-              subtitle: Text(
-                '${sourceOriginDescription(origin, provider, origins: widget.origins)}${provider.enabled ? '' : ' · 已关闭'}',
+              subtitle: ValueListenableBuilder<DiscoverySnapshot?>(
+                valueListenable: SourceDiscoveryService.current,
+                builder: (context, snapshot, _) {
+                  final discovered = _installedDiscoverySource(
+                    snapshot,
+                    provider.id,
+                  );
+                  final label = sourceOriginDescription(
+                    origin,
+                    provider,
+                    origins: widget.origins,
+                    installedFromDiscovery: discovered != null,
+                  );
+                  return Text([
+                    label,
+                    if (discovered != null) _githubOriginDescription(discovered),
+                    if (!provider.enabled) '已关闭',
+                  ].join(' · '));
+                },
               ),
               leading: Text('${index + 1}'),
               trailing: Row(

@@ -286,15 +286,19 @@ void main() {
       );
     });
 
-    test('⑥ 5xx / 超时 ⇒ 归到 network', () {
+    test('⑥ 5xx / 限流有响应依据，普通超时没有归属依据', () {
       for (final raw in <String>[
         'HTTP 503',
-        'timeout',
-        '请求超时',
         '429 Too Many Requests',
       ]) {
         final f = PlaybackErrorText.classify(raw);
         expect(f.kind, PlaybackFailureKind.network, reason: '原句: $raw');
+      }
+      for (final raw in ['timeout', '请求超时']) {
+        final failure = PlaybackErrorText.classify(raw);
+        expect(failure.kind, PlaybackFailureKind.unknown, reason: raw);
+        expect(failure.owner, PlaybackFailureOwner.unknown, reason: raw);
+        expect(failure.canRetry, isTrue);
       }
     });
 

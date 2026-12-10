@@ -156,6 +156,15 @@ async fn imported_uc_listing_keeps_one_revision_across_precheck_and_pages() { im
 
 
 fn playback_reply(request: Request, marker: &str, video_fallback: bool) -> Response {
+    playback_reply_with_download(request, marker, video_fallback, None)
+}
+
+fn playback_reply_with_download(
+    request: Request,
+    marker: &str,
+    video_fallback: bool,
+    download_url: Option<&str>,
+) -> Response {
     let path = request.uri.path();
     let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
     let value = if path.contains("/page/") { return "fixture page".into_response(); }
@@ -170,9 +179,27 @@ fn playback_reply(request: Request, marker: &str, video_fallback: bool) -> Respo
         json!({"status":200,"code":0,"data":{"task_id":"transfer"}})
     }
     else if path.ends_with("/task") { json!({"status":200,"code":0,"data":{"status":2,"save_as":{"save_as_top_fids":["COPIED-SECOND"]}}}) }
+    else if path.ends_with("/acquire_dl_token") {
+        if download_url.is_none() {
+            return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return (
+            [("set-cookie", "__puus=fixture-media-access; Path=/")],
+            axum::Json(json!({"status":200,"code":0,"data":{"token":"fixture-download-token"}})),
+        ).into_response();
+    }
     else if path.ends_with("/download") {
+        assert_eq!(body["fids"], json!(["COPIED-SECOND"]));
+        if download_url.is_some() {
+            assert_eq!(body["token"], "fixture-download-token");
+            assert!(request.headers["cookie"].to_str().unwrap().contains("__puus=fixture-media-access"));
+        }
         if video_fallback { json!({"code":23018,"message":"download file size limit"}) }
-        else { json!({"code":0,"data":[{"download_url":format!("https://{marker}.invalid/selected.mp4")} ]}) }
+        else {
+            let url = download_url.map(str::to_owned)
+                .unwrap_or_else(|| format!("https://{marker}.invalid/selected.mp4"));
+            json!({"code":0,"data":[{"download_url":url}]})
+        }
     }
     else if path.ends_with("/file/v2/play") {
         assert_eq!(body["fid"], "COPIED-SECOND");
@@ -251,6 +278,214 @@ async fn selected_playback_routes(kind: PanKind, video_fallback: bool, switch_mi
     req.extra = Some(json!({"play_consumer":owner.consumer,"play_generation":3}));
     assert!(provider.resolve(&media,&req).await.is_err());
     assert!(origin.hits.lock().unwrap().is_empty(),"failed proxy must not fall back to origin");
+}
+
+#[tokio::test]
+async fn pansou_import_search_detail_and_play_second_episode() {
+    pan_search_import_detail_and_play_second_episode("csp_PanSou", "pansouUrl").await;
+}
+
+#[tokio::test]
+async fn mipansou_import_search_detail_and_play_second_episode() {
+    pan_search_import_detail_and_play_second_episode("csp_Mipansou", "site").await;
+}
+
+#[tokio::test]
+async fn juheso_import_search_detail_and_play_second_episode() {
+    pan_search_import_detail_and_play_second_episode("csp_JuheSo", "site").await;
+}
+
+#[tokio::test]
+async fn seed_hub_import_recover_mirror_and_play_selected_share_file() {
+    use crate::csp::pan_drive;
+    use axum::http::StatusCode;
+    let _serial = pan_drive::FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _credentials = crate::pan_auth::debug_override_credentials(vec![crate::pan_auth::PanCredential {
+        kind: PanKind::Quark, account: "fixture".into(), cookie: "fixture=seedhub".into(),
+        saved_at: 0, expires_at: None,
+    }]);
+    let observed_media = std::env::var("SOURIN_SEEDHUB_FIXTURE_MEDIA_URL").ok();
+    if let Some(value) = &observed_media {
+        let address = reqwest::Url::parse(value).unwrap();
+        assert_eq!(address.scheme(), "http");
+        assert_eq!(address.host_str(), Some("127.0.0.1"));
+        assert_eq!(address.path(), "/selected-second.mp4");
+        assert_eq!(address.query(), None);
+    }
+    let download_url = observed_media.clone();
+    let catalog = r#"<li><a href="/categories/1/movies/">电影</a></li>
+        <li class="sidebar-sub-header"><a href="/categories/1/types/7/movies/">剧情</a></li>
+        <div class="cover-container"><div class="cover"><a href="/movies/42/" title="夹具">
+        <img alt="夹具" src="/cover.png"></a></div></div><div class="page-nav"><a href="?page=3">3</a></div>"#;
+    let proxy = serve(move |request| {
+        let path = request.uri.path();
+        let mirror = request.uri.host().unwrap_or_default();
+        if mirror == "bad-seed.invalid" { return "<html>maintenance</html>".into_response(); }
+        if mirror == "good-seed.invalid" {
+            return match path {
+                "/" | "/categories/1/types/7/movies/" | "/s/%E5%A4%B9%E5%85%B7/" => catalog.into_response(),
+                "/movies/42/" => r#"<h1 id="cover">夹具</h1><div class="cover-container"><img src="../../cover.png"></div>
+                    <ul class="pan-links"><li><a data-link="pan.quark.cn" href="/link_start/?redirect_to=pan_id_1">第01集</a></li>
+                    <li><a data-link="pan.quark.cn" href="/link_start/?redirect_to=pan_id_2&amp;movie_title=x">第02集</a></li></ul>"#.into_response(),
+                "/link_start/" if request.uri.query() == Some("redirect_to=pan_id_22") =>
+                    r#"<a href="https://pan.quark.cn/s/episodeFixture" class="direct-pan">网盘</a>"#.into_response(),
+                "/link_start/" => {
+                    assert_eq!(request.uri.query(), Some("redirect_to=pan_id_2&movie_title=x"));
+                    assert_eq!(request.headers["referer"], "http://good-seed.invalid/");
+                    (StatusCode::FOUND, [("location", "/link_start/?redirect_to=pan_id_22")]).into_response()
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            };
+        }
+        playback_reply_with_download(request, "seedhub-media", false, download_url.as_deref())
+    }).await;
+    let endpoints = crate::pan_check::PanEndpoints {
+        quark_page: "http://quark-check.invalid/checker/page".into(),
+        quark_token: "http://quark-check.invalid/checker/token".into(),
+        quark_detail: "http://quark-check.invalid/checker/detail".into(),
+        ..Default::default()
+    };
+    let checker = Box::leak(Box::new(PanChecker::with_endpoints(endpoints)));
+    let _checker = crate::pan_check::override_global_checker_for_tests(checker);
+    let _bases = pan_drive::debug_override_api_bases(vec![
+        ("drive-pc.quark.cn".into(), "http://quark-drive.invalid".into()),
+    ]);
+    let data = scratch("seedhub-import");
+    let state = AppState::bootstrap(data.clone()).await.unwrap();
+    custom(&state.proxy, &proxy.url);
+    let config = json!({"sites":[
+        {"key":"seedhub-fixture","name":"SeedHub fixture","type":3,"api":"csp_SeedHub","searchable":1,
+         "ext":{"site":["http://bad-seed.invalid", "http://good-seed.invalid"]}},
+        {"key":"seedhub-pending","name":"SeedHub pending","type":3,"api":"csp_SeedHub"}
+    ]});
+    let imported = crate::tvbox::import_tvbox_config(&state, &config.to_string()).await.unwrap();
+    assert_eq!(imported["imported"][0]["categories"], 2, "{imported}");
+    assert_eq!(imported["skipped"][0]["stage"], "config", "{imported}");
+    let id = imported["imported"][0]["id"].as_str().unwrap();
+    drop(state);
+    let state = AppState::bootstrap(data).await.unwrap();
+    custom(&state.proxy, &proxy.url);
+    let provider = state.registry.get(id).unwrap();
+    let listing = provider.list(ListRequest { category_id: "1/types/7".into(), page: 2, ..Default::default() }).await.unwrap();
+    assert_eq!(listing.page_count, Some(3));
+    let found = provider.search("夹具", 2).await.unwrap();
+    let media = &found.items[0].id;
+    let detail = provider.detail(media).await.unwrap();
+    assert_eq!(detail.title, "夹具");
+    assert_eq!(detail.cover, found.items[0].cover);
+    let episode = &detail.episodes[1];
+    assert_eq!(episode.title, "第02集");
+    assert!(episode.id.starts_with("http://good-seed.invalid/"));
+    let request = crate::model::PlayRequest {
+        episode_id: Some(episode.id.clone()), episode_title: Some(episode.title.clone()),
+        episode_order: Some(2), source_code: Some(episode.flag.clone()), ..Default::default()
+    };
+    let streams = provider.resolve(media, &request).await.unwrap();
+    assert_eq!(streams.len(), 1);
+    let stream = &streams[0];
+    assert_eq!(stream.url, observed_media.as_deref().unwrap_or("https://seedhub-media.invalid/selected.mp4"));
+    let hits = proxy.hits.lock().unwrap();
+    assert!(hits.iter().any(|r| r.uri.host() == Some("bad-seed.invalid")));
+    assert!(hits.iter().any(|r| r.uri.path().ends_with("/download")));
+    if observed_media.is_some() {
+        let receipt = json!({"episode":episode.title, "shareFileId":"selected-second",
+            "copiedFileId":"COPIED-SECOND", "url":stream.url, "headers":stream.headers});
+        println!("SEEDHUB_FIXTURE_RESOLVED {receipt}");
+    }
+}
+
+async fn pan_search_import_detail_and_play_second_episode(api: &'static str, ext_key: &'static str) {
+    use crate::csp::pan_drive;
+    let mipan = api == "csp_Mipansou";
+    let search_path = if api == "csp_JuheSo" { "/prefix/api/search.php" } else { "/prefix/api/search" };
+    let keyword = if mipan { "验收\"第二集" } else { "验收" };
+    let _serial = pan_drive::FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _credentials = crate::pan_auth::debug_override_credentials(vec![crate::pan_auth::PanCredential {
+        kind: PanKind::Quark, account: "fixture".into(), cookie: "fixture=pansou".into(),
+        saved_at: 0, expires_at: None,
+    }]);
+    let proxy = serve(move |request| match request.uri.path() {
+        "/subscription.json" => axum::Json(json!({"sites":[
+            {"key":"pansou-configured", "name":"网盘搜索夹具", "type":3, "api":api,
+             "searchable":1, "ext":{(ext_key):"http://pansou-fixture.invalid/prefix"}},
+            {"key":"pansou-missing", "name":"网盘搜索缺配置", "type":3, "api":api, "searchable":1}
+        ]})).into_response(),
+        "/prefix/api/token" => {
+            assert!(mipan && request.method.as_str() == "GET");
+            assert!(!request.headers.contains_key("x-mipan-token"));
+            axum::Json(json!({"token":"fixture-mipan", "ttl":60})).into_response()
+        }
+        path if path == search_path => {
+            if mipan {
+                assert_eq!(request.method.as_str(), "POST");
+                assert_eq!(serde_json::from_slice::<Value>(&request.body).unwrap()["kw"], keyword);
+                match request.headers.get("x-mipan-token") {
+                    None => return (axum::http::StatusCode::UNAUTHORIZED,
+                        axum::Json(json!({"error":"token_required"}))).into_response(),
+                    Some(token) => assert_eq!(token, "fixture-mipan"),
+                }
+            } else {
+                assert_eq!(request.method.as_str(), "GET");
+                assert!(request.uri.query().unwrap().contains("kw=%E9%AA%8C%E6%94%B6"));
+                if api == "csp_JuheSo" {
+                    assert!(request.uri.query().unwrap().ends_with("&format=merged&page_size=50&page=1"));
+                }
+            }
+            axum::Json(json!({"code":200,"data":{"merged_by_type":{"quark":[
+                {"url":"https://pan.quark.cn/s/episodeFixture", "note":"盘搜验收"}
+            ]}}})).into_response()
+        }
+        _ => playback_reply(request, "pansou-media", false),
+    }).await;
+    let endpoints = crate::pan_check::PanEndpoints {
+        quark_page: "http://quark-check.invalid/checker/page".into(),
+        quark_token: "http://quark-check.invalid/checker/token".into(),
+        quark_detail: "http://quark-check.invalid/checker/detail".into(),
+        ..Default::default()
+    };
+    let checker = Box::leak(Box::new(PanChecker::with_endpoints(endpoints)));
+    let _checker = crate::pan_check::override_global_checker_for_tests(checker);
+    let _bases = pan_drive::debug_override_api_bases(vec![
+        ("drive-pc.quark.cn".into(), "http://quark-drive.invalid".into()),
+    ]);
+    let data = scratch("pansou-import");
+    let state = AppState::bootstrap(data.clone()).await.unwrap();
+    custom(&state.proxy, &proxy.url);
+    let report = crate::tvbox::import_tvbox_config(&state, "http://pansou-fixture.invalid/subscription.json")
+        .await.unwrap();
+    assert_eq!(report["imported"].as_array().unwrap().len(), 1, "{report}");
+    assert!(report["skipped"].as_array().unwrap().iter().any(|row|
+        row["name"] == "网盘搜索缺配置" && row["reason"].as_str().unwrap().contains(ext_key)), "{report}");
+    let id = report["imported"][0]["id"].as_str().unwrap();
+    let restored = AppState::bootstrap(data).await.unwrap();
+    custom(&restored.proxy, &proxy.url);
+    let provider = restored.registry.get(id).unwrap();
+    assert!(provider.manifest().capabilities.search);
+    assert!(!provider.manifest().capabilities.vod);
+    let result = provider.search(keyword, 1).await.unwrap();
+    let media = &result.items[0].id;
+    let detail = provider.detail(media).await.unwrap();
+    assert_eq!(detail.title, "盘搜验收");
+    assert_eq!(detail.cover, result.items[0].cover);
+    assert_eq!(detail.episodes.len(), 2);
+    let selected = &detail.episodes[1];
+    assert_eq!(selected.title, "第02集.mkv");
+    let request = crate::model::PlayRequest {
+        episode_id: Some(selected.id.clone()), episode_title: Some(selected.title.clone()),
+        source_code: Some(selected.flag.clone()), ..Default::default()
+    };
+    let streams = provider.resolve(media, &request).await.unwrap();
+    assert_eq!(streams[0].url, "https://pansou-media.invalid/selected.mp4");
+    let hits = proxy.hits.lock().unwrap();
+    assert!(hits.iter().any(|r| r.uri.path().ends_with("/download")));
+    let search_requests: Vec<_> = hits.iter().filter(|r| r.uri.path().starts_with("/prefix/api/")
+        ).map(|r| (r.uri.path(), r.headers.contains_key("x-mipan-token"))).collect();
+    if mipan {
+        assert_eq!(search_requests, [("/prefix/api/search", false), ("/prefix/api/token", false),
+            ("/prefix/api/search", true)]);
+    } else {
+        assert_eq!(search_requests, [(search_path, false)]);
+    }
 }
 
 #[tokio::test(flavor="current_thread")]

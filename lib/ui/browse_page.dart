@@ -92,8 +92,11 @@ class BrowsePage extends StatefulWidget {
 class BrowsePageState extends State<BrowsePage> {
   List<Category> _categories = [];
   List<MediaItem> _items = [];
+  final _itemIds = <String>{};
   int _page = 1;
   int? _pageCount;
+  int? _total;
+  bool _reachedEmptyPage = false;
   bool _loading = true;
   bool _loadingMore = false;
   String? _categoryError;
@@ -161,12 +164,7 @@ class BrowsePageState extends State<BrowsePage> {
   ///
   /// # 为什么还要一个计数器
   ///
-  /// [`_fillViewportIfNeeded`] 的 `grew` 判据已经挡住了"空页死循环"，
-  /// 但它挡不住另一种：**上游每次都返回同样多的条目、页号却不前进**
-  /// （`page` 恒为 1 ⇒ `_page` 不增 ⇒ `_hasMore` 恒真 ⇒ 每轮都"grew"
-  /// ⇒ 无限取下去）。这是上游的病，不该由 UI 层静默地转到天荒地老。
-  /// 给一个足够宽松的上限（[`_viewportFillBudgetMax`] 轮），
-  /// 到顶就**留下 debugPrint** 并停下。
+  /// 即使每页都新增条目，也限制连续自动请求，防止极小页反复补取。
   ///
   /// ⚠️ 只约束"**视口没填满时的自动补取**"这一条路径，
   ///    **不**限制用户滚动触发的正常翻页 —— 那条路径没有预算概念。
@@ -249,8 +247,8 @@ class BrowsePageState extends State<BrowsePage> {
   /// ⚠️ 只在**上一页真的带回了条目**时才继续往下走 —— 否则上游返回空页时
   ///    这里就是死循环（空页不增加内容 ⇒ `maxScrollExtent` 恒为 0 ⇒
   ///    无限发请求）。
-  void _fillViewportIfNeeded(bool grew) {
-    if (!grew) return;
+  void _fillViewportIfNeeded(int gen) {
+    if (!_hasMore || _items.isEmpty) return;
     if (_viewportFillBudget <= 0) {
       /*
        * ★ 兜底闸：见 [`_viewportFillBudget`]。
@@ -265,7 +263,7 @@ class BrowsePageState extends State<BrowsePage> {
     }
     _viewportFillBudget--;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients) return;
+      if (!mounted || gen != _gen || !_scrollController.hasClients) return;
       if (_scrollController.position.maxScrollExtent > 0) return;
       _maybeLoadMore();
     });
@@ -311,13 +309,10 @@ class BrowsePageState extends State<BrowsePage> {
         _selectedFilters = nextFilters;
         if (selected == null || selected.id != _categoryId || filtersChanged) {
           _gen++;
-          _items = [];
-          _page = 1;
-          _pageCount = null;
+          _resetPagination();
           _loadingMore = false;
           _listError = null;
           _failedPage = null;
-          _viewportFillBudget = _viewportFillBudgetMax;
         }
         if (selected != null) {
           _categoryId = selected.id;
@@ -368,10 +363,8 @@ class BrowsePageState extends State<BrowsePage> {
   void _discardReplacedConfiguration() {
     _gen++;
     _categories = [];
-    _items = [];
     _selectedFilters = {};
-    _page = 1;
-    _pageCount = null;
+    _resetPagination();
     _loading = false;
     _loadingMore = false;
     _directoryEmpty = false;
@@ -379,6 +372,15 @@ class BrowsePageState extends State<BrowsePage> {
     _categoryError = null;
     _listError = null;
     _failedPage = null;
+  }
+
+  void _resetPagination() {
+    _items = [];
+    _itemIds.clear();
+    _page = 1;
+    _pageCount = null;
+    _total = null;
+    _reachedEmptyPage = false;
     _viewportFillBudget = _viewportFillBudgetMax;
   }
 
@@ -394,7 +396,6 @@ class BrowsePageState extends State<BrowsePage> {
       setState(() {
         _loading = true;
         _loadingMore = false;
-        _viewportFillBudget = _viewportFillBudgetMax;
       });
     } else {
       if (mounted) setState(() => _loadingMore = true);
@@ -402,8 +403,6 @@ class BrowsePageState extends State<BrowsePage> {
 
     // ★ 记下本次请求属于哪一代（见 [`_gen`] 的注释）
     final gen = _gen;
-    // ★ 本次是否真的**新增**了条目 —— 决定要不要再量一次视口
-    var grew = false;
 
     try {
       final page = _pageLoaderOverride != null
@@ -429,14 +428,36 @@ class BrowsePageState extends State<BrowsePage> {
         debugPrint('[BROWSE] 丢弃过期的一页（第 $p 页，代次 $gen ≠ $_gen）');
         return;
       }
+      if (page.page != p) {
+        _markPageFailure(p, '源返回的页码与请求不符');
+        return;
+      }
+
+      final newIds = <String>{};
+      final newItems = [
+        for (final item in page.items)
+          if ((p == 1 || !_itemIds.contains(item.id)) && newIds.add(item.id))
+            item,
+      ];
+      if (page.items.isNotEmpty && newItems.isEmpty) {
+        _markPageFailure(p, '源返回的作品与前面页面全部重复');
+        return;
+      }
+
       setState(() {
-        // 原版：`p === 1 ? res.items : [...items, ...res.items]`
-        _items = p == 1 ? page.items : [..._items, ...page.items];
-        _page = page.page;
-        _pageCount = page.pageCount;
-        grew = page.items.isNotEmpty;
+        if (p == 1) _resetPagination();
+        _itemIds.addAll(newIds);
+        _items = [..._items, ...newItems];
+        _page = p;
+        final pageCount = page.pageCount;
+        _pageCount = pageCount != null && pageCount >= p ? pageCount : null;
+        final total = page.total;
+        _total = total != null && total > 0 && total >= _items.length
+            ? total
+            : null;
+        _reachedEmptyPage = page.items.isEmpty;
       });
-      _fillViewportIfNeeded(grew);
+      _fillViewportIfNeeded(gen);
     } catch (e) {
       if (mounted && gen == _gen) {
         final failure = SourceFailure.fromError(e);
@@ -457,13 +478,19 @@ class BrowsePageState extends State<BrowsePage> {
     }
   }
 
+  void _markPageFailure(int page, String message) {
+    setState(() {
+      _failedPage = page;
+      _listError = message;
+    });
+  }
+
   Future<void> _switchCategory(Category c) async {
     if (_needsCurrentDirectory) return;
     setState(() {
       _selectedFilters = _filtersFor(c, preserve: c.id == _categoryId);
       _categoryId = c.id;
       _title = c.name;
-      _items = [];
       _listError = null;
       _failedPage = null;
       /*
@@ -474,8 +501,7 @@ class BrowsePageState extends State<BrowsePage> {
        * **旧分类的页号**去请求新分类（`_hasMore` 此时也是旧分类的答案）。
        */
       _gen++;
-      _page = 1;
-      _pageCount = null;
+      _resetPagination();
       _loadingMore = false;
       /*
        * ★★ `_loading = true` 必须在**这里**就置位，不能等 [`_load`] 去置。
@@ -492,8 +518,6 @@ class BrowsePageState extends State<BrowsePage> {
        * 旧内容"，或者新分类里混进一页来路不明的数据。
        */
       _loading = true;
-      // 新分类要重新有机会把视口填满（预算只约束"没填满时的补取"）
-      _viewportFillBudget = _viewportFillBudgetMax;
     });
     // 换分类后回到顶部 —— 不跳的话用户停在第 5 页的高度上看新分类的第 1 页
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
@@ -504,9 +528,8 @@ class BrowsePageState extends State<BrowsePage> {
     if (_needsCurrentDirectory || _selectedFilters[filter.key] == value) return;
     setState(() {
       _selectedFilters = {..._selectedFilters, filter.key: value};
-      _items = [];
-      _page = 1;
-      _pageCount = null;
+      _gen++;
+      _resetPagination();
       _listError = null;
       _failedPage = null;
       _loading = true;
@@ -516,12 +539,13 @@ class BrowsePageState extends State<BrowsePage> {
     await _load(1);
   }
 
-  /// 是否还有下一页
-  ///
-  /// ⚠️ `pageCount == null` 时**返回 true** —— 很多源不返回总页数，
-  ///    这时不能判定"到底了"，得让用户继续点。
-  ///    （原版 `hasMore()` 就是这个语义。）
-  bool get _hasMore => _pageCount == null || _page < _pageCount!;
+  bool get _hasMore {
+    if (_reachedEmptyPage) return false;
+    final pageCount = _pageCount;
+    if (pageCount != null) return _page < pageCount;
+    final total = _total;
+    return total == null || _items.length < total;
+  }
 
   // ══════════════════════════════════════════════════════════════════════
   //  测试注入口（task-75）

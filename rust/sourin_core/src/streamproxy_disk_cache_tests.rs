@@ -33,6 +33,95 @@ fn identity() -> CacheIdentity {
         variant_id: "video-720".into(),
     }
 }
+
+#[tokio::test]
+async fn webdav_transfer_progress_tracks_cache_and_passthrough_without_crossing_sessions() {
+    let root = Sandbox::new();
+    let proxy = Arc::new(StreamProxy::new());
+    let registry = crate::registry::Registry::new();
+    registry.register(Arc::new(crate::csp::provider::CspProvider::new(
+        "webdav-progress", "Fixture", "csp_WebDAV", r#"{"server":"http://fixture.invalid"}"#,
+        vec![], true, true,
+    ).unwrap()));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new().route("/{mode}", get({
+        let release = release.clone();
+        move |axum::extract::Path(mode): axum::extract::Path<String>| {
+            let release = release.clone();
+            async move {
+                if mode == "error" { return StatusCode::INTERNAL_SERVER_ERROR.into_response(); }
+                let (tx, rx) = mpsc::channel(2);
+                tokio::spawn(async move {
+                    if tx.send(Ok(Bytes::from_static(b"mp4!"))).await.is_err() { return; }
+                    release.notified().await;
+                    let _ = tx.send(Ok(Bytes::from_static(b"data"))).await;
+                });
+                let mut response = Response::builder().status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_TYPE, "video/mp4")
+                    .header(header::CONTENT_RANGE, "bytes 0-7/8")
+                    .header(header::CONTENT_LENGTH, "8");
+                if mode == "cached" { response = response.header(header::ETAG, "\"strong\""); }
+                else { response = response.header(header::CACHE_CONTROL, "no-store"); }
+                response.body(Body::from_stream(ChannelStream { rx })).unwrap()
+            }
+        }
+    }));
+    let origin = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(5)).build().unwrap();
+    let mut previous = None;
+    for mode in ["cached", "passthrough", "error"] {
+        let id = CacheIdentity { source_id: "webdav-progress".into(), episode_id: mode.into(), ..identity() };
+        let registered = proxy.playback_cache_command(&root.0, &registry, "register", json!({
+            "identity":id,"url":format!("{base}/{mode}"),"kind":"range_file","headers":{},
+            "is_live":false,"drm":false,
+        })).await.unwrap();
+        let handle = registered["progress_handle"].as_str().unwrap();
+        let args = json!({"handle":handle});
+        let initial = proxy.playback_cache_command(&root.0, &registry, "progress", args.clone()).await.unwrap();
+        assert_eq!(initial["bytes"], 0);
+        assert!(initial["idle_ms"].is_null());
+        let mut response = client.get(handle).header(header::RANGE, "bytes=0-7").send().await.unwrap();
+        if mode == "error" {
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            response.bytes().await.unwrap();
+            let unchanged = proxy.playback_cache_command(&root.0, &registry, "progress", args).await.unwrap();
+            assert_eq!(unchanged["bytes"], 0);
+            assert!(unchanged["idle_ms"].is_null());
+            continue;
+        }
+        assert_eq!(response.chunk().await.unwrap().unwrap().as_ref(), b"mp4!");
+        let partial = proxy.playback_cache_command(&root.0, &registry, "progress", args.clone()).await.unwrap();
+        assert_eq!(partial["bytes"], 4);
+        assert!(partial["idle_ms"].is_u64());
+        let repeated = proxy.playback_cache_command(&root.0, &registry, "progress", args.clone()).await.unwrap();
+        assert_eq!(repeated["bytes"], 4);
+        if let Some(old) = &previous {
+            let old = proxy.playback_cache_command(&root.0, &registry, "progress", json!({"handle":old})).await.unwrap();
+            assert_eq!(old["bytes"], 8);
+        }
+        release.notify_one();
+        assert_eq!(response.bytes().await.unwrap().as_ref(), b"data");
+        assert_eq!(proxy.playback_cache_command(&root.0, &registry, "progress", args).await.unwrap()["bytes"], 8);
+        previous = Some(handle.to_string());
+    }
+    let old = previous.unwrap();
+    let ordinary = proxy.register(&format!("{base}/passthrough"), vec![]);
+    for handle in [&ordinary, &old.replace("127.0.0.1", "localhost"),
+        &format!("{old}?extra=1"), &format!("{base}/cached")] {
+        assert_eq!(proxy.playback_cache_command(&root.0, &registry, "progress", json!({"handle":handle}))
+            .await.unwrap(), json!({"available":false}));
+    }
+    let token = old.trim_end_matches('/').rsplit('/').next().unwrap();
+    let entry = proxy.table.lock().unwrap().remove(token).unwrap();
+    proxy.hdr_table.lock().unwrap().remove(&entry.hdr_token);
+    assert_eq!(proxy.playback_cache_command(&root.0, &registry, "progress", json!({"handle":old}))
+        .await.unwrap(), json!({"available":false}));
+    stop(proxy).await;
+    origin.abort();
+    let _ = origin.await;
+}
 fn resource(
     cache: &Arc<DiskCache>,
     content: &str,
@@ -555,7 +644,7 @@ fn http() -> reqwest::Client {
         .unwrap()
 }
 async fn cached(proxy: &Arc<StreamProxy>, root: &Sandbox, url: &str, kind: &str) -> String {
-    proxy.playback_cache_command(&root.0,"register",json!({"identity":identity(),"url":url,"kind":kind,"headers":{},"title":"Fixture","episode_title":"1","is_live":false,"drm":false})).await.unwrap()["url"].as_str().unwrap().into()
+    proxy.playback_cache_command(&root.0,&crate::registry::Registry::new(),"register",json!({"identity":identity(),"url":url,"kind":kind,"headers":{},"title":"Fixture","episode_title":"1","is_live":false,"drm":false})).await.unwrap()["url"].as_str().unwrap().into()
 }
 fn production_proxy() -> Arc<StreamProxy> {
     Arc::new(StreamProxy::with_proxy_store(Arc::new(
@@ -572,6 +661,354 @@ async fn stop(proxy: Arc<StreamProxy>) {
     }
     drop(proxy);
     tokio::task::yield_now().await;
+}
+
+#[tokio::test]
+async fn webdav_startup_checks_both_ranges_and_keeps_the_existing_cache_contract() {
+    const SPLIT: usize = 6 * 1024 * 1024;
+    const TOTAL: usize = 20 * 1024 * 1024;
+    let root = Sandbox::new();
+    let mut proxy = StreamProxy::with_proxy_store(Arc::new(crate::proxy::ProxyStore::new()));
+    proxy.webdav_startup_enabled = true;
+    let proxy = Arc::new(proxy);
+    let registry = crate::registry::Registry::new();
+    registry.register(Arc::new(crate::csp::provider::CspProvider::new(
+        "startup-fixture", "Fixture", "csp_WebDAV", r#"{"server":"http://fixture.invalid"}"#,
+        vec![], true, true,
+    ).unwrap()));
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let release_primary = Arc::new(tokio::sync::Notify::new());
+    let tail_read = Arc::new(tokio::sync::Notify::new());
+    let closed = Arc::new(tokio::sync::Semaphore::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new().route("/{case}", get({
+        let (requests, release_primary, tail_read, closed) =
+            (requests.clone(), release_primary.clone(), tail_read.clone(), closed.clone());
+        move |Path(case): Path<String>, headers: HeaderMap| {
+            let (requests, release_primary, tail_read, closed) =
+                (requests.clone(), release_primary.clone(), tail_read.clone(), closed.clone());
+            async move {
+                let range = headers[header::RANGE].to_str().unwrap();
+                let secondary = range == format!("bytes={SPLIT}-");
+                assert_eq!(headers[header::ACCEPT_ENCODING], "identity");
+                assert_eq!(headers[header::AUTHORIZATION], "Basic fixture");
+                if secondary { assert_eq!(headers[header::IF_RANGE], "\"original\""); }
+                requests.lock().unwrap().push((case.clone(), secondary));
+                if secondary && case == "limited" {
+                    return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "60")]).into_response();
+                }
+                let start = if secondary { SPLIT } else { 0 };
+                let tag = if secondary && case == "changed" { "\"changed\"" } else { "\"original\"" };
+                let reported_start = start + usize::from(secondary && case == "bad-range");
+                let (tx, rx) = mpsc::channel(1);
+                tokio::spawn(async move {
+                    let sample = if case == "joined" && !secondary { 11 } else { 37 };
+                    if tx.send(Ok(Bytes::from(vec![sample; 64 * 1024]))).await.is_err() { return; }
+                    if case == "cancel" {
+                        tx.closed().await;
+                        closed.add_permits(1);
+                        return;
+                    }
+                    if case == "joined" {
+                        if secondary {
+                            tail_read.notify_one();
+                        } else {
+                            release_primary.notified().await;
+                        }
+                    }
+                    for offset in (start + 64 * 1024..TOTAL).step_by(64 * 1024) {
+                        let sample = if case == "joined" && !secondary && offset < SPLIT { 11 } else { 37 };
+                        if tx.send(Ok(Bytes::from(vec![sample; 64 * 1024]))).await.is_err() { return; }
+                    }
+                });
+                Response::builder().status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_TYPE, "video/x-matroska")
+                    .header(header::CONTENT_RANGE, format!("bytes {reported_start}-{}/{TOTAL}", TOTAL - 1))
+                    .header(header::CONTENT_LENGTH, TOTAL - start)
+                    .header(header::ETAG, tag)
+                    .body(Body::from_stream(ChannelStream { rx })).unwrap()
+            }
+        }
+    }));
+    let origin = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = reqwest::Client::builder().no_proxy()
+        .timeout(std::time::Duration::from_secs(10)).build().unwrap();
+    for case in ["joined", "changed", "bad-range", "limited", "cancel"] {
+        let id = CacheIdentity {
+            source_id: "startup-fixture".into(), episode_id: format!("0|/{case}.mkv"), ..identity()
+        };
+        let registered = proxy.playback_cache_command(&root.0, &registry, "register", json!({
+            "identity":id,"url":format!("{base}/{case}"),"kind":"range_file",
+            "headers":{"Authorization":"Basic fixture"},"is_live":false,"drm":false,
+        })).await.unwrap();
+        let url = registered["url"].as_str().unwrap();
+        let request = || client.get(url).header(header::RANGE, "bytes=0-");
+        let mut response = request().send().await.unwrap();
+        if case == "limited" {
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(response.headers()[header::RETRY_AFTER], "60");
+            assert_eq!(proxy.playback_cache_command(&root.0, &registry, "progress", json!({"handle":url}))
+                .await.unwrap()["bytes"], 0);
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        if case == "cancel" {
+            assert!(response.chunk().await.unwrap().is_some());
+            drop(response);
+            let permits = tokio::time::timeout(std::time::Duration::from_secs(3), closed.acquire_many(2))
+                .await.expect("both upstream bodies must close").unwrap();
+            permits.forget();
+            continue;
+        }
+        let mut received = Vec::new();
+        if case == "joined" {
+            tokio::time::timeout(std::time::Duration::from_secs(2), tail_read.notified()).await.unwrap();
+            let first = response.chunk().await.unwrap().unwrap();
+            assert!(!first.is_empty() && first.iter().all(|&byte| byte == 11));
+            received.extend_from_slice(&first);
+            release_primary.notify_one();
+        }
+        received.extend_from_slice(&response.bytes().await.unwrap());
+        assert_eq!(received.len(), TOTAL);
+        let first = if case == "joined" { 11 } else { 37 };
+        assert!(received[..SPLIT].iter().all(|&byte| byte == first));
+        assert!(received[SPLIT..].iter().all(|&byte| byte == 37));
+        if case == "joined" {
+            let cached = request().send().await.unwrap();
+            assert_eq!(cached.headers()["x-playback-cache"], "hit");
+            assert_eq!(cached.bytes().await.unwrap().as_ref(), received);
+        }
+    }
+    for case in ["joined", "changed", "bad-range", "limited", "cancel"] {
+        let seen = requests.lock().unwrap().iter().filter(|(name, _)| name == case)
+            .map(|(_, secondary)| *secondary).collect::<Vec<_>>();
+        assert_eq!(seen, vec![false, true], "{case}");
+    }
+    stop(proxy).await;
+    origin.abort();
+    let _ = origin.await;
+}
+
+#[tokio::test]
+async fn file_gateway_cache_waits_for_slow_range_headers_and_streams_body() {
+    let root = crate::csp::http_context::test_support::scratch("file-gateway-slow-range");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/movie.mkv", listener.local_addr().unwrap());
+    let upstream = Router::new().route("/movie.mkv", get(|headers: HeaderMap| async move {
+        assert_eq!(headers[header::RANGE], "bytes=0-3");
+        tokio::time::sleep(std::time::Duration::from_millis(3_500)).await;
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tx.send(Ok(bytes::Bytes::from_static(b"mk"))).await.unwrap();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+            let _ = tx.send(Ok(bytes::Bytes::from_static(b"v!"))).await;
+        });
+        Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_TYPE, "video/x-matroska")
+            .header(header::CONTENT_RANGE, "bytes 0-3/8")
+            .header(header::CONTENT_LENGTH, "4")
+            .body(Body::from_stream(ChannelStream { rx }))
+            .unwrap()
+    }));
+    let origin_task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let proxy = production_proxy();
+    let registry = crate::registry::Registry::new();
+    let sources = [
+        ("github-fixture", "csp_WebDAV"),
+        ("csp-webdav-imported", "csp_WebDAV"),
+        ("csp-alist-imported", "csp_AList"),
+        ("csp-webdav-unrelated", "csp_AppRJ"),
+    ];
+    let mut addresses = Vec::new();
+    for (source_id, api) in sources {
+        let ext = json!({"server": url}).to_string();
+        let provider = crate::csp::provider::CspProvider::new(
+            source_id, "Fixture", api, &ext, vec![], true, true,
+        ).unwrap();
+        registry.register(Arc::new(provider));
+        let id = CacheIdentity { source_id: source_id.into(), ..identity() };
+        let registration = proxy.playback_cache_command(&root, &registry, "register", json!({
+            "identity": id, "url": url, "kind": "range_file", "headers": {},
+            "title": "Fixture", "episode_title": "1", "is_live": false, "drm": false
+        })).await.unwrap();
+        assert_eq!(registration["stage"], "registered");
+        assert_eq!(registration.get("network_timeout_seconds"),
+            (api == "csp_WebDAV").then_some(&json!(50)));
+        addresses.push(registration["url"].as_str().unwrap().to_string());
+    }
+    let client = reqwest::Client::builder().no_proxy()
+        .timeout(std::time::Duration::from_secs(8)).build().unwrap();
+    let fetch = |url: &str| client.get(url).header(header::RANGE, "bytes=0-3").send();
+    let (discovered, webdav, alist, ordinary) = tokio::join!(
+        fetch(&addresses[0]), fetch(&addresses[1]), fetch(&addresses[2]), fetch(&addresses[3]),
+    );
+    for (source, response) in [("discovered WebDAV", discovered), ("WebDAV", webdav), ("AList", alist)] {
+        let response = response.unwrap();
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT, "{source}");
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 0-3/8");
+        assert_eq!(&response.bytes().await.unwrap()[..], b"mkv!", "{source}");
+    }
+    assert_eq!(ordinary.unwrap().status(), StatusCode::BAD_GATEWAY);
+    stop(proxy).await;
+    origin_task.abort();
+    let _ = origin_task.await;
+}
+
+#[tokio::test]
+async fn webdav_header_budget_covers_slow_aggregate_but_bounds_silence_and_disconnects() {
+    use tokio::io::AsyncReadExt;
+    let root = Sandbox::new();
+    let proxy = production_proxy();
+    let registry = Arc::new(crate::registry::Registry::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new()
+        .route("/slow.mp4", get(|| async {
+            tokio::time::sleep(std::time::Duration::from_secs(13)).await;
+            Response::builder().status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_RANGE, "bytes 0-3/8")
+                .header(header::CONTENT_TYPE, "video/mp4")
+                .body(Body::from("mp4!")).unwrap()
+        }))
+        .route("/silent.mp4", get(|| async {
+            std::future::pending::<StatusCode>().await
+        }));
+    let origin = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let disconnected = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let disconnected_url = format!("http://{}/movie.mp4", disconnected.local_addr().unwrap());
+    let disconnect_task = tokio::spawn(async move {
+        let (mut socket, _) = disconnected.accept().await.unwrap();
+        let mut request = [0; 4096];
+        socket.read(&mut request).await.unwrap();
+    });
+    for (id, class) in [("webdav-child", "csp_WebDAV"), ("alist-child", "csp_AList"),
+        ("webdav-impostor", "csp_AppRJ")] {
+        registry.register(Arc::new(crate::csp::provider::CspProvider::new(
+            id, "WebDAV", class, &json!({"server": base}).to_string(), vec![], true, true,
+        ).unwrap()));
+    }
+    registry.register(Arc::new(crate::tvbox_aggregate::TvboxAggregate::new(
+        registry.clone(), root.0.clone(),
+    )));
+    let mut requests = tokio::task::JoinSet::new();
+    for (name, child, path, expected_status, min_seconds, max_seconds) in [
+        ("slow", "webdav-child", "slow.mp4", 206, 13, 20),
+        ("silent", "webdav-child", "silent.mp4", 504, 45, 49),
+        ("alist", "alist-child", "silent.mp4", 502, 4, 8),
+        ("ordinary", "webdav-impostor", "silent.mp4", 502, 3, 7),
+        ("disconnected", "webdav-child", "disconnect", 502, 0, 3),
+    ] {
+        let id = CacheIdentity { source_id: crate::tvbox_aggregate::AGGREGATE_ID.into(),
+            content_id: format!("{child}::{name}"), ..identity() };
+        let url = if path == "disconnect" { disconnected_url.clone() } else { format!("{base}/{path}") };
+        let registered = proxy.playback_cache_command(&root.0, &registry, "register", json!({
+            "identity": id, "url": url, "kind": "range_file", "headers": {},
+            "title": "Fixture", "episode_title": "1", "is_live": false, "drm": false
+        })).await.unwrap();
+        assert_eq!(registered.get("network_timeout_seconds"),
+            (child == "webdav-child").then_some(&json!(50)), "{name}");
+        let local = registered["url"].as_str().unwrap().to_string();
+        requests.spawn(async move {
+            let client = reqwest::Client::builder().no_proxy()
+                .timeout(std::time::Duration::from_secs(52)).build().unwrap();
+            let started = std::time::Instant::now();
+            let response = client.get(local).header(header::RANGE, "bytes=0-3").send().await.unwrap();
+            assert_eq!(response.status().as_u16(), expected_status, "{name}");
+            let elapsed = started.elapsed().as_secs_f64();
+            assert!(elapsed >= min_seconds as f64 && elapsed < max_seconds as f64, "{name}: {elapsed}s");
+            if name == "slow" { assert_eq!(response.text().await.unwrap(), "mp4!"); }
+        });
+    }
+    while let Some(result) = requests.join_next().await { result.unwrap(); }
+    disconnect_task.await.unwrap();
+    stop(proxy).await;
+    origin.abort();
+    let _ = origin.await;
+}
+
+#[tokio::test]
+async fn webdav_open_range_with_cached_prefix_uses_one_upstream_request() {
+    let root = Sandbox::new();
+    let total = BLOCK_BYTES * 2;
+    let seek = BLOCK_BYTES - 256;
+    let warm_range = format!("bytes=0-{}", BLOCK_BYTES - 1);
+    let open_range = format!("bytes={seek}-");
+    let hits = Arc::new(Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/movie.mp4", listener.local_addr().unwrap());
+    let upstream = Router::new()
+        .route("/movie.mp4", get({
+            let warm_range = warm_range.clone();
+            let open_range = open_range.clone();
+            move |State(hits): State<Arc<Mutex<Vec<String>>>>, headers: HeaderMap| {
+                let warm_range = warm_range.clone();
+                let open_range = open_range.clone();
+                async move {
+                    let range = headers[header::RANGE].to_str().unwrap();
+                    hits.lock().unwrap().push(range.to_owned());
+                    let (start, end) = if range == warm_range {
+                        (0, BLOCK_BYTES - 1)
+                    } else if range == open_range {
+                        (seek, total - 1)
+                    } else {
+                        return StatusCode::TOO_MANY_REQUESTS.into_response();
+                    };
+                    Response::builder()
+                        .status(StatusCode::PARTIAL_CONTENT)
+                        .header(header::CONTENT_TYPE, "video/mp4")
+                        .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+                        .header(header::ETAG, "\"stable\"")
+                        .body(Body::from(vec![b'w'; end - start + 1]))
+                        .unwrap()
+                }
+            }
+        }))
+        .with_state(hits.clone());
+    let origin_task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let proxy = production_proxy();
+    let registry = crate::registry::Registry::new();
+    let id = identity();
+    let provider = crate::csp::provider::CspProvider::new(
+        &id.source_id, "Fixture", "csp_WebDAV", &json!({"server": url}).to_string(),
+        vec![], true, true,
+    ).unwrap();
+    registry.register(Arc::new(provider));
+    let registration = proxy.playback_cache_command(&root.0, &registry, "register", json!({
+        "identity": id, "url": url, "kind": "range_file", "headers": {},
+        "title": "Fixture", "episode_title": "1", "is_live": false, "drm": false
+    })).await.unwrap();
+    let local = registration["url"].as_str().unwrap();
+    let client = http();
+    let warm = client.get(local).header(header::RANGE, &warm_range).send().await.unwrap();
+    assert_eq!(warm.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(warm.bytes().await.unwrap().len(), BLOCK_BYTES);
+
+    let bounded = client.get(local).header(header::RANGE, "bytes=0-255").send().await.unwrap();
+    assert_eq!(bounded.headers()["x-playback-cache"], "hit");
+    assert_eq!(bounded.bytes().await.unwrap().as_ref(), &[b'w'; 256]);
+
+    let open = client.get(local).header(header::RANGE, &open_range).send().await.unwrap();
+    assert_eq!(open.status(), StatusCode::PARTIAL_CONTENT);
+    let returned_range = open.headers()[header::CONTENT_RANGE].to_str().unwrap().to_owned();
+    let body = open.bytes().await.unwrap();
+    let continuation_status = if body.len() == BLOCK_BYTES - seek {
+        let continuation = client.get(local).header(header::RANGE, format!("bytes={BLOCK_BYTES}-"))
+            .send().await.unwrap();
+        Some(continuation.status())
+    } else {
+        None
+    };
+    let observed = hits.lock().unwrap().clone();
+    stop(proxy).await;
+    origin_task.abort();
+    let _ = origin_task.await;
+    assert_eq!(continuation_status, None, "cache forced an extra request: {observed:?}");
+    assert_eq!(observed, [warm_range, open_range]);
+    assert_eq!(returned_range, format!("bytes {seek}-{}/{total}", total - 1));
+    assert_eq!(body.as_ref(), vec![b'w'; total - seek]);
 }
 
 #[tokio::test]
@@ -764,7 +1201,7 @@ async fn feedback_cache_real_changed_signed_url_validates_new_etag_and_live_drm_
     );
     assert_eq!(seen.hits.lock().unwrap().len(), 2);
     proxy
-        .playback_cache_command(&root.0, "clear", json!({}))
+        .playback_cache_command(&root.0, &crate::registry::Registry::new(), "clear", json!({}))
         .await
         .unwrap();
     for path in ["/live.m3u8", "/drm.m3u8"] {
@@ -790,7 +1227,7 @@ async fn feedback_cache_real_changed_signed_url_validates_new_etag_and_live_drm_
         .unwrap();
     assert_eq!(
         proxy
-            .playback_cache_command(&root.0, "stats", json!({}))
+            .playback_cache_command(&root.0, &crate::registry::Registry::new(), "stats", json!({}))
             .await
             .unwrap()["used_bytes"],
         0
@@ -872,7 +1309,7 @@ async fn feedback_cache_truncated_response_is_not_success_or_admitted_tail() {
     );
     assert_eq!(
         proxy
-            .playback_cache_command(&root.0, "stats", json!({}))
+            .playback_cache_command(&root.0, &crate::registry::Registry::new(), "stats", json!({}))
             .await
             .unwrap()["used_bytes"],
         0
@@ -909,7 +1346,7 @@ async fn feedback_cache_review_unknown_total_never_becomes_a_complete_cached_obj
         assert_eq!(response.bytes().await.unwrap().as_ref(), vec![b'a'; 1024]);
         assert_eq!(
             proxy
-                .playback_cache_command(&root.0, "stats", json!({}))
+                .playback_cache_command(&root.0, &crate::registry::Registry::new(), "stats", json!({}))
                 .await
                 .unwrap()["used_bytes"],
             0,
@@ -969,7 +1406,7 @@ async fn reopen_identity(
     id: serde_json::Value,
 ) -> serde_json::Value {
     proxy
-        .playback_cache_command(&root.0, "reopen", json!({"identity": id}))
+        .playback_cache_command(&root.0, &crate::registry::Registry::new(), "reopen", json!({"identity": id}))
         .await
         .expect("identity-only reopen must be a supported cache operation")
 }
@@ -1026,7 +1463,7 @@ async fn warm_reopen_leaf(proxy: &Arc<StreamProxy>, root: &Sandbox, origin: &str
         {"Tag":"#EXTINF:5,"},{"Segment":"a".repeat(64)},{"Tag":"#EXT-X-ENDLIST"}]});
     let manifest_bytes = serde_json::to_vec(&template).unwrap().len() as u64;
     let stats = proxy
-        .playback_cache_command(&root.0, "stats", json!({}))
+        .playback_cache_command(&root.0, &crate::registry::Registry::new(), "stats", json!({}))
         .await
         .unwrap();
     assert_eq!(stats["used_bytes"], manifest_bytes + 7);
@@ -1198,7 +1635,7 @@ async fn feedback_cache_reopen_identity_strong_range_requires_all_bytes() {
     );
     assert_eq!(
         proxy
-            .playback_cache_command(&root.0, "stats", json!({}))
+            .playback_cache_command(&root.0, &crate::registry::Registry::new(), "stats", json!({}))
             .await
             .unwrap()["used_bytes"],
         BLOCK_BYTES * 2
@@ -1253,6 +1690,7 @@ async fn feedback_cache_reopen_identity_unknown_variant_is_ambiguous() {
         let reply = proxy
             .playback_cache_command(
                 &root.0,
+                &crate::registry::Registry::new(),
                 "register",
                 json!({
                     "identity":id,"url":format!("{url}/leaf.m3u8?variant={variant}"),
@@ -1315,6 +1753,7 @@ async fn feedback_cache_reopen_nested_leaf_ambiguity_does_not_select_other_bindi
         let registered = proxy
             .playback_cache_command(
                 &root.0,
+                &crate::registry::Registry::new(),
                 "register",
                 json!({
                     "identity":id,"url":format!("{url}{path}"),
@@ -1410,7 +1849,7 @@ async fn feedback_cache_reopen_same_size_corruption_is_a_miss() {
     assert_reopen_miss(&reopen_identity(&next, &root, json!(identity())).await);
     assert_eq!(seen.hits.lock().unwrap().len(), 2);
     let stats = next
-        .playback_cache_command(&root.0, "stats", json!({}))
+        .playback_cache_command(&root.0, &crate::registry::Registry::new(), "stats", json!({}))
         .await
         .unwrap();
     for entry in stats["entries"].as_array().unwrap() {
@@ -1450,7 +1889,7 @@ async fn feedback_cache_reopen_token_cannot_forward_and_clear_revokes_it() {
     assert_eq!(response.status(), 200);
     assert!(response.text().await.unwrap().contains("#EXT-X-ENDLIST"));
     proxy
-        .playback_cache_command(&root.0, "clear", json!({}))
+        .playback_cache_command(&root.0, &crate::registry::Registry::new(), "clear", json!({}))
         .await
         .unwrap();
     assert_eq!(http().get(&local).send().await.unwrap().status(), 404);
@@ -1479,7 +1918,7 @@ fn first_media(text: &str) -> &str {
 }
 async fn cached_id(proxy: &Arc<StreamProxy>, root: &Sandbox, absolute: &str) -> String {
     let stats = proxy
-        .playback_cache_command(&root.0, "stats", json!({}))
+        .playback_cache_command(&root.0, &crate::registry::Registry::new(), "stats", json!({}))
         .await
         .unwrap();
     let content = stats["entries"][0]["content_key"].as_str().unwrap();
@@ -1634,7 +2073,7 @@ async fn feedback_cache_review_invalid_arguments_have_no_cache_root_side_effect(
     ];
     for (action, args) in invalid {
         assert!(proxy
-            .playback_cache_command(&root.0, action, args)
+            .playback_cache_command(&root.0, &crate::registry::Registry::new(), action, args)
             .await
             .is_err());
         assert!(
@@ -1646,6 +2085,7 @@ async fn feedback_cache_review_invalid_arguments_have_no_cache_root_side_effect(
     let configured = proxy
         .playback_cache_command(
             &root.0,
+            &crate::registry::Registry::new(),
             "configure",
             json!({"enabled":false,"limit_bytes":1073741824u64}),
         )

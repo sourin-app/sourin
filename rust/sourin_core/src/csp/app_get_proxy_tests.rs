@@ -18,6 +18,7 @@ fn cfg(base: &str, entry: Entry) -> Cfg {
         device_id: "fixture-device".into(), version: "fixture-version".into(),
         ua: FIXTURE_UA.into(),
         token: match entry { Entry::EncryptedGet => String::new(), Entry::PlayPost => "fixture-token".into() },
+        compact: false,
     }
 }
 
@@ -321,11 +322,31 @@ async fn appget_failure_kind_preserves_http_status_as_network() {
 async fn appget_failure_kind_preserves_connection_failure_as_network() {
     use crate::provider::MediaProvider;
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let provider = result_provider(&format!("http://{}", socket.local_addr().unwrap()));
+    let address = format!("http://{}", socket.local_addr().unwrap());
+    let provider = result_provider(&address);
     drop(socket);
     let error = tokio::time::timeout(Duration::from_secs(3), provider.categories())
         .await.expect("closed loopback port must fail promptly").unwrap_err();
     assert_eq!(error.kind, crate::model::ErrorKind::Network, "{}", error.message);
+    assert!(error.message.contains("连接上游失败"), "{}", error.message);
+    assert!(!error.message.contains(&address), "{}", error.message);
+}
+
+#[tokio::test]
+async fn appget_failure_preserves_http_status_without_exposing_request_or_response() {
+    let origin = serve(|_| (StatusCode::FORBIDDEN, "fixture-response-private").into_response()).await;
+    let site = AppGet::new();
+    let config = cfg(&origin.url, Entry::EncryptedGet);
+    let errors = [
+        site.get_decoded(&config, "/fixture?key=fixture-query-private", "搜索").await.unwrap_err(),
+        site.vod_parse(&config, VID, "fixture").await.err().expect("upstream response must fail"),
+    ];
+    for error in errors {
+        assert!(error.contains("HTTP 403"), "{error}");
+        for private in [&origin.url, "fixture-query-private", "fixture-response-private"] {
+            assert!(!error.contains(private), "{error}");
+        }
+    }
 }
 
 async fn assert_appget_stream_kind(status: StatusCode, body: String, expected: Option<&str>) {

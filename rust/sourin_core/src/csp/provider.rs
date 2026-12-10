@@ -26,7 +26,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::model::{
-    Category, Episode, ErrorKind, MediaDetail, MediaId, MediaItem, MediaKind, Page, PlayRequest,
+    Category, Episode, ErrorKind, LiveChannel, MediaDetail, MediaId, MediaItem, MediaKind, Page, PlayRequest,
     PlaySource, ProviderError, ProviderManifest, Result, Section, SectionSource, StreamCandidate,
     StreamKind, TvboxCategoryEntry,
 };
@@ -45,6 +45,10 @@ mod lines_tests;
 #[cfg(test)]
 #[path = "provider_categories_tests.rs"]
 mod categories_tests;
+
+#[cfg(test)]
+#[path = "provider_live_tests.rs"]
+mod live_tests;
 
 fn line_code(flag: &str) -> &str {
     if flag.is_empty() { "default" } else { flag }
@@ -65,21 +69,15 @@ pub struct CspProvider {
 
 impl CspProvider {
     pub fn with_searchable(mut self, searchable: Option<i64>) -> Self {
-        self.manifest.capabilities.search =
-            self.site.supports_search() && crate::tvbox::search_allowed(searchable);
+        self.manifest.capabilities.search = self.site.supports_configured_search(&self.ext)
+            && self.site.validate_config(&self.ext).is_ok()
+            && crate::tvbox::search_allowed(searchable);
         self
     }
 
-    /// Supported XBPQ requests use the current application policy on every fetch.
     pub fn with_proxy(mut self, proxy: Arc<crate::proxy::ProxyStore>) -> Self {
         self.pan_routing = Some((proxy.clone(), self.manifest.id.clone()));
-        if super::class_of(&self.api) == Some(super::xbpq::Xbpq::CLASS) {
-            self.site = Arc::new(
-                super::xbpq::Xbpq::new().with_proxy(proxy, self.manifest.id.clone()),
-            );
-        } else {
-            self.site.set_http_context(proxy, &self.manifest.id);
-        }
+        self.site.set_http_context(proxy, &self.manifest.id);
         self
     }
 
@@ -116,7 +114,8 @@ impl CspProvider {
         let site = route(api).ok_or_else(|| super::unimplemented_reason(api))?;
         // Static implementation limits apply to both imports and restoration.
         // A failed network probe must not turn into a permanent disabled flag.
-        let unavailable_reason = super::unimplemented_note(api);
+        let config_error = site.validate_config(ext).err();
+        let unavailable_reason = config_error.as_deref().or_else(|| super::unimplemented_note(api));
         /*
          * ★ search 能力按 **这个类自己的声明** 判定，不再写死 false。
          *
@@ -129,8 +128,9 @@ impl CspProvider {
          * ```
          */
         let capabilities = crate::model::Capabilities {
-            vod: unavailable_reason.is_none(),
-            search: site.supports_search(),
+            vod: unavailable_reason.is_none() && !site.is_live() && !site.is_search_only(),
+            live: unavailable_reason.is_none() && site.is_live(),
+            search: config_error.is_none() && site.supports_configured_search(ext),
             multi_source: unavailable_reason.is_none(),
             ..Default::default()
         };
@@ -191,7 +191,8 @@ impl CspProvider {
     #[cfg(test)]
     pub(crate) fn for_test(id: &str, site: Arc<dyn CspSite>, ext: &str) -> Self {
         let capabilities = crate::model::Capabilities {
-            vod: true,
+            vod: !site.is_live() && !site.is_search_only(),
+            live: site.is_live(),
             search: site.supports_search(),
             multi_source: true,
             ..Default::default()
@@ -328,9 +329,32 @@ fn classify_err(class: &str, e: String) -> ProviderError {
         err.login_kind = Some(kind);
         return err;
     }
+    if matches!(class, super::webdav::WebDAV::CLASS | super::pan_baidu::PanBaidu::CLASS
+        | super::a_list::AList::CLASS | super::xing_guang::XingGuang::CLASS | "TingHai" | "Kuwo") {
+        for (prefix, kind) in [("unauthorized:", ErrorKind::Unauthorized), ("not_found:", ErrorKind::NotFound)] {
+            if let Some(detail) = e.strip_prefix(prefix) {
+                return ProviderError::new(kind, detail.trim().chars().take(200).collect::<String>());
+            }
+        }
+    }
+    for (prefix, kind) in [("network:", ErrorKind::Network), ("parse:", ErrorKind::Parse)] {
+        if let Some(detail) = e.strip_prefix(prefix) {
+            let message = match class {
+                super::all_live::AllLive::CLASS | super::app99::App99::CLASS
+                | super::kanya::Kanya::CLASS | super::webdav::WebDAV::CLASS
+                | super::pan_baidu::PanBaidu::CLASS | super::yuetingba::Yuetingba::CLASS
+                | super::xing_guang::XingGuang::CLASS | super::qiwei::Qiwei::CLASS
+                | super::sao_huo::SaoHuo::CLASS | super::xpg_app::XpgApp::CLASS
+                | super::guoguo::Guoguo::CLASS
+                | super::short_qimao::ShortQimao::CLASS | super::short_hema::ShortHema::CLASS
+                | super::short_xingya::ShortXingya::CLASS
+                | "TingHai" | "Kuwo" => detail.trim(),
+                _ => &e,
+            };
+            return ProviderError::new(kind, message.chars().take(200).collect::<String>());
+        }
+    }
     let head = e.chars().take(200).collect::<String>();
-    if e.starts_with("network:") { return ProviderError::network(head); }
-    if e.starts_with("parse:") { return ProviderError::parse(head); }
     if e.starts_with("unsupported:") { return ProviderError::new(ErrorKind::Unsupported, head); }
     /*
      * ★ 2026-10-28：网盘类 + "要登录"的字眼 ⇒ Unauthorized + login_kind。
@@ -415,6 +439,10 @@ impl MediaProvider for CspProvider {
         &self.manifest
     }
 
+    fn csp_class(&self) -> Option<&'static str> {
+        Some(self.site.class())
+    }
+
     async fn home(&self) -> Result<Vec<Section>> {
         let classes = self.categories_or_probe().await?;
         Ok(classes
@@ -473,13 +501,82 @@ impl MediaProvider for CspProvider {
         Ok(self.page_of(out))
     }
 
+    async fn live_channels(&self) -> Result<Vec<LiveChannel>> {
+        if !self.site.is_live() {
+            return Err(ProviderError::unsupported("该源不支持直播"));
+        }
+        let home = match self.site.fixed_live_categories() {
+            Some(categories) => super::CspHome { categories, items: Vec::new() },
+            None => self.site.home(&self.ext).await
+                .map_err(|e| classify_err(self.site.class(), e))?,
+        };
+        let mut channels = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for item in home.items {
+            if seen.insert(item.id.clone()) {
+                channels.push(LiveChannel {
+                    id: item.id, name: item.title, logo: item.cover,
+                    group: Some("推荐".into()), now_playing: item.subtitle,
+                });
+            }
+        }
+        let mut first_error = None;
+        for category in home.categories {
+            match self.site.list(&category.id, 1, &self.ext).await {
+                Ok(page) => for item in page.items {
+                    if seen.insert(item.id.clone()) {
+                        channels.push(LiveChannel {
+                            id: item.id, name: item.title, logo: item.cover,
+                            group: Some(category.name.clone()), now_playing: item.subtitle,
+                        });
+                    }
+                },
+                Err(error) => { first_error.get_or_insert(error); }
+            }
+        }
+        if channels.is_empty() {
+            if let Some(error) = first_error {
+                return Err(classify_err(self.site.class(), error));
+            }
+        }
+        Ok(channels)
+    }
+
+    async fn live_stream(&self, channel_id: &str) -> Result<Vec<StreamCandidate>> {
+        if !self.site.is_live() {
+            return Err(ProviderError::unsupported("该源不支持直播"));
+        }
+        let detail = self.site.live_detail_for_stream(channel_id, &self.ext).await
+            .map_err(|e| classify_err(self.site.class(), e))?;
+        let mut streams = Vec::new();
+        let mut first_error = None;
+        for episode in detail.episodes {
+            match self.site.play(&episode.flag, &episode.id, &self.ext).await {
+                Ok(plays) => for play in plays {
+                    let kind = StreamKind::from_url(&play.url);
+                    let mut stream = StreamCandidate::new(play.url, kind).with_headers(play.headers);
+                    stream.label = play.label.or_else(|| Some(episode.title.clone()));
+                    stream.hls_query_policy = self.site.hls_query_policy(&stream.url, &self.ext);
+                    streams.push(stream);
+                },
+                Err(error) => { first_error.get_or_insert(error); }
+            }
+        }
+        if streams.is_empty() {
+            return Err(classify_err(self.site.class(), first_error.unwrap_or_else(|| "当前直播没有可用线路".into())));
+        }
+        Ok(streams)
+    }
+
     async fn detail(&self, id: &MediaId) -> Result<MediaDetail> {
         let d = self
             .site
             .detail(&id.native, &self.ext)
             .await
             .map_err(|e| classify_err(self.site.class(), e))?;
-        let d = super::pan_episode_select::expand_detail_with_routing(d, self.pan_routing.as_ref()).await;
+        let d = super::pan_episode_select::expand_detail_with_budget(
+            d, self.pan_routing.as_ref(), self.site.share_expansion_budget(),
+        ).await;
         let mut line_orders = std::collections::HashMap::<String, u32>::new();
         let episodes: Vec<Episode> = d
             .episodes
@@ -518,6 +615,10 @@ impl MediaProvider for CspProvider {
                 });
             }
         }
+        let mut meta = serde_json::Map::new();
+        if self.site.detail_owns_episode_catalogue() {
+            meta.insert("episode_catalogue_in_detail".into(), true.into());
+        }
         Ok(MediaDetail {
             id: MediaId::new(&self.manifest.id, d.id),
             title: d.title,
@@ -525,7 +626,7 @@ impl MediaProvider for CspProvider {
             description: d.description,
             badges: Vec::new(),
             kind: MediaKind::Movie,
-            meta: serde_json::Map::new(),
+            meta,
             sources,
             episodes,
         })
@@ -572,9 +673,15 @@ impl MediaProvider for CspProvider {
             order: req.episode_order.or_else(|| context.as_ref().map(|c| c.1)),
         };
         // Bare item IDs need detail lookup; explicit selection still takes precedence.
-        let explicit_selected = req.episode_id.as_deref().is_some_and(|id| !id.trim().is_empty());
-        let episode = if episode_id_is_direct_play(&episode)
-            || (explicit_selected && self.site.accepts_selected_episode_id(&episode)) {
+        let xbpq = self.site.class() == super::xbpq::Xbpq::CLASS;
+        let explicit_selected = req.episode_id.as_deref().is_some_and(|selected_id| {
+            !selected_id.trim().is_empty() && (!xbpq || selected_id.trim() != id.native)
+        });
+        let episode_is_content_id = !explicit_selected;
+        let episode = if !(xbpq && episode_is_content_id)
+            && !self.site.requires_detail_for_play(&episode)
+            && (episode_id_is_direct_play(&episode)
+                || (explicit_selected && self.site.accepts_selected_episode_id(&episode))) {
             episode
         } else {
             let d = self
@@ -584,9 +691,16 @@ impl MediaProvider for CspProvider {
                 .map_err(|e| classify_err(self.site.class(), e))?;
             super::pan_playback_guard::check_current()
                 .map_err(|e| classify_err(self.site.class(), e))?;
-            let d = super::pan_episode_select::expand_detail_with_routing(d, self.pan_routing.as_ref()).await;
+            let d = super::pan_episode_select::expand_detail_with_budget(
+                d, self.pan_routing.as_ref(), self.site.share_expansion_budget(),
+            ).await;
             let default_group = source == Some("default") && explicit_flag.is_none()
                 && d.episodes.iter().any(|e| e.flag.is_empty() || e.flag == "default");
+            if xbpq && !flag.is_empty() && !default_group && !d.episodes.is_empty()
+                && !d.episodes.iter().any(|episode| episode.flag == flag)
+            {
+                return Err(ProviderError::new(ErrorKind::NotFound, "所选线路不存在，请重新选择"));
+            }
             let episodes: Vec<_> = d.episodes.iter().enumerate()
                 .filter(|(_, episode)| {
                     if !flag.is_empty() { episode.flag == flag }
@@ -594,6 +708,16 @@ impl MediaProvider for CspProvider {
                     else { true }
                 })
                 .collect();
+            if xbpq && !spec.title.trim().is_empty()
+                && !episodes.iter().any(|(_, episode)| episode.title.trim() == spec.title.trim())
+                && d.episodes.iter().any(|episode| {
+                    episode.title.trim() == spec.title.trim()
+                        && (!flag.is_empty() && episode.flag != flag
+                            || default_group && !episode.flag.is_empty() && episode.flag != "default")
+                })
+            {
+                return Err(ProviderError::new(ErrorKind::Other, "剧集与所选线路不一致，请重新选择"));
+            }
             let first = episodes.first()
                 .ok_or_else(|| ProviderError::new(ErrorKind::NotFound, "这个条目没有可播放的剧集"))?;
             let mut fallback_orders = std::collections::HashMap::<&str, u32>::new();
@@ -611,8 +735,31 @@ impl MediaProvider for CspProvider {
                     && !share.share_id.is_empty()
             };
             // An unexpanded share is not a concrete file: keep the selection for fresh listing.
+            let distinct_lines: std::collections::HashSet<_> = episodes.iter()
+                .map(|(_, episode)| line_code(&episode.flag))
+                .collect();
+            let line_scoped = !flag.is_empty() || default_group || distinct_lines.len() <= 1;
             let selected_index = if sole_share || (spec.title.is_empty() && spec.order.is_none()) {
                 0
+            } else if xbpq && line_scoped && spec.order.is_some_and(|order| order > 0) {
+                let order = spec.order.expect("guarded positive order");
+                let index = usize::try_from(order - 1)
+                    .map_err(|_| ProviderError::new(ErrorKind::NotFound, "所选集序号无效，请刷新详情后选择"))?;
+                let Some((_, selected)) = episodes.get(index) else {
+                    return Err(ProviderError::new(ErrorKind::NotFound, format!("所选线路没有第{order}集，请刷新详情后选择")));
+                };
+                if !spec.title.trim().is_empty()
+                    && !selected.title.trim().is_empty()
+                    && selected.title.trim() != spec.title.trim()
+                    && d.episodes.iter().any(|episode| episode.title.trim() == spec.title.trim())
+                {
+                    return Err(ProviderError::new(ErrorKind::Other, "剧集与所选线路不一致，请重新选择"));
+                }
+                index
+            } else if xbpq && !line_scoped && spec.order.is_some_and(|order| order > 0)
+                && spec.title.trim().is_empty()
+            {
+                return Err(ProviderError::new(ErrorKind::Other, "请先选择播放线路，再按集序播放"));
             } else {
                 super::pan_episode_select::pick_episode_index(&spec, &names)
                     .map_err(|e| classify_err(self.site.class(), e))?
@@ -666,7 +813,8 @@ impl MediaProvider for CspProvider {
                     return Err(ProviderError::new(ErrorKind::NotFound, "网盘分享地址缺少有效的分享标识，不能作为媒体播放"));
                 }
             }
-            let mut c = StreamCandidate::new(p.url, StreamKind::Mp4).with_headers(p.headers);
+            let kind = if self.site.is_audio_only() { StreamKind::AudioOnly } else { StreamKind::Mp4 };
+            let mut c = StreamCandidate::new(p.url, kind).with_headers(p.headers);
             c.hls_query_policy = self.site.hls_query_policy(&c.url, &self.ext);
             if c.hls_query_policy.is_some() { c.kind = StreamKind::Hls; }
             if let Some(label) = p.label {
@@ -698,13 +846,17 @@ pub async fn probe_categories(
     client: &reqwest::Client,
     proxy: Option<Arc<crate::proxy::ProxyStore>>,
 ) -> std::result::Result<Vec<TvboxCategoryEntry>, String> {
-    let site: Arc<dyn CspSite> = if super::class_of(api) == Some(super::xbpq::Xbpq::CLASS) {
+    let site: Arc<dyn CspSite> = if proxy.is_none() && super::class_of(api) == Some(super::xbpq::Xbpq::CLASS) {
         Arc::new(super::xbpq::Xbpq::with_client(client.clone()))
     } else {
         route(api).ok_or_else(|| super::unimplemented_reason(api))?
     };
     if let Some(proxy) = proxy {
         site.set_http_context(proxy, "tvbox");
+    }
+    site.validate_config(ext)?;
+    if site.is_search_only() {
+        return Ok(Vec::new());
     }
     let home = site.home(ext).await?;
     if home.categories.is_empty() {
@@ -859,7 +1011,9 @@ mod tests {
     }
 
     struct EpisodeFixtureSite {
+        class: &'static str,
         episodes: Vec<crate::csp::CspEpisode>,
+        resolve_play: bool,
         details: std::sync::atomic::AtomicUsize,
         plays: std::sync::atomic::AtomicUsize,
         played_ids: std::sync::Mutex<Vec<String>>,
@@ -867,7 +1021,7 @@ mod tests {
 
     #[async_trait]
     impl CspSite for EpisodeFixtureSite {
-        fn class(&self) -> &'static str { "EpisodeFixture" }
+        fn class(&self) -> &'static str { self.class }
         fn supports_search(&self) -> bool { false }
         async fn home(&self, _: &str) -> std::result::Result<crate::csp::CspHome, String> { Ok(Default::default()) }
         async fn list(&self, _: &str, _: u32, _: &str) -> std::result::Result<CspList, String> { Ok(Default::default()) }
@@ -879,16 +1033,89 @@ mod tests {
         async fn play(&self, _: &str, id: &str, _: &str) -> std::result::Result<Vec<crate::csp::CspPlay>, String> {
             self.plays.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.played_ids.lock().unwrap().push(id.into());
-            Err("分享文件不应调用源的播放页解析".into())
+            if self.resolve_play {
+                Ok(vec![crate::csp::CspPlay { url:"https://cdn.example/video.mp4".into(), headers:Default::default(), label:None }])
+            } else {
+                Err("分享文件不应调用源的播放页解析".into())
+            }
         }
     }
 
     fn episode_fixture(episodes: Vec<crate::csp::CspEpisode>) -> Arc<EpisodeFixtureSite> {
+        episode_fixture_as("EpisodeFixture", episodes, false)
+    }
+
+    fn episode_fixture_as(class: &'static str, episodes: Vec<crate::csp::CspEpisode>, resolve_play: bool) -> Arc<EpisodeFixtureSite> {
         Arc::new(EpisodeFixtureSite {
-            episodes, details: std::sync::atomic::AtomicUsize::new(0),
+            class, episodes, resolve_play, details: std::sync::atomic::AtomicUsize::new(0),
             plays: std::sync::atomic::AtomicUsize::new(0),
             played_ids: std::sync::Mutex::new(Vec::new()),
         })
+    }
+
+    #[tokio::test]
+    async fn xbpq_content_url_fallback_reads_detail_and_selects_within_line() {
+        let episodes = vec![
+            crate::csp::CspEpisode { id:"https://cdn.example/a1.mp4".into(), title:"Line A".into(), flag:"Line A".into() },
+            crate::csp::CspEpisode { id:"https://cdn.example/b1.mp4".into(), title:"Line B".into(), flag:"Line B".into() },
+            crate::csp::CspEpisode { id:"https://cdn.example/b2.mp4".into(), title:"Line B".into(), flag:"Line B".into() },
+        ];
+        let work = "https://catalogue.example/detail/work";
+        let site = episode_fixture_as(super::super::xbpq::Xbpq::CLASS, episodes, true);
+        let provider = CspProvider::for_test("xbpq-autoplay", site.clone(), "{}");
+        let media = provider.resolve(&MediaId::new("xbpq-autoplay", work), &PlayRequest {
+            episode_id: Some(work.into()), source_code: Some("Line B".into()),
+            episode_order: Some(2), ..Default::default()
+        }).await.unwrap();
+
+        assert_eq!(*site.played_ids.lock().unwrap(), ["https://cdn.example/b2.mp4"]);
+        assert_eq!(site.details.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(media[0].url, "https://cdn.example/video.mp4");
+    }
+
+    #[tokio::test]
+    async fn xbpq_without_a_unique_line_does_not_guess_from_flattened_order() {
+        let site = episode_fixture_as(super::super::xbpq::Xbpq::CLASS, vec![
+            crate::csp::CspEpisode { id:"https://cdn.example/a1.mp4".into(), title:"Line A".into(), flag:"Line A".into() },
+            crate::csp::CspEpisode { id:"https://cdn.example/b1.mp4".into(), title:"Line B".into(), flag:"Line B".into() },
+        ], true);
+        let provider = CspProvider::for_test("xbpq-autoplay", site.clone(), "{}");
+        let error = provider.resolve(&MediaId::new("xbpq-autoplay", "https://catalogue.example/detail/work"), &PlayRequest {
+            episode_order: Some(2), ..Default::default()
+        }).await.unwrap_err();
+
+        assert!(error.message.contains("选择播放线路"));
+        assert!(site.played_ids.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn xbpq_unknown_line_is_not_reported_as_an_empty_catalogue() {
+        let site = episode_fixture_as(super::super::xbpq::Xbpq::CLASS, vec![
+            crate::csp::CspEpisode { id:"https://cdn.example/a1.mp4".into(), title:"Line A".into(), flag:"Line A".into() },
+        ], true);
+        let provider = CspProvider::for_test("xbpq-autoplay", site.clone(), "{}");
+        let error = provider.resolve(&MediaId::new("xbpq-autoplay", "https://catalogue.example/detail/work"), &PlayRequest {
+            source_code: Some("Line Missing".into()), ..Default::default()
+        }).await.unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::NotFound);
+        assert!(error.message.contains("所选线路不存在"));
+        assert!(site.played_ids.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn xbpq_explicit_episode_url_bypasses_content_detail_lookup() {
+        let site = episode_fixture_as(super::super::xbpq::Xbpq::CLASS, vec![], true);
+        let provider = CspProvider::for_test("xbpq-autoplay", site.clone(), "{}");
+        let episode = "https://cdn.example/episode-2.html";
+        let media = provider.resolve(&MediaId::new("xbpq-autoplay", "https://catalogue.example/detail/work"), &PlayRequest {
+            episode_id: Some(episode.into()), episode_title: Some("第二集".into()),
+            ..Default::default()
+        }).await.unwrap();
+
+        assert_eq!(site.details.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(*site.played_ids.lock().unwrap(), [episode]);
+        assert_eq!(media[0].url, "https://cdn.example/video.mp4");
     }
 
     #[tokio::test]
@@ -1203,7 +1430,7 @@ mod tests {
         assert!(crate::csp::pan_web_share::PanWebShare::new().supports_search(), "PanWebShare 已真网络验证");
         assert!(crate::csp::zhinan::Zhinan::new().supports_search(), "4KZhinan 已实现（未真网络验证，注释写明）");
         assert!(crate::csp::app99::App99::new().supports_search(), "App99 已实现（未单独真网络验证，注释写明）");
-        assert!(!crate::csp::first_aid::FirstAid::new().supports_search(), "FirstAid 是占位 Err");
+        assert!(crate::csp::first_aid::FirstAid::new().supports_search(), "FirstAid 解析真实视频搜索结果");
         assert!(!crate::csp::ikanbot::Ikanbot::new().supports_search(), "Ikanbot 搜索入口未确认");
     }
 
@@ -1261,5 +1488,44 @@ mod tests {
             classify_err("Bili", "csp_X 尚未实现".into()).kind,
             ErrorKind::Unsupported
         );
+    }
+
+    #[tokio::test]
+    async fn cloud_catalogue_detail_disconnect_is_a_network_error() {
+        for (api, native_id, message) in [
+            (
+                "csp_XingGuang",
+                "867fdd8b-356e-4637-ae92-80e354fc0a34",
+                "星光页面请求未完成，请检查源连接或代理",
+            ),
+            (
+                "csp_Qiwei",
+                "/mv/469621.html",
+                "Qiwei 页面请求未完成，请检查源连接或代理",
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let origin = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                drop(socket);
+            });
+            let provider = CspProvider::new("cloud-catalogue", "Fixture", api, &base, vec![], false, false).unwrap();
+            let result = provider.detail(&MediaId::new("cloud-catalogue", native_id)).await;
+            origin.await.unwrap();
+            let error = result.err().expect("the local endpoint disconnected");
+            assert_eq!(error.kind, ErrorKind::Network, "{api}");
+            assert_eq!(error.message, message, "{api}");
+        }
+    }
+
+    #[test]
+    fn xing_guang_detail_not_found_has_a_readable_message() {
+        let error = classify_err(
+            "XingGuang",
+            "not_found: 星光未找到这部影片，请从目录或搜索结果重新选择".into(),
+        );
+        assert_eq!(error.kind, ErrorKind::NotFound);
+        assert_eq!(error.message, "星光未找到这部影片，请从目录或搜索结果重新选择");
     }
 }

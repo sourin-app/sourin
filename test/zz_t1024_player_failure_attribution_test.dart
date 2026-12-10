@@ -54,6 +54,17 @@ PlaybackFailureKind kindOf(String text, {Duration? elapsed}) =>
     PlaybackErrorText.classify(text, elapsed: elapsed).kind;
 
 void main() {
+  test('WebDAV attribution follows its actual 50 second player timeout', () {
+    PlaybackFailureKind policy(int elapsed, {String message = kOwnerMpvFailure}) =>
+        PlaybackErrorText.classify(message, hadCandidates: true,
+            elapsed: Duration(milliseconds: elapsed), networkTimeoutSeconds: 50).kind;
+    expect(policy(50000), PlaybackFailureKind.timeout);
+    expect(policy(5000), isNot(PlaybackFailureKind.timeout));
+    expect(policy(49400), isNot(PlaybackFailureKind.timeout));
+    expect(policy(50600), isNot(PlaybackFailureKind.timeout));
+    expect(policy(50000, message: kRefused), PlaybackFailureKind.proxy);
+  });
+
   setUpAll(() {
     final dll = File('build/windows/x64/libmpv/libmpv-2.dll');
     if (dll.existsSync()) {
@@ -151,20 +162,13 @@ void main() {
             '把 `kPlaybackNetworkTimeoutSeconds` 注入成 7 ⇒ 窗口变成 6.5~7.5s ⇒ '
             '本条**必须红**（证明窗口真的跟着常量走，不是写死 5.0）');
 
-    // 源码判据：窗口表达式必须引用常量，不许写字面量
-    final src = File('lib/core/sourin_api.dart').readAsStringSync();
-    expect(src, contains('Duration? elapsed,'),
-        reason: '★★ `classify` 的签名里必须有 elapsed（跨文件契约）');
-    expect(src, contains('final timeoutWindow = Duration(seconds: kPlaybackNetworkTimeoutSeconds);'),
-        reason: '★★★ 窗口必须**算出来** —— 计划里最容易踩空的一条：'
-            '把 network-timeout 调大后，写死的 5.0 会让这一档变成死档');
-    expect(src, contains('kPlaybackTimeoutWindowSlack'),
-        reason: '★ 容差也必须来自常量');
-    expect(
-        RegExp(r'timeoutWindow\s*[+-]\s*Duration\(seconds:\s*5')
-            .hasMatch(src),
-        isFalse,
-        reason: '★★ 窗口里不许出现字面量 5');
+    // A per-registration budget must change the observed classification.
+    expect(PlaybackErrorText.classify(kOwnerMpvFailure,
+        elapsed: const Duration(milliseconds: 6500), networkTimeoutSeconds: 7).kind,
+        PlaybackFailureKind.timeout);
+    expect(PlaybackErrorText.classify(kOwnerMpvFailure,
+        elapsed: const Duration(milliseconds: 5100), networkTimeoutSeconds: 7).kind,
+        isNot(PlaybackFailureKind.timeout));
   });
 
   testWidgets('⑤ 起播失败路径**真的**把 elapsed 传进归因（5.1 秒 ⇒ timeout）', (t) async {
@@ -220,9 +224,10 @@ void main() {
     final player = File('lib/ui/player_page.dart').readAsStringSync();
     expect(player, contains("'network-timeout'"),
         reason: '★★ 点播播放器必须显式下发这条（改前只有直播组件设过 3 秒）');
-    expect(player, contains("'\$kPlaybackNetworkTimeoutSeconds'"),
+    expect(player, contains("'\$_networkTimeoutSeconds'"),
         reason: '★★★ 下发的值必须来自常量 —— '
             '归因窗口与 mpv 实际等待时间必须是同一个数字');
+    expect(player, contains('networkTimeoutSeconds: _networkTimeoutSeconds'));
     expect(player, contains('elapsed: _startFailureElapsed'),
         reason: '★★★ 渲染路径那次 classify 必须把真实耗时传进去');
     expect(player, contains('_startFailureElapsed = elapsed;'),

@@ -371,6 +371,12 @@ fn as_string(v: Option<&serde_json::Value>) -> Option<String> {
 
 #[async_trait]
 impl CspSite for SportsKafei {
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy { self.client.set_discovery_proxy(proxy); }
+        true
+    }
+    fn is_live(&self) -> bool { true }
+
     fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
         self.client.set_proxy(proxy, provider);
     }
@@ -445,7 +451,8 @@ impl CspSite for SportsKafei {
         Ok(vec![CspPlay {
             url: id.to_string(),
             headers: Vec::new(),
-            label: Some("直播".to_string()),
+            // Keep the room's signal name (e.g. live 1/live 2) at the bridge.
+            label: None,
         }])
     }
 
@@ -720,6 +727,7 @@ mod tests {
         assert_eq!(plays.len(), 1);
         assert_eq!(plays[0].url, url, "★ 不许改写直链");
         assert!(plays[0].headers.is_empty(), "DEX 的 header 是空对象");
+        assert!(plays[0].label.is_none(), "保留详情中的线路名称，不把所有线路覆盖成直播");
     }
 
     #[tokio::test]

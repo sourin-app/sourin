@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════════════
-//  csp_LocalFile —— 「本地目录当片源」的 Rust 实现（**本批不注册**）
+//  csp_LocalFile —— 将手动选择的目录作为 TVBox 片源
 // ═══════════════════════════════════════════════════════════════════════
 //
 // # 取证（DEX 常量逐字，`.probe/csp-parity/LocalFile.txt` + `dex_const_strings.py`）
@@ -19,16 +19,7 @@
 // b       playerContent 的返回键：parse / playUrl / url
 // ```
 //
-// # ★ 为什么**没有** `register_site!`（三条判据逐条对照）
-// ```text
-// ① 订阅（100 站）里 `csp_LocalFile` = **0 站**（本地目录不可能写进公共订阅）❌
-// ② host/path：**只能来自 ext** —— DEX 的 `init` 把 ext 原样存进字段 `a`，
-//    全类没有任何默认目录常量；ext 为空时无处可读 ❌
-// ③ 真文件读数：无 ext ⇒ 没有可列出的目录 ❌
-// ⇒ **做实现、不注册**（注册会变成 state.rs 里「类即源」的一条空源：
-//    用户点进去只会看到「请填目录」，那正是本仓最忌讳的「看起来有、其实没有」）
-// ```
-// ★ 一旦某份配置给了 `ext = {"path":"D:/影视"}`（或直接给目录路径），本实现即可用。
+// 参考订阅的本机文件条目没有 ext。只有手动导入提供目录时才会访问文件系统。
 //
 // # ext 的两种形态（都支持，顺序固定）
 // ```text
@@ -54,18 +45,23 @@
 // ```
 
 use async_trait::async_trait;
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+};
 
 use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPlay, CspSite};
 
 /// 分类 id（DEX 的 homeContent 只给一个分类；本地根目录）
 const ROOT_ID: &str = "0";
+const ITEM_PREFIX: &str = "local/";
 
 /// 分类名（DEX 逐字）
 const ROOT_NAME: &str = "本地文件";
 
 /// 一页多少条（DEX 有 limit/total 分页；本地目录用固定页长）
 const PAGE_SIZE: usize = 100;
+const MAX_SCANNED_ENTRIES: usize = 20_000;
 
 /// DEX `checkstring` 的扩展名（逐字 18 项）
 ///
@@ -73,7 +69,7 @@ const PAGE_SIZE: usize = 100;
 ///   所以下面 `is_media` 额外认 `.mp4` / `.m4v`（否则最常见的 mp4 反而放不出来）。
 const MEDIA_EXTS: &[&str] = &[
     ".flac", ".ape", ".avi", ".wmv", ".rm", ".3gp", ".mov", ".mp", ".m4", ".vob", ".ts", ".webm",
-    ".dat", ".m3u", ".mkv", ".flv", ".aac", ".wma",
+    ".dat", ".mkv", ".flv", ".aac", ".wma",
 ];
 
 pub struct LocalFile;
@@ -93,7 +89,7 @@ impl LocalFile {
     /// · 写了但路径不存在      ⇒ 「目录不存在：<路径>」
     /// · 存在但不是目录        ⇒ 「不是目录：<路径>」
     /// ```
-    pub fn root_of(ext: &str) -> Result<PathBuf, String> {
+    fn configured_path(ext: &str) -> Result<PathBuf, String> {
         let raw = ext.trim();
         if raw.is_empty() || raw == "null" {
             return Err("LocalFile 需要 ext 里的本地目录路径（例如 \
@@ -105,8 +101,7 @@ impl LocalFile {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
                 for k in ["path", "dir", "folder"] {
                     if let Some(s) = v.get(k).and_then(|x| x.as_str()) {
-                        let s = s.trim();
-                        if !s.is_empty() {
+                        if !s.trim().is_empty() {
                             cand = s.to_string();
                             break;
                         }
@@ -115,60 +110,104 @@ impl LocalFile {
                 if cand.is_empty() {
                     if let Some(arr) = v.get("site").and_then(|x| x.as_array()) {
                         if let Some(s) = arr.iter().filter_map(|x| x.as_str()).next() {
-                            cand = s.trim().to_string();
+                            cand = s.to_string();
                         }
                     }
                 }
             }
         }
         if cand.is_empty() {
-            cand = raw.trim_matches('"').trim().to_string();
+            cand = raw.trim_matches('"').to_string();
         }
-        let p = PathBuf::from(&cand);
-        let p = if p.is_absolute() {
-            p
-        } else {
-            std::env::current_dir()
-                .map_err(|e| format!("取当前工作目录失败（无法解析相对路径 {cand}）：{e}"))?
-                .join(p)
-        };
-        if !p.exists() {
-            return Err(format!("目录不存在：{}", p.display()));
+        let path = PathBuf::from(&cand);
+        if !path.is_absolute()
+            || path.parent().is_none()
+            || path
+                .components()
+                .any(|component| component == Component::ParentDir)
+        {
+            return Err("请选择本机上的一个文件夹，填写完整目录路径".into());
         }
-        if !p.is_dir() {
-            return Err(format!("不是目录：{}（ext 要给目录，不是单个文件）", p.display()));
+        #[cfg(windows)]
+        if !matches!(path.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::Disk(_)))
+        {
+            return Err("请选择本机磁盘上的文件夹".into());
         }
-        Ok(p)
+        Ok(path)
+    }
+
+    fn root_of(ext: &str) -> Result<PathBuf, String> {
+        let path = Self::configured_path(ext)?;
+        for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            let metadata = fs::symlink_metadata(ancestor).map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => "本机目录不存在，请重新选择".to_string(),
+                _ => "无法读取本机目录，请检查目录访问权限".to_string(),
+            })?;
+            if !metadata.is_dir() || is_link(&metadata) {
+                return Err("所选路径不是目录，或经过目录链接，请选择实际文件夹".into());
+            }
+        }
+        let root = fs::canonicalize(path).map_err(|_| "无法打开所选本机目录")?;
+        if root.parent().is_none() {
+            return Err("请选择一个文件夹".into());
+        }
+        #[cfg(windows)]
+        if !matches!(root.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_)))
+        {
+            return Err("请选择本机磁盘上的文件夹".into());
+        }
+        Ok(root)
+    }
+
+    pub(crate) fn selected_directory(directory: &str) -> Result<(String, String), String> {
+        let root = Self::root_of(&serde_json::json!({"path": directory}).to_string())?;
+        let name = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("无法读取目录名称")?;
+        let path = root.to_str().ok_or("无法读取目录路径")?;
+        #[cfg(windows)]
+        let path = path.strip_prefix(r"\\?\").ok_or("无法读取本机目录路径")?;
+        Ok((path.to_owned(), name.to_owned()))
     }
 
     /// 列目录：**文件夹在前**，然后按名字排序的媒体文件
     ///
     /// ★ 纯函数式（`fn(dir) -> Vec`）：单测直接用真目录，不需要网络。
-    pub fn entries(dir: &Path) -> Result<Vec<CspItem>, String> {
-        let rd = std::fs::read_dir(dir)
-            .map_err(|e| format!("读目录失败：{}（{e}）", dir.display()))?;
+    fn entries(root: &Path, dir: &Path) -> Result<Vec<CspItem>, String> {
+        let rd = fs::read_dir(dir).map_err(|_| "无法读取本机文件夹")?;
         let mut items: Vec<CspItem> = Vec::new();
-        for ent in rd.flatten() {
+        for (index, entry) in rd.enumerate() {
+            if index == MAX_SCANNED_ENTRIES {
+                return Err("本机目录条目过多，请选择更小的文件夹".into());
+            }
+            let ent = entry.map_err(|_| "无法读取本机目录条目")?;
             let p = ent.path();
-            let name = p
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if name.is_empty() || name.starts_with('.') {
+            let Some(name) = p.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
                 continue;
             }
-            let Ok(meta) = ent.metadata() else { continue };
+            let Ok(meta) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if is_link(&meta) {
+                continue;
+            }
             if meta.is_dir() {
                 items.push(CspItem {
-                    id: p.to_string_lossy().to_string(),
-                    title: name,
+                    id: relative_id(root, &p),
+                    title: name.to_owned(),
                     cover: None,
                     subtitle: Some("文件夹".to_string()),
                 });
-            } else if is_media(&name) {
+            } else if meta.is_file() && is_media(name) {
                 items.push(CspItem {
-                    id: p.to_string_lossy().to_string(),
-                    title: name,
+                    id: relative_id(root, &p),
+                    title: name.to_owned(),
                     cover: None,
                     subtitle: Some(human_size(meta.len())),
                 });
@@ -180,28 +219,93 @@ impl LocalFile {
             let bf = b.subtitle.as_deref() == Some("文件夹");
             bf.cmp(&af)
                 .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                .then_with(|| a.id.cmp(&b.id))
         });
         Ok(items)
     }
 
-    /// 目录里的**媒体文件**（详情页的剧集来源；非递归）
-    fn media_files(dir: &Path) -> Vec<PathBuf> {
-        let mut out: Vec<PathBuf> = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for ent in rd.flatten() {
-                let p = ent.path();
-                if p.is_file()
-                    && p.file_name()
-                        .map(|n| is_media(&n.to_string_lossy()))
-                        .unwrap_or(false)
-                {
-                    out.push(p);
+    fn media_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+        let mut dirs = vec![dir.to_owned()];
+        let mut files = Vec::new();
+        let mut scanned = 0;
+        while let Some(dir) = dirs.pop() {
+            let entries = fs::read_dir(&dir).map_err(|_| "无法读取本机文件夹")?;
+            for entry in entries {
+                scanned += 1;
+                if scanned > MAX_SCANNED_ENTRIES {
+                    return Err("本机目录条目过多，请选择更小的文件夹".into());
+                }
+                let entry = entry.map_err(|_| "无法读取本机目录条目")?;
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else { continue };
+                if name.starts_with('.') {
+                    continue;
+                }
+                let path = entry.path();
+                let Ok(metadata) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if is_link(&metadata) {
+                    continue;
+                }
+                if metadata.is_dir() {
+                    dirs.push(path);
+                } else if metadata.is_file() && is_media(name) {
+                    files.push(path);
                 }
             }
         }
-        out.sort();
-        out
+        files.sort();
+        Ok(files)
     }
+}
+
+fn is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
+fn inside_root(root: &Path, id: &str) -> Result<PathBuf, String> {
+    let id = id
+        .strip_prefix(ITEM_PREFIX)
+        .filter(|id| !id.is_empty())
+        .ok_or("本机条目无效")?;
+    let mut path = root.to_owned();
+    for component in Path::new(id).components() {
+        let Component::Normal(name) = component else {
+            return Err("路径超出所选目录".into());
+        };
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') || (cfg!(windows) && name_str.contains(':')) {
+            return Err("路径超出所选目录".into());
+        }
+        path.push(name);
+        let metadata = fs::symlink_metadata(&path).map_err(|_| "本机文件或目录不存在")?;
+        if is_link(&metadata) {
+            return Err("本机片源无法打开文件或目录链接".into());
+        }
+    }
+    let resolved = fs::canonicalize(path).map_err(|_| "本机文件或目录不存在")?;
+    if !resolved.starts_with(root) || resolved == root {
+        return Err("路径超出所选目录".into());
+    }
+    Ok(resolved)
+}
+
+fn relative_name(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .expect("listed path is inside root")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn relative_id(root: &Path, path: &Path) -> String {
+    format!("{ITEM_PREFIX}{}", relative_name(root, path))
 }
 
 impl Default for LocalFile {
@@ -233,26 +337,25 @@ fn human_size(n: u64) -> String {
     }
 }
 
-/// 本地路径 → `file://`（播放器认这个 scheme，见 `lib/main.dart` 的本地起播）
-///
-/// ```text
-/// D:\影视\a.mp4  ⇒ file:///D:/影视/a.mp4
-/// /sdcard/a.mp4  ⇒ file:///sdcard/a.mp4
-/// ```
-/// ★ 不做百分号编码：与 App 自己的本地起播逐字同形（`file:///$p`，`p` 只把反斜杠换正斜杠）。
-pub fn file_url(path: &Path) -> String {
-    let s = path.to_string_lossy().replace('\\', "/");
-    if s.starts_with("file://") {
-        return s;
-    }
-    if s.starts_with('/') {
-        format!("file://{s}")
-    } else {
-        format!("file:///{s}")
+fn file_url(path: &Path) -> Result<String, String> {
+    reqwest::Url::from_file_path(path)
+        .map(String::from)
+        .map_err(|_| "无法生成本机文件播放地址".to_string())
+}
+
+fn page_of(all: Vec<CspItem>, page: u32) -> CspList {
+    let page = page.max(1);
+    let start = ((page - 1) as usize).saturating_mul(PAGE_SIZE);
+    let total = all.len();
+    CspList {
+        items: all.into_iter().skip(start).take(PAGE_SIZE).collect(),
+        page,
+        page_count: Some(total.div_ceil(PAGE_SIZE).max(1) as u32),
+        total: Some(total as u64),
     }
 }
 
-// ══ ⚠️ **没有 `register_site!`**（原因见文件头：缺 ①②③）══
+crate::csp::register_site!(LocalFile);
 
 #[async_trait]
 impl CspSite for LocalFile {
@@ -260,16 +363,31 @@ impl CspSite for LocalFile {
         Self::CLASS
     }
 
+    fn needs_ext(&self) -> bool {
+        true
+    }
+
+    fn validate_config(&self, ext: &str) -> Result<(), String> {
+        Self::configured_path(ext).map(|_| ())
+    }
+
+    fn detail_owns_episode_catalogue(&self) -> bool {
+        true
+    }
+
+    fn accepts_selected_episode_id(&self, id: &str) -> bool {
+        id.strip_prefix(ITEM_PREFIX)
+            .and_then(|id| Path::new(id).file_name())
+            .and_then(|name| name.to_str())
+            .is_some_and(is_media)
+    }
+
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
         let root = Self::root_of(ext)?;
-        let items = Self::entries(&root)?;
-        if items.is_empty() {
-            return Err(format!(
-                "目录 {} 里没有可列出的条目（空目录，或只有非媒体文件）——\
-                 本类不把「空目录」说成「这个源没内容」",
-                root.display()
-            ));
-        }
+        let items = Self::entries(&root, &root)?
+            .into_iter()
+            .take(PAGE_SIZE)
+            .collect();
         Ok(CspHome {
             categories: vec![CspCategory {
                 id: ROOT_ID.to_string(),
@@ -281,76 +399,38 @@ impl CspSite for LocalFile {
 
     async fn list(&self, tid: &str, page: u32, ext: &str) -> Result<CspList, String> {
         let root = Self::root_of(ext)?;
-        let tid = tid.trim();
         let dir = if tid.is_empty() || tid == ROOT_ID {
-            root
+            root.clone()
         } else {
-            let p = PathBuf::from(tid);
-            if p.is_absolute() {
-                p
-            } else {
-                root.join(p)
-            }
+            inside_root(&root, tid)?
         };
         if !dir.is_dir() {
-            return Err(format!("分类 {tid} 不是可读目录：{}", dir.display()));
+            return Err("所选条目不是目录".into());
         }
-        let all = Self::entries(&dir)?;
-        let page = if page == 0 { 1 } else { page };
-        let start = ((page as usize) - 1) * PAGE_SIZE;
-        if start >= all.len() {
-            if page > 1 {
-                return Ok(CspList {
-                    items: Vec::new(),
-                    page,
-                    page_count: Some(page - 1),
-                    total: Some(all.len() as u64),
-                });
-            }
-            return Err(format!("目录 {} 里没有可列出的条目", dir.display()));
-        }
-        let items: Vec<CspItem> = all
-            .iter()
-            .skip(start)
-            .take(PAGE_SIZE)
-            .cloned()
-            .collect();
-        let page_count = ((all.len() + PAGE_SIZE - 1) / PAGE_SIZE).max(1) as u32;
-        Ok(CspList {
-            items,
-            page,
-            page_count: Some(page_count),
-            total: Some(all.len() as u64),
-        })
+        Ok(page_of(Self::entries(&root, &dir)?, page))
     }
 
-    async fn detail(&self, id: &str, _ext: &str) -> Result<CspDetail, String> {
-        let id = id.trim();
-        if id.is_empty() {
-            return Err("条目 id 为空（本地条目 id 就是文件/文件夹路径）".to_string());
-        }
-        let p = PathBuf::from(id);
-        if !p.exists() {
-            return Err(format!("路径不存在：{id}"));
-        }
+    async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
+        let root = Self::root_of(ext)?;
+        let p = inside_root(&root, id)?;
         let title = p
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| id.to_string());
 
         if p.is_dir() {
-            let files = Self::media_files(&p);
+            let scan_root = p.clone();
+            let files = tokio::task::spawn_blocking(move || Self::media_files(&scan_root))
+                .await
+                .map_err(|_| "本机目录扫描失败")??;
             if files.is_empty() {
                 return Err(format!("文件夹「{title}」里没有可播放的媒体文件"));
             }
             let episodes: Vec<CspEpisode> = files
                 .iter()
                 .map(|f| CspEpisode {
-                    id: f.to_string_lossy().to_string(),
-                    title: f
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_default(),
+                    id: relative_id(&root, f),
+                    title: relative_name(&p, f),
                     flag: "本地".to_string(),
                 })
                 .collect();
@@ -379,36 +459,64 @@ impl CspSite for LocalFile {
         Err(format!("「{title}」不是可播放的本地媒体文件"))
     }
 
-    /// 搜索：本地目录没有索引 ⇒ 明确不支持（不给"空结果"的假成功）
     fn supports_search(&self) -> bool {
-        false
+        true
     }
 
-    async fn search(&self, _kw: &str, _page: u32, _ext: &str) -> Result<CspList, String> {
-        Err("LocalFile 不支持搜索：本地目录没有索引，请在分类里逐级浏览".to_string())
+    async fn search(&self, keyword: &str, page: u32, ext: &str) -> Result<CspList, String> {
+        let keyword = keyword.trim().to_lowercase();
+        if keyword.is_empty() {
+            return Ok(page_of(Vec::new(), page));
+        }
+        let root = Self::root_of(ext)?;
+        tokio::task::spawn_blocking(move || {
+            let items = Self::media_files(&root)?
+                .iter()
+                .filter_map(|path| {
+                    let title = path.file_name()?.to_string_lossy();
+                    let relative = relative_name(&root, path);
+                    if !relative.to_lowercase().contains(&keyword) {
+                        return None;
+                    }
+                    let subtitle = Path::new(&relative)
+                        .parent()
+                        .filter(|dir| !dir.as_os_str().is_empty())
+                        .map(|dir| dir.to_string_lossy().into_owned());
+                    Some(CspItem {
+                        id: format!("{ITEM_PREFIX}{relative}"),
+                        title: title.into_owned(),
+                        cover: None,
+                        subtitle,
+                    })
+                })
+                .collect();
+            Ok(page_of(items, page))
+        })
+        .await
+        .map_err(|_| "本机目录扫描失败")?
     }
 
     /// 取流：本地文件 ⇒ `file://` 直链（播放器原生支持，零网络）
-    async fn play(&self, _flag: &str, id: &str, _ext: &str) -> Result<Vec<CspPlay>, String> {
-        let id = id.trim();
-        if id.is_empty() {
-            return Err("播放 id 为空（本地条目 id 就是文件路径）".to_string());
-        }
-        let p = PathBuf::from(id);
-        if !p.exists() {
-            return Err(format!("文件不存在：{id}"));
-        }
+    async fn play(&self, _flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
+        let root = Self::root_of(ext)?;
+        let p = inside_root(&root, id)?;
         if p.is_dir() {
             return Err(format!(
                 "「{}」是文件夹，不是可播放文件（请先进入文件夹选一集）",
-                p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+                p.file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default()
             ));
         }
-        if !is_media(&p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()) {
+        if !p.is_file()
+            || !p
+                .file_name()
+                .is_some_and(|name| is_media(&name.to_string_lossy()))
+        {
             return Err(format!("「{id}」不是可识别的媒体文件（按扩展名判断）"));
         }
         Ok(vec![CspPlay {
-            url: file_url(&p),
+            url: file_url(&p)?,
             headers: Vec::new(),
             label: Some("本地".to_string()),
         }])
@@ -424,13 +532,18 @@ mod tests {
     use super::*;
 
     fn tmp_dir(tag: &str) -> PathBuf {
-        let mut p = std::env::temp_dir();
-        p.push(format!(
-            "sourin-local-file-{tag}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).expect("建临时目录");
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.test-output/windows-feedback-1204/local-file-tests")
+            .join(format!("{tag}-{}-{run}", std::process::id()));
+        fs::create_dir_all(&p).expect("建临时目录");
+        let p = reqwest::Url::from_file_path(fs::canonicalize(p).unwrap())
+            .unwrap()
+            .to_file_path()
+            .unwrap();
         p
     }
 
@@ -447,10 +560,10 @@ mod tests {
 
     #[test]
     fn media_extensions_follow_the_dex_list_plus_the_truncated_mp4_m4v() {
-        for n in ["a.mkv", "b.FLV", "c.mp4", "d.m4v", "e.ts", "f.m3u"] {
+        for n in ["a.mkv", "b.FLV", "c.mp4", "d.m4v", "e.ts"] {
             assert!(is_media(n), "{n} 应算媒体");
         }
-        for n in ["a.srt", "b.jpg", "c.nfo", "d.txt", "noext"] {
+        for n in ["a.srt", "b.jpg", "c.nfo", "d.txt", "noext", "f.m3u"] {
             assert!(!is_media(n), "{n} 不该算媒体");
         }
     }
@@ -459,11 +572,12 @@ mod tests {
     fn root_of_accepts_raw_path_and_object() {
         let d = tmp_dir("root");
         let raw = d.to_string_lossy().to_string();
-        assert_eq!(LocalFile::root_of(&raw).unwrap(), d);
+        let canonical = fs::canonicalize(&d).unwrap();
+        assert_eq!(LocalFile::root_of(&raw).unwrap(), canonical);
         let obj = format!(r#"{{"path":{:?}}}"#, raw);
-        assert_eq!(LocalFile::root_of(&obj).unwrap(), d);
+        assert_eq!(LocalFile::root_of(&obj).unwrap(), canonical);
         let site = format!(r#"{{"site":[{:?}]}}"#, raw);
-        assert_eq!(LocalFile::root_of(&site).unwrap(), d);
+        assert_eq!(LocalFile::root_of(&site).unwrap(), canonical);
         // 没写 ext ⇒ 可读 Err（文案里必须有「目录」）
         let e = LocalFile::root_of("").expect_err("空 ext 必须 Err");
         assert!(e.contains("目录"), "{e}");
@@ -474,7 +588,6 @@ mod tests {
         let f = touch(&d, "a.mp4", 8);
         let e3 = LocalFile::root_of(&f.to_string_lossy()).expect_err("文件不是目录");
         assert!(e3.contains("不是目录"), "{e3}");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[tokio::test]
@@ -489,23 +602,27 @@ mod tests {
         let h = LocalFile::new().home(&ext).await.expect("首页应成功");
         assert_eq!(h.categories.len(), 1);
         assert_eq!(h.categories[0].name, "本地文件");
-        assert_eq!(h.items.len(), 3, "文件夹 + 2 个媒体（.srt 被跳过）：{:?}", h.items);
+        assert_eq!(
+            h.items.len(),
+            3,
+            "文件夹 + 2 个媒体（.srt 被跳过）：{:?}",
+            h.items
+        );
         assert_eq!(h.items[0].subtitle.as_deref(), Some("文件夹"));
         assert_eq!(h.items[0].title, "子目录");
         assert_eq!(h.items[1].title, "a.mkv");
         assert!(h.items[1].subtitle.as_deref().unwrap_or("").contains("KB"));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[tokio::test]
-    async fn empty_directory_is_error_not_empty_home() {
+    async fn empty_directory_can_be_configured_before_files_arrive() {
         let d = tmp_dir("empty");
         let ext = d.to_string_lossy().to_string();
-        let e = LocalFile::new().home(&ext).await.expect_err("空目录必须 Err");
-        assert!(e.contains("没有可列出的条目"), "{e}");
-        let l = LocalFile::new().list("0", 1, &ext).await.expect_err("空目录列表必须 Err");
-        assert!(l.contains("没有可列出的条目"), "{l}");
-        let _ = std::fs::remove_dir_all(&d);
+        let home = LocalFile::new().home(&ext).await.unwrap();
+        assert!(home.items.is_empty());
+        let list = LocalFile::new().list("0", 1, &ext).await.unwrap();
+        assert_eq!(list.total, Some(0));
+        assert!(list.items.is_empty());
     }
 
     #[tokio::test]
@@ -518,7 +635,7 @@ mod tests {
         let ext = d.to_string_lossy().to_string();
 
         let l = LocalFile::new()
-            .list(&sub.to_string_lossy(), 1, &ext)
+            .list("local/剧集", 1, &ext)
             .await
             .expect("子目录列表应成功");
         assert_eq!(l.items.len(), 2);
@@ -527,12 +644,11 @@ mod tests {
         assert_eq!(l.page_count, Some(1));
         // 越界页：如实回"没有更多"（不是解析失败）
         let p2 = LocalFile::new()
-            .list(&sub.to_string_lossy(), 2, &ext)
+            .list("local/剧集", 2, &ext)
             .await
             .expect("越界页应 Ok 空");
         assert!(p2.items.is_empty());
         assert_eq!(p2.page_count, Some(1));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[tokio::test]
@@ -540,12 +656,12 @@ mod tests {
         let d = tmp_dir("detail");
         let sub = d.join("电影");
         std::fs::create_dir(&sub).unwrap();
-        let f1 = touch(&sub, "上集.mp4", 16);
+        touch(&sub, "上集.mp4", 16);
         touch(&sub, "下集.mkv", 16);
         let ext = d.to_string_lossy().to_string();
 
         let one = LocalFile::new()
-            .detail(&f1.to_string_lossy(), &ext)
+            .detail(&relative_id(&d, &sub.join("上集.mp4")), &ext)
             .await
             .expect("单文件详情应成功");
         assert_eq!(one.episodes.len(), 1);
@@ -553,71 +669,113 @@ mod tests {
         assert_eq!(one.episodes[0].flag, "本地");
 
         let folder = LocalFile::new()
-            .detail(&sub.to_string_lossy(), &ext)
+            .detail("local/电影", &ext)
             .await
             .expect("文件夹详情应成功");
         assert_eq!(folder.episodes.len(), 2);
-        assert!(folder.description.as_deref().unwrap_or("").contains("2 个媒体文件"));
+        assert!(folder
+            .description
+            .as_deref()
+            .unwrap_or("")
+            .contains("2 个媒体文件"));
 
         // 空文件夹 ⇒ Err（不是"0 集"）
         let empty = d.join("空");
         std::fs::create_dir(&empty).unwrap();
         let e = LocalFile::new()
-            .detail(&empty.to_string_lossy(), &ext)
+            .detail("local/空", &ext)
             .await
             .expect_err("空文件夹必须 Err");
         assert!(e.contains("没有可播放的媒体文件"), "{e}");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[tokio::test]
     async fn play_returns_file_url_and_rejects_directories() {
         let d = tmp_dir("play");
-        let f = touch(&d, "a.mp4", 16);
+        let file = touch(&d, " 中文 #%.mp4", 16);
+        fs::create_dir(d.join("子目录")).unwrap();
         let ext = d.to_string_lossy().to_string();
         let got = LocalFile::new()
-            .play("本地", &f.to_string_lossy(), &ext)
+            .play("本地", "local/ 中文 #%.mp4", &ext)
             .await
             .expect("取流应成功");
         assert_eq!(got.len(), 1);
         assert!(got[0].url.starts_with("file://"), "{}", got[0].url);
-        assert!(got[0].url.ends_with("/a.mp4"), "{}", got[0].url);
+        assert!(
+            got[0].url.ends_with("/%20%E4%B8%AD%E6%96%87%20%23%25.mp4"),
+            "{}",
+            got[0].url
+        );
+        assert_eq!(
+            reqwest::Url::parse(&got[0].url)
+                .unwrap()
+                .to_file_path()
+                .unwrap(),
+            file
+        );
         assert!(got[0].headers.is_empty(), "本地文件不需要任何请求头");
         assert_eq!(got[0].label.as_deref(), Some("本地"));
 
         let e = LocalFile::new()
-            .play("本地", &d.to_string_lossy(), &ext)
+            .play("本地", "local/子目录", &ext)
             .await
             .expect_err("文件夹不可播");
         assert!(e.contains("文件夹"), "{e}");
-        let _ = std::fs::remove_dir_all(&d);
+        for id in [
+            "local/../outside.mp4",
+            "local/",
+            "local//outside.mp4",
+            file.to_str().unwrap(),
+        ] {
+            assert!(
+                LocalFile::new().play("本地", id, &ext).await.is_err(),
+                "{id}"
+            );
+        }
     }
 
     #[test]
     fn file_url_forms_match_the_app_local_playback_shape() {
-        assert_eq!(file_url(Path::new(r"D:\影视\a.mp4")), "file:///D:/影视/a.mp4");
-        assert_eq!(file_url(Path::new("/sdcard/a.mp4")), "file:///sdcard/a.mp4");
-        assert_eq!(file_url(Path::new("relative/a.mp4")), "file:///relative/a.mp4");
-        assert_eq!(file_url(Path::new("file:///x.mp4")), "file:///x.mp4");
+        #[cfg(windows)]
+        assert_eq!(
+            file_url(Path::new(r"D:\影视\a.mp4")).unwrap(),
+            "file:///D:/%E5%BD%B1%E8%A7%86/a.mp4"
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            file_url(Path::new("/sdcard/a.mp4")).unwrap(),
+            "file:///sdcard/a.mp4"
+        );
+        assert!(file_url(Path::new("relative/a.mp4")).is_err());
     }
 
-    /// ★ 判据三条缺 ①②③ ⇒ 必须**不注册**
     #[test]
-    fn local_file_must_not_be_registered_without_ext() {
-        let flat = crate::csp::shared::impl_src_only(include_str!("local_file.rs"));
-        assert!(!flat.contains("register_site!(LocalFile)"), "★ 无 ext 不许注册");
-        assert!(
-            !crate::csp::is_implemented("csp_LocalFile"),
-            "★ 不许进注册表（否则 state.rs 会暴露一条空源）"
-        );
+    fn local_file_routes_only_with_explicit_config_and_is_not_discoverable() {
+        let site = crate::csp::route("csp_LocalFile").unwrap();
+        assert!(site.needs_ext());
+        assert!(site.validate_config("").is_err());
+        assert!(!site.discovery_proxy(None));
+        let cfg = serde_json::json!({"sites": [
+            {"type": 3, "api": "csp_LocalFile", "name": "参考空条目"},
+            {"type": 3, "api": "csp_LocalFile?x", "ext": {"path": "D:/local-fixture"}},
+        ]});
+        for base in ["", "https://config.example/sub.json"] {
+            let (jobs, skipped, _) = crate::tvbox::collect_sites(&cfg, base);
+            assert!(jobs.is_empty());
+            assert_eq!(skipped.len(), 2);
+            assert!(skipped.iter().all(|row| row["stage"] == "config"));
+        }
     }
 
     /// 本类不发 HTTP ⇒ 不该出现在 no_proxy 判据的候选集里
     #[test]
     fn this_class_builds_no_http_client_so_the_proxy_rule_does_not_apply() {
         let flat = crate::csp::shared::impl_src_only(include_str!("local_file.rs"));
-        assert!(!flat.contains("Client::builder()"), "★ 本地类不许造 HTTP client");
-        assert!(!flat.contains("reqwest::"), "★ 本地类不许发网络请求");
+        assert!(
+            !flat.contains("Client::builder()"),
+            "★ 本地类不许造 HTTP client"
+        );
+        assert!(!flat.contains("reqwest::Client"), "★ 本地类不许发网络请求");
     }
 
     /// 真读数（真文件系统；`#[ignore]`，必须显式点名 + `CSP_LIVE=1`）
@@ -625,8 +783,6 @@ mod tests {
     /// ```text
     /// CSP_LIVE=1 cargo test --lib csp::local_file:: -- --ignored --nocapture
     /// ```
-    /// ★ 目录建在**仓库内**的 `target/parity-local-live`（gitignored），
-    ///   不是"凭空造一条假读数目录"，而是让实现真的去 `read_dir`/`metadata`。
     #[tokio::test]
     #[ignore = "真文件：CSP_LIVE=1 cargo test --lib csp::local_file:: -- --ignored --nocapture"]
     async fn csp_live_local_file_reads_repo_temp_dir() {
@@ -635,16 +791,19 @@ mod tests {
             Some("1"),
             "★ 真读数用例：显式跑就必须给 CSP_LIVE=1（不给就失败，不许记成 ok）"
         );
-        let root = PathBuf::from("target/parity-local-live");
-        let _ = std::fs::remove_dir_all(&root);
+        let root = tmp_dir("filesystem");
         std::fs::create_dir_all(root.join("剧集")).expect("建目录");
         std::fs::create_dir_all(root.join("空目录")).expect("建空目录");
         std::fs::write(root.join("剧集/01.mp4"), vec![0u8; 4096]).unwrap();
         std::fs::write(root.join("剧集/02.mkv"), vec![0u8; 8192]).unwrap();
         std::fs::write(root.join("单集.flac"), vec![0u8; 1024]).unwrap();
-        std::fs::write(root.join("说明.srt"), b"1
+        std::fs::write(
+            root.join("说明.srt"),
+            b"1
 00:00:01 --> 00:00:02
-").unwrap();
+",
+        )
+        .unwrap();
         let ext = root.to_string_lossy().to_string();
 
         let site = LocalFile::new();
@@ -653,13 +812,19 @@ mod tests {
             "[LIVE] LocalFile home({ext}) ⇒ {} 分类 / {} 条目: {:?}",
             home.categories.len(),
             home.items.len(),
-            home.items.iter().map(|i| i.title.clone()).collect::<Vec<_>>()
+            home.items
+                .iter()
+                .map(|i| i.title.clone())
+                .collect::<Vec<_>>()
         );
         assert_eq!(home.items.len(), 3, "2 个文件夹 + 1 个媒体（.srt 不列）");
 
         let folder_id = home.items[0].id.clone();
         let list = site.list(&folder_id, 1, &ext).await.expect("list 应成功");
-        eprintln!("[LIVE] LocalFile list({folder_id}) ⇒ {} 条", list.items.len());
+        eprintln!(
+            "[LIVE] LocalFile list({folder_id}) ⇒ {} 条",
+            list.items.len()
+        );
         assert_eq!(list.items.len(), 2);
 
         let d = site.detail(&folder_id, &ext).await.expect("detail 应成功");
@@ -671,9 +836,17 @@ mod tests {
         );
         assert_eq!(d.episodes.len(), 2);
 
-        let got = site.play("本地", &d.episodes[0].id, &ext).await.expect("play 应成功");
-        eprintln!("[LIVE] LocalFile play ⇒ url={:?} headers={:?}", got[0].url, got[0].headers);
+        let got = site
+            .play("本地", &d.episodes[0].id, &ext)
+            .await
+            .expect("play 应成功");
+        eprintln!(
+            "[LIVE] LocalFile play ⇒ url={:?} headers={:?}",
+            got[0].url, got[0].headers
+        );
         assert!(got[0].url.starts_with("file://"));
-        let _ = std::fs::remove_dir_all(&root);
+        let search = site.search("02", 1, &ext).await.unwrap();
+        assert_eq!(search.total, Some(1));
+        assert_eq!(search.items[0].id, d.episodes[1].id);
     }
 }

@@ -656,16 +656,8 @@ void main() {
           reason: '★★ ② 必须在 ③ 前面（用户刚点的优先于历史记录）');
     });
 
-    test('★★ 必须校验 id **真的在列表里**（换源后旧 id 会失效）', () {
-      /*
-       * ★ 换源/换线路后剧集列表会变，旧 id 可能已不存在 ⇒
-       *   直接拿来高亮会"一集都不亮"。
-       */
-      final at = src.indexOf('String? get _activeEpisodeId {');
-      final body = src.substring(at, at + 700);
-      expect(body.contains('_episodes.any((e) => e.id == fromPlayer)'), isTrue,
-          reason: '★★ 必须校验 id 在列表里 —— 否则换源后高亮全灭');
-    });
+    // Missing player episodes must not highlight unrelated catalogue rows.
+    // The actual buttons are checked in detail_player_source_sync_test.dart.
 
     test('★★ 释放控制器（dispose）—— 否则反复进页会泄漏', () {
       expect(src.contains('_epsCtrl.dispose()'), isTrue,

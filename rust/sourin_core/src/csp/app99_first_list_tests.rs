@@ -124,11 +124,9 @@ fn directory_request() -> ListRequest {
 }
 
 #[tokio::test]
-async fn app99_first_list_restored_categories_bootstrap_on_the_default_provider_path() {
+async fn app99_first_list_bootstraps_on_the_default_provider_path_with_saved_categories() {
     let fixture = DirectoryFixture::new(UUID_A, KEY_A, "Restored result", false).await;
     let provider = fixture.provider();
-    assert_eq!(provider.home().await.unwrap()[0].title, "Saved category");
-    assert_eq!(provider.categories().await.unwrap()[0].name, "Saved category");
     fixture.assert_routes(&[]);
     let page = provider.list(directory_request()).await
         .expect("a fresh restored provider must bootstrap before its first category request");
@@ -137,6 +135,21 @@ async fn app99_first_list_restored_categories_bootstrap_on_the_default_provider_
     assert_eq!(page.page, 3);
     provider.list(directory_request()).await.unwrap();
     fixture.assert_routes(&["/app/systemInit", "/vod/search", "/vod/search"]);
+}
+
+#[tokio::test]
+async fn app99_restored_directory_shows_current_categories_and_surfaces_request_failures() {
+    let fixture = DirectoryFixture::new(UUID_A, KEY_A, "Current result", false).await;
+    let provider = fixture.provider();
+    assert_eq!(provider.home().await.unwrap()[0].title, "Synthetic directory");
+    assert_eq!(provider.categories().await.unwrap()[0].name, "Synthetic directory");
+    fixture.assert_routes(&["/app/systemInit"]);
+
+    let denied = DirectoryFixture::new(UUID_B, KEY_B, "Denied source", true).await;
+    let error = denied.provider().home().await.unwrap_err();
+    assert_eq!(error.kind, crate::model::ErrorKind::Network);
+    assert!(error.message.contains("HTTP 502"));
+    denied.assert_routes(&["/app/systemInit"]);
 }
 
 #[tokio::test]

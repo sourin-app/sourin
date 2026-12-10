@@ -99,6 +99,33 @@ void main() {
     );
   }
 
+  testWidgets('a current category 502 retries only its original request', (
+    tester,
+  ) async {
+    final requests = <(String, Object?, Object?, Object?)>[];
+    var listCalls = 0;
+    await mount(tester, (command, args) async {
+      requests.add((command, args['provider'], args['category_id'], args['page']));
+      if (command == 'get_categories') return categories;
+      expect(command, 'get_list');
+      if (++listCalls == 1) {
+        throw SourinCoreException('AppGet 分类请求返回 HTTP 502', 'network');
+      }
+      return page('重试后的作品');
+    });
+    expect(find.text('源请求返回 HTTP 502'), findsOneWidget);
+    expect(find.text('这个分类暂无内容'), findsNothing);
+    const original = ('get_list', 'browse-owned', 'a', 1);
+    expect(requests.where((r) => r.$1 == 'get_list'), [original]);
+    final beforeRetry = requests.length;
+    await tester.tap(find.widgetWithText(ui.TextButton, '重试'));
+    await tester.pumpAndSettle();
+    expect(requests.skip(beforeRetry), [original]);
+    expect(find.text('重试后的作品'), findsOneWidget);
+    expect(find.text('源请求返回 HTTP 502'), findsNothing);
+    await finish(tester);
+  });
+
   testWidgets('failed category switch cannot display previous category items', (
     tester,
   ) async {
@@ -194,6 +221,47 @@ void main() {
   );
 
   testWidgets(
+    '502 page retry stays on the same page and unknown empty page stops loading',
+    (tester) async {
+      final requests = <int>[];
+      var failPageTwo = true;
+      await mount(tester, (command, args) async {
+        if (command == 'get_categories') return categories;
+        final requested = args['page'] as int;
+        requests.add(requested);
+        if (requested == 2 && failPageTwo) {
+          throw SourinCoreException('HTTP 502', 'network');
+        }
+        if (requested == 1) {
+          return {
+            ...page('第一页作品', page: 1, pageCount: 2),
+            'total': 2,
+          };
+        }
+        return {'items': <Object>[], 'page': 2, 'page_count': null, 'total': null};
+      });
+      final state = tester.state<BrowsePageState>(find.byType(BrowsePage));
+      expect(requests, [1, 2]);
+      expect(find.text('下一页加载失败'), findsOneWidget);
+      expect(find.text('源请求返回 HTTP 502'), findsOneWidget);
+
+      failPageTwo = false;
+      await tester.tap(find.widgetWithText(ui.TextButton, '重试'));
+      await tester.pumpAndSettle();
+      expect(requests, [1, 2, 2]);
+      expect(state.debugPage, 2);
+      expect(state.debugHasMore, isFalse);
+      expect(find.text('第一页作品'), findsOneWidget);
+      expect(find.text('下一页加载失败'), findsNothing);
+
+      await state.debugLoadMore();
+      await tester.pumpAndSettle();
+      expect(requests, [1, 2, 2]);
+      await finish(tester);
+    },
+  );
+
+  testWidgets(
     'successful empty directory does not request a removed category',
     (tester) async {
       final commands = <String>[];
@@ -209,6 +277,126 @@ void main() {
       await finish(tester);
     },
   );
+
+  for (final (firstPageCount, total, expectedPages) in [
+    (2, 1, [1, 2]),
+    (1, 5, [1]),
+    (null, 2, [1, 2]),
+    (0, 1, [1]),
+    (null, 0, [1, 2]),
+  ]) {
+    testWidgets('pagination limits: count=$firstPageCount total=$total', (
+      tester,
+    ) async {
+      final requests = <int>[];
+      await mount(tester, (command, args) async {
+        if (command == 'get_categories') return categories;
+        final p = args['page'] as int;
+        requests.add(p);
+        return {
+          'items': [
+            {'id': '$p', 'title': '作品$p'},
+          ],
+          'page': p,
+          'page_count': p == 1
+              ? firstPageCount
+              : (firstPageCount == 2 || total == 0 ? 2 : null),
+          'total': total,
+        };
+      });
+      final state = tester.state<BrowsePageState>(find.byType(BrowsePage));
+      await state.debugLoadMore();
+      await tester.pumpAndSettle();
+      expect(requests, expectedPages);
+      expect(state.debugItemCount, expectedPages.length);
+      expect(state.debugHasMore, isFalse);
+      await finish(tester);
+    });
+  }
+
+  testWidgets('successful empty page ends all pagination until category switch', (
+    tester,
+  ) async {
+    final requests = <(String, int)>[];
+    await mount(tester, (command, args) async {
+      if (command == 'get_categories') return categories;
+      final cat = args['category_id'] as String;
+      final p = args['page'] as int;
+      requests.add((cat, p));
+      return page(
+        cat == 'a' && p == 2 ? '' : '作品$p',
+        page: p,
+        pageCount: cat == 'a' ? 3 : 2,
+      );
+    });
+    final state = tester.state<BrowsePageState>(find.byType(BrowsePage));
+    expect(requests, [('a', 1), ('a', 2)]);
+    expect(state.debugHasMore, isFalse);
+    expect(find.text('已经到底了'), findsOneWidget);
+    await state.debugLoadMore();
+    await tester.pumpAndSettle();
+    expect(requests, [('a', 1), ('a', 2)]);
+
+    await tester.tap(find.widgetWithText(ui.FilterChip, '分类乙'));
+    await tester.pumpAndSettle();
+    expect(requests, [('a', 1), ('a', 2), ('b', 1), ('b', 2)]);
+    expect(state.debugItemCount, 2);
+    expect(find.text('作品1'), findsOneWidget);
+    expect(find.text('作品2'), findsOneWidget);
+    await finish(tester);
+  });
+
+  for (final wrongPage in [false, true]) {
+    testWidgets('retry repeated results or a mismatched page ($wrongPage)', (
+      tester,
+    ) async {
+      final requests = <int>[];
+      var retry = false;
+      await mount(tester, (command, args) async {
+        if (command == 'get_categories') return categories;
+        final p = args['page'] as int;
+        requests.add(p);
+        return {
+          'items': [
+            {'id': 'first', 'title': '第一页作品'},
+            {'id': 'first', 'title': '重复作品'},
+            if (p == 2 && (retry || wrongPage))
+              {'id': 'second', 'title': '第二页作品'},
+          ],
+          'page': p == 2 && wrongPage && !retry ? 1 : p,
+          'page_count': 2,
+          'total': 2,
+        };
+      });
+      final state = tester.state<BrowsePageState>(find.byType(BrowsePage));
+      expect(requests, [1, 2]);
+      expect(state.debugPage, 1);
+      expect(state.debugItemCount, 1);
+      expect(find.text('下一页加载失败'), findsOneWidget);
+      expect(
+        find.textContaining(wrongPage ? '页码与请求不符' : '全部重复'),
+        findsOneWidget,
+      );
+      expect(find.text('第二页作品'), findsNothing);
+      await state.debugLoadMore();
+      await tester.pumpAndSettle();
+      expect(requests, [1, 2]);
+
+      retry = true;
+      final button = find.widgetWithText(ui.TextButton, '重试');
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(requests, [1, 2, 2]);
+      expect(state.debugPage, 2);
+      expect(state.debugItemCount, 2);
+      expect(find.text('第一页作品'), findsOneWidget);
+      expect(find.text('第二页作品'), findsOneWidget);
+      expect(find.text('重复作品'), findsNothing);
+      expect(find.text('下一页加载失败'), findsNothing);
+      await finish(tester);
+    });
+  }
 
   testWidgets(
     'repeated retry during loading sends one request and late success is discarded',

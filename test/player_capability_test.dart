@@ -313,7 +313,7 @@ void real() {}
        * 原版的顺序是 `await prepareResume();` → `await startPlayback(...)`
        * （`PlayerView.vue:1918` / `:1930`），这里必须一致。
        */
-      final iResume = page.indexOf('await _prepareResume();');
+      final iResume = RegExp(r'await _awaitAttempt\(\s*_prepareResume\(').firstMatch(page)?.start ?? -1;
       final iStart = page.indexOf('await _startPlayback(first);');
       expect(iResume, greaterThan(0), reason: '必须真的 await 了 _prepareResume');
       expect(iStart, greaterThan(0), reason: '必须真的 await 了 _startPlayback');
@@ -327,10 +327,10 @@ void real() {}
     });
 
     test('★★ 直播不续播（原版 prepareResume 第一行就 return）', () {
-      final i = page.indexOf('Future<void> _prepareResume() async {');
+      final i = page.indexOf('Future<void> _prepareResume(');
       expect(i, greaterThan(0), reason: '必须有 _prepareResume');
       final body = page.substring(i, i + 400);
-      expect(body.contains('if (_isLive) return;'), isTrue,
+      expect(body.contains("if (_isLive || _provider == 'push-link') return;"), isTrue,
           reason: '直播是线性的，没有"上次看到哪儿"这回事');
     });
 
@@ -376,8 +376,8 @@ void real() {}
     });
 
     test('★ 读进度失败不能影响播放（原版 catch 里什么都不做）', () {
-      final i = page.indexOf('Future<void> _prepareResume() async {');
-      final body = page.substring(i, i + 2600);
+      final i = page.indexOf('Future<void> _prepareResume(');
+      final body = page.substring(i, page.indexOf('Future<Progress?> readRewatchProgress(', i));
       expect(body.contains('catch (e)'), isTrue,
           reason: '★ getProgress 会抛（后端/网络问题）—— 不 catch 的话'
               '播放页会直接进错误态，用户连视频都看不了',
@@ -437,9 +437,9 @@ void real() {}
       final i = page.indexOf('Future<void> _seekAfterReady(');
       final body = page.substring(i, i + 1800);
       expect(
-        body.contains('_duration <= Duration.zero'),
+        body.contains('_nativeDuration <= Duration.zero'),
         isTrue,
-        reason: '★ 必须等 `_duration` 变成正数再 seek（duration=0 时 seek 无效）',
+        reason: '★ 必须等当前原生时长变成正数，不能拿目录显示时长代替就绪',
       );
       expect(
         body.contains('await Future<void>.delayed('),
@@ -491,7 +491,8 @@ void real() {}
           reason: '★★ 必须有代次号 —— 否则等时长期间换流会 seek 到错的秒数');
       final i = page.indexOf('Future<void> _seekAfterReady(');
       final body = page.substring(i, i + 1800);
-      expect(body.contains('if (token != _seekToken)'), isTrue,
+      expect(body.contains('token == _seekToken && _attempt.ownsResumeSeek(') &&
+          body.contains('if (!ownsSeek())'), isTrue,
           reason: '★ 代次号不匹配时必须放弃这次 seek');
       expect(page.contains('_resumeSeekDone = false;'), isTrue,
           reason: '★ 每次起播要复位"已 seek"标志 —— '
@@ -911,7 +912,7 @@ void real() {}
        */
       final i = page.indexOf('void _onEnded() {');
       expect(i, greaterThan(0));
-      final body = page.substring(i, i + 2200);
+      final body = page.substring(i, page.indexOf('Future<void> _openSwitchSource()', i));
       expect(body.contains('PlayEndAction.singleLoop'), isTrue,
           reason: '★★ 单集循环分支必须存在');
       expect(body.contains('PlayEndAction.autoNext'), isTrue,
@@ -934,7 +935,7 @@ void real() {}
        * ```
        */
       final i = page.indexOf('void _onEnded() {');
-      final body = page.substring(i, i + 2200);
+      final body = page.substring(i, page.indexOf('Future<void> _openSwitchSource()', i));
       expect(body.contains('if (_countdownBeforeNext)'), isTrue,
           reason: '★★ 关掉倒计时要**直接**下一集 —— 开关不接进逻辑就是死开关');
     });

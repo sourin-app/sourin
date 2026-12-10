@@ -39,6 +39,16 @@ pub mod ikanbot;
 pub mod bili;
 pub mod pan_web_share;
 pub mod zhinan;
+pub mod pomo;
+pub mod xing_guang;
+pub mod qiwei;
+pub mod kanya;
+pub mod kuwo;
+pub mod yuetingba;
+pub mod guoguo;
+pub mod xpg_app;
+pub(crate) mod reference_script;
+pub mod ixcyy;
 /*
  * ── R3 批新增（**Lead 独占本段**）─────────────────────────────────────
  *
@@ -142,6 +152,39 @@ pub mod pan_baidu;
 pub mod pan_tianyi;
 pub mod pan_ali;
 pub mod push;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum SubscriptionTool {
+    PanAccounts,
+    PushLink,
+}
+
+impl SubscriptionTool {
+    pub(crate) fn from_site(kind: Option<i64>, api: &str) -> Option<Self> {
+        if kind != Some(3) {
+            return None;
+        }
+        match class_of(api)? {
+            config::Config::CLASS => Some(Self::PanAccounts),
+            push::Push::CLASS => Some(Self::PushLink),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn action(self) -> &'static str {
+        match self {
+            Self::PanAccounts => "panAccounts",
+            Self::PushLink => "pushLink",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::PanAccounts => "网盘账号设置",
+            Self::PushLink => "打开推送链接",
+        }
+    }
+}
 pub mod webdav;
 pub mod xbpq;
 pub(crate) mod http_context;
@@ -326,12 +369,32 @@ pub struct CspPlay {
 /// 一填默认值，实现就分不清「配置没写」和「配置写了空」。
 #[async_trait::async_trait]
 pub trait CspSite: Send + Sync {
+    /// None queries support; Some installs the mandatory discovery proxy on a fresh probe.
+    fn discovery_proxy(&self, _proxy: Option<reqwest::Proxy>) -> bool { false }
+
+    /// Live-only catalogues belong to the live browser, not the VOD home rail.
+    fn is_live(&self) -> bool { false }
+
+    /// Audio adapters declare this explicitly; URL suffixes can disguise video.
+    fn is_audio_only(&self) -> bool { false }
+
+    /// Fixed live categories can be listed even when the home preview fails.
+    fn fixed_live_categories(&self) -> Option<Vec<CspCategory>> { None }
+
     /// Only engines with a migrated HTTP context override this hook.
     fn set_http_context(&self, _proxy: Arc<crate::proxy::ProxyStore>, _provider: &str) {}
 
     /// Opt in only for a validated id explicitly supplied as a selected episode.
     /// The provider never applies this hook to an ordinary content-id lookup.
     fn accepts_selected_episode_id(&self, _id: &str) -> bool { false }
+
+    /// Directory IDs can resemble episode IDs; resolve them through detail first.
+    fn requires_detail_for_play(&self, _id: &str) -> bool { false }
+
+    /// Bound optional share preloading; unresolved entries remain selectable.
+    fn share_expansion_budget(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(75)
+    }
 
     /// Source-declared HLS transport semantics; absent for ordinary sources.
     fn hls_query_policy(&self, _url: &str, _ext: &str) -> Option<crate::hls_query_policy::ScopedHlsQueryPolicy> {
@@ -382,6 +445,15 @@ pub trait CspSite: Send + Sync {
     /// 所以**必选**：每个类自己表态。
     fn supports_search(&self) -> bool;
 
+    /// Configuration-driven adapters may expose search only for specific sources.
+    fn supports_configured_search(&self, _ext: &str) -> bool { self.supports_search() }
+
+    /// Search-only sites have no browsable catalogue to probe or show on home.
+    fn is_search_only(&self) -> bool { false }
+
+    /// Validate configuration locally before probing or enabling a configured source.
+    fn validate_config(&self, _ext: &str) -> Result<(), String> { Ok(()) }
+
     /// ★★★ 2026-10-28（Owner：「要逐类标注」）：**这个类不填 ext 能不能用**
     ///
     /// # 为什么需要它
@@ -406,6 +478,14 @@ pub trait CspSite: Send + Sync {
 
     /// 详情（含剧集）
     async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String>;
+
+    /// Allow a live source to distinguish room metadata from playability.
+    async fn live_detail_for_stream(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
+        self.detail(id, ext).await
+    }
+
+    /// Use the returned episode catalogue for the current detail view.
+    fn detail_owns_episode_catalogue(&self) -> bool { false }
 
     /// 取流（`flag` 是线路标记，`id` 是 [`CspEpisode::id`]）
     async fn play(&self, flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String>;
@@ -780,6 +860,14 @@ pub fn unimplemented_sample() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_adapters_are_not_registered_with_empty_builtin_configuration() {
+        for class in ["App99", "AppGet", "AppRJ", "HJZhenCai", "AList", "WebDAV"] {
+            assert!(class_needs_ext(class), "{class} cannot serve home with empty ext");
+            assert!(is_implemented(&format!("csp_{class}")), "Configured imports must remain supported");
+        }
+    }
 
     #[test]
     fn class_of_strips_prefix_and_query() {

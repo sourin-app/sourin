@@ -77,6 +77,20 @@ void main() {
       'https://page.example.com/hls/x.m3u8',
     );
     expect(
+      extractM3u8FromHtml(
+        '<video src="http://cdn.test/hls/index.m3u8"></video>',
+        pageUrl: 'https://page.example.com/play/1.html',
+      ),
+      'http://cdn.test/hls/index.m3u8',
+    );
+    expect(
+      extractM3u8FromHtml(
+        '<video src="//cdn.test/hls/index.m3u8"></video>',
+        pageUrl: 'http://page.example.com/play/1.html',
+      ),
+      'https://cdn.test/hls/index.m3u8',
+    );
+    expect(
       extractM3u8FromHtml('请下载客户端观看 https://x.com/a.m3u8 直接裸串'),
       isNull,
     );
@@ -126,6 +140,7 @@ void main() {
     expect(d.error, isNotNull);
     expect(d.error, contains('网页'));
     expect(d.error, contains('媒体流'));
+    expect(d.error, isNot(contains('网盘账号')));
   });
 
   // ── 异步：本地假上游，全链路（含头传递） ────────────────────────────
@@ -180,6 +195,43 @@ void main() {
     expect(hits, 0, reason: '明显媒体的 URL 不许发预检 GET');
   });
 
+  test('预检用播放页地址补全根相对 HLS 路径', () async {
+    final server = await _spawn((req) async {
+      req.response.headers.contentType = ContentType.html;
+      req.response.write('<video src="/hls/master.m3u8?variant=1"></video>');
+      await req.response.close();
+    });
+    addTearDown(() => server.close(force: true));
+    final base = 'http://127.0.0.1:${server.port}';
+
+    final check = await precheckNonMedia('$base?episode=2', const {});
+
+    expect(check.url, '$base/hls/master.m3u8?variant=1');
+    expect(check.error, isNull);
+  });
+
+  test('预检用重定向后的播放页地址补全根相对 HLS 路径', () async {
+    final pageServer = await _spawn((req) async {
+      req.response.headers.contentType = ContentType.html;
+      req.response.write('<video src="/hls/master.m3u8"></video>');
+      await req.response.close();
+    });
+    addTearDown(() => pageServer.close(force: true));
+    final pageBase = 'http://127.0.0.1:${pageServer.port}';
+    final entryServer = await _spawn((req) async {
+      await req.response.redirect(Uri.parse('$pageBase/watch.html'));
+    });
+    addTearDown(() => entryServer.close(force: true));
+
+    final check = await precheckNonMedia(
+      'http://127.0.0.1:${entryServer.port}/entry',
+      const {},
+    );
+
+    expect(check.url, '$pageBase/hls/master.m3u8');
+    expect(check.error, isNull);
+  });
+
   test('预检③：纯 HTML 页 ⇒ fail，人话里点明是网页不是媒体流', () async {
     final server = await _spawn((req) async {
       req.response.headers.contentType = ContentType.html;
@@ -210,6 +262,54 @@ void main() {
       timeout: const Duration(milliseconds: 200),
     );
     expect(check.isKeep, isTrue);
+  });
+
+  test('只把来源明确标记的 HTML 地址视为播放网页', () {
+    const label = '优酷4K①（需 parse）';
+    expect(isDeclaredPlaybackPage('https://source.test/v.html?x=1', label),
+        isTrue);
+    expect(isDeclaredPlaybackPage('https://source.test/v.html', '优酷4K①'),
+        isFalse);
+    expect(isDeclaredPlaybackPage('https://source.test/v.m3u8', label), isFalse);
+    expect(isDeclaredPlaybackPage('https://source.test/play/1', label), isFalse);
+  });
+
+  test('明确标记的网页超时后提示换线路', () async {
+    final server = await _spawn((req) async {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await req.response.close();
+    });
+    addTearDown(() => server.close(force: true));
+
+    final check = await precheckNonMedia(
+      'http://127.0.0.1:${server.port}/watch.html',
+      const {},
+      declaredPlaybackPage: true,
+      timeout: const Duration(milliseconds: 50),
+    );
+    expect(check.error, contains('未解析出可播放的媒体流'));
+    expect(check.error, contains('换一条线路'));
+  });
+
+  test('明确标记的网页可以换成内嵌媒体，或直接返回媒体', () async {
+    final server = await _spawn((req) async {
+      if (req.uri.path == '/direct.html') {
+        req.response.headers.contentType = ContentType('video', 'mp4');
+      } else {
+        req.response.headers.contentType = ContentType.html;
+        req.response.write('<video src="https://cdn.test/a.m3u8"></video>');
+      }
+      await req.response.close();
+    });
+    addTearDown(() => server.close(force: true));
+    final base = 'http://127.0.0.1:${server.port}';
+    final page = await precheckNonMedia('$base/watch.html', const {},
+        declaredPlaybackPage: true);
+    final media = await precheckNonMedia('$base/direct.html', const {},
+        declaredPlaybackPage: true);
+
+    expect(page.url, 'https://cdn.test/a.m3u8');
+    expect(media.isKeep, isTrue);
   });
 
   test('证红开关语义：短路 ⇒ 一切原样放行（把预检短路掉时 ②③ 用例必红）', () async {

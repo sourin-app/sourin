@@ -45,6 +45,7 @@ import '../tokens.dart';
 import '../widgets/overlay_motion.dart';
 import '../widgets/pan_share_dialog.dart' show PanShareListingSection;
 import '../widgets/provider_login_panel.dart';
+import '../widgets/source_pan_badge.dart';
 // ★ N8b-2：聚合源管理面板（链接可改 / 测试连通 / 立即更新）
 import '../widgets/tvbox_source_panel.dart'
     show TvboxSourceManagePanel, tvboxLastUpdateFailed, tvboxLastUpdateText;
@@ -1261,21 +1262,30 @@ class TvboxAggregateSitesList extends StatelessWidget {
                         ? (v) => onToggle(s.id, v == true)
                         : null,
                   ),
+                  const SizedBox(width: Sp.x2),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
-                        Text(
-                          s.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: FontSizes.sm,
-                            color: s.implemented
-                                ? colors.onSurface
-                                : colors.onSurface.withValues(alpha: 0.45),
-                          ),
+                        Row(
+                          children: [
+                            if (sourcePanLabel(providerId: s.id, api: s.api) case final label?) ...[
+                              SourcePanBadge(label: label),
+                              const SizedBox(width: Sp.x1),
+                            ],
+                            Flexible(child: Text(
+                              s.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: FontSizes.sm,
+                                color: s.implemented
+                                    ? colors.onSurface
+                                    : colors.onSurface.withValues(alpha: 0.45),
+                              ),
+                            )),
+                          ],
                         ),
                         GithubSourceOrigin(providerId: s.id),
                         if (s.kindTag.isNotEmpty)

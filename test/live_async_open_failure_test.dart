@@ -199,6 +199,193 @@ void main() {
     expect(find.textContaining('线路打开失败'), findsOneWidget);
   });
 
+  for (final mode in ['auto', 'manual', 'paused', 'pause-pending']) {
+    testWidgets('live EOF after playback advances: $mode', (tester) async {
+      final scene = LiveSelectionScene();
+      final held = scene.holdStream(selectionProvider, selectionA);
+      await scene.mount(tester, initialStreamHeld: true);
+      final initial = selectionUrl(selectionProvider, selectionA);
+      final backup = selectionUrl(selectionProvider, selectionA, 'backup');
+      await scene.complete(tester, held, [
+        {'url': initial, 'kind': 'hls', 'label': 'First'},
+        {'url': initial, 'kind': 'hls', 'label': 'Duplicate'},
+        {'url': backup, 'kind': 'hls', 'label': 'Backup'},
+      ]);
+      final target = find.byType(LiveEmbeddedPlayer);
+      final native = _NativeBoundary();
+      final embed = tester.state<LiveEmbeddedPlayerState>(target);
+      embed.attachPlayerForTest(native, observeErrors: true);
+      await embed.retry();
+      final player = tester.widget<LiveEmbeddedPlayer>(target);
+      if (mode == 'manual') {
+        player.onQualityChanged!(player.qualityOptions.last);
+        await scene.drain(tester);
+      }
+      Future<void> advance() async {
+        for (final position in [41, 83, 4053]) {
+          native.progress(position);
+          await tester.pump();
+        }
+      }
+
+      await advance();
+      if (mode == 'paused') player.onUserPause!(true);
+      if (mode == 'pause-pending') {
+        player.onUserPauseRequestChanged!(true, settled: false);
+      }
+      native.finish();
+      await scene.drain(tester);
+      if (mode == 'auto') {
+        expect(scene.streamUrl(tester), backup);
+        expect(find.text('直播线路已中断'), findsNothing);
+        native.stream.completions.add(true);
+        await scene.drain(tester);
+        expect(find.text('直播线路已中断'), findsNothing);
+        await advance();
+        native.finish();
+        await scene.drain(tester);
+      }
+      final switched = mode == 'auto' || mode == 'manual';
+      expect(native.opened, [initial, if (switched) backup]);
+      expect(scene.streamUrl(tester), switched ? backup : initial);
+      expect(scene.streamRequests, hasLength(1));
+      expect(find.text('直播线路已中断'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+    });
+  }
+
+  for (final completionFirst in [false, true]) {
+    final order = completionFirst ? 'EOF before position' : 'position before EOF';
+    Future<void> earlyEof(WidgetTester tester, _NativeBoundary native) async {
+      if (completionFirst) {
+        native.finish();
+        await tester.pump();
+        expect(find.text('直播线路已中断'), findsNothing);
+        native.progress(106);
+      } else {
+        native.progress(106);
+        await tester.pump();
+        native.finish();
+      }
+    }
+
+    testWidgets('$order tries the backup once and refreshes exhausted lines on retry', (tester) async {
+      final scene = LiveSelectionScene();
+      final held = scene.holdStream(selectionProvider, selectionA);
+      await scene.mount(tester, initialStreamHeld: true);
+      final initial = selectionUrl(selectionProvider, selectionA);
+      final backup = selectionUrl(selectionProvider, selectionA, 'backup');
+      await scene.complete(tester, held, [
+        ...selectionStream(selectionProvider, selectionA),
+        ...selectionStream(selectionProvider, selectionA, 'backup'),
+      ]);
+      final native = _NativeBoundary();
+      final embed = tester.state<LiveEmbeddedPlayerState>(find.byType(LiveEmbeddedPlayer));
+      embed.attachPlayerForTest(native, observeErrors: true);
+      await embed.retry();
+      await earlyEof(tester, native);
+      await scene.drain(tester);
+      expect(native.opened, [initial, backup]);
+      expect(find.text('直播线路已中断'), findsNothing);
+      expect(scene.streamRequests, hasLength(1));
+
+      await earlyEof(tester, native);
+      await scene.drain(tester);
+      expect(native.opened, [initial, backup]);
+      expect(find.text('直播线路已中断'), findsOneWidget);
+      await tester.tap(find.text('重试'));
+      await tester.pump(const Duration(milliseconds: 350));
+      await scene.drain(tester);
+      expect(scene.streamRequests, hasLength(2));
+      expect(native.opened, [initial, backup, initial]);
+      expect(find.text('直播线路已中断'), findsNothing);
+    });
+
+    testWidgets('$order on a manual line does not select a different line', (tester) async {
+      final scene = LiveSelectionScene();
+      final held = scene.holdStream(selectionProvider, selectionA);
+      await scene.mount(tester, initialStreamHeld: true);
+      final initial = selectionUrl(selectionProvider, selectionA);
+      final backup = selectionUrl(selectionProvider, selectionA, 'backup');
+      await scene.complete(tester, held, [
+        ...selectionStream(selectionProvider, selectionA),
+        ...selectionStream(selectionProvider, selectionA, 'backup'),
+      ]);
+      final target = find.byType(LiveEmbeddedPlayer);
+      final embed = tester.state<LiveEmbeddedPlayerState>(target);
+      final native = _NativeBoundary();
+      embed.attachPlayerForTest(native, observeErrors: true);
+      await embed.retry();
+      final player = tester.widget<LiveEmbeddedPlayer>(target);
+      player.onQualityChanged!(player.qualityOptions.last);
+      await scene.drain(tester);
+      expect(scene.streamUrl(tester), backup);
+
+      await earlyEof(tester, native);
+      await scene.drain(tester);
+      expect(native.opened, [initial, backup]);
+      expect(scene.streamUrl(tester), backup);
+      expect(find.text('直播线路已中断'), findsOneWidget);
+    });
+  }
+
+  testWidgets('pending EOF cannot cross a same-URL retry or a completion reset', (tester) async {
+    final scene = _Scene();
+    await scene.mount(tester);
+    scene.player.finish();
+    await tester.pump();
+    await scene.key.currentState!.retry();
+    scene.player._state = scene.player.state.copyWith(completed: true);
+    scene.player.progress(106);
+    await tester.pump();
+    expect(scene.startupFailures, isEmpty);
+
+    await scene.key.currentState!.retry();
+    scene.player.finish();
+    await tester.pump();
+    scene.player.progress(0);
+    scene.player.progress(106, video: false);
+    await tester.pump();
+    expect(scene.startupFailures, isEmpty);
+    scene.player._state = scene.player.state.copyWith(completed: false);
+    scene.player.stream.completions.add(false);
+    await tester.pump();
+    scene.player._state = scene.player.state.copyWith(completed: true);
+    scene.player.progress(107);
+    await tester.pump();
+    expect(scene.startupFailures, isEmpty);
+    expect(scene.errors, isEmpty);
+  });
+
+  testWidgets('early EOF requires decoded evidence from the current open of the same URL', (tester) async {
+    final scene = _Scene();
+    await scene.mount(tester);
+    final oldPlaylist = scene.player.state.playlist;
+    await scene.key.currentState!.retry();
+    final current = scene.player.state.playlist;
+    scene.player._state = scene.player.state.copyWith(playlist: oldPlaylist);
+    scene.player.progress(67);
+    await tester.pump();
+    scene.player.finish();
+    await tester.pump();
+    scene.player._state = scene.player.state.copyWith(playlist: current);
+    scene.player.finish();
+    await tester.pump();
+    expect(scene.startupFailures, isEmpty);
+    expect(scene.errors, isEmpty);
+
+    scene.player._state = scene.player.state.copyWith(completed: false);
+    scene.player.progress(68);
+    await tester.pump();
+    scene.player.stream.completions.add(true);
+    await tester.pump();
+    expect(scene.startupFailures, isEmpty);
+    scene.player.finish();
+    await tester.pump();
+    expect(scene.startupFailures, [_first.url]);
+    expect(scene.errors, ['直播线路已中断']);
+  });
+
   for (final manual in [false, true]) {
     testWidgets('keeps a ${manual ? 'manually selected' : 'playing'} line on failure', (tester) async {
       final scene = LiveSelectionScene();

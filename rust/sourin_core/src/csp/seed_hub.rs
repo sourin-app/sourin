@@ -88,7 +88,7 @@ impl SeedHub {
         }
     }
 
-    /// 从 `ext` 取镜像（`{"site":["https://sidhub.cc", …]}`，也接受单个字符串）
+    /// 从 `ext` 取镜像：`site` 数组、`site` 字符串，或显式的 HTTP(S) 根地址。
     ///
     /// # 为什么**不给**默认站点
     /// ```text
@@ -98,6 +98,19 @@ impl SeedHub {
     /// ⇒ 没有 ext ⇒ 直接报"缺配置"，让用户看见事实。
     /// ```
     pub fn mirrors_of(ext: &str) -> Vec<String> {
+        // The reference SeedHub.init also takes a literal base for category and
+        // search paths. Check the raw shape before URL normalization can hide a path.
+        static ROOT: OnceLock<Regex> = OnceLock::new();
+        let root = ROOT.get_or_init(|| {
+            Regex::new(r"(?i)^https?://(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])/?$").unwrap()
+        });
+        let ext = ext.trim();
+        if root.is_match(ext) {
+            return http_url(ext)
+                .map(|url| url.origin().ascii_serialization())
+                .into_iter()
+                .collect();
+        }
         let Ok(j) = crate::tvbox::parse_loose_json(ext) else {
             return Vec::new();
         };
@@ -862,6 +875,52 @@ mod tests {
             SeedHub::mirrors_of(r#"{"site":["https://a.test","https://a.test/","nope"]}"#),
             vec!["https://a.test".to_string()]
         );
+    }
+
+    #[test]
+    fn literal_mirror_accepts_only_an_explicit_http_root() {
+        let site = SeedHub::new();
+        for ext in ["https://seed.example", "  https://SEED.example/  "] {
+            assert_eq!(SeedHub::mirrors_of(ext), ["https://seed.example"]);
+            site.validate_config(ext).unwrap();
+        }
+        assert_eq!(SeedHub::mirrors_of("http://seed.example/"), ["http://seed.example"]);
+        for invalid in [
+            "", "{}", "null", "seed.example", "//seed.example", "ftp://seed.example",
+            "https:seed.example", "https:///seed.example", "https://user@seed.example/",
+            "https://seed.example:8080/", "https://seed.example/rule.json",
+            "https://seed.example/path/..", "https://seed.example/%2e/", "https://seed.example//",
+            "https://seed.example/?rule", "https://seed.example/#part",
+            "https://seed.example,https://other.example",
+        ] {
+            assert!(site.validate_config(invalid).unwrap_err().contains("ext.site"), "{invalid}");
+        }
+    }
+
+    #[tokio::test]
+    async fn literal_mirror_uses_discovery_proxy_and_rejects_private_hosts_before_request() {
+        use crate::csp::http_context::test_support::serve;
+        use axum::response::IntoResponse;
+
+        let proxy = serve(|request| {
+            assert_eq!(request.uri.host(), Some("seed.example"));
+            assert_eq!(request.headers["referer"], "http://seed.example/");
+            HOME_FRAGMENT.into_response()
+        }).await;
+        let site = SeedHub::new();
+        assert!(site.discovery_proxy(Some(reqwest::Proxy::all(&proxy.url).unwrap())));
+        for private in ["http://127.0.0.1/", "http://[::1]/", "https://localhost/"] {
+            assert!(site.home(private).await.unwrap_err().contains("非公开地址"));
+        }
+        assert!(site.home("http://seed.example/rule.json").await.is_err());
+        assert!(proxy.hits.lock().unwrap().is_empty());
+        let ext = "http://seed.example/";
+        assert_eq!(site.home(ext).await.unwrap().items.len(), 2);
+        assert_eq!(site.list("1", 2, ext).await.unwrap().items.len(), 2);
+        let hits = proxy.hits.lock().unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].uri.path(), "/");
+        assert_eq!(hits[1].uri.path_and_query().unwrap().as_str(), "/categories/1/movies/?page=2");
     }
 
     #[tokio::test]

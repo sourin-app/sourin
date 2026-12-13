@@ -273,6 +273,7 @@ async fn imported_csp_api_is_not_duplicated_by_builtin_source() {
     sourin_core::persist::save_persisted(
         &tmp,
         &[PersistedProvider::Tvbox {
+            searchable: None,
             id: imported_id.clone(),
             name: "用户导入的源".to_string(),
             api: "csp_Wogg".to_string(),

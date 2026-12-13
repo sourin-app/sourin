@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' as mui;
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/shell.dart' show kAppLocalizationsDelegates;
+import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 import 'package:sourin_spike/ui/widgets/tvbox_source_panel.dart';
 
 const _link = 'https://subscription-fixture.invalid/list.json';
@@ -61,6 +62,11 @@ void main() {
   testWidgets('cleared link replaces the previous update status', (t) async {
     final saved = <String>[];
     await t.pumpWidget(_host(_previous, (_, url) async => saved.add(url)));
+    final hint = find.ancestor(
+      of: _key('last-update'),
+      matching: find.byType(ui.Tooltip),
+    );
+    expect(t.widget<ui.Tooltip>(hint).message, '订阅更新失败：连接超时');
     await t.tap(_key('link-clear'));
     await t.pumpAndSettle();
     expect(saved, ['']);
@@ -69,10 +75,7 @@ void main() {
     final line = t.widget<Text>(_key('last-update'));
     final colors = mui.Theme.of(t.element(_key('last-update'))).colorScheme;
     expect(line.style!.color, colors.onSurfaceVariant);
-    final tooltip = t.widget<mui.Tooltip>(find.ancestor(
-      of: _key('last-update'),
-      matching: find.byType(mui.Tooltip),
-    ));
+    final tooltip = t.widget<ui.Tooltip>(hint);
     expect(tooltip.message, contains('没有记录订阅来源'));
     expect(tooltip.message, isNot(contains('连接超时')));
   });

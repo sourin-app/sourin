@@ -23,6 +23,10 @@ const FILE: &str = "github-discovery.json";
 mod token;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REPOSITORIES: usize = 12;
+const INITIAL_SEARCH_SIZE: usize = 8;
+const SEARCH_WINDOW: usize = 32;
+const PINNED_REPOSITORIES: usize = 3;
+const REPOSITORY_PERIOD: u64 = (SEARCH_WINDOW - PINNED_REPOSITORIES) as u64;
 const MAX_CONFIGS: usize = 48;
 const MAX_INDEX_CHILDREN: usize = 12;
 const MAX_XBPQ_RULES: usize = 12;
@@ -43,6 +47,9 @@ pub struct Discovery {
     pub proxy_url: String,
     pub automatic: bool,
     pub last_scan: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub repository_round: u64,
+    pub xbpq_rule_round: u64,
     pub last_error: String,
     pub candidates: Vec<Candidate>,
     pub notices: Vec<Notice>,
@@ -90,6 +97,8 @@ pub struct Notice {
     pub unread: bool,
 }
 
+fn is_zero(round: &u64) -> bool { *round == 0 }
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -98,8 +107,16 @@ fn now() -> i64 {
 }
 fn read(dir: &Path) -> Result<Discovery, String> {
     match std::fs::read(dir.join(FILE)) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|_| "源发现记录无法读取，请保留文件后重试".into()),
+        Ok(bytes) => {
+            let mut data: Discovery = serde_json::from_slice(&bytes)
+                .map_err(|_| "源发现记录无法读取，请保留文件后重试".to_owned())?;
+            for candidate in &mut data.candidates {
+                if legacy_opaque_rule(candidate) {
+                    candidate.rule_url = None;
+                }
+            }
+            Ok(data)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Discovery::default()),
         Err(_) => Err("无法读取源发现记录".into()),
     }
@@ -130,6 +147,10 @@ pub fn status(state: &AppState) -> Result<Value, String> {
             mark_tool(candidate, tool);
         } else if personal_baidu(candidate) && candidate.status != "ready" {
             mark_personal_baidu(candidate);
+        } else if legacy_deferred_rule(candidate) {
+            candidate.status = "deferred".into();
+            candidate.message = XBPQ_RULE_DEFERRED.into();
+            candidate.checked_at = 0;
         } else if candidate.status == "failed"
             && candidate.provider_id.is_none()
             && !unresolved_remote_xbpq(candidate)
@@ -319,7 +340,9 @@ async fn validate(client: &reqwest::Client, c: &Candidate) -> Result<tvbox::Prob
     let base = tvbox::normalize_api_url(&c.api);
     let mut url = reqwest::Url::parse(&base).map_err(|_| "接口地址无效")?;
     url.query_pairs_mut().append_pair("ac", "list");
-    let classes = tvbox::parse_loose_json(&text(client, url.as_str()).await?)?;
+    let classes = tvbox::parse_loose_json(&text(client, url.as_str()).await?)
+        .map_err(|_| "分类接口未返回有效的 JSON")?;
+    tvbox::check_cms_status(&classes, "分类")?;
     let categories: Vec<crate::model::TvboxCategoryEntry> = classes
         .get("class")
         .and_then(Value::as_array)
@@ -334,7 +357,7 @@ async fn validate(client: &reqwest::Client, c: &Candidate) -> Result<tvbox::Prob
             Some(crate::model::TvboxCategoryEntry {
                 id,
                 name: name.into(),
-                pid: None,
+                pid: tvbox::pid_of(v),
             })
         })
         .collect();
@@ -345,7 +368,9 @@ async fn validate(client: &reqwest::Client, c: &Candidate) -> Result<tvbox::Prob
     url.query_pairs_mut()
         .append_pair("ac", "videolist")
         .append_pair("pg", "1");
-    let listing = tvbox::parse_loose_json(&text(client, url.as_str()).await?)?;
+    let listing = tvbox::parse_loose_json(&text(client, url.as_str()).await?)
+        .map_err(|_| "内容接口未返回有效的 JSON")?;
+    tvbox::check_cms_status(&listing, "内容")?;
     if !listing
         .get("list")
         .and_then(Value::as_array)
@@ -389,15 +414,17 @@ fn public_ext(value: &Value) -> bool {
 
 const PRIVATE_CSP_CONFIG: &str = "CSP 配置包含非公开地址，未自动请求";
 const XBPQ_RULE_BUDGET: &str = "本轮规则文件请求额度已用完，请重新发现";
+const XBPQ_RULE_DEFERRED: &str = "本轮未请求规则文件，后续发现将轮换校验";
 const XBPQ_RULE_TIMEOUT: &str = "本轮规则文件请求超时，请重新发现";
+const XBPQ_CATALOGUE_INCOMPLETE: &str = "XBPQ 目录规则不完整，请检查分类、数组、标题和链接";
+const XBPQ_RULE_INCOMPLETE: &str = "XBPQ 规则未通过识别，请检查分类地址、播放链接和编码";
 
 async fn read_public_xbpq_rule(client: &reqwest::Client, url: &str) -> Result<Value, String> {
     if !reqwest::Url::parse(url).is_ok_and(|url| public_url(&url)) {
         return Err(PRIVATE_CSP_CONFIG.into());
     }
     let rule = Xbpq::with_client(client.clone()).read_remote_rule(url).await
-        .map_err(|error| xbpq_rule_http_error(&error)
-            .unwrap_or_else(|| "CSP 规则文件读取或解析失败".into()))?;
+        .map_err(|error| xbpq_rule_error(&error))?;
     if !public_ext(&rule) {
         return Err(PRIVATE_CSP_CONFIG.into());
     }
@@ -409,8 +436,46 @@ fn unresolved_remote_xbpq(candidate: &Candidate) -> bool {
         && tvbox::starts_http(candidate.ext.trim())
 }
 
+// A spelling seen in public feeds is a hint for diagnostics only. Routing
+// still requires the same complete rule as any other inferred adapter.
+fn pending_xbpq_variant(c: &Candidate) -> bool {
+    c.kind == Some(3) && c.api == "csp_xBPQ" && c.rule_url.is_some() && c.ext.is_empty()
+        && match c.status.as_str() {
+            "deferred" => c.message == XBPQ_RULE_DEFERRED,
+            "needsConfiguration" => matches!(c.message.as_str(), XBPQ_CATALOGUE_INCOMPLETE | XBPQ_RULE_INCOMPLETE),
+            "failed" => matches!(c.message.as_str(), PRIVATE_CSP_CONFIG | XBPQ_RULE_TIMEOUT
+                | "CSP 规则文件请求未完成" | "CSP 规则文件响应读取失败" | "CSP 规则文件超过大小上限"
+                | "CSP 规则文件不是有效 UTF-8" | "CSP 规则文件不是有效 JSON" | "CSP 规则文件需要非空 JSON 对象"
+                | "CSP 规则文件不支持混用分类选项和 POST 指令" | "CSP 规则文件读取或解析失败" | "CSP 规则文件未返回可用配置")
+                || c.message.strip_prefix("CSP 规则文件请求失败（HTTP ").and_then(|s| s.strip_suffix('）'))
+                    .is_some_and(|s| s.len() == 3 && matches!(s.parse::<u16>(), Ok(300..=599))),
+            _ => false,
+        }
+}
+
+fn legacy_deferred_rule(candidate: &Candidate) -> bool {
+    candidate.status == "failed" && candidate.message == XBPQ_RULE_BUDGET
+        && candidate.kind == Some(3) && crate::csp::class_of(&candidate.api) == Some(Xbpq::CLASS)
+        && (candidate.rule_url.is_some() || unresolved_remote_xbpq(candidate))
+}
+
+fn xbpq_rule_error(error: &str) -> String {
+    // Only read_remote_rule identifies the stage; catalogue requests share the same transport errors.
+    match error {
+        "network: XBPQ 请求未完成" => "CSP 规则文件请求未完成",
+        text if text.starts_with("network: 读取XBPQ响应失败：") => "CSP 规则文件响应读取失败",
+        "parse: XBPQ响应超过大小上限" | "XBPQ 配置超过大小上限" => "CSP 规则文件超过大小上限",
+        "parse: XBPQ响应不是有效 UTF-8" => "CSP 规则文件不是有效 UTF-8",
+        "XBPQ 配置不是合法 JSON" => "CSP 规则文件不是有效 JSON",
+        "配置顶层不是对象（应为 {键: 值}）" | "配置是空对象（没有任何键）" => "CSP 规则文件需要非空 JSON 对象",
+        "XBPQ 不支持分类选项与 POST 请求指令混排" => "CSP 规则文件不支持混用分类选项和 POST 指令",
+        _ => return xbpq_rule_http_error(error).unwrap_or_else(|| "CSP 规则文件读取或解析失败".into()),
+    }.to_owned()
+}
+
 fn xbpq_rule_http_error(error: &str) -> Option<String> {
     error.strip_prefix(Xbpq::RULE_HTTP_ERROR)
+        .filter(|text| text.len() == 3)
         .and_then(|text| text.parse::<u16>().ok())
         .filter(|status| (300..=599).contains(status))
         .map(|status| format!("CSP 规则文件请求失败（HTTP {status}）"))
@@ -427,6 +492,9 @@ fn csp_catalogue_error(class: &str, error: &str) -> String {
 
     // Only accept numeric fields from known adapter errors, never upstream text.
     if class == Xbpq::CLASS {
+        if error == Xbpq::CATALOGUE_OPTIONS_UNSUPPORTED {
+            return Xbpq::CATALOGUE_OPTIONS_UNSUPPORTED.to_owned();
+        }
         if let Some(message) = xbpq_rule_http_error(error) {
             return message;
         }
@@ -454,6 +522,26 @@ fn csp_catalogue_error(class: &str, error: &str) -> String {
         }
     }
     GENERIC.to_owned()
+}
+
+#[cfg(test)]
+mod xbpq_catalogue_option_error_tests {
+    use super::*;
+
+    #[test]
+    fn catalogue_option_error_is_retained_only_for_the_exact_adapter_message() {
+        let message = Xbpq::CATALOGUE_OPTIONS_UNSUPPORTED;
+        assert_eq!(csp_catalogue_error(Xbpq::CLASS, message), message);
+        for error in [
+            format!("{message} private upstream text"),
+            format!("network: {message}"),
+        ] {
+            assert_eq!(csp_catalogue_error(Xbpq::CLASS, &error),
+                "CSP 分类请求失败，请检查代理或源配置");
+        }
+        assert_eq!(csp_catalogue_error("OtherClass", message),
+            "CSP 分类请求失败，请检查代理或源配置");
+    }
 }
 
 async fn validate_candidate(
@@ -507,6 +595,10 @@ fn validate_csp_configuration(site: &dyn crate::csp::CspSite, ext: &str) -> Resu
     site.validate_config(ext)?;
     if site.needs_ext() && ext.trim().is_empty() {
         return Err("订阅缺少此 CSP 的配置，请选择含完整 ext 的订阅".into());
+    }
+    // Only hydrated rules can be checked before allocating a catalogue probe.
+    if site.class() == Xbpq::CLASS && !tvbox::starts_http(ext.trim()) {
+        crate::csp::xbpq::Cfg::validate_discovery_catalogue(ext.trim())?;
     }
     Ok(())
 }
@@ -572,7 +664,209 @@ struct Collection {
     candidates: Vec<Candidate>,
     warning: String,
     coverage: Coverage,
+    rules_scheduled: bool,
 }
+
+// Admission limits must not leave a previously verified rule green after a measured failure.
+struct SavedRule {
+    config: String,
+    key: String,
+    api: String,
+    url: String,
+    outcome: Option<RuleOutcome>,
+}
+
+struct RuleOutcome {
+    status: String,
+    message: String,
+    checked_at: i64,
+}
+
+impl SavedRule {
+    fn matches(&self, c: &Candidate) -> bool {
+        c.kind == Some(3) && self.config == c.config_url && self.key == c.key && self.api == c.api
+            && c.rule_url.as_ref() == Some(&self.url)
+    }
+}
+
+// Only legacy installs without an address need a body-based match. Retain one
+// fingerprint and one prospective ID per install, not every downloaded rule.
+struct LegacyRuleCheck {
+    body: [u8; 16],
+    matched: Option<String>,
+    ambiguous: bool,
+}
+
+#[derive(Default)]
+struct RuleChecks {
+    measured: HashMap<String, SavedRule>,
+    legacy: HashMap<String, LegacyRuleCheck>,
+    mirror_ids: HashMap<String, String>,
+    variant_origins: HashMap<String, VariantOrigin>,
+}
+
+#[derive(Default)]
+struct VariantOrigin {
+    seen: bool,
+    raw_id: Option<String>,
+    repository: String,
+    outcome: Option<RuleOutcome>,
+}
+
+fn variant_id(config: &str, key: &str, rule: &str, class: &str) -> String {
+    format!("{:x}", Md5::digest(format!("{config}|{key}|csp_{class}|{rule}")))
+}
+
+impl RuleChecks {
+    fn record_variant_origin(&mut self, c: &Candidate, variant: bool) {
+        if self.variant_origins.is_empty() { return; }
+        let Some(rule) = c.rule_url.as_deref() else { return; };
+        let id = variant_id(&c.config_url, &c.key, rule, Xbpq::CLASS);
+        let Some(origin) = self.variant_origins.get_mut(&id) else { return; };
+        if origin.seen || !variant {
+            origin.raw_id = None;
+        } else {
+            origin.raw_id = Some(variant_id(&c.config_url, &c.key, rule, "xBPQ"));
+            origin.repository.clone_from(&c.repository);
+            if pending_xbpq_variant(c) {
+                origin.outcome = Some(RuleOutcome {
+                    status: c.status.clone(), message: c.message.clone(), checked_at: c.checked_at,
+                });
+            }
+        }
+        origin.seen = true;
+    }
+
+    // Only pair exact, unambiguous origins. A mirror can redirect an incoming
+    // row, so discard an obsolete placeholder only after the actual write.
+    fn reconcile_variants(&self, saved: &mut Vec<Candidate>, written: &HashSet<String>) {
+        for (id, origin) in &self.variant_origins {
+            let Some(raw) = &origin.raw_id else { continue; };
+            let Some(reference) = saved.iter().find(|c| &c.id == id || &c.id == raw) else { continue; };
+            let Some(rule) = reference.rule_url.as_deref() else { continue; };
+            if variant_id(&reference.config_url, &reference.key, rule, Xbpq::CLASS) != *id
+                || variant_id(&reference.config_url, &reference.key, rule, "xBPQ") != *raw { continue; }
+            let mut canonical = None;
+            let mut placeholder = None;
+            let unique = saved.iter().enumerate().all(|(i, c)| {
+                let same = c.config_url == reference.config_url && c.key == reference.key && c.rule_url == reference.rule_url;
+                if !same { return &c.id != raw && &c.id != id; }
+                if c.kind != Some(3) || c.repository != origin.repository { return false; }
+                if &c.id == id && c.api == format!("csp_{}", Xbpq::CLASS) && !c.ext.is_empty() && !unresolved_remote_xbpq(c) {
+                    return canonical.replace(i).is_none();
+                }
+                &c.id == raw && c.api == "csp_xBPQ" && c.ext.is_empty() && c.provider_id.is_none() && !c.install_pending
+                    && (c.status == "unsupported" || pending_xbpq_variant(c)) && placeholder.replace(i).is_none()
+            });
+            if !unique { continue; }
+            if canonical.is_some() && written.contains(id) {
+                if let Some(i) = placeholder { saved.remove(i); }
+                continue;
+            }
+            let Some(outcome) = &origin.outcome else { continue; };
+            let Some(index) = canonical.or(placeholder) else { continue; };
+            let old = &mut saved[index];
+            if outcome.status == "deferred" && old.status != "unsupported" { continue; }
+            old.status.clone_from(&outcome.status);
+            old.message.clone_from(&outcome.message);
+            old.checked_at = outcome.checked_at;
+        }
+    }
+
+    fn watch(saved: &[Candidate]) -> Self {
+        let mut watch = Self::default();
+        let mut seen = HashSet::new();
+        let mut repeated = HashSet::new();
+        let mut origins = HashMap::new();
+        for old in saved {
+            // Earlier mirror scans could keep A's ID while replacing its fields
+            // with B's. Only a unique, complete B identity can recover that link.
+            if let Some(url) = old.rule_url.as_deref().filter(|url| !url.trim().is_empty()) {
+                if old.kind == Some(3) && !old.key.trim().is_empty() && !old.config_url.trim().is_empty()
+                    && matches!(crate::csp::class_of(&old.api), Some("xBPQ" | Xbpq::CLASS))
+                {
+                    watch.variant_origins.entry(variant_id(&old.config_url, &old.key, url, Xbpq::CLASS)).or_default();
+                }
+                if old.kind == Some(3) && crate::csp::class_of(&old.api) == Some(Xbpq::CLASS)
+                    && !old.config_url.trim().is_empty() && !old.key.trim().is_empty()
+                {
+                    let id = format!("{:x}", Md5::digest(format!("{}|{}|{}|{}", old.config_url, old.key, old.api, url)));
+                    origins.entry(id).and_modify(|slot| *slot = None).or_insert(Some(old));
+                }
+            }
+            if !seen.insert(&old.id) {
+                repeated.insert(&old.id);
+                watch.measured.remove(&old.id);
+                if let Some(check) = watch.legacy.get_mut(&old.id) { check.ambiguous = true; }
+                continue;
+            }
+            if old.provider_id.is_some() && old.rule_url.is_none() && old.id == legacy_candidate_id(old)
+                && crate::csp::class_of(&old.api) == Some(Xbpq::CLASS)
+                && !old.ext.trim().is_empty() && tvbox::norm_tvbox_rule_url(Some(&old.ext)).is_none()
+            {
+                watch.legacy.insert(old.id.clone(), LegacyRuleCheck {
+                    body: Md5::digest(old.ext.as_bytes()).into(), matched: None, ambiguous: false,
+                });
+            }
+            if old.status != "ready" || old.kind != Some(3) || crate::csp::class_of(&old.api) != Some(Xbpq::CLASS) {
+                continue;
+            }
+            if let Some(rule) = &old.rule_url {
+                watch.measured.insert(old.id.clone(), SavedRule {
+                    config: old.config_url.clone(), key: old.key.clone(), api: old.api.clone(),
+                    url: rule.clone(), outcome: None,
+                });
+            }
+        }
+        for (id, old) in origins {
+            let Some(old) = old else { continue; };
+            if old.provider_id.is_none() && !old.install_pending && !seen.contains(&id) && !repeated.contains(&old.id) {
+                watch.mirror_ids.insert(id, old.id.clone());
+            }
+        }
+        watch
+    }
+
+    fn observe_legacy(&mut self, config: &str, key: &str, candidate: Option<&Candidate>) {
+        if self.legacy.is_empty() { return; }
+        // Even an omitted API may resolve to XBPQ after hydration. This is
+        // evidence for matching old installs, not admission as a new source.
+        let legacy = format!("{config}|{key}|csp_{}", Xbpq::CLASS);
+        let Some(check) = self.legacy.get_mut(&format!("{:x}", Md5::digest(&legacy))) else { return; };
+        let Some(c) = candidate else {
+            check.ambiguous = true;
+            return;
+        };
+        if check.body != <[u8; 16]>::from(Md5::digest(c.ext.as_bytes())) { return; }
+        if let Some(first) = &check.matched {
+            check.ambiguous |= first != &c.id;
+        } else {
+            check.matched = Some(c.id.clone());
+        }
+    }
+
+    fn observe(&mut self, c: &Candidate, rules: Option<&DiscoveryRules>) {
+        let id = self.mirror_ids.get(&c.id).unwrap_or(&c.id);
+        let Some(saved) = self.measured.get_mut(id) else { return; };
+        if saved.matches(c) && rules.is_some_and(|rules| rules.contains_key(&saved.url)) {
+            saved.outcome = Some(RuleOutcome {
+                status: c.status.clone(), message: c.message.clone(), checked_at: c.checked_at,
+            });
+        }
+    }
+
+    fn apply(&mut self, old: &mut Candidate) {
+        let Some(saved) = self.measured.remove(&old.id) else { return; };
+        if old.status == "ready" && saved.matches(old) {
+            if let Some(outcome) = saved.outcome {
+                old.status = outcome.status;
+                old.message = outcome.message;
+                old.checked_at = outcome.checked_at;
+            }
+        }
+    }
+}
+
 // Match the installed provider's request identity, including query/fragment removal.
 // Config mirrors and renamed keys must not consume repeated validation slots.
 fn native_identity(c: &Candidate) -> Option<String> {
@@ -596,6 +890,34 @@ fn legacy_candidate_id(candidate: &Candidate) -> String {
     format!("{:x}", Md5::digest(format!(
         "{}|{}|{}", candidate.config_url, candidate.key, candidate.api
     )))
+}
+
+// Preserve the old candidate ID without exposing the synthetic URL to the
+// download queue, the serialized candidate or an error message.
+fn opaque_candidate_id(config: &str, key: &str, api: &str, ext: &str) -> Option<String> {
+    if !tvbox::opaque_csp_parameter(api, ext) { return None; }
+    let joined = reqwest::Url::parse(config).ok()?.join(ext).ok()?;
+    Some(format!("{:x}", Md5::digest(format!("{config}|{key}|{api}|{joined}"))))
+}
+
+fn legacy_opaque_rule(c: &Candidate) -> bool {
+    let Some(rule) = c.rule_url.as_deref() else { return false; };
+    if c.kind != Some(3) || c.status != "unsupported" || !c.ext.is_empty()
+        || c.provider_id.is_some() || c.install_pending
+    {
+        return false;
+    }
+    let Some(dir) = reqwest::Url::parse(&c.config_url).ok().and_then(|base| base.join(".").ok()) else {
+        return false;
+    };
+    rule.strip_prefix(dir.as_str())
+        .and_then(|ext| opaque_candidate_id(&c.config_url, &c.key, &c.api, ext))
+        .is_some_and(|id| id == c.id)
+}
+
+fn same_rule_origin(old: &Candidate, incoming: &Candidate) -> bool {
+    old.kind == incoming.kind && old.api == incoming.api && old.config_url == incoming.config_url
+        && old.key == incoming.key && old.rule_url == incoming.rule_url
 }
 
 fn matches_legacy_rule_candidate(old: &Candidate, incoming: &Candidate) -> bool {
@@ -655,18 +977,53 @@ fn mark_tool(candidate: &mut Candidate, tool: SubscriptionTool) {
 }
 
 fn unsupported_reason(candidate: &Candidate) -> String {
-    if candidate.api.starts_with("csp_") {
-        if crate::csp::is_implemented(&candidate.api) {
-            if discoverable_csp(candidate) {
-                "此 CSP 已支持，请重新发现以取得完整订阅配置并校验".into()
+    if candidate.kind == Some(3) {
+        if let Some(url) = tvbox::cms_endpoint(&candidate.api) {
+            return if tvbox::public_cms_endpoint(&url) {
+                "此地址符合苹果 CMS 接口格式，请重新发现以核对配置和实际响应".into()
             } else {
-                "此 CSP 可通过完整 TVBox 订阅导入；该适配器的自动发现校验尚未接入".into()
-            }
-        } else {
-            format!("需要 {} 插件，当前 Windows 客户端尚未实现，不能标为可用", candidate.api)
+                "苹果 CMS 接口使用非公开地址，未自动请求".into()
+            };
         }
+    }
+    let Some(class) = crate::csp::class_of(&candidate.api) else {
+        if let Ok(url) = reqwest::Url::parse(&candidate.api) {
+            let path = url.path().to_ascii_lowercase();
+            if path.ends_with(".js") || path.ends_with(".py") || path.ends_with(".mjs") {
+                return "自动发现不执行外部脚本，无法校验此源".into();
+            }
+            if matches!(url.scheme(), "http" | "https") && path.trim_end_matches('/').ends_with("/search")
+                && url.query_pairs().any(|(key, value)| key == "wd" && value == "{wd}")
+            {
+                return "此搜索模板暂不支持自动校验".into();
+            }
+        }
+        return "未识别此源的接口格式，无法自动校验".into();
+    };
+    if class == crate::csp::local_file::LocalFile::CLASS {
+        return "请在源管理中选择本机目录，远端订阅不能授权访问本机文件".into();
+    }
+    if !crate::csp::is_implemented(&candidate.api) {
+        return crate::csp::unimplemented_reason(&format!("csp_{class}"));
+    }
+    if discoverable_csp(candidate) {
+        "此 CSP 已支持，请重新发现以取得完整订阅配置并校验".into()
     } else {
-        "这是外部脚本源；自动发现目前只校验采集接口，尚未验证该脚本能否运行".into()
+        "此 CSP 可通过完整 TVBox 订阅导入；该适配器的自动发现校验尚未接入".into()
+    }
+}
+
+fn validated_message(candidate: &Candidate) -> &'static str {
+    if candidate.kind == Some(3)
+        && crate::csp::class_of(&candidate.api) == Some(crate::csp::douban::Douban::CLASS)
+    {
+        "榜单校验通过；本源仅支持浏览，不提供站内搜索、详情或播放"
+    } else if discoverable_csp(candidate)
+        && crate::csp::route(&candidate.api).is_some_and(|site| site.is_search_only())
+    {
+        "CSP 搜索校验通过；播放需启用后确认"
+    } else {
+        "分类与内容接口校验通过；播放需启用后确认"
     }
 }
 
@@ -714,11 +1071,16 @@ async fn fetch_batch_with_token(
 
 type DiscoveryRules = HashMap<String, Result<Value, String>>;
 
+#[cfg(test)]
 fn ordered_xbpq_rule_urls(configurations: &[(String, String, Value)], rules: &DiscoveryRules) -> Vec<String> {
+    xbpq_rule_batch(configurations, rules, MAX_XBPQ_RULES, 0)
+}
+
+fn xbpq_rule_batch(
+    configurations: &[(String, String, Value)], rules: &DiscoveryRules, quota: usize, round: u64,
+) -> Vec<String> {
     let mut repository_indices = HashMap::new();
     let mut by_repository: Vec<Vec<_>> = Vec::new();
-    let mut seen = HashSet::new();
-    let mut ordered = Vec::new();
     for (repository, url, config) in configurations {
         let index = *repository_indices.entry(repository).or_insert_with(|| {
             by_repository.push(Vec::new());
@@ -726,9 +1088,8 @@ fn ordered_xbpq_rule_urls(configurations: &[(String, String, Value)], rules: &Di
         });
         by_repository[index].push((url, config));
     }
-    // Give registered XBPQ entries first use of the rule budget.
-    for explicit in [true, false] {
-        let mut repositories: Vec<_> = by_repository.iter().map(|configs| {
+    let repositories_for = |explicit: bool| {
+        by_repository.iter().map(|configs| {
             configs.iter().flat_map(|(url, config)| {
                 config["sites"].as_array().into_iter().flatten().map(move |site| (url, site))
             }).filter_map(move |(url, site)| {
@@ -738,21 +1099,56 @@ fn ordered_xbpq_rule_urls(configurations: &[(String, String, Value)], rules: &Di
                 }
                 tvbox::remote_xbpq_rule_url(site, url)
             })
-        }).collect();
-        while ordered.len() < MAX_XBPQ_RULES {
-            let before = ordered.len();
-            for candidates in &mut repositories {
-                if ordered.len() >= MAX_XBPQ_RULES { break; }
-                let Some(rule_url) = candidates.find(|rule_url| {
+        }).collect::<Vec<_>>()
+    };
+    // Explicit rules lead, but inferred rules share the same rotation and deduplication.
+    let sequence = |skip_parents: bool| {
+        let mut seen = HashSet::new();
+        let mut tiers = [true, false].into_iter().map(repositories_for);
+        let mut repositories = tiers.next().unwrap();
+        let count = repositories.len();
+        let mut next = 0;
+        std::iter::from_fn(move || loop {
+            for _ in 0..repositories.len() {
+                let candidates = &mut repositories[next];
+                next = (next + 1) % count;
+                if let Some(url) = candidates.find(|rule_url| {
                     reqwest::Url::parse(rule_url).is_ok_and(|url| public_url(&url))
-                        && !rules.contains_key(rule_url)
-                        && seen.insert(rule_url.clone())
-                }) else {
-                    continue;
-                };
-                ordered.push(rule_url);
+                        && (!skip_parents || !rules.contains_key(rule_url))
+                        && seen.insert(Md5::digest(rule_url))
+                }) { return Some(url); }
             }
-            if ordered.len() == before { break; }
+            repositories = tiers.next()?;
+            next = 0;
+        })
+    };
+    // Keep the original parent-filtered prefix for round zero and for backfill.
+    let mut eligible = sequence(true);
+    let mut ordered: Vec<_> = eligible.by_ref().take(MAX_XBPQ_RULES).collect();
+    if round != 0 && (ordered.len() > quota || (ordered.len() == quota && eligible.next().is_some())) {
+        // Number children independently: an overlapping parent URL must not move the cursor.
+        let tail = || sequence(false).skip(quota - 1);
+        // Stop at the requested slot whenever possible. Only a wrap needs a second pass.
+        let requested = usize::try_from(round).unwrap_or(usize::MAX);
+        let mut cursor = tail();
+        let mut offset = 0;
+        let mut selected = cursor.next();
+        while offset < requested && selected.is_some() {
+            selected = cursor.next();
+            offset += 1;
+        }
+        if selected.is_none() {
+            offset = (round % offset as u64) as usize;
+            selected = tail().nth(offset);
+        }
+        if offset != 0 {
+            if let Some(url) = selected {
+                if !rules.contains_key(&url) && !ordered[..quota].contains(&url) {
+                    ordered.retain(|entry| entry != &url);
+                    ordered.insert(quota - 1, url);
+                    ordered.truncate(MAX_XBPQ_RULES);
+                }
+            }
         }
     }
     ordered
@@ -762,38 +1158,29 @@ async fn fetch_xbpq_rules(
     client: &reqwest::Client, urls: &[String], deadline: tokio::time::Instant,
     limit: usize, rules: &mut DiscoveryRules,
 ) {
-    let semaphore = Arc::new(tokio::sync::Semaphore::new(XBPQ_RULE_CONCURRENCY));
+    let available = limit.saturating_sub(rules.len());
+    let mut reserved = HashSet::new();
+    let mut urls = urls.iter();
     let mut tasks = tokio::task::JoinSet::new();
-    for rule_url in urls {
-        if rules.len() >= limit || tokio::time::Instant::now() >= deadline {
-            break;
+    loop {
+        while tasks.len() < XBPQ_RULE_CONCURRENCY && reserved.len() < available
+            && tokio::time::Instant::now() < deadline
+        {
+            let Some(url) = urls.next() else { break; };
+            if rules.contains_key(url) || !reserved.insert(url) { continue; }
+            let rule_url = url.clone();
+            let client = client.clone();
+            tasks.spawn(async move {
+                // A queued request is not a timeout until its first poll starts before the deadline.
+                if tokio::time::Instant::now() >= deadline { return None; }
+                let result = tokio::time::timeout_at(deadline, read_public_xbpq_rule(&client, &rule_url))
+                    .await.unwrap_or_else(|_| Err(XBPQ_RULE_TIMEOUT.into()));
+                Some((rule_url, result))
+            });
         }
-        if rules.contains_key(rule_url) {
-            continue;
-        }
-        let rule_url = rule_url.clone();
-        rules.insert(rule_url.clone(), Err(XBPQ_RULE_TIMEOUT.into()));
-        let client = client.clone();
-        let semaphore = semaphore.clone();
-        tasks.spawn(async move {
-            let _permit = semaphore.acquire_owned().await;
-            let result = if tokio::time::Instant::now() >= deadline {
-                Err(XBPQ_RULE_TIMEOUT.into())
-            } else {
-                read_public_xbpq_rule(&client, &rule_url).await
-            };
-            (rule_url, result)
-        });
-    }
-    while !tasks.is_empty() {
-        match tokio::time::timeout_at(deadline, tasks.join_next()).await {
-            Ok(Some(Ok((url, result)))) => { rules.insert(url, result); }
-            Ok(Some(Err(_))) => (),
-            Ok(None) => break,
-            Err(_) => {
-                tasks.abort_all();
-                break;
-            }
+        let Some(task) = tasks.join_next().await else { break; };
+        if let Ok(Some((url, result))) = task {
+            rules.insert(url, result);
         }
     }
 }
@@ -808,6 +1195,68 @@ fn edge_order<T>(items: Vec<T>) -> Vec<T> {
         if let Some(last) = iter.next_back() { result.push(last); }
     }
     result
+}
+
+fn repository_group(items: &[Value], cohort: usize, round: u64) -> Vec<Value> {
+    let mut first = edge_order(items.iter().take(INITIAL_SEARCH_SIZE).cloned().collect());
+    if cohort == 1 && first.len() >= 5 {
+        let midpoint = (first.len() - 1) / 2;
+        first.swap(2, midpoint * 2);
+    }
+    if round == 0 || items.len() <= PINNED_REPOSITORIES {
+        return first;
+    }
+    // Keep the old three leaders, then interleave the rest of the first page
+    // with equally sized strata. A short last stratum needs no extra request.
+    let mut rest = first.split_off(PINNED_REPOSITORIES).into_iter();
+    for offset in 0..INITIAL_SEARCH_SIZE {
+        first.extend(rest.next());
+        first.extend(items.iter().take(SEARCH_WINDOW).skip(INITIAL_SEARCH_SIZE + offset)
+            .step_by(INITIAL_SEARCH_SIZE).cloned());
+    }
+    let tail = &mut first[PINNED_REPOSITORIES..];
+    tail.rotate_left((round % REPOSITORY_PERIOD) as usize % tail.len());
+    first
+}
+
+fn sampled_rule_round(repository_round: u64, rule_round: u64, period: u64) -> u64 {
+    if period == 1 { return rule_round; }
+    let block = repository_round / period;
+    let slot = repository_round % period;
+    // Alternate contiguous rule windows with a one-step advance per returning
+    // repository slot. A tail divisible by the repository period must not lock.
+    match block {
+        0 => rule_round,
+        n if n % 2 == 0 => n / 2 * period + slot,
+        n => n / 2 + 1 + slot,
+    }
+}
+
+fn rotate_root_configs(repos: &mut [(String, String, Vec<String>)], round: u64) -> u64 {
+    // Allocate in the original interleaved order. Only an oversubscribed
+    // repository trades its last slot; a fully covered one keeps its ranking.
+    let mut remaining = MAX_CONFIGS;
+    let mut quotas = vec![0; repos.len()];
+    for index in 0..6 {
+        for (quota, (_, _, paths)) in quotas.iter_mut().zip(repos.iter()) {
+            if remaining > 0 && index < paths.len() {
+                *quota += 1;
+                remaining -= 1;
+            }
+        }
+    }
+    let mut period = 1;
+    for (quota, (_, _, paths)) in quotas.into_iter().zip(repos) {
+        if quota > 0 && quota < paths.len() {
+            // 48 slots / 12 repositories guarantees four picks from up to six
+            // files. The only possible rotation lengths are two and three.
+            let width = (paths.len() - quota + 1) as u64;
+            paths.swap(quota - 1, quota - 1 + (round % width) as usize);
+            if period % width != 0 { period *= width; }
+        }
+        paths.truncate(quota);
+    }
+    period
 }
 
 fn configuration_rank(p: &str) -> (bool, usize, bool, bool, usize, String) {
@@ -922,18 +1371,33 @@ fn config_candidates(config: &Value, repository: &str, url: &str) -> Vec<Candida
     candidates_with_rules(config, repository, url, None, XBPQ_RULE_BUDGET)
 }
 
+#[cfg(test)]
 fn candidates_with_rules(
     config: &Value, repository: &str, url: &str, rules: Option<&DiscoveryRules>,
     missing_rule_message: &str,
 ) -> Vec<Candidate> {
+    candidates_with_checks(config, repository, url, rules, missing_rule_message, &mut RuleChecks::default())
+}
+
+fn candidates_with_checks(
+    config: &Value, repository: &str, url: &str, rules: Option<&DiscoveryRules>,
+    missing_rule_message: &str, checks: &mut RuleChecks,
+) -> Vec<Candidate> {
     let mut native_apis = HashSet::new();
     let mut csp_apis = HashSet::new();
+    let mut csp_classes = HashSet::new();
+    let mut remote_rules = HashSet::new();
+    let mut replaceable = Vec::new();
+    let mut overflow = Vec::new();
+    let mut retained = 0;
     let mut missing_csp_configs = HashSet::new();
+    let mut deferred_ids = HashSet::new();
+    let mut deferred_entries = Vec::new();
     let mut unsupported = 0;
     let mut tools = HashSet::new();
     let (jobs, _, _) = tvbox::collect_sites(config, url);
     let parsers = tvbox::collect_parsers(config);
-    config
+    let mut candidates: Vec<_> = config
         .get("sites")
         .and_then(Value::as_array)
         .into_iter()
@@ -941,14 +1405,26 @@ fn candidates_with_rules(
         .enumerate()
         .filter_map(|(index, site)| {
             let rule_url = tvbox::remote_xbpq_rule_url(site, url);
+            let variant = site.get("api").and_then(Value::as_str).is_some_and(|api|
+                crate::csp::class_of(api) == Some("xBPQ") && tvbox::normalize_api_url(api) == "csp_xBPQ");
+            let mut incomplete = false;
             let mut hydrated = None;
             let mut rule_error = None;
+            let mut deferred = false;
             if let Some((rules, rule_url)) = rules.zip(rule_url.as_deref()) {
                 match rules.get(rule_url) {
                     Some(Ok(rule)) => {
                         let mut updated = site.clone();
                         if tvbox::apply_remote_xbpq_rule(&mut updated, rule) {
                             hydrated = Some(updated);
+                        } else if variant && (rule.get("分类url").is_some() || rule.get("分类").is_some())
+                            && ["数组", "链接", "标题", "副标题", "播放链接"].iter().any(|key| rule.get(*key).is_some()) {
+                            incomplete = true;
+                            rule_error = Some(if crate::csp::xbpq::Cfg::validate_discovery_catalogue(&rule.to_string()).is_err() {
+                                XBPQ_CATALOGUE_INCOMPLETE
+                            } else {
+                                XBPQ_RULE_INCOMPLETE
+                            });
                         } else {
                             rule_error = Some("CSP 规则文件未返回可用配置");
                         }
@@ -957,20 +1433,27 @@ fn candidates_with_rules(
                     None if !reqwest::Url::parse(&rule_url).is_ok_and(|url| public_url(&url)) => {
                         rule_error = Some(PRIVATE_CSP_CONFIG);
                     }
-                    None => rule_error = Some(missing_rule_message),
+                    None => {
+                        deferred = variant || site.get("api").and_then(Value::as_str)
+                            .and_then(crate::csp::class_of) == Some(Xbpq::CLASS);
+                        rule_error = Some(if deferred { XBPQ_RULE_DEFERRED } else { missing_rule_message });
+                    }
                 }
             }
             let site = hydrated.as_ref().unwrap_or(site);
+            let key = site.get("key").and_then(Value::as_str).unwrap_or("");
+            if rule_url.as_ref().is_some_and(|rule| !matches!(rules.and_then(|r| r.get(rule)), Some(Ok(_)))) {
+                checks.observe_legacy(url, key, None);
+            }
             let raw_api = tvbox::site_api(site, url);
             if raw_api.trim().is_empty() {
                 return None;
             }
             let api = if crate::csp::is_csp(&raw_api) { tvbox::normalize_api_url(&raw_api) }
                 else { tvbox::resolve_api(&raw_api, url).unwrap_or(raw_api) };
-            let key = site.get("key").and_then(Value::as_str).unwrap_or("");
             let kind = tvbox::site_type(site);
             let baidu = kind == Some(3) && crate::csp::class_of(&api) == Some(crate::csp::pan_baidu::PanBaidu::CLASS);
-            let ext = if baidu {
+            let mut ext = if baidu {
                 let ext = crate::csp::ext_text(site.get("ext"));
                 crate::csp::pan_baidu::PanBaidu::check_subscription_config(&ext).ok()?;
                 ext
@@ -979,16 +1462,37 @@ fn candidates_with_rules(
             } else if let Some(job) = jobs.iter().find(|job| job.index == index) {
                 job.ext.clone()
             } else if kind == Some(3) && crate::csp::is_implemented(&api) {
-                tvbox::resolve_ext_resource(&crate::csp::ext_text(site.get("ext")), url)
+                tvbox::site_ext(site, url)
             } else {
                 String::new()
             };
-            let identity = match rule_url.as_deref() {
-                Some(rule_url) => format!("{url}|{key}|{api}|{rule_url}"),
-                None => format!("{url}|{key}|{api}"),
+            // Bare relative rules also need the unresolved URL marker, or a 404 becomes a config error.
+            if rule_error.is_some() && crate::csp::class_of(&api) == Some(Xbpq::CLASS)
+                && !tvbox::starts_http(ext.trim())
+            {
+                if let Some(url) = rule_url.as_ref().filter(|url| reqwest::Url::parse(url).is_ok_and(|u| public_url(&u))) {
+                    ext.clone_from(url);
+                }
+            }
+            // Keep the original script identity without treating a native chart
+            // as an external XBPQ rule. Existing unsupported rows keep their ID.
+            let opaque_id = if kind == Some(3) && rule_url.is_none() {
+                site.get("ext").and_then(Value::as_str)
+                    .and_then(|raw| opaque_candidate_id(url, key, &api, raw.trim()))
+            } else { None };
+            let identity = if let Some((engine, rule)) = crate::csp::reference_script::douban_chart_pair(site) {
+                format!("{url}|{key}|{engine}|{rule}")
+            } else if let Some(rule) = rule_url.as_deref() {
+                format!("{url}|{key}|{api}|{rule}")
+            } else if tvbox::is_pan_html(site) {
+                // The adapter name alone loses the original pan_html address.
+                if ext.is_empty() { return None; }
+                format!("{url}|{key}|{}", site.get("api")?.as_str()?.trim())
+            } else {
+                format!("{url}|{key}|{api}")
             };
-            Some(Candidate {
-                id: format!("{:x}", Md5::digest(identity)),
+            let mut candidate = Candidate {
+                id: opaque_id.unwrap_or_else(|| format!("{:x}", Md5::digest(identity))),
                 repository: repository.into(),
                 config_url: url.into(),
                 rule_url: rule_url.clone(),
@@ -1005,28 +1509,56 @@ fn candidates_with_rules(
                     .chars()
                     .take(100)
                     .collect(),
-                status: "failed".into(),
+                status: if deferred { "deferred" } else if incomplete { "needsConfiguration" } else { "failed" }.into(),
                 message: rule_error.unwrap_or("本轮未完成校验，请重新发现").into(),
-                checked_at: now(),
+                checked_at: if deferred { 0 } else { now() },
                 ..Default::default()
-            })
-        })
-        // Bound retained allocations per response without stopping before native
-        // entries near the end of a large script or duplicated catalog.
-        .filter_map(|mut candidate| {
+            };
+            if hydrated.is_some() {
+                checks.observe_legacy(url, key, Some(&candidate));
+            }
+            checks.record_variant_origin(&candidate, variant);
+            // Bound retained allocations without stopping before native entries
+            // near the end of a large script or duplicated catalog.
             let keep = if let Some(tool) = candidate_tool(&candidate) {
                 tools.insert(tool)
+            } else if pending_xbpq_variant(&candidate) {
+                if deferred {
+                    if deferred_entries.len() < MAX_CONFIGURATION_CANDIDATES && deferred_ids.insert(candidate.id.clone()) {
+                        deferred_entries.push(candidate);
+                    }
+                    return None;
+                }
+                missing_csp_configs.len() < MAX_CONFIGURATION_CANDIDATES && missing_csp_configs.insert(candidate.id.clone())
             } else if let Some(identity) = native_identity(&candidate) {
+                // Unscheduled rows only fill spare slots; never displace a measured result.
+                if candidate.status == "deferred" {
+                    if deferred_entries.len() < MAX_CONFIGURATION_CANDIDATES && deferred_ids.insert(identity) {
+                        deferred_entries.push(candidate);
+                    }
+                    return None;
+                }
                 if unresolved_remote_xbpq(&candidate) || mark_missing_configuration(&mut candidate) {
+                    checks.observe(&candidate, rules);
                     missing_csp_configs.len() < MAX_CONFIGURATION_CANDIDATES
                         && missing_csp_configs.insert(identity)
+                } else if !crate::csp::is_csp(&candidate.api) {
+                    native_apis.len() < MAX_NATIVE_CANDIDATES && native_apis.insert(identity)
                 } else {
-                    let identities = if crate::csp::is_csp(&candidate.api) {
-                        &mut csp_apis
-                    } else {
-                        &mut native_apis
-                    };
-                    identities.len() < MAX_NATIVE_CANDIDATES && identities.insert(identity)
+                    // A downloaded rule can follow an entire page of inline variants.
+                    // Only replace redundant variants, never the first of another class.
+                    let first_rule = candidate.rule_url.as_ref().is_some_and(|url| remote_rules.insert(url.clone()));
+                    if csp_apis.len() == MAX_NATIVE_CANDIDATES {
+                        if first_rule && overflow.len() < replaceable.len() {
+                            overflow.push(candidate);
+                        }
+                        return None;
+                    }
+                    if !csp_apis.insert(identity) { return None; }
+                    if !csp_classes.insert(candidate.api.clone()) && !first_rule {
+                        replaceable.push(retained);
+                    }
+                    true
                 }
             } else if unsupported < MAX_UNSUPPORTED_CANDIDATES {
                 unsupported += 1;
@@ -1034,9 +1566,17 @@ fn candidates_with_rules(
             } else {
                 false
             };
-            keep.then_some(candidate)
+            if !keep { return None; }
+            retained += 1;
+            Some(candidate)
         })
-        .collect()
+        .collect();
+    for index in replaceable.into_iter().rev().take(overflow.len()) {
+        candidates.remove(index);
+    }
+    candidates.extend(overflow);
+    candidates.extend(deferred_entries.into_iter().take(MAX_CONFIGURATION_CANDIDATES - missing_csp_configs.len()));
+    candidates
 }
 
 fn round_robin_candidates<'a, I>(
@@ -1079,23 +1619,31 @@ async fn collect(client: &reqwest::Client, api: &str, raw: &str) -> Result<Colle
 async fn collect_with_proxy(client: &reqwest::Client, probe_proxy: Option<reqwest::Proxy>, api: &str, raw: &str) -> Result<Collection, String> {
     collect_authenticated(client, probe_proxy, api, raw, None).await
 }
+#[cfg(test)]
 async fn collect_authenticated(client: &reqwest::Client, probe_proxy: Option<reqwest::Proxy>, api: &str, raw: &str, authorization: Option<&reqwest::header::HeaderValue>) -> Result<Collection, String> {
+    collect_round(client, probe_proxy, api, raw, 0, authorization, 0, &mut RuleChecks::default()).await
+}
+async fn collect_round(client: &reqwest::Client, probe_proxy: Option<reqwest::Proxy>, api: &str, raw: &str,
+    repository_round: u64,
+    authorization: Option<&reqwest::header::HeaderValue>, round: u64, checks: &mut RuleChecks,
+) -> Result<Collection, String> {
     // Leave validation its own time share; collection must not consume its deadline.
     let started = tokio::time::Instant::now();
     let collection_deadline = started + Duration::from_secs(55);
     let deadline = started + Duration::from_secs(95);
     let mut searches = Vec::new();
+    let page_size = if repository_round == 0 { INITIAL_SEARCH_SIZE } else { SEARCH_WINDOW };
     for (query, sort) in [
         ("topic:tvbox archived:false is:public", "updated"),
         ("tvbox in:name,description archived:false is:public", "stars"),
-        ("tvbox in:name archived:false is:public size:>=100000 stars:>=20 language:Python", "stars"),
+        ("xbpq in:name,description archived:false is:public", "updated"),
     ] {
         let mut url = reqwest::Url::parse(&format!("{api}/search/repositories"))
             .map_err(|_| "GitHub 地址无效")?;
         url.query_pairs_mut()
             .append_pair("q", query)
             .append_pair("sort", sort)
-            .append_pair("per_page", "8");
+            .append_pair("per_page", &page_size.to_string());
         searches.push(url.to_string());
     }
     let mut failures = 0;
@@ -1108,14 +1656,7 @@ async fn collect_authenticated(client: &reqwest::Client, probe_proxy: Option<req
                 if value["incomplete_results"] == true {
                     failures += 1;
                 }
-                let mut group = edge_order(value["items"].as_array().unwrap().clone());
-                if cohort == 1 && group.len() >= 5 {
-                    // Sample the midpoint of the broad star-ranked query before
-                    // the shared repository cap fills with results near the ends.
-                    let midpoint = (group.len() - 1) / 2;
-                    group.swap(2, midpoint * 2);
-                }
-                groups.push(group);
+                groups.push(repository_group(value["items"].as_array().unwrap(), cohort, repository_round));
             }
             Err(error) => { failures += 1; request_error.get_or_insert(error); }
             _ => { failures += 1; request_error.get_or_insert("GitHub 搜索响应缺少仓库列表".into()); }
@@ -1125,7 +1666,8 @@ async fn collect_authenticated(client: &reqwest::Client, probe_proxy: Option<req
     // crowd out established configs or repositories that have no topic tag.
     let mut repos = Vec::new();
     let mut seen_repos = HashSet::new();
-    for index in 0..8 {
+    let mut sampled = false;
+    'select: for index in 0..page_size {
         for group in &groups {
             let Some(repo) = group.get(index) else {
                 continue;
@@ -1136,8 +1678,7 @@ async fn collect_authenticated(client: &reqwest::Client, probe_proxy: Option<req
             let Some(branch) = repo.get("default_branch").and_then(Value::as_str) else {
                 continue;
             };
-            if repos.len() >= MAX_REPOSITORIES
-                || repo["private"] == true
+            if repo["private"] == true || branch.trim().is_empty()
                 || name.split('/').count() != 2
                 || name
                     .split('/')
@@ -1148,6 +1689,10 @@ async fn collect_authenticated(client: &reqwest::Client, probe_proxy: Option<req
                 || !seen_repos.insert(name.to_ascii_lowercase())
             {
                 continue;
+            }
+            if repos.len() == MAX_REPOSITORIES {
+                sampled = true;
+                break 'select;
             }
             repos.push((name.to_string(), branch.to_string()));
         }
@@ -1170,26 +1715,30 @@ async fn collect_authenticated(client: &reqwest::Client, probe_proxy: Option<req
         .zip(fetch_batch_with_token(client, &tree_urls, collection_deadline, authorization).await)
     {
         match result.and_then(|body| serde_json::from_str::<Value>(&body).map_err(|_| "GitHub 目录响应无法识别".into())) {
-            Ok(tree) if config_paths(&tree).is_some() => {
+            Ok(tree) => {
+                let Some(paths) = config_paths(&tree) else {
+                    failures += 1;
+                    request_error.get_or_insert("GitHub 目录响应缺少文件列表".into());
+                    continue;
+                };
                 coverage.repositories += 1;
                 if tree["truncated"] == true {
                     failures += 1;
                 }
-                paths_by_repo.push((name, branch, config_paths(&tree).unwrap()));
+                paths_by_repo.push((name, branch, paths));
             }
             Err(error) => { failures += 1; request_error.get_or_insert(error); }
-            _ => { failures += 1; request_error.get_or_insert("GitHub 目录响应缺少文件列表".into()); }
         }
     }
+    let config_period = rotate_root_configs(&mut paths_by_repo, repository_round);
+    let period = if sampled { REPOSITORY_PERIOD * config_period } else { config_period };
+    let round = sampled_rule_round(repository_round, round, period);
     let mut configurations = Vec::new();
     for index in 0..6 {
         for (name, branch, paths) in &paths_by_repo {
             let Some(path) = paths.get(index) else {
                 continue;
             };
-            if configurations.len() >= MAX_CONFIGS {
-                break;
-            }
             let mut repo_root = reqwest::Url::parse(raw).map_err(|_| "GitHub 地址无效")?;
             repo_root.path_segments_mut()
                 .map_err(|_| "GitHub 地址无效")?
@@ -1274,11 +1823,11 @@ async fn collect_authenticated(client: &reqwest::Client, probe_proxy: Option<req
             } else {
                 MAX_XBPQ_RULES - XBPQ_RULE_CONCURRENCY
             };
-            parent_rule_urls = ordered_xbpq_rule_urls(&site_configs, &xbpq_rules);
+            parent_rule_urls = xbpq_rule_batch(&site_configs, &xbpq_rules, parent_limit, round);
             fetch_xbpq_rules(client, &parent_rule_urls, collection_deadline, parent_limit, &mut xbpq_rules).await;
             parent_site_configs = site_configs;
         } else {
-            let child_rule_urls = ordered_xbpq_rule_urls(&site_configs, &xbpq_rules);
+            let child_rule_urls = xbpq_rule_batch(&site_configs, &xbpq_rules, XBPQ_RULE_CONCURRENCY, round);
             fetch_xbpq_rules(client, &child_rule_urls, collection_deadline, MAX_XBPQ_RULES, &mut xbpq_rules).await;
             fetch_xbpq_rules(client, &parent_rule_urls, collection_deadline, MAX_XBPQ_RULES, &mut xbpq_rules).await;
             child_site_configs = site_configs;
@@ -1290,8 +1839,8 @@ async fn collect_authenticated(client: &reqwest::Client, probe_proxy: Option<req
         XBPQ_RULE_BUDGET
     };
     let pools: Vec<_> = parent_site_configs.into_iter().chain(child_site_configs)
-        .map(|(name, url, config)| candidates_with_rules(
-            &config, &name, &url, Some(&xbpq_rules), missing_rule_message,
+        .map(|(name, url, config)| candidates_with_checks(
+            &config, &name, &url, Some(&xbpq_rules), missing_rule_message, checks,
         ))
         .collect();
     let mut found = Vec::new();
@@ -1300,10 +1849,12 @@ async fn collect_authenticated(client: &reqwest::Client, probe_proxy: Option<req
     let mut csp = Vec::new();
     let mut cms = Vec::new();
     let mut needs_configuration = Vec::new();
+    let mut deferred = Vec::new();
     let mut unsupported = Vec::new();
     let mut tool_entries = Vec::new();
     let mut seen_tools = HashSet::new();
     for pool in &pools {
+        let mut deferred_entries = Vec::new();
         let (mut csp_entries, mut cms_entries, mut config_entries, mut unsupported_entries) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for candidate in pool {
@@ -1313,10 +1864,12 @@ async fn collect_authenticated(client: &reqwest::Client, probe_proxy: Option<req
                     mark_tool(&mut entry, tool);
                     tool_entries.push(entry);
                 }
+            } else if candidate.status == "deferred" {
+                deferred_entries.push(candidate);
+            } else if candidate.status == "needsConfiguration" || unresolved_remote_xbpq(candidate) || pending_xbpq_variant(candidate) {
+                config_entries.push(candidate);
             } else if native_identity(candidate).is_none() {
                 unsupported_entries.push(candidate);
-            } else if candidate.status == "needsConfiguration" || unresolved_remote_xbpq(candidate) {
-                config_entries.push(candidate);
             } else if crate::csp::is_csp(&candidate.api) {
                 csp_entries.push(candidate);
             } else {
@@ -1326,33 +1879,50 @@ async fn collect_authenticated(client: &reqwest::Client, probe_proxy: Option<req
         csp.push(csp_entries);
         cms.push(cms_entries.into_iter());
         needs_configuration.push(config_entries.into_iter());
+        deferred.push(deferred_entries.into_iter());
         unsupported.push(unsupported_entries.into_iter());
     }
-    let mut class_indices = HashMap::new();
+    let mut class_indices: HashMap<&str, usize> = HashMap::new();
     let mut csp_classes: Vec<Vec<_>> = Vec::new();
+    let mut representatives = Vec::new();
+    let mut represented_rules = HashSet::new();
+    let mut extra_rules = Vec::new();
     let csp_depth = csp.iter().map(Vec::len).max().unwrap_or(0);
     for index in 0..csp_depth {
         for pool in &csp {
             let Some(&candidate) = pool.get(index) else { continue; };
-            let class_index = *class_indices.entry(candidate.api.as_str()).or_insert_with(|| {
+            // Keep one representative per adapter before other downloaded rules.
+            let first_rule = candidate.rule_url.as_deref().is_some_and(|url| represented_rules.insert(url));
+            if let Some(&class_index) = class_indices.get(candidate.api.as_str()) {
+                if first_rule {
+                    extra_rules.push(candidate);
+                } else {
+                    csp_classes[class_index].push(candidate);
+                }
+            } else {
+                class_indices.insert(candidate.api.as_str(), csp_classes.len());
                 csp_classes.push(Vec::new());
-                csp_classes.len() - 1
-            });
-            csp_classes[class_index].push(candidate);
+                representatives.push(candidate);
+            }
         }
     }
-    let csp_priority = csp_classes.len().clamp(
+    representatives.extend(extra_rules);
+    let csp_priority = representatives.len().clamp(
         RESERVED_CSP_CANDIDATES,
         MAX_NATIVE_CANDIDATES - RESERVED_CMS_CANDIDATES,
     );
+    let mut representatives = [representatives.into_iter()];
     let mut csp = csp_classes.into_iter().map(Vec::into_iter).collect::<Vec<_>>();
     let mut seen = HashSet::new();
     let duplicates = &mut coverage.duplicate_candidates;
+    round_robin_candidates(&mut representatives, csp_priority, &mut seen, duplicates, &mut found);
     round_robin_candidates(&mut csp, csp_priority, &mut seen, duplicates, &mut found);
     round_robin_candidates(&mut cms, MAX_NATIVE_CANDIDATES, &mut seen, duplicates, &mut found);
+    round_robin_candidates(&mut representatives, MAX_NATIVE_CANDIDATES, &mut seen, duplicates, &mut found);
     round_robin_candidates(&mut csp, MAX_NATIVE_CANDIDATES, &mut seen, duplicates, &mut found);
-    round_robin_candidates(&mut needs_configuration, found.len() + MAX_CONFIGURATION_CANDIDATES,
-        &mut seen, duplicates, &mut found);
+    let configuration_limit = found.len() + MAX_CONFIGURATION_CANDIDATES;
+    round_robin_candidates(&mut needs_configuration, configuration_limit, &mut seen, duplicates, &mut found);
+    round_robin_candidates(&mut deferred, configuration_limit, &mut seen, duplicates, &mut found);
     coverage.native_candidates = found.len();
     round_robin_candidates(&mut unsupported, found.len() + MAX_UNSUPPORTED_CANDIDATES,
         &mut HashSet::new(), duplicates, &mut found);
@@ -1364,7 +1934,8 @@ async fn collect_authenticated(client: &reqwest::Client, probe_proxy: Option<req
             mark_personal_baidu(candidate);
             continue;
         }
-        if candidate.status == "needsConfiguration" || unresolved_remote_xbpq(candidate) { continue; }
+        if matches!(candidate.status.as_str(), "needsConfiguration" | "deferred") || unresolved_remote_xbpq(candidate)
+            || pending_xbpq_variant(candidate) { continue; }
         if native_identity(candidate).is_none() {
             candidate.status = "unsupported".into();
             candidate.message = unsupported_reason(candidate);
@@ -1386,9 +1957,7 @@ async fn collect_authenticated(client: &reqwest::Client, probe_proxy: Option<req
                 match result {
                     Ok(_) => {
                         candidate.status = "ready".into();
-                        candidate.message = if discoverable_csp(candidate) && crate::csp::route(&candidate.api).is_some_and(|site| site.is_search_only()) {
-                            "CSP 搜索校验通过；播放需启用后确认".into()
-                        } else { "分类与内容接口校验通过；播放需启用后确认".into() };
+                        candidate.message = validated_message(candidate).into();
                     }
                     Err(e) => {
                         candidate.status = if native_identity(candidate).is_some() {
@@ -1426,6 +1995,7 @@ async fn collect_authenticated(client: &reqwest::Client, probe_proxy: Option<req
         candidates: found,
         warning: warnings.join("。"),
         coverage,
+        rules_scheduled: !xbpq_rules.is_empty(),
     })
 }
 pub async fn scan(state: &AppState) -> Result<Value, String> {
@@ -1437,38 +2007,87 @@ pub async fn scan(state: &AppState) -> Result<Value, String> {
     .await
 }
 async fn scan_at(state: &AppState, api: &str, raw: &str) -> Result<Value, String> {
+    scan_at_with_token(state, api, raw, token::load).await
+}
+async fn scan_at_with_token(
+    state: &AppState,
+    api: &str,
+    raw: &str,
+    load_token: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<Value, String> {
     let _guard = RUN_LOCK.try_lock().map_err(|_| "源发现正在进行")?;
     let client = strict_global_client(state)?; // No proxy means no search request is sent.
     RUNNING.store(true, Ordering::Release);
     let _running = RunFlag;
     let probe_proxy = state.proxy.required_global_proxy()?;
-    let authorization = token::load()?.map(|value| token::authorization(&value)).transpose()?;
-    let result = tokio::time::timeout(Duration::from_secs(105), collect_authenticated(&client, Some(probe_proxy), api, raw, authorization.as_ref()))
+    let authorization = token::authorization_for_scan(load_token());
+    let (repository_round, round, mut checks) = {
+        let _store = STORE_LOCK.lock().map_err(|_| "源发现存储忙")?;
+        let stored = read(&state.data_dir)?;
+        (stored.repository_round, stored.xbpq_rule_round, RuleChecks::watch(&stored.candidates))
+    };
+    let result = tokio::time::timeout(Duration::from_secs(105), collect_round(
+        &client, Some(probe_proxy), api, raw, repository_round, authorization.as_ref(), round, &mut checks,
+    ))
         .await
         .unwrap_or_else(|_| Err("本轮发现超时，请稍后重试".into()));
     edit(&state.data_dir, |s| {
         s.last_scan = now();
         match result {
             Ok(collection) => {
+                s.repository_round = repository_round.wrapping_add(1);
+                if collection.rules_scheduled {
+                    s.xbpq_rule_round = round.wrapping_add(1);
+                }
                 let candidates = collection.candidates;
                 let ready = candidates.iter().filter(|c| c.status == "ready").count();
+                let deferred = candidates.iter().filter(|c| c.status == "deferred").count();
                 let configuration = candidates.iter().filter(|c| c.status == "needsConfiguration").count();
                 let tools = candidates.iter().filter(|c| candidate_tool(c).is_some()).count();
                 let count = candidates.len() - tools;
-                let rule_migrations = legacy_rule_candidates(&s.candidates, &candidates);
+                let mut rule_migrations = legacy_rule_candidates(&s.candidates, &candidates);
+                rule_migrations.retain(|old, incoming| checks.legacy.get(old).is_none_or(|check| {
+                    !check.ambiguous && check.matched.as_ref() == Some(incoming)
+                }));
+                let mut written = HashSet::new();
                 for mut c in candidates {
-                    let identity = native_identity(&c);
+                    if pending_xbpq_variant(&c) {
+                        let rule = c.rule_url.as_deref().unwrap_or_default();
+                        let canonical = variant_id(&c.config_url, &c.key, rule, Xbpq::CLASS);
+                        // A verified row keeps its rule body, even on a measured failure.
+                        if s.candidates.iter().any(|old| old.id == canonical || old.id == c.id) { continue; }
+                    }
+                    // A failed rule download carries a URL, not a verified mirror body.
+                    let identity = if unresolved_remote_xbpq(&c) { None } else { native_identity(&c) };
                     let tool = candidate_tool(&c);
+                    let xbpq = c.kind == Some(3) && crate::csp::class_of(&c.api) == Some(Xbpq::CLASS);
+                    let variant = checks.variant_origins.get(&c.id).is_some_and(|o| o.raw_id.is_some());
+                    if variant {
+                        let mut matches = s.candidates.iter().filter(|old| old.id == c.id);
+                        if let Some(old) = matches.next() {
+                            if matches.next().is_some() || old.repository != c.repository || !same_rule_origin(old, &c) {
+                                continue;
+                            }
+                        }
+                    }
+                    let mirror_id = checks.mirror_ids.get(&c.id);
                     let existing = s
                         .candidates
                         .iter()
                         .enumerate()
                         .filter(|(_, old)| {
+                            if mirror_id == Some(&old.id) && same_rule_origin(old, &c) {
+                                return true;
+                            }
+                            if c.status == "deferred" {
+                                return old.id == c.id || rule_migrations.get(&old.id) == Some(&c.id);
+                            }
                             old.id == c.id || tool.is_some_and(|tool| candidate_tool(old) == Some(tool))
                                 || rule_migrations.get(&old.id) == Some(&c.id)
-                                || identity
-                                    .as_ref()
-                                    .is_some_and(|api| native_identity(old).as_ref() == Some(api))
+                                || identity.as_ref().is_some_and(|api| {
+                                    !(xbpq && c.rule_url.is_some() && same_rule_origin(old, &c))
+                                        && native_identity(old).as_ref() == Some(api)
+                                })
                         })
                         // Older scans may have stored an uninstalled mirror before
                         // its installed original. Refresh the durable record first.
@@ -1480,12 +2099,28 @@ async fn scan_at(state: &AppState, api: &str, raw: &str) -> Result<Value, String
                         .map(|(index, _)| index);
                     if let Some(index) = existing {
                         let old = &mut s.candidates[index];
+                        if xbpq && old.id == c.id && old.rule_url.is_some() && !same_rule_origin(old, &c) {
+                            continue;
+                        }
+                        // Inline XBPQ IDs use the pre-rule identity. A colliding
+                        // row must neither overwrite an install nor be inserted twice.
+                        if old.provider_id.is_some() && c.rule_url.is_none()
+                            && crate::csp::class_of(&c.api) == Some(Xbpq::CLASS)
+                            && (old.rule_url.is_some() || tvbox::norm_tvbox_rule_url(Some(&old.ext)).is_some()
+                                || checks.legacy.get(&old.id).is_some_and(|r| r.ambiguous || r.matched.is_some()))
+                        {
+                            continue;
+                        }
+                        checks.measured.remove(&old.id);
+                        if c.status == "deferred" && !legacy_deferred_rule(old) {
+                            continue;
+                        }
+                        let mirror = xbpq && old.id != c.id && !same_rule_origin(old, &c);
                         c.id = old.id.clone();
                         c.provider_id = old.provider_id.clone();
                         c.install_pending = old.install_pending;
-                        // An installed record retains its original attribution and
-                        // provider id when a mirror exposes the same API later.
-                        if old.provider_id.is_some() {
+                        // Keep an XBPQ mirror's ID and origin together even before installation.
+                        if old.provider_id.is_some() || mirror {
                             c.repository = old.repository.clone();
                             c.config_url = old.config_url.clone();
                             c.key = old.key.clone();
@@ -1495,18 +2130,23 @@ async fn scan_at(state: &AppState, api: &str, raw: &str) -> Result<Value, String
                             c.ext = old.ext.clone();
                             c.parsers = old.parsers.clone();
                         }
+                        if variant && !mirror { written.insert(c.id.clone()); }
                         *old = c;
                     } else {
+                        if variant { written.insert(c.id.clone()); }
                         s.candidates.push(c);
                     }
                 }
+                for old in &mut s.candidates { checks.apply(old); }
+                checks.reconcile_variants(&mut s.candidates, &written);
                 // Keep installed provenance indefinitely; bound uninstalled candidates.
                 trim_candidates(&mut s.candidates);
                 s.last_error = collection.warning;
                 s.coverage = collection.coverage;
                 notice(
                     s,
-                    format!("GitHub 发现完成：读取 {} 个仓库、{} 份配置；{count} 个候选中，{ready} 个通过，{} 个类型不支持自动校验{}{}", s.coverage.repositories, s.coverage.configurations, s.coverage.unsupported_candidates,
+                    format!("GitHub 发现完成：读取 {} 个仓库、{} 份配置；{count} 个候选中，{ready} 个通过，{} 个类型不支持自动校验{}{}{}", s.coverage.repositories, s.coverage.configurations, s.coverage.unsupported_candidates,
+                        if deferred > 0 { format!("，{deferred} 个本轮未校验") } else { String::new() },
                         if configuration > 0 { format!("，{configuration} 个待配置") } else { String::new() },
                         if tools > 0 { format!("，发现 {tools} 个工具入口") } else { String::new() }),
                 );
@@ -1710,10 +2350,280 @@ mod coverage_tests;
 mod csp_tests;
 
 #[cfg(test)]
+#[path = "source_discovery_rule_admission_tests.rs"]
+mod rule_admission_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn repository_rotation_covers_short_and_full_windows_without_rule_lockstep() {
+        for size in 0..=SEARCH_WINDOW {
+            let rows: Vec<_> = (0..size).map(|n| json!(n)).collect();
+            for cohort in 0..3 {
+                let mut seen = HashSet::new();
+                for round in 0..REPOSITORY_PERIOD {
+                    let group = repository_group(&rows, cohort, round);
+                    seen.extend(group.iter().take(4).filter_map(Value::as_u64));
+                }
+                assert_eq!(seen.len(), size);
+            }
+        }
+        assert_eq!(sampled_rule_round(100, 13, 1), 13);
+        for period in [2, 3, 6, 29, 58, 87, 174] {
+            assert_eq!(sampled_rule_round(0, 13, period), 13);
+            for tail in [2, 3, 6, 29, 58, 100] {
+                let recurring: HashSet<_> = (0..2 * tail).map(|visit| {
+                    let scan = visit * period + 5 % period;
+                    sampled_rule_round(scan, scan, period) % tail
+                }).collect();
+                let stable: HashSet<_> = (0..2 * tail).map(|scan| sampled_rule_round(scan, scan, period) % tail).collect();
+                assert_eq!(recurring.len() as u64, tail);
+                assert_eq!(stable.len() as u64, tail);
+            }
+        }
+    }
+
+    #[test]
+    fn only_truncated_root_lists_rotate_their_last_allocated_slot() {
+        for round in 0..6 {
+            let mut repos: Vec<_> = [6, 5, 6, 4, 4, 4, 4, 4, 4, 4, 4, 3].into_iter()
+                .map(|n| (String::default(), String::default(), (0..n).map(|i| i.to_string()).collect())).collect();
+            assert_eq!(rotate_root_configs(&mut repos, round), 6);
+            assert_eq!(repos.iter().map(|r| r.2.len()).sum::<usize>(), MAX_CONFIGS);
+            assert_eq!(repos[0].2[4], (4 + round % 2).to_string());
+            assert_eq!(repos[1].2[3], (3 + round % 2).to_string());
+            assert_eq!(repos[2].2[3], (3 + round % 3).to_string());
+            assert_eq!(repos[3].2, ["0", "1", "2", "3"]);
+            assert_eq!(repos[11].2, ["0", "1", "2"]);
+        }
+    }
+
+    #[test]
+    fn discovery_messages_distinguish_local_authorization_from_unsupported_plugins() {
+        let reason = |api: &str| unsupported_reason(&Candidate {
+            api: api.into(), kind: Some(3), ..Default::default()
+        });
+        for api in ["csp_LocalFile", "csp_LocalFile?path=fixture"] {
+            let message = reason(api);
+            assert!(message.contains("源管理中选择本机目录"));
+            assert!(message.contains("远端订阅不能授权"));
+            assert!(!message.contains("订阅导入"));
+        }
+        assert_eq!(reason("csp_Synthetic?key=fixture"), "csp_Synthetic 尚未实现");
+        assert_eq!(reason("https://fixture.invalid/source.js"), "自动发现不执行外部脚本，无法校验此源");
+        assert!(reason("csp_Douban").contains("重新发现"));
+    }
+
+    #[test]
+    fn discovery_messages_distinguish_search_templates_from_script_paths() {
+        let reason = |api: &str| unsupported_reason(&Candidate {
+            api: api.into(), name: "Script.js".into(), ..Default::default()
+        });
+        for api in ["https://example.invalid/search?wd={wd}", "https://example.invalid/search?wd=%7Bwd%7D&key=hidden"] {
+            assert_eq!(reason(api), "此搜索模板暂不支持自动校验");
+        }
+        for api in ["https://example.invalid/source.JS?wd={wd}", "https://example.invalid/source.py#hidden"] {
+            assert_eq!(reason(api), "自动发现不执行外部脚本，无法校验此源");
+        }
+        for api in ["https://example.invalid/search?wd=actual", "https://example.invalid/api?file=source.js",
+            "https://example.invalid/unknown#source.py", "not-a-url"] {
+            assert_eq!(reason(api), "未识别此源的接口格式，无法自动校验");
+        }
+    }
+
+    #[test]
+    fn discovery_messages_only_promise_the_verified_capability() {
+        let message = |api: &str, kind| validated_message(&Candidate {
+            api: api.into(), kind: Some(kind), ..Default::default()
+        });
+        for api in ["csp_Douban", "csp_Douban?fixture"] {
+            assert_eq!(message(api, 3), "榜单校验通过；本源仅支持浏览，不提供站内搜索、详情或播放");
+        }
+        assert_eq!(message("csp_PanSou", 3), "CSP 搜索校验通过；播放需启用后确认");
+        for (api, kind) in [("csp_AppGet", 3), ("https://fixture.invalid/api", 1)] {
+            assert_eq!(message(api, kind), "分类与内容接口校验通过；播放需启用后确认");
+        }
+    }
+
+    #[test]
+    fn pan_html_candidates_match_import_without_collapsing_keys_or_changing_legacy_ids() {
+        let url = "https://config.example/list.json";
+        let mut cfg = json!({"sites":[
+            {"type":"pan_html","key":"same","name":"A","searchable":0,"api":"https://a.example/"},
+            {"type":"pan_html","key":"same","name":"B","searchable":1,"api":"https://b.example"},
+            {"type":"pan_html","name":"C","searchable":2,"api":"http://c.example/base/"},
+            {"type":"pan_html","name":"D","api":"https://d.example"},
+            {"type":"pan_html","key":"other","name":"E","api":"https://e.example"},
+            {"type":"other","name":"Unmapped","api":"https://unmapped.example"}
+        ]});
+        let rows = config_candidates(&cfg, "org/repo", url);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[..5].iter().map(|row| &row.id).collect::<HashSet<_>>().len(), 5);
+        let (jobs, _, _) = tvbox::collect_sites(&cfg, url);
+        assert_eq!(jobs.len(), 5);
+        for (row, job) in rows.iter().zip(&jobs) {
+            assert_eq!((&row.api, &row.key, &row.name, row.kind, row.searchable, &row.ext),
+                (&job.api, &job.key, &job.name, job.kind, job.searchable, &job.ext));
+            assert!(row.rule_url.is_none());
+            let original = cfg["sites"][job.index]["api"].as_str().unwrap();
+            assert_eq!(row.id, format!("{:x}", Md5::digest(format!("{url}|{}|{original}", row.key))));
+        }
+        assert_eq!(rows[5].kind, None);
+        assert!(native_identity(&rows[5]).is_none());
+        cfg["sites"].as_array_mut().unwrap().reverse();
+        let reversed = config_candidates(&cfg, "org/repo", url);
+        assert!(rows.iter().zip(reversed.iter().rev()).all(|(a,b)| a.id == b.id && a.ext == b.ext));
+    }
+
+    #[tokio::test]
+    async fn pan_html_discovery_enables_and_reopens_after_content_validation() {
+        use axum::{response::IntoResponse, Json};
+        let proxy = crate::csp::http_context::test_support::serve(|request| {
+            match (request.uri.host(), request.uri.path()) {
+                (_, "/search/repositories") => Json(json!({"items":[{"full_name":"fixture/pan","default_branch":"main"}]})).into_response(),
+                (_, path) if path.ends_with("/git/trees/main") => Json(json!({"tree":[{"path":"tvbox.json","type":"blob","size":1200}]})).into_response(),
+                (_, path) if path.ends_with("/tvbox.json") => Json(json!({"sites":[
+                    {"key":"pan","type":"pan_html","name":"Pan","api":"http://catalogue.invalid/base/","searchable":0},
+                    {"key":"empty","type":"pan_html","api":"http://empty.invalid/"}
+                ]})).into_response(),
+                (Some("catalogue.invalid"), "/base/index.php/vod/show/id/1.html" | "/base/index.php/vod/show/id/1/page/1.html") => {
+                    r#"<a href="/index.php/vod/show/id/1.html">Catalog</a><div class="module-item"><a href="/index.php/vod/detail/id/1234.html" title="Fixture"></a></div>"#.into_response()
+                }
+                (Some("empty.invalid"), _) => "<html></html>".into_response(),
+                _ => panic!("unexpected proxy request"),
+            }
+        }).await;
+        let state = fixture().await;
+        configure(&state, &proxy.url, false).unwrap();
+        let scan = scan_at(&state, "http://github.invalid", "http://raw.invalid").await.unwrap();
+        let rows = scan["candidates"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|r| r["key"] == "empty" && r["status"] == "failed"));
+        let ready = rows.iter().find(|r| r["key"] == "pan").unwrap();
+        assert_eq!(ready["status"], "ready");
+        assert_eq!(ready["installed"], false);
+        let id = ready["id"].as_str().unwrap();
+        enable(&state, id).await.unwrap();
+        let dir = state.data_dir.clone();
+        drop(state);
+        let restored = AppState::bootstrap(dir).await.unwrap();
+        let provider = restored.registry.get(&format!("github-{id}")).unwrap();
+        assert!(!provider.manifest().capabilities.search);
+        let page = provider.list(crate::provider::ListRequest {
+            category_id: "1".into(), page: 1, ..Default::default()
+        }).await.unwrap();
+        assert_eq!(page.items[0].title, "Fixture");
+    }
+
+    #[tokio::test]
+    async fn cms_business_status_matches_import_and_discovery_at_both_stages() {
+        use axum::{response::IntoResponse, Json};
+        let proxy = crate::csp::http_context::test_support::serve(|request| {
+            let path = request.uri.path();
+            let mut body = match request.uri.query().unwrap() {
+                "ac=list" => json!({"code":"1","class":[{"type_id":1,"type_name":"Catalog"}]}),
+                "ac=videolist&pg=1" => json!({"code":200,"list":[{"vod_id":1,"vod_name":"Entry"}]}),
+                _ => panic!("unexpected CMS request"),
+            };
+            if (path == "/directory" && body.get("class").is_some())
+                || (path == "/listing" && body.get("list").is_some())
+            {
+                body["code"] = json!("500");
+                body["msg"] = json!("private-response");
+            }
+            Json(body).into_response()
+        }).await;
+        let client = strict_client(&proxy.url).unwrap();
+        for path in ["directory", "listing", "success"] {
+            let candidate = Candidate {
+                api: format!("http://content.invalid/{path}"), kind: Some(1), ..Default::default()
+            };
+            for result in [validate(&client, &candidate).await, tvbox::probe_apple_cms(&client, &candidate.api).await] {
+                if path == "success" {
+                    assert_eq!(result.unwrap().classes.len(), 1);
+                } else {
+                    let error = result.unwrap_err();
+                    assert!(error.contains("code=500"));
+                    assert!(!error.contains("private") && !error.contains("content.invalid"));
+                }
+            }
+        }
+        assert_eq!(proxy.hits.lock().unwrap().len(), 10);
+    }
+
+    #[tokio::test]
+    async fn cms_discovery_reports_non_json_by_stage_without_masking_http_errors() {
+        use axum::{http::StatusCode, response::IntoResponse};
+        let proxy = crate::csp::http_context::test_support::serve(|request| {
+            match (request.uri.path(), request.uri.query().unwrap()) {
+                ("/at/xml", "ac=list") => "<html>fixture</html>".into_response(),
+                (_, "ac=list") => r#"{"class":[{"type_id":1,"type_name":"Movie"}],}"#.into_response(),
+                ("/bad", "ac=videolist&pg=1") => "<rss>fixture</rss>".into_response(),
+                ("/http", "ac=videolist&pg=1") => (StatusCode::BAD_GATEWAY, "fixture").into_response(),
+                _ => panic!("unexpected CMS request"),
+            }
+        }).await;
+        let client = strict_client(&proxy.url).unwrap();
+        for (kind, path, expected) in [
+            (0, "at/xml/", "分类接口未返回有效的 JSON"),
+            (1, "bad", "内容接口未返回有效的 JSON"),
+            (1, "http", "HTTP 502"),
+        ] {
+            let candidate = Candidate {
+                api: format!("http://content.invalid/{path}"), kind: Some(kind), ..Default::default()
+            };
+            assert_eq!(validate(&client, &candidate).await.unwrap_err(), expected);
+        }
+        assert_eq!(proxy.hits.lock().unwrap().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn type3_cms_discovery_keeps_ids_and_requires_real_category_and_content_fields() {
+        use axum::{response::IntoResponse, Json};
+        let proxy = crate::csp::http_context::test_support::serve(|request| {
+            let host = request.uri.host().unwrap();
+            assert!(matches!(host, "valid.example" | "bad.example"));
+            match request.uri.query().unwrap() {
+                "ac=list" => Json(json!({"class":[{"type_id":1,"type_name":"Catalog"}]})).into_response(),
+                "ac=videolist&pg=1" if host == "valid.example" => Json(json!({"list":[{"vod_id":1,"vod_name":"Entry"}]})).into_response(),
+                "ac=videolist&pg=1" => Json(json!({"list":[{"vod_id":1}]})).into_response(),
+                _ => panic!("placeholder leaked into a CMS probe"),
+            }
+        }).await;
+        let base = "https://config.example/tvbox.json";
+        let config = json!({"sites":[
+            {"key":"a","type":3,"api":"http://valid.example/api.php/provide/vod/from/dbm3u8/at/json?ac={ac}&t={t}&pg={pg}&wd={wd}&ids={ids}"},
+            {"key":"b","type":3,"api":"http://bad.example/api.php/provide/vod"},
+            {"key":"c","type":3,"api":"http://127.0.0.1/api.php/provide/vod?ac={ac}&t={t}&pg={pg}&wd={wd}"}
+        ]});
+        let rows = config_candidates(&config, "fixture/config", base);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].kind, Some(1));
+        assert_eq!(rows[0].id, format!("{:x}", Md5::digest(format!("{base}|a|{}", rows[0].api))));
+        let client = strict_client(&proxy.url).unwrap();
+        assert_eq!(validate_candidate(&client, None, &rows[0]).await.unwrap().classes.len(), 1);
+        assert_eq!(validate_candidate(&client, None, &rows[1]).await.unwrap_err(), "内容接口没有有效条目");
+        assert!(native_identity(&rows[2]).is_none());
+        assert!(unsupported_reason(&rows[2]).contains("非公开地址"));
+        assert!(unsupported_reason(&Candidate {kind:Some(3), ..rows[0].clone()}).contains("重新发现"));
+        assert_eq!(proxy.hits.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn pan_html_discovery_requires_proxy_and_rejects_private_sites() {
+        let rows = config_candidates(&json!({"sites":[
+            {"type":"pan_html", "api":"http://127.0.0.1:1/"}
+        ]}), "org/repo", "https://config.example/list.json");
+        assert_eq!(rows.len(), 1);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert_eq!(validate_candidate(&client, None, &rows[0]).await.unwrap_err(), "CSP 校验需要有效代理");
+        let proxy = reqwest::Proxy::all("http://127.0.0.1:1").unwrap();
+        assert_eq!(validate_candidate(&client, Some(proxy), &rows[0]).await.unwrap_err(), PRIVATE_CSP_CONFIG);
+    }
 
     #[test]
     fn feedback_search_policy_discovery_collection_preserves_remote_field() {
@@ -1749,10 +2659,22 @@ mod tests {
                 kind: Some(3), status: "unsupported".into(),
                 message: "old generic reason".into(), ..Default::default()
             });
+            stored.candidates.push(Candidate {
+                id: "old-search".into(), api: "https://example.invalid/search?wd={wd}".into(),
+                status: "unsupported".into(), message: "自动发现不执行外部脚本，无法校验此源".into(),
+                ..Default::default()
+            });
         }).unwrap();
+        let before = std::fs::read(state.data_dir.join(FILE)).unwrap();
         let shown = status(&state).unwrap();
         assert!(shown["candidates"][0]["message"].as_str().unwrap().contains("重新发现"));
-        assert_eq!(read(&state.data_dir).unwrap().candidates[0].message, "old generic reason");
+        let search = &shown["candidates"][1];
+        assert_eq!(search["message"], "此搜索模板暂不支持自动校验");
+        assert_eq!(search["kind"], Value::Null);
+        assert_eq!(search["status"], "unsupported");
+        assert_eq!(search["installed"], false);
+        assert!(enable(&state, "old-search").await.is_err());
+        assert_eq!(std::fs::read(state.data_dir.join(FILE)).unwrap(), before);
     }
     async fn fake_proxy() -> (
         String,
@@ -1808,7 +2730,12 @@ mod tests {
                     } else if target.contains("content.invalid") && healthy.load(Ordering::SeqCst) {
                         (
                             200,
-                            json!({"class":[{"type_id":"1","type_name":"Examples"}],"list":[{"vod_id":"1","vod_name":"Example"}],"total":1}),
+                            json!({"class":[
+                                {"type_id":"1","type_name":"Examples","type_pid":0},
+                                {"type_id":2,"type_name":"Numeric parent","type_pid":1},
+                                {"type_id":3,"type_name":"String parent","type_pid":"2"},
+                                {"type_id":"4","type_name":"Root","type_pid":"0"}
+                            ],"list":[{"vod_id":"1","vod_name":"Example"}],"total":1}),
                         )
                     } else {
                         (503, json!({"error":"fixture unavailable"}))
@@ -1872,6 +2799,29 @@ mod tests {
         assert!(!read(&state.data_dir).unwrap().notices[0].unread);
         server.abort();
     }
+    #[tokio::test]
+    async fn cms_discovery_preserves_parent_ids_after_enable_and_restart() {
+        let state = fixture().await;
+        let (proxy, _, _, server) = fake_proxy().await;
+        configure(&state, &proxy, false).unwrap();
+        scan_at(&state, "http://github.invalid", "http://raw.invalid").await.unwrap();
+        let candidate = read(&state.data_dir).unwrap().candidates.into_iter()
+            .find(|row| row.key == "native").unwrap();
+        enable(&state, &candidate.id).await.unwrap();
+        let id = format!("github-{}", candidate.id);
+        let dir = state.data_dir.clone();
+        drop(state);
+        server.abort();
+
+        let restored = AppState::bootstrap(dir).await.unwrap();
+        assert!(restored.registry.get(&id).is_some());
+        let saved = crate::persist::load_persisted(&restored.data_dir);
+        let PersistedProvider::Tvbox { categories, .. } = saved.iter().find(|p| p.id() == id).unwrap()
+            else { panic!("expected a persisted TVBox provider") };
+        let parents: Vec<_> = categories.iter().map(|c| (c.id.as_str(), c.pid.as_deref())).collect();
+        assert_eq!(parents, [("1", None), ("2", Some("1")), ("3", Some("2")), ("4", None)]);
+    }
+
     #[tokio::test]
     async fn manual_enable_revalidates_and_persists_github_origin() {
         let state = fixture().await;

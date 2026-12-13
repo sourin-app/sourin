@@ -53,6 +53,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:sourin_spike/ui/widgets/provider_import_dialog.dart';
+import 'package:sourin_spike/ui/widgets/source_pan_badge.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/device.dart';
@@ -1258,6 +1259,188 @@ void main() {
       await tester.pumpAndSettle();
       expect(commands, isEmpty);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('TVBox 探测结果区分可用、已保存待重试和跳过，关窗后保留失败数', (tester) async {
+      ProviderImportResult? result;
+      SourinCore.debugCallAsyncTransport = (command, args) async {
+        commands.add(command);
+        return {
+          'totalSites': 13,
+          'imported': [
+            for (var i = 0; i < 10; i++)
+              {'id': 'ok-$i', 'name': '成功源$i', 'categories': 0},
+            for (final status in [500, 567])
+              {
+                'id': 'failed-$status',
+                'name': '待重试$status',
+                'persisted': true,
+                'categories': status == 500 ? 0 : 2,
+                'probeFailed': 'HTTP $status https://fixture.invalid/?token=hidden\n'
+                    'Authorization: Bearer hidden\nCookie: hidden',
+              },
+          ],
+          'skipped': [{'name': '旧条目', 'stage': 'probe', 'reason': '无法连接'}],
+          'lives': [{'name': '直播'}],
+          'liveImported': [{'id': 'live'}],
+        };
+      };
+      await tester.pumpWidget(host(Scaffold(body: Builder(
+        builder: (context) => ui.TextButton(
+          onPressed: () async {
+            result = await ProviderImportDialog.showAdd(context);
+          },
+          child: const Text('OPEN'),
+        ),
+      ))));
+      await tester.tap(find.text('OPEN'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('source-address-primary')),
+        'https://config.test/tvbox.json',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('导入并探测'));
+      await tester.pumpAndSettle();
+      expect(commands, ['import_tvbox_config']);
+      expect(find.textContaining('可用 10 个 · 探测失败 2 个 · 跳过 1 个'), findsOneWidget);
+      expect(find.textContaining('直播源 1/1 个已导入'), findsOneWidget);
+      expect(find.text('✓ 可用'), findsOneWidget);
+      expect(find.textContaining('成功源0（0 类 / 0 部）'), findsOneWidget);
+      expect(find.textContaining('配置已保存，更新订阅时可重试'), findsOneWidget);
+      for (final status in [500, 567]) {
+        expect(find.textContaining('待重试$status：源请求返回 HTTP $status'), findsOneWidget);
+        expect(find.textContaining('待重试$status（'), findsNothing);
+      }
+      expect(find.textContaining('hidden'), findsNothing);
+      expect(find.textContaining('fixture.invalid'), findsNothing);
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      final done = (result as ProviderImportCancelled).done!;
+      expect(done.importedCount, 12);
+      expect(done.toast, '已导入 12 个源，其中 2 个探测失败，跳过 1 个，直播源 1/1 个已导入');
+      expect(tester.takeException(), isNull);
+    });
+
+    Future<void> showImport(WidgetTester tester, Map<String, dynamic> json) async {
+      await tester.pumpWidget(host(Scaffold(
+        body: TvboxImportResultView(result: TvboxImportResult.fromJson(json)),
+      )));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('窄屏导入结果标出可用和待重试的网盘源，不标同名 CMS', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(240, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const name = '同名网盘来源长名称用于验证窄屏换行';
+      await showImport(tester, {
+        'totalSites': 3,
+        'imported': [
+          {'id': 'pan', 'name': name, 'api': 'csp_PanWebShare'},
+          {
+            'id': 'csp-panwebshare-deadbeef',
+            'name': name,
+            'probeFailed': 'HTTP 502',
+          },
+          {'id': 'cms', 'name': name, 'api': 'https://example.org/api.php'},
+        ],
+      });
+      final ok = find.byKey(const ValueKey('tvbox-imported-pan'));
+      final failed = find.textContaining('$name：源请求返回 HTTP 502');
+      final cms = find.byKey(const ValueKey('tvbox-imported-cms'));
+      expect(find.textContaining('配置已保存，更新订阅时可重试'), findsOneWidget);
+      expect(find.byType(SourcePanBadge), findsNWidgets(2));
+      expect(find.bySemanticsLabel('网盘源'), findsNWidgets(2));
+      for (final item in [ok, failed]) {
+        final row = find.ancestor(of: item, matching: find.byType(Row));
+        final badge = find.descendant(of: row, matching: find.text('网盘'));
+        expect(badge, findsOneWidget);
+        expect(tester.getSize(item).height, greaterThan(tester.getSize(badge).height));
+      }
+      expect(find.ancestor(of: cms, matching: find.byType(Row)), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('导入网盘镜像保留真实 HTTP 状态，不把网址和请求头当响应', (tester) async {
+      const prefix = 'csp_PanWebShare 探测失败：试了 1 个镜像都没打开。前 1 条失败：镜像 1：';
+      await showImport(tester, {
+        'totalSites': 3,
+        'imported': [
+          for (final (name, reason) in [
+            ('镜像源', 'HTTP 502'),
+            ('地址源', 'https://example.invalid/?status=HTTP:401'),
+            ('请求头源', 'Authorization: Bearer hidden HTTP 403'),
+          ])
+            {
+              'name': name,
+              'api': 'csp_PanWebShare',
+              'persisted': true,
+              'probeFailed': '$prefix$reason',
+            },
+        ],
+      });
+      expect(find.textContaining('配置已保存，更新订阅时可重试'), findsOneWidget);
+      for (final text in [
+        '· 镜像源：源请求返回 HTTP 502',
+        '· 地址源：本次请求未完成，可重试或查看源配置',
+        '· 请求头源：本次请求未完成，可重试或查看源配置',
+      ]) {
+        final row = find.ancestor(of: find.text(text), matching: find.byType(Row));
+        expect(find.descendant(of: row, matching: find.text('网盘')), findsOneWidget);
+      }
+      for (final unsafe in ['HTTP 401', 'HTTP 403', 'example.invalid', 'Authorization', 'hidden']) {
+        expect(find.textContaining(unsafe), findsNothing);
+      }
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('TVBox 探测结果全部失败时隐藏可用列表，未知原因不回显', (tester) async {
+      await showImport(tester, {
+        'totalSites': 1,
+        'imported': [{'name': '测试源', 'probeFailed': 'Cookie: hidden HTTP 401'}],
+      });
+      expect(find.text('✓ 可用'), findsNothing);
+      expect(find.textContaining('可用 0 个 · 探测失败 1 个 · 跳过 0 个'), findsOneWidget);
+      expect(find.textContaining('测试源：本次请求未完成'), findsOneWidget);
+      expect(find.textContaining('hidden'), findsNothing);
+      expect(find.textContaining('HTTP 401'), findsNothing);
+    });
+
+    testWidgets('TVBox 探测结果未持久化时优先提示重新导入', (tester) async {
+      await showImport(tester, {
+        'totalSites': 1,
+        'imported': [{'name': '临时源', 'persisted': false, 'probeFailed': 'HTTP 500'}],
+        'notPersisted': ['临时源'],
+      });
+      expect(find.textContaining('重启后需重新导入'), findsWidgets);
+      expect(find.textContaining('已保存'), findsNothing);
+      expect(find.textContaining('本次可用'), findsNothing);
+      expect(find.textContaining('HTTP 500'), findsOneWidget);
+    });
+
+    testWidgets('TVBox 探测结果兼容缺字段和空白原因，零分类仍可用', (tester) async {
+      await showImport(tester, {
+        'totalSites': 3,
+        'imported': [
+          {'id': 'a', 'name': '旧源'},
+          {'id': 'b', 'name': '空原因', 'probeFailed': null},
+          {'id': 'c', 'name': '空白原因', 'probeFailed': '  '},
+        ],
+      });
+      expect(find.textContaining('成功 3 个 · 跳过 0 个'), findsOneWidget);
+      expect(find.text('✓ 可用'), findsOneWidget);
+      expect(find.textContaining('0 类 / 0 部'), findsNWidgets(3));
+      expect(find.textContaining('探测失败'), findsNothing);
+    });
+
+    testWidgets('TVBox 探测结果仅直播时保留原始导入统计', (tester) async {
+      await showImport(tester, {
+        'lives': [{'name': '直播一'}, {'name': '直播二'}],
+        'liveImported': [{'id': 'live'}],
+      });
+      expect(find.textContaining('直播源 1/2 个已导入'), findsOneWidget);
+      expect(find.text('✓ 可用'), findsNothing);
+      expect(find.textContaining('探测失败'), findsNothing);
     });
 
     testWidgets('TVBox 提交可用性跟随主地址输入', (tester) async {

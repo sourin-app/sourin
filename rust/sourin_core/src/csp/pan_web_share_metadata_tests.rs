@@ -2,6 +2,96 @@ use super::*;
 use crate::csp::http_context::test_support::{custom, scratch, serve};
 use axum::response::IntoResponse;
 
+#[test]
+fn type_navigation_and_show_filters_share_category_ids() {
+    let html = r#"<nav>
+        <a href='/index.php/vod/type/id/2.html'><span>Series</span></a>
+        <a href="/index.php/vod/show/id/2/page/1.html">Filter</a>
+        <a href="/index.php/vod/show/id/3.html">Films</a>
+        <a href="/index.php/vod/type/id/4.html"></a>
+        <a href="/index.php/vod/type/id/5bad.html">Malformed</a>
+        <a data-href="/index.php/vod/type/id/6.html">Not a link</a>
+    </nav>"#;
+    let categories = parse_categories(html);
+    let rows: Vec<_> = categories
+        .iter()
+        .map(|c| (c.id.as_str(), c.name.as_str()))
+        .collect();
+    assert_eq!(rows, [("2", "Series"), ("3", "Films")]);
+}
+
+#[test]
+fn card_search_reads_own_highlighted_link_and_deduplicates_without_browse_cards() {
+    let html = r#"
+        <div class="module-item module-card-item">
+          <a href="/index.php/vod/detail/id/10.html" title="Other action"></a>
+        </div>
+        <div class="module-card-item-title"><a>Outside</a></div>
+        <div class="module-item module-card-item">
+          <a href="/index.php/vod/detail/id/11.html"><img data-src="/11.jpg"></a>
+          <div class="module-card-item-info">
+            <div class="module-card-item-title"><a href="/index.php/vod/detail/id/11.html"><strong>North</strong> &amp; South</a></div>
+          </div>
+          <span class="module-item-text">HD</span>
+        </div>
+        <div class="module-item module-card-item">
+          <div class="module-card-item-title"><a href="/index.php/vod/detail/id/11.html">Duplicate</a></div>
+        </div>
+        <div class="module-item"><a href="/index.php/vod/detail/id/12.html" title="Suggestion"></a></div>"#;
+    let items = parse_search_items(html);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, "11");
+    assert_eq!(items[0].title, "North & South");
+    assert_eq!(items[0].cover.as_deref(), Some("/11.jpg"));
+    assert_eq!(items[0].subtitle.as_deref(), Some("HD"));
+
+    let both = format!("{html}{}", cards("module-search-item"));
+    assert_metadata(&parse_search_items(&both));
+}
+
+#[test]
+fn card_search_prefers_the_title_link_and_rejects_ambiguous_or_unrelated_links() {
+    let html = r#"
+        <div class="module-card-item">
+          <a href="/index.php/vod/detail/id/90.html">Other action</a>
+          <div class="module-card-item-title"><a data-href="/index.php/vod/detail/id/91.html" href='/index.php/vod/detail/id/21.html'>Title link</a></div>
+        </div>
+        <div class="module-card-item">
+          <a href="/index.php/vod/detail/id/22.html"></a>
+          <div class="module-card-item-title"><a>Unique ID</a></div>
+        </div>
+        <div class="module-card-item">
+          <a href="/index.php/vod/detail/id/23.html"></a>
+          <a href="/index.php/vod/detail/id/24.html"></a>
+          <div class="module-card-item-title"><a>Ambiguous ID</a></div>
+        </div>
+        <div class="module-card-item">
+          <a href="/index.php/vod/detail/id/25.html"></a>
+          <div class="module-card-item-title"><a href="/other">Not a detail link</a></div>
+        </div>"#;
+    let items = parse_search_items(html);
+    let rows: Vec<_> = items.iter().map(|i| (i.id.as_str(), i.title.as_str())).collect();
+    assert_eq!(rows, [("21", "Title link"), ("22", "Unique ID")]);
+}
+
+#[test]
+fn detail_fallback_keeps_heading_and_introduction_scoped_to_their_fields() {
+    let noise = r#"<h1>Not a title</h1><p>Not a synopsis</p>
+        <div class="module-poster-item-title">Recommendation</div>"#;
+    let html = format!(r#"{noise}
+        <div class="module-info-heading"><h1><b>North</b> &amp; South</h1><span>Year</span></div>
+        <div class="module-info-introduction-content"><p>Synopsis <em>text</em></p><a>Expand</a></div>"#);
+    let detail = parse_detail(&html, "11");
+    assert_eq!(detail.title, "North & South");
+    assert_eq!(detail.description.as_deref(), Some("Synopsis text"));
+    let missing = parse_detail(noise, "11");
+    assert_eq!(missing.title, "条目 11");
+    assert!(missing.description.is_none());
+    let legacy = parse_detail(&format!("{html}{}", super::tests::DETAIL_HTML), "11");
+    assert_eq!(legacy.title, "示例片 甲");
+    assert!(legacy.description.unwrap().contains("导演"));
+}
+
 fn cards(marker: &str) -> String {
     format!(
         r#"

@@ -202,7 +202,9 @@ Future<void> disposePlaybackFixture(WidgetTester tester) =>
 
 void registerPlaybackFixture() {
   setUpAll(() {
-    final native = File('build/windows/x64/libmpv/libmpv-2.dll');
+    final native = File(
+      Platform.environment['SOURIN_TEST_MPV'] ?? 'build/windows/x64/libmpv/libmpv-2.dll',
+    );
     expect(native.existsSync(), isTrue, reason: 'Native fixture is required.');
     MediaKit.ensureInitialized(libmpv: native.absolute.path);
   });

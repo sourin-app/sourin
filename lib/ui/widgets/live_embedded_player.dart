@@ -377,7 +377,7 @@ class LiveEmbeddedPlayer extends StatefulWidget {
   /// Reports the owned media only after decoded playback time advances.
   final ValueChanged<String>? onPlaybackProgress;
 
-  /// Returns true when the owner has selected a replacement for this URL.
+  /// Returns true when the owner replaced a failed or ended live stream.
   final bool Function(String url)? onStartupOpenFailure;
   final String? streamError;
   final VoidCallback? onRetryStream;
@@ -692,7 +692,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
   bool _ready = false;
   String? _error;
   bool _buffering = false;
-  String? _openingUrl;
+  ({String url, Media media})? _opening;
   bool _streamInterrupted = false;
   Duration? _progressBaseline;
   bool _progressReported = false;
@@ -1028,7 +1028,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
     final p = AppPlayer(
       beforeDispose: () {
         if (!AppPlayer.lifecycle.isClosing) return;
-        _openingUrl = null;
+        _opening = null;
         _retireUserRequests();
         _playbackCommandGeneration++;
         _videoOutputToken++;
@@ -1194,26 +1194,59 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
     }
   }
 
+  Future<void> _openMedia(Player player, StreamCandidate stream) {
+    final media = Media(stream.url, httpHeaders: stream.httpHeaders);
+    _opening = (url: stream.url, media: media);
+    return player.open(media, play: false);
+  }
+
   void _bindPlaybackErrors(Player player) {
-    bool playlistHasUrl(PlayerState state, String url) {
+    Media? pendingCompletion;
+
+    bool ownsPlaylist(PlayerState state, String url) {
       final playlist = state.playlist;
+      // A retry can open the same URL again. media_kit retains the Media
+      // passed to open, so a previous playlist must not own the new attempt.
       return playlist.index >= 0 &&
           playlist.index < playlist.medias.length &&
+          identical(playlist.medias[playlist.index], _opening?.media) &&
           playlist.medias[playlist.index].uri == Media.normalizeURI(url);
     }
 
+    bool tryNextLine(String url) {
+      if (!(widget.onStartupOpenFailure?.call(url) ?? false)) {
+        return false;
+      }
+      _opening = null;
+      _videoOutputToken++;
+      return true;
+    }
+
+    void finishCurrentLine(String url) {
+      pendingCompletion = null;
+      if (tryNextLine(url)) return;
+      const message = '直播线路已中断';
+      AppLog.write('LIVE', message);
+      _showTerminalPlaybackError(message, interrupted: true);
+    }
+
     _progressSub = player.stream.position.listen((position) {
-      final url = _openingUrl;
+      final url = _opening?.url;
       if (!mounted || _disposed || !identical(_player, player) ||
           url == null || widget.stream?.url != url || _progressReported ||
           _error != null || position <= Duration.zero) {
         return;
       }
       final state = player.state;
-      if (!playlistHasUrl(state, url) ||
+      if (!ownsPlaylist(state, url) ||
           (state.videoParams.dw == null && state.tracks.audio.length <= 2)) {
         return;
       }
+      if (state.completed && identical(pendingCompletion, _opening?.media)) {
+        finishCurrentLine(url);
+        return;
+      }
+      pendingCompletion = null;
       final baseline = _progressBaseline;
       _progressBaseline = position;
       if (baseline == null || position <= baseline) return;
@@ -1222,22 +1255,28 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
       widget.onPlaybackProgress?.call(url);
     });
     _completionSub = player.stream.completed.listen((completed) {
-      final url = _openingUrl;
-      if (!completed ||
-          !mounted ||
+      final url = _opening?.url;
+      if (!mounted ||
           _disposed ||
           !identical(_player, player) ||
-          !_progressReported ||
           url == null ||
           widget.stream?.url != url) {
         return;
       }
       final state = player.state;
       // A queued completion can arrive after another line has replaced it.
-      if (!state.completed || !playlistHasUrl(state, url)) return;
-      const message = '直播线路已中断';
-      AppLog.write('LIVE', message);
-      _showTerminalPlaybackError(message, interrupted: true);
+      if (!ownsPlaylist(state, url)) return;
+      if (!state.completed) {
+        pendingCompletion = null;
+        return;
+      }
+      if (!completed) return;
+      // mpv can deliver EOF before a short stream's only decoded position.
+      if (_progressBaseline == null) {
+        pendingCompletion = _opening?.media;
+        return;
+      }
+      finishCurrentLine(url);
     });
     _errorSub = player.stream.error.listen((error) {
       if (!mounted || _disposed || !identical(_player, player)) return;
@@ -1246,7 +1285,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
         assumeLoopbackProxy: false,
       );
       AppLog.write('LIVE', '播放错误：$display');
-      final url = _openingUrl;
+      final url = _opening?.url;
       // mpv's loadfile completes before HTTP open. Only this terminal message
       // names the failed media; decoder fallback and old-channel logs can follow.
       if (url == null ||
@@ -1255,18 +1294,14 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
               error.trim() != 'Failed to open ${Media.normalizeURI(url)}.')) {
         return;
       }
-      if (!_progressReported &&
-          (widget.onStartupOpenFailure?.call(url) ?? false)) {
-        _openingUrl = null;
-        _videoOutputToken++;
-        return;
-      }
+      // Unlike an owned EOF, a late open error must not replace a playing line.
+      if (!_progressReported && tryNextLine(url)) return;
       _showTerminalPlaybackError('线路打开失败：$display');
     });
   }
 
   void _showTerminalPlaybackError(String message, {bool interrupted = false}) {
-    _openingUrl = null;
+    _opening = null;
     _videoOutputToken++;
     _streamInterrupted = interrupted;
     _error = message;
@@ -1289,7 +1324,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
   }
 
   void _onStreamProxyChanged() {
-    final url = _openingUrl;
+    final url = _opening?.url;
     final player = _player;
     final stream = widget.stream;
     if (player == null || stream == null || url != stream.url ||
@@ -1305,7 +1340,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
       if (message == null || !mounted || _disposed ||
           generation != _transportGeneration || !identical(_player, player)) return;
       _transportGeneration++;
-      _openingUrl = null;
+      _opening = null;
       _retireUserRequests();
       _videoOutputToken++;
       _showTerminalPlaybackError(message);
@@ -1322,7 +1357,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
     }
     _retireUserRequests();
     final transportGeneration = ++_transportGeneration;
-    _openingUrl = null;
+    _opening = null;
     final p = _player;
     final st = widget.stream;
     if (p == null) return;
@@ -1447,8 +1482,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
         _suppressedStart = true;
         return;
       }
-      _openingUrl = st.url;
-      await p.open(Media(st.url, httpHeaders: st.httpHeaders), play: false);
+      await _openMedia(p, st);
       if (!mounted ||
           _disposed ||
           transportGeneration != _transportGeneration ||
@@ -1552,7 +1586,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
     if (_disposed) return;
     _retireUserRequests();
     final transportGeneration = ++_transportGeneration;
-    _openingUrl = null;
+    _opening = null;
     final p = _player;
     if (p == null) {
       /*
@@ -1604,8 +1638,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
       }
       final tSwitch = DateTime.now();
       _resetVideoOutputCache();
-      _openingUrl = st.url;
-      await p.open(Media(st.url, httpHeaders: st.httpHeaders), play: false);
+      await _openMedia(p, st);
       if (!mounted ||
           _disposed ||
           transportGeneration != _transportGeneration ||
@@ -2678,7 +2711,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
         // Cancelling selection also cancels native-policy/open continuations.
         // Clearing only the pending value cannot invalidate an awaited open.
         _transportGeneration++;
-        _openingUrl = null;
+        _opening = null;
         _error = null;
         _suppressedStart = false;
         /*
@@ -2704,7 +2737,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
     if (_disposed) return;
     ProxyCache.revision.removeListener(_onStreamProxyChanged);
     _disposed = true;
-    _openingUrl = null;
+    _opening = null;
     _retireUserRequests();
     _playbackCommandGeneration++;
     /*

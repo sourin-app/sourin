@@ -35,6 +35,10 @@ pub(super) fn load() -> Result<Option<String>, String> {
     { load_entry(&entry()?) }
 }
 
+pub(super) fn authorization_for_scan(loaded: Result<Option<String>, String>) -> Option<HeaderValue> {
+    loaded.ok().flatten().and_then(|value| authorization(&value).ok())
+}
+
 pub(super) fn save(token: &str) -> Result<(), String> {
     authorization(token)?;
     entry()?.set_password(token).map_err(|_| "无法保存 GitHub Token，原授权未更改".into())

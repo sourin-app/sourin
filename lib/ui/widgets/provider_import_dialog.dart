@@ -12,6 +12,7 @@ import '../../core/ffi.dart' show SourinCoreException;
 import '../../core/source_health.dart' show SourceFailure;
 import 'app_dialog_shell.dart';
 import 'source_address_fields.dart';
+import 'source_pan_badge.dart';
 import 'tvbox_tool_entries.dart';
 import 'overlay_motion.dart';
 import '../tokens.dart';
@@ -52,6 +53,7 @@ class ProviderImportDone extends ProviderImportResult {
     this.isHttp = false,
     this.isTvbox = false,
     this.importedCount = 0,
+    this.probeFailedCount = 0,
     this.skippedCount = 0,
     this.livesCount = 0,
     this.liveImportedCount = 0,
@@ -92,8 +94,9 @@ class ProviderImportDone extends ProviderImportResult {
   ///   （xx 只是最后一个源）。改为报数量 + 跳过数。
   final bool isTvbox;
 
-  /// 成功导入的源数
+  /// 已加入源列表的总数，包含探测失败但配置保留的源。
   final int importedCount;
+  final int probeFailedCount;
 
   /// 被跳过的 site 数（type 不支持 / 探测失败）
   final int skippedCount;
@@ -127,6 +130,7 @@ class ProviderImportDone extends ProviderImportResult {
   ///   等于把「能用多久」这件事藏起来。
   String get toast => isTvbox
       ? '已导入 $importedCount 个源'
+            '${probeFailedCount > 0 ? "，其中 $probeFailedCount 个探测失败" : ""}'
             '${skippedCount > 0 ? "，跳过 $skippedCount 个" : ""}'
             // ★ 直播源现在**会真的导入**，所以不能说未导入。
             //   显示「已导入/共识别」：只报识别数会让用户以为都能用。
@@ -420,6 +424,7 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
         wasEditing: false,
         isTvbox: true,
         importedCount: r.imported.length,
+        probeFailedCount: r.imported.where((s) => s.hasProbeFailure).length,
         skippedCount: r.skipped.length,
         livesCount: r.lives.length,
         liveImportedCount: r.liveImportedCount,
@@ -898,7 +903,13 @@ class TvboxImportResultView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final ok = result.imported;
+    final ok = result.imported.where((s) => !s.hasProbeFailure).toList();
+    final failed = result.imported.where((s) => s.hasProbeFailure).toList();
+    final allFailedSaved = failed.every((s) => s.persisted);
+    const retryHint = '配置已保存，更新订阅时可重试';
+    final counts = failed.isEmpty
+        ? '成功 ${ok.length} 个'
+        : '可用 ${ok.length} 个 · 探测失败 ${failed.length} 个';
     final skip = [
       ...result.skipped.where((site) => site.stage == 'probe'),
       ...result.skipped.where((site) => site.stage != 'probe'),
@@ -916,7 +927,7 @@ class TvboxImportResultView extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            '成功 ${ok.length} 个 · 跳过 ${skip.length} 个'
+            '$counts · 跳过 ${skip.length} 个'
             // ★ 2026-10-25：lives 现在**会真的导入**（注册成 m3u_live 源并落盘），
             //   所以这里不能再写"未导入"。显示「已导入/识别」两个数：
             //   识别数是配置里有几个，导入数才是真正能用、重启后还在的个数。
@@ -943,7 +954,9 @@ class TvboxImportResultView extends StatelessWidget {
             const SizedBox(height: Sp.x2),
             Text(
               // ★ 共用文案（core）：与订阅更新结果面板**逐字相同**
-              tvboxUnpersistedWarningText(result.notPersisted),
+              failed.isEmpty
+                  ? tvboxUnpersistedWarningText(result.notPersisted)
+                  : '以下源未能保存，重启后需重新导入：${result.notPersisted.join('、')}',
               key: const ValueKey<String>('tvbox-not-persisted'),
               style: TextStyle(
                 fontSize: FontSizes.cap,
@@ -963,6 +976,29 @@ class TvboxImportResultView extends StatelessWidget {
               ),
             ),
           ],
+          if (failed.isNotEmpty) ...[
+            const SizedBox(height: Sp.x2),
+            Text(
+              allFailedSaved ? '探测失败（$retryHint）' : '探测失败',
+              style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
+            ),
+            for (final s in failed.take(20))
+              sourcePanRow(
+                providerId: s.id,
+                api: s.api,
+                text: Text(
+                  '· ${s.name.trim().isEmpty ? '未命名源' : s.name}：'
+                  '${SourceFailure.fromError(s.probeFailed!).safeSummary}'
+                  '${!s.persisted ? kTvboxUnpersistedRowSuffix : allFailedSaved ? '' : '（$retryHint）'}',
+                  style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
+                ),
+              ),
+            if (failed.length > 20)
+              Text(
+                '另有 ${failed.length - 20} 个探测失败项未列出',
+                style: TextStyle(fontSize: FontSizes.cap, color: colors.onSurfaceVariant),
+              ),
+          ],
           if (ok.isNotEmpty) ...[
             const SizedBox(height: Sp.x2),
             Text(
@@ -973,15 +1009,19 @@ class TvboxImportResultView extends StatelessWidget {
               ),
             ),
             for (final s in ok.take(20))
-              Text(
-                '· ${s.name}（${s.categories} 类 / ${s.total} 部）'
-                // ⚠️ 逐源再标一次"重启后需重新导入"：用户可能只扫这一行，
-                //    不看上面的警示块（而且 ok 最多列 20 条，警示块是全局的）。
-                '${s.persisted ? "" : kTvboxUnpersistedRowSuffix}',
-                key: ValueKey<String>('tvbox-imported-${s.id}'),
-                style: TextStyle(
-                  fontSize: FontSizes.cap,
-                  color: colors.onSurface,
+              sourcePanRow(
+                providerId: s.id,
+                api: s.api,
+                text: Text(
+                  '· ${s.name}（${s.categories} 类 / ${s.total} 部）'
+                  // ⚠️ 逐源再标一次"重启后需重新导入"：用户可能只扫这一行，
+                  //    不看上面的警示块（而且 ok 最多列 20 条，警示块是全局的）。
+                  '${s.persisted ? "" : kTvboxUnpersistedRowSuffix}',
+                  key: ValueKey<String>('tvbox-imported-${s.id}'),
+                  style: TextStyle(
+                    fontSize: FontSizes.cap,
+                    color: colors.onSurface,
+                  ),
                 ),
               ),
           ],

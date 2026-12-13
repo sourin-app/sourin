@@ -18,12 +18,30 @@ import 'package:sourin_spike/ui/widgets/app_dialog_shell.dart';
 import 'package:sourin_spike/ui/widgets/plugin_edit_dialog.dart';
 import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 import 'package:sourin_spike/ui/widgets/settings_sub_page.dart';
+import 'package:sourin_spike/ui/widgets/tvbox_source_panel.dart';
+
+const _probe = 'csp_PanWebShare 探测失败：试了 1 个镜像都没打开。前 1 条失败：';
+const _base = 'https://mirror.invalid/retry';
+const _legacy = '$_probe$_base：HTTP 502（$_base/index.php/vod/show/id/1.html）';
+const _fallback = '本次请求未完成，可重试或查看源配置';
+
+Map<String, dynamic> _failedSource(String error) => {
+  'id': 'feedback-card-0',
+  'name': '网盘测试',
+  'api': 'csp_PanWebShare',
+  'sourceUrl': 'https://subscription.invalid/config',
+  'needsSource': false,
+  'lastUpdateAt': 1800000000,
+  'lastUpdateOk': false,
+  'lastUpdateError': error,
+};
 
 class _Backend {
   final writes = <Map<String, dynamic>>[];
   final enabled = <String, bool>{};
   int count = 4;
   int notifications = 0;
+  String? tvboxError;
   Future<dynamic> call(String command, Map<String, dynamic>? args) async {
     switch (command) {
       case 'list_providers':
@@ -32,7 +50,7 @@ class _Backend {
             {
               'id': 'feedback-card-$i',
               'name': i == 0 ? '完整的较长来源名称用于检查紧凑卡片仍然可辨认' : '来源 $i',
-              'kind': 'js',
+              'kind': tvboxError == null ? 'js' : 'tvbox',
               'enabled': enabled['feedback-card-$i'] ?? i.isEven,
               'capabilities': {'vod': true, 'search': true},
             },
@@ -42,18 +60,19 @@ class _Backend {
       case 'list_plugins':
         return {
           'plugins': [
-            for (var i = 0; i < count; i++)
-              {
-                'id': 'feedback-card-$i',
-                'name': '来源 $i',
-                'file': 'fixture-$i.js',
-                'loaded': true,
-              },
+            if (tvboxError == null)
+              for (var i = 0; i < count; i++)
+                {
+                  'id': 'feedback-card-$i',
+                  'name': '来源 $i',
+                  'file': 'fixture-$i.js',
+                  'loaded': true,
+                },
           ],
           'failed': <dynamic>[],
         };
       case 'list_tvbox_sources':
-        return {'sources': <dynamic>[]};
+        return {'sources': [if (tvboxError != null) _failedSource(tvboxError!)]};
       case 'read_plugin':
         return '// @id feedback-card-0\nexport default {}';
       case 'read_plugin_editor':
@@ -106,6 +125,7 @@ Future<_Backend> _mount(
   Size size = const Size(1280, 1100),
   bool settings = false,
   int count = 4,
+  String? tvboxError,
   Brightness brightness = Brightness.light,
 }) async {
   DiskCache.debugResetForTest();
@@ -115,7 +135,9 @@ Future<_Backend> _mount(
   Device.overrideKind(
     size.width < 640 ? DeviceKind.touchOnly : DeviceKind.desktop,
   );
-  final b = _Backend()..count = count;
+  final b = _Backend()
+    ..count = count
+    ..tvboxError = tvboxError;
   SourinCore.debugCallAsyncTransport = b.call;
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -156,6 +178,96 @@ Future<void> _finish(WidgetTester tester) async {
 }
 
 void main() {
+  void expectFailureHint(WidgetTester tester, String key, String summary, {Finder? within}) {
+    final byKey = find.byKey(ValueKey(key));
+    final line = within == null ? byKey : find.descendant(of: within, matching: byKey);
+    expect(tester.widget<Text>(line).data, '上次订阅更新失败 ${tvboxShortTime(1800000000)}');
+    final tooltip = find.ancestor(of: line, matching: find.byType(ui.Tooltip));
+    final expected = '订阅更新失败：$summary';
+    expect(tester.widget<ui.Tooltip>(tooltip).message, expected);
+    final semantic = find.ancestor(
+      of: line,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is Semantics && widget.properties.tooltip != null,
+      ),
+    );
+    expect(tester.widget<Semantics>(semantic.first).properties.tooltip, expected);
+  }
+
+  testWidgets('TVBox failure hint in settings hides old mirror addresses', (tester) async {
+    final backend = await _mount(tester, settings: true, count: 1, tvboxError: _legacy);
+    await tester.tap(find.byKey(const ValueKey('source-configure-feedback-card-0')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('source-settings-modal-feedback-card-0')), findsOneWidget);
+    expectFailureHint(tester, 'tvbox-updated-line', '源请求返回 HTTP 502');
+    expect(backend.writes, isEmpty);
+    await _finish(tester);
+  });
+
+  testWidgets('siblings show the shared subscription failure, not individual health', (tester) async {
+    const error = '${_probe}镜像 1：HTTP 567';
+    final siblings = [
+      for (final (id, api) in [('pan', 'csp_PanWebShare'), ('cms', 'https://cms.invalid/api')])
+        TvboxSourceInfo.fromJson({..._failedSource(error), 'id': id, 'api': api}),
+    ];
+    await tester.pumpWidget(_host(SingleChildScrollView(
+      child: Column(children: [
+        for (final info in siblings)
+          TvboxSourceManagePanel(
+            key: ValueKey(info.id),
+            id: info.id,
+            name: info.name,
+            sourceUrl: info.sourceUrl,
+            info: info,
+          ),
+      ]),
+    ), Brightness.light));
+    await tester.pumpAndSettle();
+    for (final info in siblings) {
+      expectFailureHint(tester, 'tvbox-manage-last-update', '源请求返回 HTTP 567',
+          within: find.byKey(ValueKey(info.id)));
+    }
+    final aggregate = TvboxSourceInfo.fromJson({
+      ..._failedSource(error), 'id': kTvboxAggregateId, 'api': '', 'sourceUrl': null,
+    });
+    expect(tvboxLastUpdateText(aggregate), '上次更新失败 ${tvboxShortTime(1800000000)}');
+    expect(tvboxLastUpdateFailureHint(aggregate), '失败原因：源请求返回 HTTP 567');
+    await _finish(tester);
+  });
+
+  testWidgets('TVBox failure hint in management reports only safe response facts', (tester) async {
+    for (final (error, summary) in [
+      (_legacy, '源请求返回 HTTP 502'),
+      ('${_probe}镜像 1：HTTP 503', '源请求返回 HTTP 503'),
+      ('分类接口 HTTP 429\nCookie: fake HTTP 401', '源请求返回 HTTP 429'),
+      ('$_probe$_base?q=HTTP:403', _fallback),
+      ('`$_base?q=test HTTP 403`', _fallback),
+      ('$_probe$_base?q=test：HTTP 403（$_base?q=test/index.php/vod/show/id/1.html）', _fallback),
+      ('$_probe$_base?status=：HTTP 403（$_base/index.php/vod/show/id/1.html）', _fallback),
+      ('$_probe$_base：HTTP 401（https://other.invalid/index.php/vod/show/id/1.html）', _fallback),
+      ('Authorization: Bearer fake HTTP 403', _fallback),
+      ('Cookie: $_legacy', _fallback),
+      ('X-Api-Key: csp_Example 探测失败：签名密钥未取证', _fallback),
+      ('下载配置失败：连接被拒 secret=hidden', _fallback),
+      ('下载配置失败：连接被拒', '下载配置失败：连接被拒'),
+      ('csp_PanTianyi 探测失败：还未登录天翼账号,请前往【配置中心】登录', '请先在配置中心登录账号'),
+    ]) {
+      final info = TvboxSourceInfo.fromJson(_failedSource(error));
+      await tester.pumpWidget(_host(SingleChildScrollView(
+        child: TvboxSourceManagePanel(
+          id: info.id,
+          name: info.name,
+          sourceUrl: info.sourceUrl,
+          info: info,
+        ),
+      ), Brightness.light));
+      await tester.pumpAndSettle();
+      expectFailureHint(tester, 'tvbox-manage-last-update', summary);
+      expect(info.lastUpdateError, error);
+    }
+    await _finish(tester);
+  });
+
   testWidgets('source filter and switches expose named original semantic actions', (tester) async {
     final semantics = tester.ensureSemantics();
     try {

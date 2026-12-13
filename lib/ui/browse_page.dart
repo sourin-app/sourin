@@ -44,6 +44,7 @@ class BrowsePage extends StatefulWidget {
     this.title = '浏览',
     this.onOpenDetail,
     this.isTv = false,
+    this.isDirectory = false,
     this.pageLoaderForTest,
   });
 
@@ -64,6 +65,9 @@ class BrowsePage extends StatefulWidget {
   final void Function(String provider, String id)? onOpenDetail;
 
   final bool isTv;
+
+  /// 网盘子目录模式：直接使用传入的 [categoryId] 列出当前目录，不加载顶层分类栏
+  final bool isDirectory;
 
   /// ★ 测试注入口：预置取页函数，**在 `_init()` 之前就位**
   ///
@@ -136,6 +140,8 @@ class BrowsePageState extends State<BrowsePage> {
 
   /// 榜单模式：只有一个数据源，不需要分类切换栏
   bool get _isRankMode => widget.rankId.isNotEmpty;
+
+  bool get _hasCategoryBar => !_isRankMode && !widget.isDirectory;
 
   /// 滚动控制器 —— 触底**自动**加载下一页（task-75 需求①）
   ///
@@ -277,8 +283,8 @@ class BrowsePageState extends State<BrowsePage> {
       return;
     }
 
-    // 榜单模式下不拉分类（它没有分类概念）
-    if (!_isRankMode) await _loadCategories();
+    // 榜单模式和网盘子目录模式下不拉顶层分类
+    if (_hasCategoryBar) await _loadCategories();
     if (!mounted || _directoryEmpty || _needsCurrentDirectory) return;
     await _load(1);
   }
@@ -368,7 +374,7 @@ class BrowsePageState extends State<BrowsePage> {
     _loading = false;
     _loadingMore = false;
     _directoryEmpty = false;
-    _needsCurrentDirectory = !_isRankMode;
+    _needsCurrentDirectory = _hasCategoryBar;
     _categoryError = null;
     _listError = null;
     _failedPage = null;
@@ -612,6 +618,23 @@ class BrowsePageState extends State<BrowsePage> {
   void _open(MediaItem item) {
     final i = item.id.indexOf(':');
     if (i < 0) return;
+    final provider = item.id.substring(0, i);
+    final id = item.id.substring(i + 1);
+    if (item.note?.trim() == '目录' && provider.isNotEmpty && id.isNotEmpty) {
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => BrowsePage(
+            provider: provider,
+            categoryId: id,
+            title: item.title,
+            onOpenDetail: widget.onOpenDetail,
+            isTv: widget.isTv,
+            isDirectory: true,
+          ),
+        ),
+      );
+      return;
+    }
     /*
      * 与首页/搜索一致：**不直接开播放器**，而是跳详情页
      *
@@ -620,14 +643,31 @@ class BrowsePageState extends State<BrowsePage> {
      * > 多源内容无法换源。
      */
     widget.onOpenDetail?.call(
-      item.id.substring(0, i),
-      item.id.substring(i + 1),
+      provider,
+      id,
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final nextPageFailed = _items.isNotEmpty && (_failedPage ?? 0) > 1;
+    final listFailure = _listError == null
+        ? null
+        : SliverToBoxAdapter(
+            child: _BrowseFailure(
+              title: nextPageFailed
+                  ? '下一页加载失败'
+                  : _items.isNotEmpty
+                  ? '刷新失败，正在显示上次内容'
+                  : _isRankMode
+                  ? '榜单内容加载失败'
+                  : '分类内容加载失败',
+              message: _listError!,
+              retryLabel: '重试',
+              onRetry: _retryList,
+            ),
+          );
 
     return AppScaffold(
       backgroundColor: colors.surface,
@@ -812,21 +852,7 @@ class BrowsePageState extends State<BrowsePage> {
                     onRetry: _loadingCategories ? null : _retryCategories,
                   ),
                 ),
-              if (_listError != null)
-                SliverToBoxAdapter(
-                  child: _BrowseFailure(
-                    title: _failedPage != null && _failedPage! > 1
-                        ? '下一页加载失败'
-                        : _items.isNotEmpty
-                        ? '刷新失败，正在显示上次内容'
-                        : _isRankMode
-                        ? '榜单内容加载失败'
-                        : '分类内容加载失败',
-                    message: _listError!,
-                    retryLabel: '重试',
-                    onRetry: _retryList,
-                  ),
-                ),
+              if (listFailure != null && !nextPageFailed) listFailure,
 
               // ── 骨架 ──
               if (_loading)
@@ -886,7 +912,7 @@ class BrowsePageState extends State<BrowsePage> {
                   ),
                 ),
 
-                // ── 底部：自动加载指示 / 到底了 ──
+                // ── 底部：下一页重试 / 自动加载指示 / 到底了 ──
                 //
                 // ★ task-75 需求①（Owner 原话）：
                 // > 触底加载更多,不要 加载更多  按钮
@@ -902,35 +928,38 @@ class BrowsePageState extends State<BrowsePage> {
                 //    它会与 [`_maybeLoadMore`] 各发一次请求，同一页取两遍
                 //    （`_loadingMore` 闸门挡不住：两次调用可能在同一帧内
                 //    都还没走到 `setState`）。
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: Sp.x10),
-                    child: Center(
-                      child: _loadingMore
-                          ? SizedBox(
-                              width: 20,
-                              height: 20,
-                              // ★ T27-07（lead 集成补漏）：裸 CPI 落 progressIndicatorTheme
-                              //   的 primary，浮层上观感发灰 ⇒ 显式 onSurface（对深底 ≥4.5:1）。
-                              child: ui.CircularProgressIndicator(
-                                color: colors.onSurface,
-                                strokeWidth: 2,
-                              ),
-                            )
-                          : _hasMore
-                          ? const SizedBox.shrink()
-                          : Text(
-                              '已经到底了',
-                              style: TextStyle(
-                                fontSize: FontSizes.sm,
-                                color: colors.onSurfaceVariant.withValues(
-                                  alpha: 0.7,
+                if (listFailure != null && nextPageFailed)
+                  listFailure
+                else
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: Sp.x10),
+                      child: Center(
+                        child: _loadingMore
+                            ? SizedBox(
+                                width: 20,
+                                height: 20,
+                                // ★ T27-07（lead 集成补漏）：裸 CPI 落 progressIndicatorTheme
+                                //   的 primary，浮层上观感发灰 ⇒ 显式 onSurface（对深底 ≥4.5:1）。
+                                child: ui.CircularProgressIndicator(
+                                  color: colors.onSurface,
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : _hasMore
+                            ? const SizedBox.shrink()
+                            : Text(
+                                '已经到底了',
+                                style: TextStyle(
+                                  fontSize: FontSizes.sm,
+                                  color: colors.onSurfaceVariant.withValues(
+                                    alpha: 0.7,
+                                  ),
                                 ),
                               ),
-                            ),
+                      ),
                     ),
                   ),
-                ),
               ],
             ],
           ),

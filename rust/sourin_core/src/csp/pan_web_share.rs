@@ -81,7 +81,7 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 /// （实测三次调用 122.86s ⇒ 用户以为"卡死"）。
 const FETCH_BUDGET: Duration = Duration::from_secs(25);
 
-/// 失败摘要里最多列几个镜像（其余只报数量，避免把一段 URL 墙塞给用户）
+/// 失败摘要里最多列几个镜像，其余只报数量。
 const MAX_FAIL_DETAILS: usize = 5;
 
 pub struct PanWebShare {
@@ -140,6 +140,7 @@ impl PanWebShare {
     }
 
     async fn get_html(&self, url: &str) -> Result<(String, String), String> {
+        self.client.check_url(url)?;
         let mut request = self
             .client
             .client()?
@@ -153,15 +154,24 @@ impl PanWebShare {
         let resp = request
             .send()
             .await
-            .map_err(|e| format!("请求 {url} 失败：{e}"))?;
+            .map_err(|e| {
+                if e.is_timeout() { "请求超时" }
+                else if e.is_connect() { "连接失败" }
+                else if e.is_redirect() { "重定向失败" }
+                else { "请求失败" }
+            })?;
         let status = resp.status();
         if !status.is_success() {
             // Rejected responses can have truncated bodies. Keep the received
             // HTTP status and let the caller try its next configured mirror.
-            return Err(format!("HTTP {}（{url}）", status.as_u16()));
+            return Err(format!("HTTP {}", status.as_u16()));
         }
         let page_url = resp.url().to_string();
-        let text = resp.text().await.map_err(|e| format!("读取 {url} 失败：{e}"))?;
+        let text = if self.client.is_discovery()? {
+            super::http_context::bounded_response_text(resp, 2 * 1024 * 1024, "PanWebShare").await?
+        } else {
+            resp.text().await.map_err(|e| if e.is_timeout() { "读取超时" } else { "读取响应失败" })?
+        };
         Ok((page_url, text))
     }
 
@@ -182,22 +192,15 @@ impl PanWebShare {
         F: Fn(&str, &str) -> Result<T, String>,
     {
         let started = std::time::Instant::now();
-        // sticky 优先，其余保持配置顺序
+        // 优先尝试上次成功的镜像，失败时仍按配置中的编号报告，不回显地址。
         let sticky = self.sticky.lock().ok().and_then(|g| g.clone());
-        let mut order: Vec<String> = Vec::with_capacity(sites.len());
-        if let Some(hit) = &sticky {
-            if sites.iter().any(|s| s == hit) {
-                order.push(hit.clone());
-            }
-        }
-        for s in sites {
-            if Some(s) != sticky.as_ref() {
-                order.push(s.clone());
-            }
+        let mut order: Vec<_> = sites.iter().enumerate().collect();
+        if let Some(hit) = sticky {
+            order.sort_by_key(|(_, base)| *base != &hit);
         }
 
         let mut failures: Vec<String> = Vec::new();
-        for base in &order {
+        for (index, base) in order {
             let left = FETCH_BUDGET.saturating_sub(started.elapsed());
             if left.is_zero() {
                 failures.push(format!(
@@ -208,7 +211,7 @@ impl PanWebShare {
             }
             let url = format!("{base}{path}");
             // 单次尝试也被剩余预算夹住 —— 否则最后一个站能把总时长再拉长 8s
-            match tokio::time::timeout(left, self.get_html(&url)).await {
+            let reason = match tokio::time::timeout(left, self.get_html(&url)).await {
                 Ok(Ok((page_url, html))) => match parse(&page_url, &html) {
                     Ok(content) => {
                         if let Ok(mut g) = self.sticky.lock() {
@@ -219,13 +222,14 @@ impl PanWebShare {
                     // A reachable mirror can return an error/challenge page with
                     // HTTP 200. Keep trying the declared mirrors through the
                     // same HTTP context; do not make invalid content sticky.
-                    Err(error) => failures.push(format!("{base}：{error}")),
+                    Err(error) => error,
                 },
-                Ok(Err(e)) => failures.push(format!("{base}：{e}")),
-                Err(_) => failures.push(format!("{base}：超时（剩余预算 {}s）", left.as_secs())),
-            }
+                Ok(Err(e)) => e,
+                Err(_) => format!("超时（剩余预算 {}s）", left.as_secs()),
+            };
+            failures.push(format!("镜像 {}：{reason}", index + 1));
         }
-        Err(summarize_failures(&failures, order.len()))
+        Err(summarize_failures(&failures, sites.len()))
     }
 }
 
@@ -243,7 +247,7 @@ pub fn summarize_failures(failures: &[String], total: usize) -> String {
         return format!("{out}（没有任何失败明细 —— 这本身是异常，请连同日志反馈）");
     }
     out.push_str(&format!("前 {} 条失败：", head.len()));
-    out.push_str(&head.join("；"));
+    out.push_str(&head.join("； "));
     if failures.len() > head.len() {
         out.push_str(&format!("；另有 {} 条同因失败", failures.len() - head.len()));
     }
@@ -260,10 +264,10 @@ impl Default for PanWebShare {
 //  HTML 解析（苹果CMS 模板的选择器取自 DEX，见文件头）
 // ═══════════════════════════════════════════════════════════════════════
 
-/// 从导航里取分类：`/index.php/vod/show/id/{数字}.html` 的链接 + 其文字
+/// Both the category navigation and the filter links carry the same numeric IDs.
 fn parse_categories(html: &str) -> Vec<CspCategory> {
     let re = regex::Regex::new(
-        r#"(?is)<a[^>]+href="[^"]*?/index\.php/vod/show/id/(\d+)[^"]*"[^>]*>(.*?)</a>"#,
+        r#"(?is)<a\b[^>]*?\shref\s*=\s*["'][^"']*?/index\.php/vod/(?:show|type)/id/([0-9]+)(?:[./?#][^"']*)?["'][^>]*>(.*?)</a>"#,
     )
     .expect("cat regex");
     let mut out: Vec<CspCategory> = Vec::new();
@@ -314,6 +318,11 @@ fn resolve_item_covers(items: &mut [CspItem], page_url: &str) {
     }
 }
 
+static ATTR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r#"([^\s=<>/'\"]+)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s<>]+)))?"#)
+        .expect("HTML attribute")
+});
+
 /// Match complete class tokens and their enclosing element, not similarly named
 /// child classes. An unclosed element is discarded instead of borrowing the next
 /// card's status. Quoted attributes, comments and raw-text nodes are skipped.
@@ -323,10 +332,6 @@ fn class_elements<'a>(html: &'a str, class: &str) -> Vec<&'a str> {
         regex::Regex::new(
             r#"(?is)<!--.*?(?:-->|$)|<![^>]*>|<(/?)([a-z][a-z0-9:_-]*)\b(?:[^\"'<>]|\"[^\"]*\"|'[^']*')*>"#,
         ).expect("HTML tag")
-    });
-    static ATTR: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r#"([^\s=<>/'\"]+)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s<>]+)))?"#)
-            .expect("HTML attribute")
     });
     let mut stack: Vec<(&str, usize, bool)> = Vec::new();
     let mut ranges = Vec::new();
@@ -405,23 +410,70 @@ fn class_elements<'a>(html: &'a str, class: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// List and search share the same card fields; only search has action titles.
-fn parse_cards(html: &str, class: &str, search: bool) -> Vec<CspItem> {
+/// Match a specific field within its own container, never an unrelated heading
+/// or recommendation elsewhere on the page.
+fn field_text(html: &str, class: &str, field: &regex::Regex) -> Option<String> {
+    class_elements(html, class)
+        .into_iter()
+        .filter_map(|element| field.captures(element))
+        .map(|captures| clean_text(&captures[1]))
+        .find(|text| !text.is_empty())
+}
+
+fn search_card_identity(card: &str, detail: &regex::Regex) -> Option<(String, String)> {
+    static TITLE_LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?is)<a\b((?:[^"'<>]|"[^"]*"|'[^']*')*)>(.*?)</a>"#)
+            .expect("card title link")
+    });
+    let field = class_elements(card, "module-card-item-title")
+        .into_iter()
+        .next()?;
+    let link = TITLE_LINK.captures(field)?;
+    let href = ATTR
+        .captures_iter(&link[1])
+        .find(|attr| attr[1].eq_ignore_ascii_case("href"));
+    let id = if let Some(attr) = href {
+        let url = (2..=4).find_map(|i| attr.get(i))?.as_str();
+        let path = url.split(['?', '#']).next()?;
+        let matched = detail.captures(path)?;
+        if matched.get(0)?.end() != path.len() {
+            return None;
+        }
+        matched[1].to_owned()
+    } else {
+        // A text-only anchor can borrow the cover's ID only when unambiguous.
+        let mut ids = detail.captures_iter(card);
+        let first = ids.next()?[1].to_owned();
+        if ids.any(|id| id[1] != first) {
+            return None;
+        }
+        first
+    };
+    Some((id, clean_text(&link[2])))
+}
+
+fn parse_cards(html: &str, class: &str) -> Vec<CspItem> {
     let re_id = regex::Regex::new(r#"/index\.php/vod/detail/id/(\d+)\.html"#).expect("id");
     let re_title = regex::Regex::new(r#"(?is)title="([^"]+)""#).expect("title");
     let mut out: Vec<CspItem> = Vec::new();
     for seg in class_elements(html, class) {
-        let Some(id) = re_id.captures(seg).map(|c| c[1].to_string()) else {
-            continue;
-        };
-        let title = re_title
-            .captures(seg)
-            .map(|c| clean_text(&c[1]))
-            .unwrap_or_default();
-        let title = if search {
-            strip_action_prefix(&title)
+        let (id, title) = if class == "module-card-item" {
+            let Some(identity) = search_card_identity(seg, &re_id) else { continue };
+            identity
         } else {
-            title
+            let Some(id) = re_id.captures(seg).map(|c| c[1].to_string()) else {
+                continue;
+            };
+            let title = re_title
+                .captures(seg)
+                .map(|c| clean_text(&c[1]))
+                .unwrap_or_default();
+            let title = if class == "module-search-item" {
+                strip_action_prefix(&title)
+            } else {
+                title
+            };
+            (id, title)
         };
         if title.is_empty() || out.iter().any(|x| x.id == id) {
             continue;
@@ -445,7 +497,7 @@ fn parse_cards(html: &str, class: &str, search: bool) -> Vec<CspItem> {
 
 /// 列表页条目：完整 `.module-item` 里的 detail 链接 / 标题 / 封面 / 状态。
 fn parse_items(html: &str) -> Vec<CspItem> {
-    parse_cards(html, "module-item", false)
+    parse_cards(html, "module-item")
 }
 
 /// ext 缺站点时的统一文案（home/list/detail 三处共用，避免三份措辞漂移）
@@ -470,10 +522,6 @@ fn encode_path(s: &str) -> String {
     out
 }
 
-/// 解析搜索结果页：切块标记是 `.module-search-item`（浏览页是 `.module-item`）。
-///
-/// 除切块标记外，id / 标题 / 封面的取法与 [`parse_items`] 完全一致
-/// （详情链接形态相同：`/index.php/vod/detail/id/<数字>.html`）。
 /// 剥掉站点写在链接上的动作前缀（`title="立刻播放某某"`）
 ///
 /// # 为什么只在**开头**匹配
@@ -496,7 +544,12 @@ fn strip_action_prefix(title: &str) -> String {
 }
 
 fn parse_search_items(html: &str) -> Vec<CspItem> {
-    parse_cards(html, "module-search-item", true)
+    let items = parse_cards(html, "module-search-item");
+    if items.is_empty() {
+        parse_cards(html, "module-card-item")
+    } else {
+        items
+    }
 }
 
 /// 首页解析（纯函数，供单测与注入）
@@ -527,11 +580,11 @@ pub fn home_from_html(html: &str) -> Result<CspHome, String> {
 /// 新：明确 Err ⇒ 界面显示"页面能打开但没解析出条目"
 /// ```
 /// `home` / `detail` / `play` 一直都给了可读 Err，只有 list 漏了 —— 现在补齐。
-pub fn list_from_html(html: &str, page: u32, path: &str) -> Result<CspList, String> {
+pub fn list_from_html(html: &str, page: u32, _path: &str) -> Result<CspList, String> {
     let items = parse_items(html);
     if items.is_empty() {
         return Err(format!(
-            "{path} 页面能打开但没解析出任何条目（站点模板可能已改版，或被风控页替换）"
+            "第 {page} 页能打开但没解析出任何条目（站点模板可能已改版，或被风控页替换）"
         ));
     }
     Ok(CspList {
@@ -545,6 +598,12 @@ pub fn list_from_html(html: &str, page: u32, path: &str) -> Result<CspList, Stri
 
 /// 详情页：标题 / 简介 / 分享链接（`data-clipboard-text`，DEX 里就挂在 `.module-row-text`）
 fn parse_detail(html: &str, id: &str) -> CspDetail {
+    static HEADING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<h1\b[^>]*>(.*?)</h1>").expect("detail heading")
+    });
+    static PARAGRAPH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<p\b[^>]*>(.*?)</p>").expect("detail introduction")
+    });
     let re_title = regex::Regex::new(
         r#"(?is)class="[^"]*page-title[^"]*"[^>]*>(.*?)</"#,
     )
@@ -557,8 +616,14 @@ fn parse_detail(html: &str, id: &str) -> CspDetail {
     let title = re_title
         .captures(html)
         .map(|c| clean_text(&c[1]))
+        .filter(|text| !text.is_empty())
+        .or_else(|| field_text(html, "module-info-heading", &HEADING))
         .unwrap_or_default();
-    let desc = re_desc.captures(html).map(|c| clean_text(&c[1]));
+    let desc = re_desc
+        .captures(html)
+        .map(|c| clean_text(&c[1]))
+        .filter(|text| !text.is_empty())
+        .or_else(|| field_text(html, "module-info-introduction-content", &PARAGRAPH));
     let cover = parse_cover(html);
 
     let mut episodes: Vec<CspEpisode> = Vec::new();
@@ -675,6 +740,13 @@ impl CspSite for PanWebShare {
         self.client.set_proxy(proxy, provider);
     }
 
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy {
+            self.client.set_discovery_proxy(proxy);
+        }
+        true
+    }
+
     fn class(&self) -> &'static str {
         Self::CLASS
     }
@@ -739,12 +811,7 @@ impl CspSite for PanWebShare {
     /// ```
     /// 其余一律 **如实报错**：说清是"哪家网盘 + 需要登录 + 本机没有转发服务"。
     /// ★ 不伪造直链 —— 伪造只会让用户点进去看到 404。
-    /// 搜索：`/index.php/vod/search/wd/<kw>`（列表项是 `.module-search-item`）
-    ///
-    /// ⚠️ 搜索结果页的条目结构与浏览页**不同**：
-    ///    浏览页是 `.module-item`，搜索页是 `.module-search-item` —— 但两者
-    ///    的详情链接形态相同（`/index.php/vod/detail/id/<数字>.html`），
-    ///    所以只换"切块标记"，id/标题/封面的取法与 `parse_items` 一致。
+    /// 搜索只解析 `.module-search-item` 或 `.module-card-item`，不读取普通推荐卡片。
     /// ★ 搜索能力声明（`capabilities.search` 直接用它的值）
     ///
     /// `HTML 搜索已真网络验证（2 条）`
@@ -774,7 +841,7 @@ impl CspSite for PanWebShare {
             let mut items = parse_search_items(html);
             if items.is_empty() {
                 return Err(format!(
-                    "搜索「{kw}」第 {page} 页没解析出条目（站点模板可能已改版，或被风控页替换）"
+                    "搜索第 {page} 页没解析出条目（站点模板可能已改版，或被风控页替换）"
                 ));
             }
             resolve_item_covers(&mut items, page_url);
@@ -786,7 +853,7 @@ impl CspSite for PanWebShare {
         let raw = id.trim();
         let url = raw.strip_prefix("pan|").unwrap_or(raw);
         if !crate::tvbox::starts_http(url) {
-            return Err(format!("播放 id 既不是分享链接也不是直链：{raw}"));
+            return Err("播放 id 既不是分享链接也不是直链".to_string());
         }
         // ① 直链媒体：原样给（真地址，不编造）
         let lower = url.to_ascii_lowercase();
@@ -813,9 +880,7 @@ impl CspSite for PanWebShare {
                  ⇒ 暂时放不了（其余内容不受影响）",
                 kind.label()
             )),
-            None => Err(format!(
-                "这条链接不是已知网盘，也不是直链媒体地址：{url}"
-            )),
+            None => Err("这条链接不是已知网盘，也不是直链媒体地址".to_string()),
         }
     }
 }
@@ -1031,7 +1096,8 @@ mod tests {
         let err = list_from_html(shell, 2, "/index.php/vod/show/id/1/page/2.html")
             .expect_err("★★ 0 条目时必须 Err —— 返回 Ok(空列表) 会让界面显示「这个源没内容」");
         assert!(err.contains("没解析出任何条目"), "原因要说人话：{err}");
-        assert!(err.contains("page/2.html"), "错误里要带上是哪一页：{err}");
+        assert!(err.contains("第 2 页"), "错误里要带上是哪一页：{err}");
+        assert!(!err.contains("/index.php/"));
 
         // 对照：正常页必须 Ok（否则本条对"永远 Err"的实现也成立 ⇒ 假绿）
         let ok = list_from_html(LIST_HTML, 1, "/index.php/vod/show/id/1.html")

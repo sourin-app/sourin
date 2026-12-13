@@ -421,6 +421,20 @@ fn share_page_composite(episode: &str) -> bool {
     }
 }
 
+fn xbpq_stream_kind(raw: &str) -> StreamKind {
+    let Ok(url) = reqwest::Url::parse(raw) else { return StreamKind::Mp4 };
+    if !matches!(url.scheme(), "http" | "https") { return StreamKind::Mp4; }
+    // from_url matches substrings, so pass only the final manifest suffix.
+    let file = url.path().rsplit('/').next().unwrap_or_default();
+    let Some(dot) = file.rfind('.') else { return StreamKind::Mp4 };
+    let suffix = &file[dot..];
+    if suffix.eq_ignore_ascii_case(".m3u8") || suffix.eq_ignore_ascii_case(".mpd") {
+        StreamKind::from_url(suffix)
+    } else {
+        StreamKind::Mp4
+    }
+}
+
 fn to_item(provider_id: &str, it: super::CspItem) -> MediaItem {
     MediaItem {
         id: MediaId::new(provider_id, it.id),
@@ -813,7 +827,13 @@ impl MediaProvider for CspProvider {
                     return Err(ProviderError::new(ErrorKind::NotFound, "网盘分享地址缺少有效的分享标识，不能作为媒体播放"));
                 }
             }
-            let kind = if self.site.is_audio_only() { StreamKind::AudioOnly } else { StreamKind::Mp4 };
+            let kind = if self.site.is_audio_only() {
+                StreamKind::AudioOnly
+            } else if xbpq {
+                xbpq_stream_kind(&p.url)
+            } else {
+                StreamKind::Mp4
+            };
             let mut c = StreamCandidate::new(p.url, kind).with_headers(p.headers);
             c.hls_query_policy = self.site.hls_query_policy(&c.url, &self.ext);
             if c.hls_query_policy.is_some() { c.kind = StreamKind::Hls; }
@@ -1051,6 +1071,63 @@ mod tests {
             plays: std::sync::atomic::AtomicUsize::new(0),
             played_ids: std::sync::Mutex::new(Vec::new()),
         })
+    }
+
+    struct DirectStreamSite {
+        audio_only: bool,
+        hls_policy: bool,
+    }
+
+    #[async_trait]
+    impl CspSite for DirectStreamSite {
+        fn class(&self) -> &'static str { super::super::xbpq::Xbpq::CLASS }
+        fn supports_search(&self) -> bool { false }
+        fn is_audio_only(&self) -> bool { self.audio_only }
+        fn hls_query_policy(&self, url: &str, _: &str) -> Option<crate::hls_query_policy::ScopedHlsQueryPolicy> {
+            if !self.hls_policy { return None; }
+            crate::hls_query_policy::ScopedHlsQueryPolicy::new(url, &["start"])
+        }
+        async fn home(&self, _: &str) -> std::result::Result<crate::csp::CspHome, String> { unreachable!() }
+        async fn list(&self, _: &str, _: u32, _: &str) -> std::result::Result<CspList, String> { unreachable!() }
+        async fn search(&self, _: &str, _: u32, _: &str) -> std::result::Result<CspList, String> { unreachable!() }
+        async fn detail(&self, _: &str, _: &str) -> std::result::Result<crate::csp::CspDetail, String> { unreachable!() }
+        async fn play(&self, _: &str, _: &str, ext: &str) -> std::result::Result<Vec<crate::csp::CspPlay>, String> {
+            Ok(vec![crate::csp::CspPlay {
+                url: ext.to_owned(), label: Some("main".into()),
+                headers: vec![("Referer".into(), "https://catalogue.example/".into())],
+            }])
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_stream_kind_uses_resolved_manifest_suffix_and_preserves_overrides() {
+        for (url, audio_only, hls_policy, expected) in [
+            ("https://cdn.example/video/index.m3u8?start=1#part", false, false, "hls"),
+            ("http://cdn.example/index.M3U8", false, false, "hls"),
+            ("https://cdn.example/archive.m3u8/video.MPD?source=.m3u8", false, false, "dash"),
+            ("https://cdn.example/archive.m3u8/video.mp4", false, false, "mp4"),
+            ("https://cdn.example/media?name=index.m3u8#file.mpd", false, false, "mp4"),
+            ("https://cdn.example/video.m3u8.bak", false, false, "mp4"),
+            ("https://cdn.example/video.m3u8x", false, false, "mp4"),
+            ("https://cdn.example/video.m3u8.mpd", false, false, "dash"),
+            ("https://cdn.example/video.m3u8/", false, false, "mp4"),
+            ("file:///local/video.m3u8", false, false, "mp4"),
+            ("relative.m3u8", false, false, "mp4"),
+            ("https://cdn.example/radio.m3u8", true, false, "audio_only"),
+            ("https://cdn.example/stream?start=1", false, true, "hls"),
+        ] {
+            let site = Arc::new(DirectStreamSite { audio_only, hls_policy });
+            let provider = CspProvider::for_test("direct-stream", site, url);
+            let streams = provider.resolve(&MediaId::new("direct-stream", "work"), &PlayRequest {
+                episode_id: Some("https://catalogue.example/play/1.html".into()), ..Default::default()
+            }).await.unwrap();
+            let [stream] = streams.as_slice() else { panic!("expected one stream") };
+            assert_eq!(serde_json::to_value(stream).unwrap()["kind"], expected, "{url}");
+            assert_eq!(stream.url, url);
+            assert_eq!(stream.label.as_deref(), Some("main"));
+            assert_eq!(stream.headers, [("Referer".into(), "https://catalogue.example/".into())]);
+            assert_eq!(stream.hls_query_policy.is_some(), hls_policy);
+        }
     }
 
     #[tokio::test]

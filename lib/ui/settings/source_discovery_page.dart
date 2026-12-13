@@ -10,6 +10,7 @@ import '../tokens.dart';
 import '../widgets/miuix_controls.dart' as ui;
 import '../widgets/settings_kit.dart';
 import '../widgets/settings_sub_page.dart';
+import '../widgets/source_pan_badge.dart';
 import '../widgets/tvbox_tool_entries.dart';
 import 'global_proxy_settings_page.dart';
 
@@ -256,7 +257,8 @@ class _SourceDiscoveryPageState extends State<SourceDiscoveryPage> {
           Padding(
             padding: const EdgeInsets.only(top: Sp.x2),
             child: Text(
-              '通过 ${data.readyCount} · 类型不支持 ${data.unsupportedCount} · 校验失败 ${data.failedCount}'
+              '通过 ${data.readyCount} · ${DiscoveredSource.unsupportedLabel} ${data.unsupportedCount} · 校验失败 ${data.failedCount}'
+              '${data.deferredCount > 0 ? ' · ${DiscoveredSource.deferredLabel} ${data.deferredCount}' : ''}'
               '${data.configurationCount > 0 ? ' · 待配置 ${data.configurationCount}' : ''}'
               '${data.authorizationCount > 0 ? ' · 需授权 ${data.authorizationCount}' : ''}'
               '${data.toolCount > 0 ? ' · 工具入口 ${data.toolCount}' : ''}',
@@ -278,18 +280,35 @@ class _SourceDiscoveryPageState extends State<SourceDiscoveryPage> {
               child: Text(c.statusLabel),
             ),
             children: [
-              Text('来自 GitHub · ${c.repository}'),
+              Row(
+                children: [
+                  if (!c.isTool)
+                    if (sourcePanLabel(providerId: c.providerId, api: c.api)
+                        case final label?) ...[
+                      SourcePanBadge(label: label),
+                      const SizedBox(width: Sp.x1),
+                    ],
+                  Flexible(
+                    child: Text(
+                      '来自 GitHub · ${c.repository}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
               const SizedBox(height: Sp.x2),
               if (!c.isTool) ...[
                 Text(c.message),
                 if (c.requiresAuthorization) const PanAccountsToolButton(),
-                Text(
-                  '校验时间：${_date(c.checkedAt)}',
-                  style: TextStyle(
-                    fontSize: FontSizes.cap,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                if (!c.isDeferred)
+                  Text(
+                    '校验时间：${_date(c.checkedAt)}',
+                    style: TextStyle(
+                      fontSize: FontSizes.cap,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
                   ),
-                ),
               ],
             ],
           ),

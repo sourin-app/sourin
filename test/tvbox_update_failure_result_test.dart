@@ -1,8 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart' show AppThemeHost;
 import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/widgets/source_pan_badge.dart';
 import 'package:sourin_spike/ui/widgets/tvbox_source_panel.dart';
 
 Future<void> _showResult(
@@ -42,6 +44,129 @@ Map<String, dynamic> _failure({required bool added}) => {
 };
 
 void main() {
+  testWidgets('更新按接口或已保存身份标出网盘，不根据名称、原因或远端键猜测', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(240, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await _showResult(tester, {
+      'updated': true,
+      'failed': [
+        {'name': '同名', 'api': 'csp_PanWebShare', 'reason': 'HTTP 502'},
+        {'name': '同名', 'api': 'https://example.org/api.php', 'reason': 'HTTP 500'},
+      ],
+      'changed': [
+        {'name': '已保存', 'id': 'csp-panuc-12345678', 'probeFailed': 'HTTP 503'},
+      ],
+      'needsConfiguration': [
+        {'name': '待配置', 'api': 'csp_PanQuark'},
+        {'name': '夸克网盘', 'key': 'csp-panwebshare-deadbeef'},
+      ],
+      'skippedByType': 2,
+      'unsupported': [
+        {'name': '未支持', 'api': 'csp_PanBaidu'},
+        {'name': '仅原因', 'reason': 'csp_PanBaidu 未支持'},
+      ],
+    });
+    expect(find.byType(SourcePanBadge), findsNWidgets(4));
+    for (final (text, label) in [
+      ('同名：源请求返回 HTTP 502', '网盘'),
+      ('已保存：源请求返回 HTTP 503', 'UC'),
+      ('待配置：缺少源配置', '夸克'),
+      ('未支持：此订阅类型尚未支持', '百度'),
+    ]) {
+      final row = find.ancestor(of: find.text(text), matching: find.byType(Row));
+      expect(find.descendant(of: row, matching: find.text(label)), findsOneWidget);
+    }
+    expect(find.text('同名：源请求返回 HTTP 500'), findsOneWidget);
+    expect(find.text('夸克网盘：缺少源配置'), findsOneWidget);
+    expect(find.text('仅原因：csp_PanBaidu 插件尚未支持'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('更新网盘镜像保留真实 HTTP 状态，不把网址和请求头当响应', (tester) async {
+    const prefix = 'csp_PanWebShare 探测失败：试了 1 个镜像都没打开。前 1 条失败：镜像 1：';
+    await _showResult(tester, {
+      'updated': true,
+      'changed': [
+        {
+          'name': '镜像源',
+          'api': 'csp_PanWebShare',
+          'persisted': true,
+          'probeFailed': '${prefix}HTTP 502',
+        },
+      ],
+      'failed': [
+        for (final (name, reason) in [
+          ('地址源', 'https://example.invalid/?status=HTTP:401'),
+          ('请求头源', 'Cookie: hidden HTTP 403'),
+        ])
+          {'name': name, 'api': 'csp_PanWebShare', 'reason': '$prefix$reason'},
+      ],
+    });
+    expect(find.text('部分更新失败'), findsOneWidget);
+    expect(find.textContaining('已保存配置，但可用性检查失败'), findsOneWidget);
+    for (final text in [
+      '镜像源：源请求返回 HTTP 502',
+      '地址源：本次请求未完成，可重试或查看源配置',
+      '请求头源：本次请求未完成，可重试或查看源配置',
+    ]) {
+      final row = find.ancestor(of: find.text(text), matching: find.byType(Row));
+      expect(find.descendant(of: row, matching: find.text('网盘')), findsOneWidget);
+    }
+    for (final unsafe in ['HTTP 401', 'HTTP 403', 'example.invalid', 'Cookie', 'hidden']) {
+      expect(find.textContaining(unsafe), findsNothing);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('远端已消失的本地站按原身份标记，检测时不提交更新', (tester) async {
+    final previous = SourinCore.debugCallAsyncTransport;
+    addTearDown(() => SourinCore.debugCallAsyncTransport = previous);
+    final calls = <String>[];
+    SourinCore.debugCallAsyncTransport = (command, args) async {
+      if (command == 'restore_failures') return {'count': 0, 'items': <Object>[]};
+      calls.add(command);
+      return {
+        'items': [
+          {
+            'originId': 'test-origin',
+            'ok': true,
+            'removed': [
+              {'name': '同名', 'id': 'csp-panwebshare-deadbeef'},
+              {'name': '同名', 'id': 'cms'},
+            ],
+          },
+        ],
+      };
+    };
+    final theme = AppTheme.themeFor(Brightness.light);
+    await tester.pumpWidget(MaterialApp(
+      theme: theme,
+      builder: (_, child) => AppThemeHost(data: theme, child: child!),
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => TvboxUpdateDialog.show(
+              context,
+              id: 'test-origin',
+              name: '测试订阅',
+              sourceUrl: 'https://example.org/sub.json',
+              readOnlySourceUrl: true,
+            ),
+            child: const Text('订阅更新'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('订阅更新'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('检测更新'));
+    await tester.pumpAndSettle();
+    expect(calls, ['check_tvbox_updates']);
+    expect(find.text('· 同名'), findsNWidgets(2));
+    expect(find.text('网盘'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('pending configuration shows the reason for each source', (tester) async {
     await _showResult(tester, {
       'updated': false,

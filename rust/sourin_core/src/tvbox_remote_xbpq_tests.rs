@@ -34,6 +34,57 @@ fn assert_rule_failure(outcome: &Value, fixture_url: &str) {
 }
 
 #[test]
+fn opaque_ext_only_blocks_long_bare_unknown_csp_parameters() {
+    let base = "https://config.invalid/list/sub.json";
+    let url = |api: &str, ext: &str| super::remote_xbpq_rule_url(&json!({"type":3,"api":api,"ext":ext}), base);
+    let unknown = "csp_UnknownBoundary";
+    for raw in ["A9b+XY/a".repeat(16), "Az8_Y-h2".repeat(24), format!("{}==", "Aa5".repeat(56))] {
+        assert!(url(unknown, &raw).is_none());
+        assert!(url(&format!("csp_{}", Xbpq::CLASS), &raw).is_some());
+        for path in [format!("./{raw}"),format!("../{raw}"),format!("/{raw}"), format!("{raw}.json"),
+            format!("https://config.invalid/{raw}"), format!("{raw}?rev=1")] {
+            assert!(url(unknown, &path).is_some());
+        }
+    }
+    for path in ["rules.json", "rules/season", "sitemap", "rules/中文.json", "a$$$b"] {
+        assert!(url(unknown, path).is_some());
+    }
+    assert!(url(unknown, &"a".repeat(127)).is_some());
+}
+
+#[tokio::test]
+async fn opaque_ext_never_requested_during_import_preview_or_update() {
+    let opaque = "Az9+bc/De".repeat(24);
+    let value = opaque.clone();
+    let fixture = serve(move |request| {
+        let origin = format!("http://{}", request.headers["host"].to_str().unwrap());
+        match request.uri.path() {
+            "/sub.json" => Json(json!({"sites":[
+                {"key":"hidden","type":3,"api":"csp_Unknown","ext":value},
+                {"key":"working","name":"Working","type":3,"api":"csp_Unknown","ext":"rules.json"}
+            ]})).into_response(),
+            "/rules.json" => Json(rules(&origin, "items")).into_response(),
+            "/items/1/1" => "<entry><title>Example</title><id>1</id></entry>".into_response(),
+            _ => StatusCode::NOT_FOUND.into_response(),
+        }
+    }).await;
+    let state = AppState::bootstrap(scratch("opaque-ext")).await.unwrap();
+    let imported = import_tvbox_config(&state, &format!("{}/sub.json", fixture.url)).await.unwrap();
+    assert_eq!(imported["imported"].as_array().unwrap().len(), 1);
+    let id = imported["imported"][0]["id"].as_str().unwrap();
+    let preview = check_tvbox_updates(&state, Some(id)).await.unwrap();
+    let updated = update_tvbox_source(&state, id, true, true).await.unwrap();
+    assert_eq!(updated["failed"], json!([]));
+    assert_eq!(updated["deleted"], json!([]));
+    for result in [&imported, &preview, &updated] {
+        assert!(!result.to_string().contains(&opaque));
+    }
+    let hits = fixture.hits.lock().unwrap();
+    assert_eq!(hits.iter().filter(|hit| hit.uri.path() == "/rules.json").count(), 3);
+    assert!(hits.iter().all(|hit| matches!(hit.uri.path(), "/rules.json" | "/sub.json" | "/items/1/1")));
+}
+
+#[test]
 fn subscription_tool_priority_keeps_inline_and_remote_inputs_out_of_xbpq() {
     let base = "https://config.invalid/feed.json";
     for api in ["csp_Config", "csp_Push"] {

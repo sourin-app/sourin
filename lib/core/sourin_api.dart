@@ -4090,6 +4090,7 @@ class TvboxImportedSource {
     this.total = 0,
     this.persisted = true,
     this.kindTag = '',
+    this.probeFailed,
   });
 
   final String id;
@@ -4125,6 +4126,10 @@ class TvboxImportedSource {
   /// 只用于界面提示与排查，**不参与任何逻辑判断** —— 逻辑一律看 [persisted]。
   final String kindTag;
 
+  /// 已加入源列表但探测失败。零分类也可能是正常结果。
+  final String? probeFailed;
+  bool get hasProbeFailure => probeFailed?.trim().isNotEmpty ?? false;
+
   factory TvboxImportedSource.fromJson(Map<String, dynamic> j) =>
       TvboxImportedSource(
         id: j['id'] as String? ?? '',
@@ -4136,6 +4141,7 @@ class TvboxImportedSource {
         //    把整份导入结果解析打挂（与下面 liveImported 同一类坑）。
         persisted: j['persisted'] is bool ? j['persisted'] as bool : true,
         kindTag: j['kindTag'] as String? ?? '',
+        probeFailed: j['probeFailed'] is String ? j['probeFailed'] as String : null,
       );
 }
 

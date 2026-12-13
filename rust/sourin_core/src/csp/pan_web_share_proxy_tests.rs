@@ -23,6 +23,55 @@ fn assert_html_headers(request: &Request) {
 }
 
 #[tokio::test]
+async fn discovery_checks_each_mirror_and_redirect_before_using_the_mandatory_proxy() {
+    let direct = serve(|request| html_for(request.uri.path()).into_response()).await;
+    let redirect = direct.url.clone();
+    let discovery = serve(move |request| {
+        assert_html_headers(&request);
+        match request.uri.host() {
+            Some("redirect.example") => {
+                (StatusCode::FOUND, [("location", redirect.clone())]).into_response()
+            }
+            Some("refused.example") => StatusCode::BAD_GATEWAY.into_response(),
+            Some("catalogue.example") => html_for(request.uri.path()).into_response(),
+            _ => panic!("unexpected proxy request"),
+        }
+    })
+    .await;
+    let store = Arc::new(crate::proxy::ProxyStore::new());
+    custom(&store, &direct.url);
+    let site = PanWebShare::new();
+    site.set_http_context(store, "panweb-discovery");
+    assert!(site.discovery_proxy(None));
+    assert!(site.discovery_proxy(Some(reqwest::Proxy::all(&discovery.url).unwrap())));
+    let ext = serde_json::json!({"site":[
+        "http://refused.example", direct.url, "http://redirect.example", "http://catalogue.example"
+    ]})
+    .to_string();
+    assert_eq!(site.home(&ext).await.unwrap().categories.len(), 3);
+    assert_eq!(site.list("1", 1, &ext).await.unwrap().items.len(), 2);
+    assert_eq!(site.search("fixture", 1, &ext).await.unwrap().items.len(), 2);
+    assert_eq!(site.detail("1234", &ext).await.unwrap().episodes.len(), 3);
+    let private = serde_json::json!({"site":[direct.url, "http://[::1]", "http://10.1.2.3"]})
+        .to_string();
+    assert!(site.home(&private).await.unwrap_err().contains("非公开地址"));
+    assert!(direct.hits.lock().unwrap().is_empty());
+    let hits = discovery.hits.lock().unwrap();
+    let hosts: Vec<_> = hits.iter().map(|r| r.uri.host().unwrap()).collect();
+    assert_eq!(
+        hosts,
+        [
+            "refused.example",
+            "redirect.example",
+            "catalogue.example",
+            "catalogue.example",
+            "catalogue.example",
+            "catalogue.example"
+        ]
+    );
+}
+
+#[tokio::test]
 async fn pan_web_share_proxy_preserves_sticky_mirrors_headers_redirects_and_no_direct_fallback() {
     let first = serve(|request| {
         assert_html_headers(&request);
@@ -137,6 +186,41 @@ async fn pan_web_share_proxy_preserves_sticky_mirrors_headers_redirects_and_no_d
 }
 
 #[tokio::test]
+async fn pan_web_share_import_keeps_safe_http_status_in_probe_and_pending_metadata() {
+    let origin = serve(|_| StatusCode::BAD_GATEWAY.into_response()).await;
+    let dir = scratch("panweb-pending-status");
+    let state = crate::state::AppState::bootstrap(dir.clone()).await.unwrap();
+    let config = serde_json::json!({"sites":[{
+        "key":"retry", "name":"备用片库", "type":"pan_html",
+        "api":format!("{}/private-path", origin.url),
+    }]});
+    let report = crate::tvbox::import_tvbox_config(&state, &config.to_string()).await.unwrap();
+    let row = &report["imported"][0];
+    let id = row["id"].as_str().unwrap();
+    let message = row["probeFailed"].as_str().unwrap();
+    assert_eq!(origin.hits.lock().unwrap().len(), 1);
+    assert_eq!(message, "csp_PanWebShare 探测失败：试了 1 个镜像都没打开。前 1 条失败：镜像 1：HTTP 502");
+    let meta = crate::tvbox::read_tvbox_meta(&dir, id).unwrap();
+    assert_eq!(meta.probe_pending.as_deref(), Some(message));
+    drop(state);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn pan_web_share_mirror_errors_keep_configured_numbers_but_not_request_urls() {
+    let first = serve(|_| StatusCode::BAD_GATEWAY.into_response()).await;
+    let second = serve(|_| StatusCode::SERVICE_UNAVAILABLE.into_response()).await;
+    let site = PanWebShare::new();
+    let backup = format!("{}/private-path", second.url);
+    *site.sticky.lock().unwrap() = Some(backup.clone());
+    let ext = serde_json::json!({"site":[first.url, backup]}).to_string();
+    let message = site.search("private-query", 1, &ext).await.unwrap_err();
+    assert_eq!(message, "试了 2 个镜像都没打开。前 2 条失败：镜像 2：HTTP 503； 镜像 1：HTTP 502");
+    assert_eq!(first.hits.lock().unwrap().len(), 1);
+    assert_eq!(second.hits.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn pan_web_share_proxy_context_reaches_import_runtime_and_restored_provider_instances() {
     let proxy = serve(|request| {
         if request.uri.path() == "/subscription.json" {
@@ -211,6 +295,33 @@ fn gzip_html(title: &str) -> Vec<u8> {
     let body = encoder.finish().unwrap();
     assert_eq!(&body[..3], &[0x1f, 0x8b, 0x08], "serve actual gzip bytes");
     body
+}
+
+#[tokio::test]
+async fn discovery_limits_decoded_html_without_changing_normal_imports() {
+    let limit = 2 * 1024 * 1024;
+    let compressed = gzip_html(&"x".repeat(limit));
+    assert!(compressed.len() < limit);
+    let proxy = serve(move |request| {
+        if request.uri.path() == "/invalid-utf8" {
+            return vec![b'a', 0xff, b'b'].into_response();
+        }
+        ([("content-encoding", "gzip")], compressed.clone()).into_response()
+    })
+    .await;
+    let site = PanWebShare::new();
+    let store = Arc::new(crate::proxy::ProxyStore::new());
+    custom(&store, &proxy.url);
+    site.set_http_context(store, "panweb-large-import");
+    let large = "http://catalogue.example/large";
+    let invalid = "http://catalogue.example/invalid-utf8";
+    assert!(site.get_html(large).await.unwrap().1.len() > limit);
+    assert_eq!(site.get_html(invalid).await.unwrap().1, "a\u{fffd}b");
+
+    assert!(site.discovery_proxy(Some(reqwest::Proxy::all(&proxy.url).unwrap())));
+    assert!(site.get_html(large).await.unwrap_err().contains("响应超过大小上限"));
+    assert!(site.get_html(invalid).await.unwrap_err().contains("不是有效 UTF-8"));
+    assert_eq!(proxy.hits.lock().unwrap().len(), 4);
 }
 
 #[tokio::test]
@@ -353,7 +464,7 @@ async fn pan_web_share_preserves_non_success_status_with_truncated_body_and_trie
     assert_eq!(response.status().as_u16(), 444);
     assert!(response.text().await.unwrap_err().is_decode());
     let error = site.get_html(&bad_url).await.unwrap_err();
-    assert_eq!(error, format!("HTTP 444（{bad_url}）"));
+    assert_eq!(error, "HTTP 444");
     let summary = site
         .home(r#"{"site":["http://panweb-status.invalid"]}"#)
         .await

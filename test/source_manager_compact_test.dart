@@ -6,10 +6,11 @@ import 'package:sourin_spike/core/source_discovery.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/settings/source_manager_page.dart';
+import 'package:sourin_spike/ui/widgets/source_pan_badge.dart';
 
 const _longOriginName = '这是一条用于区分不同订阅的长来源名称保留其完整配置名称';
 
-Future<void> _mount(WidgetTester tester) async {
+Future<void> _mount(WidgetTester tester, {bool withDrive = false}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(360, 640);
   addTearDown(tester.view.reset);
@@ -21,6 +22,8 @@ Future<void> _mount(WidgetTester tester) async {
     switch (command) {
       case 'list_providers':
         return [
+          if (withDrive)
+            {'id': 'csp-pan-quark', 'name': _longOriginName, 'kind': 'tvbox'},
           for (final id in ['a', 'b'])
             {
               'id': id,
@@ -71,6 +74,36 @@ Future<void> _mount(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('drive markers follow stable ids and unique installed candidates', (tester) async {
+    await _mount(tester, withDrive: true);
+    Finder card(String id) => find.byKey(ValueKey('managed-source-$id'));
+    Finder badge(String id) => find.descendant(of: card(id), matching: find.byType(SourcePanBadge));
+    await tester.ensureVisible(card('csp-pan-quark'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SourcePanBadge>(badge('csp-pan-quark')).label, '夸克');
+    final title = find.descendant(of: card('csp-pan-quark'), matching: find.text(_longOriginName));
+    expect(tester.widget<Text>(title).overflow, TextOverflow.ellipsis);
+    expect(tester.getRect(title).right, lessThanOrEqualTo(360));
+    await tester.ensureVisible(card('a'));
+    await tester.pumpAndSettle();
+    expect(badge('a'), findsNothing);
+    const installed = {'providerId': 'a', 'api': 'csp_PanWebShare', 'installed': true};
+    SourceDiscoveryService.current.value = DiscoverySnapshot({
+      'candidates': [installed, {...installed, 'installed': false, 'api': 'csp_PanUC'}],
+    });
+    await tester.pumpAndSettle();
+    expect(tester.widget<SourcePanBadge>(badge('a')).label, '网盘');
+    expect(find.text('目标源'), findsOneWidget);
+    expect(find.textContaining('csp_'), findsNothing);
+    SourceDiscoveryService.current.value = DiscoverySnapshot({
+      'candidates': [installed, {...installed, 'api': 'csp_PanUC'}],
+    });
+    await tester.pumpAndSettle();
+    expect(badge('a'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('long selected origin stays within a narrow source manager', (tester) async {
     await _mount(tester);
     final picker = find.byKey(const ValueKey('source-origin-picker'));

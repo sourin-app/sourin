@@ -141,8 +141,9 @@ async fn all_http200_invalid_pages_report_both_failures_without_sticky_success()
         2,
         "both configured mirrors must be attempted"
     );
-    assert!(error.contains("panweb-content-primary.invalid"), "{error}");
-    assert!(error.contains("panweb-content-backup.invalid"), "{error}");
+    assert!(error.contains("镜像 1："), "{error}");
+    assert!(error.contains("镜像 2："), "{error}");
+    assert!(!error.contains(".invalid"), "{error}");
     assert!(error.contains("没解析出任何分类"), "{error}");
     assert!(site.sticky.lock().unwrap().is_none());
 }

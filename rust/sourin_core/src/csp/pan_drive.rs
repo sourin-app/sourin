@@ -1362,6 +1362,15 @@ impl CspSite for PanDrive {
         let Some(cookie) = self.cookie() else {
             return Err(login_hint(self.spec.kind));
         };
+        let page = if page == 0 { 1 } else { page };
+        if page > 1 {
+            return Ok(CspList {
+                items: Vec::new(),
+                page,
+                page_count: Some(1),
+                total: None,
+            });
+        }
         /*
          * ★★★ 2026-10-28（Owner：「必须要能播放」—— 真跑时发现点目录没反应）
          * ```text
@@ -1407,9 +1416,9 @@ impl CspSite for PanDrive {
             .collect();
         Ok(CspList {
             items,
-            page: if page == 0 { 1 } else { page },
+            page,
             // 网盘列表目前只取第一页（参考实现也是逐页取；分页未验）
-            page_count: None,
+            page_count: Some(1),
             total: None,
         })
     }
@@ -1426,8 +1435,14 @@ impl CspSite for PanDrive {
         if id.is_empty() {
             return Err("条目 id 为空".to_string());
         }
-        if self.cookie().is_none() {
+        let Some(cookie) = self.cookie() else {
             return Err(login_hint(self.spec.kind));
+        };
+        if parse_share_item(id).is_none() && id.contains(':') {
+            if let Ok((_idx, Some(folder_fid))) = parse_shelf_and_dir(id) {
+                let _ = folder_fid;
+                return Err("这是一个网盘目录，请打开目录后选择具体视频文件".to_string());
+            }
         }
         // ★ 2026-10-28：分享条目的 id 是**编码过的**（`share:shareId:fid:token`）——
         //   直接把它当标题会把一长串内部编码洒到界面上 ⇒ 只显示 fid 那一段。
@@ -1509,6 +1524,11 @@ impl CspSite for PanDrive {
             None => return Err(login_hint(self.spec.kind)),
         };
         self.play_with_cookie(&cookie, id).await
+    }
+
+    fn accepts_selected_episode_id(&self, id: &str) -> bool {
+        let id = id.trim();
+        !id.is_empty() && (!id.contains(':') || parse_share_item(id).is_some())
     }
 }
 
@@ -2736,6 +2756,10 @@ impl CspSite for PanQuark {
     async fn play(&self, flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
         PanDrive::with_spec(Self::CLASS, quark_spec()).play(flag, id, ext).await
     }
+
+    fn accepts_selected_episode_id(&self, id: &str) -> bool {
+        PanDrive::with_spec(Self::CLASS, quark_spec()).accepts_selected_episode_id(id)
+    }
 }
 
 /// `csp_PanUC`（UC 网盘）—— 与夸克**唯一的差别是 `uc_spec()`**
@@ -2770,6 +2794,10 @@ impl CspSite for PanUc {
     }
     async fn play(&self, flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
         PanDrive::with_spec(Self::CLASS, uc_spec()).play(flag, id, ext).await
+    }
+
+    fn accepts_selected_episode_id(&self, id: &str) -> bool {
+        PanDrive::with_spec(Self::CLASS, uc_spec()).accepts_selected_episode_id(id)
     }
 }
 
@@ -3047,6 +3075,16 @@ mod tests {
         // 反面：货架那一段不是数字 ⇒ 仍报错（不许静默当成第 0 个）
         assert!(parse_shelf_and_dir("x:abc").is_err(), "货架段必须是数字");
         assert!(parse_shelf_and_dir("").is_err(), "空串必须报错");
+    }
+
+    #[test]
+    fn accepts_selected_episode_id_distinguishes_files_and_dirs() {
+        let d = PanDrive::with_spec("PanQuark", quark_spec());
+        assert!(d.accepts_selected_episode_id("fid123456"));
+        assert!(d.accepts_selected_episode_id("share:abc123:fid456:tok789"));
+        assert!(!d.accepts_selected_episode_id("0:dir_fid_123"));
+        assert!(!d.accepts_selected_episode_id(""));
+        assert!(!d.accepts_selected_episode_id("   "));
     }
 
     /// ★★★ 反"猜字段名"门禁：`parse_entries` 用到的键必须**都在取证清单里**

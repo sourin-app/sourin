@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier, debugPrint;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -230,6 +230,30 @@ void main() {
       expectSilent();
       expect(tester.takeException(), isNull);
     } finally {
+      await finish(tester);
+    }
+  });
+
+  testWidgets('episode changes and automatic reveal keep private IDs out of logs', (tester) async {
+    const work = 'synthetic-private-share';
+    const size = Size(360, 720);
+    _largeCatalogueSize = 30;
+    final previousPrinter = debugPrint;
+    var leaked = 0;
+    debugPrint = (message, {wrapWidth}) {
+      if (message?.contains('$work:line-a:') ?? false) leaked++;
+    };
+    try {
+      await mount(tester, '$work:line-a:1', work: work, size: size);
+      expect(find.text('第30集').hitTestable(), findsNothing);
+      await mount(tester, '$work:line-a:30', work: work, size: size);
+      expect(episodeActive(tester, '第30集'), isTrue);
+      expect(find.text('第30集').hitTestable(), findsOneWidget);
+      expect(leaked, 0);
+      expectSilent();
+      expect(tester.takeException(), isNull);
+    } finally {
+      debugPrint = previousPrinter;
       await finish(tester);
     }
   });

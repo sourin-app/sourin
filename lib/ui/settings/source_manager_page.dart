@@ -23,6 +23,7 @@ import '../widgets/settings_sub_page.dart';
 import '../widgets/reorderable_card_grid.dart' show ReorderableCardGrid;
 import '../widgets/source_bar.dart' show sourceDisplayLabel;
 import '../widgets/source_address_fields.dart';
+import '../widgets/source_pan_badge.dart';
 import '../widgets/tvbox_source_panel.dart';
 import 'source_discovery_page.dart';
 import '../widgets/push_link_dialog.dart';
@@ -135,6 +136,32 @@ DiscoveredSource? _installedDiscoverySource(
 String _githubOriginDescription(DiscoveredSource source) {
   final repository = source.repository.trim();
   return repository.isEmpty ? '来自 GitHub' : '来自 GitHub · $repository';
+}
+
+Widget _managedSourceTitle(ProviderManifest provider, {TextStyle? style}) {
+  final name = sourceDisplayLabel(provider.name);
+  final title = ui.Tooltip(
+    message: name,
+    child: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: style),
+  );
+  if (provider.kind != 'tvbox') return title;
+  return ValueListenableBuilder<DiscoverySnapshot?>(
+    valueListenable: SourceDiscoveryService.current,
+    child: title,
+    builder: (context, snapshot, child) {
+      final label = sourcePanLabel(
+        providerId: provider.id, api: snapshot?.installedApiFor(provider.id),
+      );
+      if (label == null) return child!;
+      return Row(
+        children: [
+          SourcePanBadge(label: label),
+          const SizedBox(width: Sp.x1),
+          Expanded(child: child!),
+        ],
+      );
+    },
+  );
 }
 
 /// 仅格式化真实 TVBox 父订阅 clock，不借用播放列表或成功端点的状态。
@@ -832,16 +859,11 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
-                    child: ui.Tooltip(
-                      message: sourceDisplayLabel(provider.name),
-                      child: Text(
-                        sourceDisplayLabel(provider.name),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: FontSizes.base,
-                          fontWeight: FontWeight.w600,
-                        ),
+                    child: _managedSourceTitle(
+                      provider,
+                      style: const TextStyle(
+                        fontSize: FontSizes.base,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
@@ -1752,7 +1774,7 @@ class _SourceOrderPageState extends State<SourceOrderPage> {
           padding: const EdgeInsets.only(bottom: Sp.x3),
           child: miuix.MiuixCard(
             child: ui.ListTile(
-              title: Text(sourceDisplayLabel(provider.name)),
+              title: _managedSourceTitle(provider),
               subtitle: ValueListenableBuilder<DiscoverySnapshot?>(
                 valueListenable: SourceDiscoveryService.current,
                 builder: (context, snapshot, _) {

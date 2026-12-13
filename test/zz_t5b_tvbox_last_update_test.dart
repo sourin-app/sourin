@@ -11,21 +11,30 @@
 // ② 模型解析     TvboxSourceInfo 新字段（缺省容错）+ TvboxUpdateSchedule 默认值
 // ③ 真渲染       TvboxSourceManagePanel（info 三态）+ TvboxAutoUpdateRow
 //                （开关/档位写配置、写失败显示错误行 —— 注入替身，不碰核心）
-// ④ 接线         settings_page.dart 源卡片真的传了 tvboxSource（两处调用点）
+// ④ 接线         设置页配置弹窗和聚合页分别显示对应的更新时间
 //                + 设置行真的插进了源区块（防"写了≠接线了"）
 // ```
 // 到点判定的注入证红在 cargo 侧（tvbox::tests::t5_due_judgment）。
 
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart' as mui;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/core/source_discovery.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/shell.dart' show kAppLocalizationsDelegates;
+import 'package:sourin_spike/ui/app_scaffold.dart';
+import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/settings/tvbox_aggregate_page.dart';
 import 'package:sourin_spike/ui/settings_page.dart'
-    show TvboxAutoUpdateRow;
+    show SettingsPage, TvboxAutoUpdateRow;
+import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 import 'package:sourin_spike/ui/widgets/tvbox_source_panel.dart';
+
+import 'support/miuix_dialog_host.dart';
 
 /// 测试宿主：material_ui 组件要的是 **material_ui 自己的** MaterialLocalizations
 /// （flutter 的 MaterialApp 默认不提供这个类型 —— 见
@@ -401,7 +410,7 @@ void main() {
       await tester.pump();
       final line = find.byKey(const ValueKey<String>('tvbox-manage-last-update'));
       expect(line, findsOneWidget);
-      expect(tester.widget<Text>(line).data!, contains('上次更新失败'));
+      expect(tester.widget<Text>(line).data!, contains('上次订阅更新失败'));
     });
   });
 
@@ -463,22 +472,130 @@ void main() {
     });
   });
 
-  group('④ 接线（写了 ≠ 接线了）：settings_page.dart 源文件自证', () {
-    // 门禁不 import settings_page 的私有类（_ProviderCard 是私有的），
-    // 改读**真实源码文本**钉两处调用点 + 渲染块 + 设置行（zz_t1048 同款判据）。
+  group('④ 设置页和聚合页的订阅状态', () {
     final src = File('lib/ui/settings_page.dart').readAsStringSync();
 
-    test('源卡片两处调用点都传了 tvboxSource', () {
-      // ★ 聚合源走 `_tvboxSourceOf(...)`（它不在 sources[] 里），
-      //   其余 id 走 `_tvboxSources[...]` ⇒ 两处的**总调用数**仍是 2。
-      final n = RegExp(r'tvboxSource: _tvboxSource(?:s\[|Of\()')
-          .allMatches(src)
-          .length;
-      expect(n, 2, reason: '内容源网格 + 直播源列表都要接线（实测两处）：实际 $n');
-      expect(src.contains('_tvboxSourceOf(visible[i].id)'), isTrue,
-          reason: '内容源网格要走分派（聚合源才能拿到时间）');
-      expect(src.contains('_tvboxSourceOf(live[i].id)'), isTrue,
-          reason: '直播源列表要走分派');
+    const childAt = 1800000000;
+    const aggregateAt = childAt + 3600;
+    const sources = [
+      {'id': 'unlinked', 'needsSource': true},
+      {
+        'id': 'child', 'sourceUrl': 'https://subscription.invalid/a',
+        'needsSource': false, 'lastUpdateAt': childAt, 'lastUpdateOk': false,
+        'lastUpdateError': '分类接口 HTTP 503',
+      },
+      {
+        'id': 'fresh', 'sourceUrl': 'https://subscription.invalid/b',
+        'needsSource': false, 'lastUpdateAt': aggregateAt, 'lastUpdateOk': true,
+      },
+    ];
+
+    void installClockFixture() {
+      final previous = SourinCore.debugCallAsyncTransport;
+      final discovery = SourceDiscoveryService.current.value;
+      addTearDown(() {
+        SourinCore.debugCallAsyncTransport = previous;
+        SourceDiscoveryService.current.value = discovery;
+        ProxyCache.invalidate();
+      });
+      SourinCore.debugCallAsyncTransport = (command, args) async {
+        switch (command) {
+          case 'list_providers':
+            return [
+              for (final id in ['child', 'fresh', 'unlinked', 'live', 'tvbox_agg'])
+                {
+                  'id': id, 'name': '同名源', 'kind': id == 'live' ? 'live' : 'tvbox',
+                  'capabilities': {'live': id == 'live', 'vod': id != 'live'},
+                },
+            ];
+          case 'list_tvbox_sources':
+            return {
+              'sources': sources,
+              'aggregate': {
+                'id': 'tvbox_agg', 'needsSource': false,
+                'lastUpdateAt': aggregateAt, 'lastUpdateOk': false,
+                'lastUpdateError': '分类接口 HTTP 503',
+              },
+            };
+          case 'tvbox_aggregate_get':
+            return {'sites': sources};
+          case 'list_plugins':
+            return {'plugins': [], 'failed': []};
+          case 'list_skip_markers':
+          case 'restore_failures':
+          case 'global_proxy_migration_choices':
+            return [];
+          case 'remote_auto_start':
+          case 'has_proxy_password':
+            return false;
+          case 'source_catalog_get':
+          case 'list_plugin_sources':
+          case 'remote_status_cmd':
+          case 'list_proxy_configs':
+          case 'source_discovery_status':
+          case 'tvbox_update_schedule_get':
+          case 'system_proxy_hint':
+            return <String, dynamic>{};
+          default:
+            throw StateError('Unexpected core command: $command');
+        }
+      };
+    }
+
+    testWidgets('设置页逐个配置同名源时不串用子站和聚合状态', (tester) async {
+      installClockFixture();
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 1100);
+      addTearDown(tester.view.reset);
+      final theme = AppTheme.themeFor(Brightness.light);
+      await tester.pumpWidget(mui.MaterialApp(
+        theme: theme,
+        builder: (_, child) => AppThemeHost(data: theme, child: child!),
+        home: const AppScaffold(child: SettingsPage()),
+      ));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('源'));
+      await tester.tap(find.text('源'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('source-configure-tvbox_agg')), findsNothing);
+
+      for (final (id, expected) in [
+        ('child', '上次订阅更新失败 ${tvboxShortTime(childAt)}'),
+        ('fresh', '上次更新：${tvboxShortTime(aggregateAt)}'),
+        ('unlinked', tvboxNoSourceHint),
+        ('live', null),
+      ]) {
+        final configure = find.byKey(ValueKey('source-configure-$id'));
+        await tester.ensureVisible(configure);
+        await tester.tap(configure);
+        await tester.pumpAndSettle();
+        final modal = find.byKey(ValueKey('source-settings-modal-$id'));
+        expect(modal, findsOneWidget);
+        final line = find.descendant(
+          of: modal, matching: find.byKey(const ValueKey('tvbox-updated-line')),
+        );
+        if (expected == null) {
+          expect(line, findsNothing);
+        } else {
+          expect(tester.widget<Text>(line).data, expected, reason: id);
+          final tooltip = find.ancestor(of: line, matching: find.byType(ui.Tooltip));
+          if (id == 'child') {
+            expect(tester.widget<ui.Tooltip>(tooltip).message, '订阅更新失败：源请求返回 HTTP 503');
+          } else {
+            expect(tooltip, findsNothing);
+          }
+        }
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(modal, findsNothing);
+      }
+    });
+
+    testWidgets('聚合页使用顶层失败状态和最近时间，不借用子站时间', (tester) async {
+      installClockFixture();
+      await pumpMiuixDialog(tester, const TvboxAggregatePage(showCredentialPanels: false));
+      final line = find.byKey(const ValueKey('agg-last-update'));
+      expect(tester.widget<Text>(line).data, '上次更新失败 ${tvboxShortTime(aggregateAt)}');
     });
 
     /// ★ 聚合源接线的**关键**判据：

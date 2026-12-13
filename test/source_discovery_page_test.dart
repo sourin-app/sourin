@@ -16,6 +16,7 @@ import 'package:sourin_spike/ui/settings/source_discovery_page.dart';
 import 'package:sourin_spike/ui/settings/global_proxy_settings_page.dart';
 import 'package:sourin_spike/ui/widgets/proxy_panel.dart';
 import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
+import 'package:sourin_spike/ui/widgets/source_pan_badge.dart';
 
 Map<String, dynamic> _snapshot({
   bool automatic = false,
@@ -79,6 +80,41 @@ bool _automatic(WidgetTester t) => t.widget<miuix.MiuixSwitchPreference>(
 ).value;
 
 void main() {
+  testWidgets('discovery marks only drive adapters and keeps raw APIs hidden', (t) async {
+    final repository = 'fixture/${'long-name-' * 12}';
+    final calls = <String>[];
+    _transport((command, args) async {
+      calls.add(command);
+      return {
+        'candidates': [
+          {
+            'id': 'drive',
+            'name': '分享库',
+            'repository': repository,
+            'api': 'csp_PanWebShare',
+            'status': 'ready',
+          },
+          {'id': 'video', 'name': '夸克网盘', 'api': 'csp_XBPQ', 'status': 'ready'},
+          {'id': 'tool', 'name': '账号', 'api': 'csp_Config', 'status': 'panAccounts'},
+        ],
+      };
+    });
+    await _showDiscovery(t, size: const Size(360, 1600));
+    await t.pumpAndSettle();
+    expect(find.text('分享库'), findsOneWidget);
+    expect(find.text('夸克网盘'), findsOneWidget);
+    expect(find.textContaining('csp_'), findsNothing);
+    final badge = find.byType(SourcePanBadge);
+    expect(t.widget<SourcePanBadge>(badge).label, '网盘');
+    final origin = find.text('来自 GitHub · $repository');
+    expect(t.widget<Text>(origin).overflow, TextOverflow.ellipsis);
+    expect(t.getRect(badge).right, lessThanOrEqualTo(t.getRect(origin).left));
+    expect(t.getRect(origin).right, lessThanOrEqualTo(360));
+    expect(calls, ['source_discovery_status']);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('GitHub token is obscured, saved, cleared from the editor and removable', (t) async {
     var configured = false;
     final calls = <String>[];

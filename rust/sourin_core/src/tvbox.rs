@@ -731,6 +731,19 @@ fn cms_unsigned(value: &serde_json::Value) -> Option<u64> {
     })
 }
 
+/// Some CMS endpoints return a valid-looking class/list even when the operation failed.
+pub(crate) fn check_cms_status(
+    body: &serde_json::Value,
+    stage: &str,
+) -> std::result::Result<(), String> {
+    let Some(code) = body.get("code") else { return Ok(()) };
+    match cms_unsigned(code) {
+        Some(1 | 200) => Ok(()),
+        Some(code) => Err(format!("{stage}接口返回失败状态（code={code}）")),
+        None => Err(format!("{stage}响应的状态码无效")),
+    }
+}
+
 fn nonempty(s: String) -> Option<String> {
     if s.is_empty() {
         None
@@ -785,78 +798,71 @@ fn select_existing_import_id(
     old_metas: &std::collections::HashMap<String, TvboxSourceMeta>,
     candidate_ids: &[String],
     claimed_ids: &HashSet<String>,
+    original_key_count: usize,
 ) -> std::result::Result<Option<String>, ()> {
-    if job.key.is_empty() {
-        let api = normalize_api_url(&job.api);
-        let old_by_legacy: Vec<_> = candidate_ids.iter()
-            .filter(|id| !claimed_ids.contains(id.as_str()))
-            .filter_map(|id| old_metas.get(id).filter(|meta| meta.site_key.is_empty()
-                && meta.site_name == job.name && normalize_api_url(&meta.api) == api)
-                .map(|_| id.as_str()))
-            .collect();
-        let remote_by_legacy = jobs.iter()
-            .filter(|other| other.key.is_empty() && other.name == job.name
-                && normalize_api_url(&other.api) == api)
-            .count();
-        return match (old_by_legacy.as_slice(), remote_by_legacy) {
-            ([], _) => Ok(None),
-            ([id], 1) => Ok(Some((*id).to_owned())),
-            _ => Err(()),
-        };
-    }
-
-    let old_by_key: Vec<_> = candidate_ids.iter()
-        .filter(|id| old_metas.get(*id).is_some_and(|meta| meta.site_key == job.key))
+    let old_by_key: Vec<_> = candidate_ids.iter().filter_map(|id| {
+        let meta = old_metas.get(id)?;
+        (meta.site_key == job.key).then(|| (id.as_str(), meta, norm_tvbox_rule_url(meta.rule_url.as_deref())))
+    })
         .collect();
     if old_by_key.is_empty() {
         return Ok(None);
     }
-    let available: Vec<_> = old_by_key.iter()
-        .filter(|id| !claimed_ids.contains(id.as_str()))
-        .filter_map(|id| old_metas.get(*id).map(|meta| ((*id).as_str(), meta)))
-        .collect();
-    if available.is_empty() {
-        if let Some(rule_url) = job.rule_url.as_deref() {
-            let remote_by_rule = jobs.iter()
-                .filter(|other| other.key == job.key && other.rule_url.as_deref() == Some(rule_url))
-                .count();
-            let old_by_rule = old_by_key.iter().filter(|id| old_metas.get(**id)
-                .is_some_and(|meta| norm_tvbox_rule_url(meta.rule_url.as_deref()).as_deref() == Some(rule_url)))
-                .count();
-            if remote_by_rule == 1 && old_by_rule == 0 {
-                return Ok(None);
-            }
-        }
+    let remote_by_key: Vec<_> = jobs.iter().filter(|other| other.key == job.key).collect();
+    if !job.key.is_empty() && old_by_key.len() == 1 && original_key_count == 1 {
+        let id = old_by_key[0].0;
+        return (!claimed_ids.contains(id)).then(|| Some(id.to_owned())).ok_or(());
+    }
+
+    // A failed rule fetch can hide another member of the same key. That must
+    // not make a weak identity match unique or make a replacement look new.
+    if original_key_count > remote_by_key.len() {
         return Err(());
     }
-    let remote_by_key: Vec<_> = jobs.iter().filter(|other| other.key == job.key).collect();
 
+    let remote_rule_count = |url: &str| remote_by_key.iter()
+        .filter(|other| other.rule_url.as_deref() == Some(url)).count();
     if let Some(rule_url) = job.rule_url.as_deref() {
-        let old_by_rule: Vec<_> = available.iter()
-            .filter(|(_, meta)| norm_tvbox_rule_url(meta.rule_url.as_deref()).as_deref() == Some(rule_url))
+        let old_by_rule: Vec<_> = old_by_key.iter()
+            .filter(|(_, _, url)| url.as_deref() == Some(rule_url))
             .collect();
-        let remote_by_rule = remote_by_key.iter()
-            .filter(|other| other.rule_url.as_deref() == Some(rule_url)).count();
-        if old_by_rule.len() == 1 && remote_by_rule == 1 {
-            return Ok(Some(old_by_rule[0].0.to_owned()));
+        if remote_rule_count(rule_url) != 1 || old_by_rule.len() > 1 {
+            return Err(());
+        }
+        if let Some((id, _, _)) = old_by_rule.first().copied() {
+            return (!claimed_ids.contains(*id)).then(|| Some((*id).to_owned())).ok_or(());
         }
     }
 
-    if available.len() == 1 && remote_by_key.len() == 1 {
-        return Ok(Some(available[0].0.to_owned()));
-    }
-
+    // Legacy matching can fill a missing old address, not replace a known one.
     let api = normalize_api_url(&job.api);
-    let old_by_legacy: Vec<_> = available.iter()
-        .filter(|(_, meta)| meta.site_name == job.name && normalize_api_url(&meta.api) == api)
+    let old_by_legacy: Vec<_> = old_by_key.iter()
+        .filter(|(_, meta, _)| meta.site_name == job.name && normalize_api_url(&meta.api) == api)
         .collect();
     let remote_by_legacy = remote_by_key.iter()
         .filter(|other| other.name == job.name && normalize_api_url(&other.api) == api)
         .count();
-    if old_by_legacy.len() == 1 && remote_by_legacy == 1 {
-        return Ok(Some(old_by_legacy[0].0.to_owned()));
+    if let [candidate] = old_by_legacy.as_slice() {
+        let (id, _, old_url) = candidate;
+        if remote_by_legacy == 1 && old_url.is_none() && !claimed_ids.contains(*id) {
+            return Ok(Some((*id).to_owned()));
+        }
+    }
+    if job.key.is_empty() {
+        return if old_by_legacy.is_empty() { Ok(None) } else { Err(()) };
     }
 
+    // A distinct address is a new row when all old members belong to other jobs.
+    // Count exact matches even before those jobs run so remote ordering cannot
+    // turn a newly added member into an ambiguous one.
+    if job.rule_url.is_some() && old_by_key.iter().all(|(id, _, url)| {
+        claimed_ids.contains(*id) || url.as_deref().is_some_and(|url| {
+            remote_rule_count(url) == 1
+                && old_by_key.iter().filter(|(_, _, other)| other.as_deref() == Some(url)).count() == 1
+        })
+    }) {
+        return Ok(None);
+    }
     Err(())
 }
 
@@ -868,66 +874,119 @@ fn select_orphan_remote_index(
 ) -> std::result::Result<Option<usize>, ()> {
     let key = meta.site_key.trim();
     let api = normalize_api_url(&meta.api);
-    if !key.is_empty() {
-        let local_same_key: Vec<_> = orphan_metas.iter()
-            .filter(|other| other.site_key.trim() == key)
-            .collect();
-        let remote_same_key: Vec<_> = remote_jobs.iter().enumerate()
-            .filter(|(index, job)| !used_remote[*index] && job.key == key)
-            .map(|(index, job)| (index, job))
-            .collect();
-        if let Some(rule_url) = meta.rule_url.as_deref() {
-            let local_same_rule = local_same_key.iter()
-                .filter(|other| other.rule_url.as_deref() == Some(rule_url)).count();
-            let remote_same_rule: Vec<_> = remote_same_key.iter()
-                .filter(|(_, job)| job.rule_url.as_deref() == Some(rule_url))
-                .collect();
-            if local_same_rule == 1 && remote_same_rule.len() == 1 {
-                return Ok(Some(remote_same_rule[0].0));
-            }
-        }
+    let local_same_key: Vec<_> = orphan_metas.iter()
+        .filter(|other| other.site_key.trim() == key)
+        .map(|other| (other, norm_tvbox_rule_url(other.rule_url.as_deref())))
+        .collect();
+    let remote_same_key: Vec<_> = remote_jobs.iter().enumerate()
+        .filter(|(_, job)| job.key == key)
+        .collect();
+    if remote_same_key.is_empty() {
+        return Ok(None);
+    }
 
-        let local_same_legacy: Vec<_> = local_same_key.iter()
-            .filter(|other| other.site_name == meta.site_name && normalize_api_url(&other.api) == api)
+    if let Some(rule_url) = norm_tvbox_rule_url(meta.rule_url.as_deref()) {
+        let local_same_rule = local_same_key.iter()
+            .filter(|(_, url)| url.as_deref() == Some(rule_url.as_str())).count();
+        let remote_same_rule: Vec<_> = remote_same_key.iter()
+            .filter(|(_, job)| job.rule_url.as_deref() == Some(rule_url.as_str()))
             .collect();
-        let remote_same_legacy: Vec<_> = remote_same_key.iter()
-            .filter(|(_, job)| job.name == meta.site_name && normalize_api_url(&job.api) == api)
-            .collect();
-        if local_same_legacy.len() == 1 && remote_same_legacy.len() == 1 {
-            return Ok(Some(remote_same_legacy[0].0));
-        }
-        if local_same_key.len() == 1 && remote_same_key.len() == 1 {
-            return Ok(Some(remote_same_key[0].0));
-        }
-        if local_same_key.is_empty() || remote_same_key.is_empty() {
-            return Ok(None);
+        if local_same_rule == 1 && remote_same_rule.len() == 1 && !used_remote[remote_same_rule[0].0] {
+            return Ok(Some(remote_same_rule[0].0));
         }
         return Err(());
     }
 
-    let local_same_legacy: Vec<_> = orphan_metas.iter()
-        .filter(|other| other.site_key.trim().is_empty() && other.site_name == meta.site_name
-            && normalize_api_url(&other.api) == api)
-        .collect();
-    let remote_same_legacy: Vec<_> = remote_jobs.iter().enumerate()
-        .filter(|(index, job)| !used_remote[*index] && job.key.is_empty()
-            && job.name == meta.site_name && normalize_api_url(&job.api) == api)
-        .map(|(index, _)| index)
-        .collect();
-    match (local_same_legacy.len(), remote_same_legacy.as_slice()) {
-        (0, _) | (_, []) => Ok(None),
-        (1, [index]) => Ok(Some(*index)),
-        _ => Err(()),
+    if !key.is_empty() && local_same_key.len() == 1 && remote_same_key.len() == 1 {
+        let (index, job) = remote_same_key[0];
+        if job.rule_url.is_none() && !used_remote[index] {
+            return Ok(Some(index));
+        }
     }
+
+    let local_same_legacy = local_same_key.iter()
+        .filter(|(other, _)| other.site_name == meta.site_name && normalize_api_url(&other.api) == api)
+        .count();
+    let remote_same_legacy: Vec<_> = remote_same_key.iter()
+        .filter(|(_, job)| job.name == meta.site_name && normalize_api_url(&job.api) == api)
+        .collect();
+    if local_same_legacy == 1 && remote_same_legacy.len() == 1 {
+        let &(index, job) = remote_same_legacy[0];
+        let address_conflict = job.rule_url.as_deref().is_some_and(|rule_url| {
+            local_same_key.iter().any(|(_, url)| url.as_deref() == Some(rule_url))
+                || remote_same_key.iter().filter(|(_, row)| row.rule_url.as_deref() == Some(rule_url)).count() != 1
+        });
+        if !used_remote[index] && !address_conflict {
+            return Ok(Some(index));
+        }
+    }
+    Err(())
+}
+
+pub(crate) fn is_pan_html(site: &serde_json::Value) -> bool {
+    site.get("type").and_then(serde_json::Value::as_str)
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("pan_html"))
+}
+
+fn is_pan_web_share(api: &str) -> bool {
+    crate::csp::class_of(api) == Some(crate::csp::pan_web_share::PanWebShare::CLASS)
+}
+
+// Some TVBox desktop configurations label ordinary MacCMS endpoints as type 3.
+// Only accept paths and placeholders that the native CMS client can reproduce.
+pub(crate) fn cms_endpoint(api: &str) -> Option<reqwest::Url> {
+    let api = api.trim();
+    if !starts_http(api) || api.contains('\\') || api.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let url = reqwest::Url::parse(api).ok()?;
+    let raw_path = api.split_once("://")?.1.split_once('/')?.1.split('?').next()?;
+    if url.path().strip_prefix('/')? != raw_path { return None; }
+    if url.fragment().is_some() || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let path = url.path().trim_end_matches('/');
+    if path != "/api.php/provide/vod" {
+        let feed = path.strip_prefix("/api.php/provide/vod/from/")?.strip_suffix("/at/json")?;
+        if feed.is_empty() || !feed.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
+            return None;
+        }
+    }
+    if !matches!(url.query(), None | Some("ac={ac}&t={t}&pg={pg}&wd={wd}" | "ac={ac}&t={t}&pg={pg}&wd={wd}&ids={ids}")) {
+        return None;
+    }
+    Some(url)
+}
+
+pub(crate) fn public_cms_endpoint(url: &reqwest::Url) -> bool {
+    if !crate::source_discovery::public_url(url) { return false; }
+    let Some(host) = url.host_str() else { return false; };
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V6(v6) => v6.to_ipv4().is_none(),
+            std::net::IpAddr::V4(v4) => !v4.is_broadcast() && !v4.is_documentation()
+                && !matches!(v4.octets(), [0 | 240..=255, ..] | [100, 64..=127, ..] | [198, 18..=19, ..]),
+        };
+    }
+    host.contains('.') && !host.ends_with('.') && !host.ends_with(".internal") && !host.ends_with(".lan")
+}
+
+fn plain_cms_site(site: &serde_json::Value) -> bool {
+    site.as_object().is_some_and(|fields| fields.keys().all(|k| matches!(k.as_str(),
+        "api" | "type" | "name" | "key" | "searchable" | "quickSearch")))
+        && site.get("api").and_then(serde_json::Value::as_str).and_then(cms_endpoint)
+            .is_some_and(|url| public_cms_endpoint(&url))
 }
 
 pub(crate) fn site_type(v: &serde_json::Value) -> Option<i64> {
-    match v.get("type") {
+    let kind = match v.get("type") {
         Some(serde_json::Value::Number(n)) => n.as_i64(),
         Some(serde_json::Value::String(s)) if s.trim().eq_ignore_ascii_case("cms") => Some(1),
+        _ if is_pan_html(v) => Some(3),
         Some(serde_json::Value::String(s)) => s.trim().parse::<i64>().ok(),
         _ => None,
-    }
+    };
+    if kind == Some(3) && !is_pan_html(v) && plain_cms_site(v) { Some(1) } else { kind }
 }
 
 pub(crate) fn site_searchable(v: &serde_json::Value) -> Option<i64> {
@@ -943,6 +1002,9 @@ pub(crate) fn search_allowed(searchable: Option<i64>) -> bool {
 }
 
 pub(crate) fn site_api(site: &serde_json::Value, config_url: &str) -> String {
+    if is_pan_html(site) {
+        return "csp_PanWebShare".to_owned();
+    }
     let api = jstr(site, "api");
     let kind = site_type(site);
     if kind != Some(3)
@@ -950,6 +1012,9 @@ pub(crate) fn site_api(site: &serde_json::Value, config_url: &str) -> String {
         || crate::csp::is_implemented(&api)
     {
         return api;
+    }
+    if crate::csp::reference_script::douban_chart_pair(site).is_some() {
+        return "csp_Douban".to_owned();
     }
     if let Some(native) = crate::csp::reference_script::native_api_at(&api, config_url) {
         return native.to_owned();
@@ -1037,9 +1102,25 @@ pub fn collect_parsers(cfg: &serde_json::Value) -> Vec<String> {
     out
 }
 
-/// 扫描配置：挑出 type=1 的站点，其余分类归档
-///
-/// 返回值：(待探测站点, 跳过清单, 直播源清单)
+/// Resolve the per-site configuration used by import, update and discovery.
+pub(crate) fn site_ext(site: &serde_json::Value, base_url: &str) -> String {
+    if crate::csp::reference_script::douban_chart_pair(site).is_some() {
+        return String::new();
+    }
+    if !is_pan_html(site) {
+        return resolve_ext_resource(&crate::csp::ext_text(site.get("ext")), base_url);
+    }
+    // Each row is a separate provider, not a mirror of the other rows.
+    let api = site.get("api").and_then(serde_json::Value::as_str).unwrap_or_default().trim();
+    let Ok(url) = reqwest::Url::parse(api) else { return String::new() };
+    if !starts_http(api) || api.contains('\\') || url.host_str().is_none() || !url.username().is_empty()
+        || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
+    {
+        return String::new();
+    }
+    serde_json::json!({"site":[url.as_str().trim_end_matches('/')]}).to_string()
+}
+
 pub(crate) fn resolve_ext_resource(ext: &str, base_url: &str) -> String {
     let value = ext.trim();
     if !base_url.is_empty() && (value.starts_with("./") || value.starts_with("../") || value.starts_with('/')) {
@@ -1049,6 +1130,18 @@ pub(crate) fn resolve_ext_resource(ext: &str, base_url: &str) -> String {
 
 fn is_xbpq_api(api: &str) -> bool {
     crate::csp::class_of(api) == Some(crate::csp::xbpq::Xbpq::CLASS)
+}
+
+// A long bare parameter can contain '/' from the Base64 alphabet. URL::join
+// accepts that as a relative path and would send the parameter to the feed host.
+pub(crate) fn opaque_csp_parameter(api: &str, ext: &str) -> bool {
+    if ext.len() < 128 || ext.starts_with('/') || !crate::csp::is_csp(api) {
+        return false;
+    }
+    let body = ext.trim_end_matches('=');
+    ext.len() - body.len() <= 2
+        && body.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_'))
+        && !crate::csp::is_implemented(api)
 }
 
 pub(crate) fn remote_xbpq_rule_url(site: &serde_json::Value, base_url: &str) -> Option<String> {
@@ -1061,6 +1154,14 @@ pub(crate) fn remote_xbpq_rule_url(site: &serde_json::Value, base_url: &str) -> 
         return None;
     }
     let ext = site.get("ext")?.as_str()?.trim();
+    if ext.is_empty()
+        || opaque_csp_parameter(&api, ext)
+        || crate::csp::xbpq::is_inline_catalogue(ext)
+        || (ext.starts_with('{')
+            && serde_json::from_str::<serde_json::Value>(ext).is_ok_and(|value| value.is_object()))
+    {
+        return None;
+    }
     let mut url = match reqwest::Url::parse(ext) {
         Ok(url) => url,
         Err(_) if !base_url.is_empty() => reqwest::Url::parse(base_url).ok()?.join(ext).ok()?,
@@ -1249,7 +1350,7 @@ fn collect_sites_inner(
                 searchable: site_searchable(s),
                 csp: None,
                 rule_url: None,
-                ext: resolve_ext_resource(&crate::csp::ext_text(s.get("ext")), base_url),
+                ext: site_ext(s, base_url),
             });
         } else if kind == Some(3) && crate::csp::is_csp(&raw_api) {
             // ── type:3 + csp_Xxx ────────────────────────────────────────
@@ -1268,8 +1369,13 @@ fn collect_sites_inner(
             //   `csp_Bili` 不是 URL，按相对地址补全会变成
             //   `https://配置所在域/path/csp_Bili` —— 那是彻底错的地址。
             let class = crate::csp::class_of(&raw_api);
-            let ext = resolve_ext_resource(&crate::csp::ext_text(s.get("ext")), base_url);
-            if let Some(tool) = crate::csp::SubscriptionTool::from_site(kind, &raw_api) {
+            let ext = site_ext(s, base_url);
+            if is_pan_html(s) && ext.is_empty() {
+                skipped.push(serde_json::json!({
+                    "name": raw_name, "type": kind, "stage": "config", "key": jstr(s, "key"), "api": raw_api,
+                    "reason": "pan_html 需要有效的 HTTP(S) 站点地址，不能包含账号、查询参数或片段",
+                }));
+            } else if let Some(tool) = crate::csp::SubscriptionTool::from_site(kind, &raw_api) {
                 skipped.push(serde_json::json!({
                     "name": raw_name,
                     "stage": "tool",
@@ -1318,6 +1424,8 @@ fn collect_sites_inner(
             let script_path = raw_api.trim().split(['?', '#']).next().unwrap_or_default();
             let reason = if kind == Some(3) && script_path.to_ascii_lowercase().ends_with(".py") {
                 "Python 脚本源尚未接入".to_owned()
+            } else if kind == Some(3) && cms_endpoint(&raw_api).is_some_and(|url| !public_cms_endpoint(&url)) {
+                "苹果 CMS 接口使用非公开地址，未自动请求".to_owned()
             } else {
                 skip_reason(kind)
             };
@@ -1421,6 +1529,7 @@ pub async fn probe_apple_cms(
         .await
         .map_err(|e| format!("分类接口 {e}"))?;
     let j = parse_loose_json(&text).map_err(|_| "分类响应不是 JSON".to_string())?;
+    check_cms_status(&j, "分类")?;
     let classes: Vec<TvboxCategoryEntry> = j
         .get("class")
         .and_then(|v| v.as_array())
@@ -1449,6 +1558,7 @@ pub async fn probe_apple_cms(
         .await
         .map_err(|e| format!("列表接口 {e}"))?;
     let vj = parse_loose_json(&vtext).map_err(|_| "列表响应不是 JSON".to_string())?;
+    check_cms_status(&vj, "列表")?;
     let list = vj
         .get("list")
         .and_then(|v| v.as_array())
@@ -1608,7 +1718,7 @@ fn persisted_site_config(
 }
 
 /// type_pid：null / 0 表示没有父类
-fn pid_of(c: &serde_json::Value) -> Option<String> {
+pub(crate) fn pid_of(c: &serde_json::Value) -> Option<String> {
     match c.get("type_pid") {
         None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::Number(n)) => {
@@ -1765,6 +1875,7 @@ impl TvboxAppleCmsProvider {
 
     async fn current_classes(&self) -> Result<Vec<TvboxCategoryEntry>> {
         let json = self.get_json(&format!("{}?ac=list", self.api)).await?;
+        check_cms_status(&json, "分类").map_err(ProviderError::parse)?;
         let entries = json.get("class").and_then(|v| v.as_array())
             .ok_or_else(|| ProviderError::parse("分类响应缺少有效的 class 列表"))?;
         // An explicit empty array is a successful current directory. Missing or
@@ -1792,13 +1903,7 @@ impl TvboxAppleCmsProvider {
     }
 
     fn page_of(&self, j: &serde_json::Value, page: u32) -> Result<Page<MediaItem>> {
-        if let Some(code) = j.get("code") {
-            match cms_unsigned(code) {
-                Some(1 | 200) => {}
-                Some(code) => return Err(ProviderError::parse(format!("列表接口返回失败状态（{code}）"))),
-                None => return Err(ProviderError::parse("列表响应的状态码无效")),
-            }
-        }
+        check_cms_status(j, "列表").map_err(ProviderError::parse)?;
         let list = j.get("list").and_then(|value| value.as_array())
             .ok_or_else(|| ProviderError::parse("列表响应缺少有效的 list 数组"))?;
         let items = list.iter().map(|entry| {
@@ -2043,6 +2148,7 @@ impl MediaProvider for TvboxAppleCmsProvider {
             urlencoding::encode(&native)
         );
         let j = self.get_json(&url).await?;
+        check_cms_status(&j, "详情").map_err(ProviderError::parse)?;
         let d = j
             .get("list")
             .and_then(|v| v.as_array())
@@ -2611,6 +2717,15 @@ async fn import_tvbox_inner(
         (!discovery_provider_ids.contains(id) && same_origin).then(|| id.clone())
     }).collect();
     let mut claimed_import_ids = HashSet::new();
+    let pan_configs: HashMap<_, _> = if jobs.iter().any(|job| is_pan_web_share(&job.api)) {
+        local_tvbox_sources(state)?.into_iter()
+            .filter(|(_, _, api, _, _)| is_pan_web_share(api))
+            .map(|(id, _, _, ext, _)| (id, ext.unwrap_or_default())).collect()
+    } else { HashMap::new() };
+    let mut original_key_counts = HashMap::new();
+    for site in cfg["sites"].as_array().into_iter().flatten() {
+        *original_key_counts.entry(jstr(site, "key")).or_insert(0) += 1;
+    }
     for (idx, job) in jobs.iter().enumerate() {
         // ★ 探测失败但"配置还在"的 csp 源：照样往下走（见 keep_ext_on_probe_failure）
         let mut probe_failed: Option<String> = None;
@@ -2661,9 +2776,30 @@ async fn import_tvbox_inner(
         } else {
             import_candidate_ids.clone()
         };
-        let existing = match select_existing_import_id(
-            job, &jobs, &old_metas, &candidate_ids, &claimed_import_ids,
-        ) {
+        let key_count = original_key_counts.get(&job.key).copied().unwrap_or_default();
+        let previous_pan: Vec<_> = if is_pan_web_share(&job.api) {
+            candidate_ids.iter().filter(|id| old_metas.get(*id).is_some_and(|meta| {
+                meta.site_key == job.key && is_pan_web_share(&meta.api)
+            })).collect()
+        } else { Vec::new() };
+        let selection = if !previous_pan.is_empty() && (job.key.is_empty() || key_count > 1 || previous_pan.len() > 1) {
+            let unique_remote = |ext: &str| jobs.iter().filter(|other| {
+                other.key == job.key && other.api == job.api && other.ext == ext
+            }).count() == 1;
+            let mut exact = previous_pan.iter().copied().filter(|id| pan_configs.get(*id) == Some(&job.ext));
+            match exact.next() {
+                Some(id) if !job.ext.is_empty() && exact.next().is_none()
+                    && !claimed_import_ids.contains(id) && unique_remote(&job.ext) => Ok(Some(id.clone())),
+                None if unique_remote(&job.ext) && previous_pan.iter().all(|id| {
+                    pan_configs.get(*id).is_some_and(|ext| !ext.is_empty() && unique_remote(ext)
+                        && previous_pan.iter().filter(|other| pan_configs.get(**other) == Some(ext)).count() == 1)
+                }) => Ok(None),
+                _ => Err(()),
+            }
+        } else {
+            select_existing_import_id(job, &jobs, &old_metas, &candidate_ids, &claimed_import_ids, key_count)
+        };
+        let existing = match selection {
             Ok(existing) => existing,
             Err(()) => {
             skipped.push(serde_json::json!({
@@ -3516,10 +3652,40 @@ pub fn diff_sites(local: &[LocalSite], remote: &[RemoteSite]) -> SiteDiff {
         mark_pair(&mut diff, l, &remote[remote_matches[0]], li, remote_matches[0], &mut used_local, &mut used_remote);
     }
 
-    // Without a rule URL, a repeated key can still be matched by an exact,
-    // unique name + normalized API tuple. Anything less stays frozen below.
+    // The adapter API is shared by every PanWebShare site. Without a unique
+    // key only the same unambiguous, nonempty site configuration proves a match.
+    for (li, l) in local.iter().enumerate() {
+        if used_local[li] || !is_pan_web_share(&l.api) { continue; }
+        let Some(ext) = l.ext.as_deref().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        let same = |key: &str, api: &str, saved: Option<&str>| {
+            key == l.key && is_pan_web_share(api) && saved.map(str::trim) == Some(ext)
+        };
+        if local.iter().filter(|s| same(&s.key, &s.api, s.ext.as_deref())).count() != 1 { continue; }
+        let mut matches = remote.iter().enumerate().filter(|(_, s)| same(&s.key, &s.api, s.ext.as_deref()));
+        if let Some((ri, r)) = matches.next() {
+            if matches.next().is_none() && !used_remote[ri] {
+                mark_pair(&mut diff, l, r, li, ri, &mut used_local, &mut used_remote);
+            }
+        }
+    }
+    // Freeze both sides when the remaining keyless rows cannot be paired.
+    let unmatched: Vec<_> = remote.iter().enumerate().filter(|(i, r)| {
+        !used_remote[*i] && r.key.is_empty() && is_pan_web_share(&r.api)
+    }).map(|(i, _)| i).collect();
+    if !unmatched.is_empty() {
+        for (i, l) in local.iter().enumerate() {
+            if !used_local[i] && l.key.is_empty() && is_pan_web_share(&l.api) {
+                diff.ambiguous.push(l.id.clone());
+                used_local[i] = true;
+                for &ri in &unmatched { used_remote[ri] = true; }
+            }
+        }
+    }
+
+    // A legacy row missing its rule URL may still have a unique name + API
+    // tuple. A tuple cannot override two known, unpaired rule addresses.
     for li in 0..local.len() {
-        if used_local[li] || local[li].key.is_empty() { continue; }
+        if used_local[li] || local[li].key.is_empty() || is_pan_web_share(&local[li].api) { continue; }
         let l = &local[li];
         let api = normalize_api_url(&l.api);
         let local_matches: Vec<_> = local.iter().enumerate().filter(|(index, row)| {
@@ -3533,7 +3699,11 @@ pub fn diff_sites(local: &[LocalSite], remote: &[RemoteSite]) -> SiteDiff {
         if local_matches.len() != 1 || remote_matches.len() != 1 || local_matches[0] != li {
             continue;
         }
-        mark_pair(&mut diff, l, &remote[remote_matches[0]], li, remote_matches[0], &mut used_local, &mut used_remote);
+        let ri = remote_matches[0];
+        if l.rule_url.is_some() && (remote[ri].rule_url.is_some() || is_xbpq_api(&l.api)) {
+            continue;
+        }
+        mark_pair(&mut diff, l, &remote[ri], li, ri, &mut used_local, &mut used_remote);
     }
 
     let mut repeated_keys: HashSet<_> = local.iter().filter(|row| !row.key.is_empty()
@@ -3565,7 +3735,7 @@ pub fn diff_sites(local: &[LocalSite], remote: &[RemoteSite]) -> SiteDiff {
             continue;
         }
         let la = normalize_api_url(&l.api);
-        if la.is_empty() {
+        if la.is_empty() || is_pan_web_share(&la) {
             continue;
         }
         for (ri, r) in remote.iter().enumerate() {
@@ -3576,6 +3746,15 @@ pub fn diff_sites(local: &[LocalSite], remote: &[RemoteSite]) -> SiteDiff {
             if same_xbpq {
                 if !l.key.is_empty() && !r.key.is_empty() {
                     continue;
+                }
+                if l.rule_url.is_some() && r.rule_url.is_none()
+                    && r.ext.as_deref().is_some_and(crate::csp::xbpq::is_inline_catalogue)
+                    && l.name == r.name
+                {
+                    diff.ambiguous.push(l.id.clone());
+                    used_local[li] = true;
+                    used_remote[ri] = true;
+                    break;
                 }
                 // The adapter name is shared by distinct rule-backed sites.
                 if l.name != r.name
@@ -3683,27 +3862,51 @@ fn diff_with_rule_failures(
     remote: &[RemoteSite],
     cfg: &serde_json::Value,
     failures: &[RemoteRuleFailure],
+    rule_urls: &HashMap<usize, String>,
 ) -> SiteDiff {
     if failures.is_empty() {
         return diff_sites(locals, remote);
     }
-    let mut retained = HashSet::new();
-    for failure in failures {
+    // Failed rules still occupy their identities in the original candidate
+    // pool. Their appended indices cannot be applied or probed as new rules.
+    let failed: Vec<_> = failures.iter().map(|failure| {
         let site = &cfg["sites"][failure.index];
-        let key = jstr(site, "key");
-        let name = jstr(site, "name");
-        for local in locals.iter().filter(|row| row.in_link && is_xbpq_api(&row.api)) {
-            if (!key.is_empty() && local.key == key)
-                || ((key.is_empty() || local.key.is_empty()) && local.name == name)
-                || (key.is_empty() && local.key.is_empty())
-            {
-                retained.insert(local.id.as_str());
-            }
+        RemoteSite {
+            key: jstr(site, "key"),
+            name: jstr(site, "name"),
+            api: concat!("csp_", "XBPQ").to_owned(),
+            searchable: site_searchable(site),
+            rule_url: rule_urls.get(&failure.index).cloned(),
+            ext: None,
         }
-    }
-    let comparable: Vec<_> = locals.iter().filter(|row| !retained.contains(row.id.as_str())).cloned().collect();
-    let mut diff = diff_sites(&comparable, remote);
-    diff.unchanged += retained.len();
+    }).collect();
+    let mut comparable = remote.to_vec();
+    comparable.extend(failed.iter().cloned());
+    let mut diff = diff_sites(locals, &comparable);
+    let keep_healthy = |index: &usize| *index < remote.len();
+    let added = diff.added_idx.iter().take_while(|index| keep_healthy(index)).count();
+    diff.added.truncate(added);
+    diff.added_idx.truncate(added);
+    let mut changed_indices = diff.changed_idx.iter();
+    diff.changed.retain(|_| changed_indices.next().is_some_and(keep_healthy));
+    let failed_changes = diff.changed_idx.len() - diff.changed.len();
+    diff.changed_idx.retain(keep_healthy);
+    diff.unchanged += failed_changes;
+
+    // Retain orphaned legacy rows when the fetch failure leaves their
+    // identity uncertain. The rule failure is reported by the caller.
+    let removed = diff.removed.len();
+    diff.removed.retain(|local| {
+        !is_xbpq_api(&local.api) || !failed.iter().any(|row| {
+            if !row.key.is_empty() && local.key == row.key {
+                local.rule_url == row.rule_url || local.rule_url.is_none() || row.rule_url.is_none()
+            } else {
+                (row.key.is_empty() || local.key.is_empty()) && local.name == row.name
+                    || row.key.is_empty() && local.key.is_empty()
+            }
+        })
+    });
+    diff.unchanged += removed - diff.removed.len();
     diff
 }
 
@@ -4014,14 +4217,14 @@ pub fn set_tvbox_source(
 /// ```text
 /// 重导              ：id 含名字成分，远端改名 ⇒ 新 id ⇒ 双份；还要重探测 64 站
 /// 逐条 set_tvbox_source：没有配对验证，无法保证只给"真属于这条链接"的源补
-/// 认领（本函数）      ：下载该链接、按 diff_sites 同一把尺子配对，命中才写
+/// 认领（本函数）      ：下载该链接，仅在身份可确认时补链接
 /// ```
 ///
 /// # 认领规则
 ///
 /// ```text
 /// · 只动 source_url=None 的条目（已认领/已有链接的绝不碰 ⇒ 幂等，无双份）
-/// · 配对判据与 diff_sites 同一把尺子：① site key 精确 ② 归一化 api
+/// · 有规则地址的旧源必须按唯一地址认领；无地址的旧源兼容唯一键或唯一名称/API 元组
 /// · 命中多少认领多少；未命中的数量在返回值里如实带出（远端可能已改名/删站）
 /// · 一条都配不上 ⇒ Err（多半是链接给错了），绝不盲写
 /// · 章不动：认领本身不比对子站内容；下一轮订阅更新（last≤0 ⇒ 到点）盖真章
@@ -4043,7 +4246,13 @@ pub async fn adopt_tvbox_orphans(
             "远端链接 {url} 没有 sites 段（多仓配置请先选子仓，用子仓链接认领）"
         ));
     }
-    let (remote_jobs, _skipped, _lives) = collect_sites(&cfg, &actual_url);
+    let rule_urls = tvbox_rule_urls(&cfg, &actual_url);
+    let (remote_jobs, _skipped, _lives) = collect_sites_inner(&cfg, &actual_url, false, &[], &rule_urls);
+    let sites = cfg["sites"].as_array().expect("sites array checked above");
+    let unresolved_rules: HashSet<_> = rule_urls.iter()
+        .filter(|(index, _)| !crate::csp::is_implemented(&site_api(&sites[**index], &actual_url)))
+        .map(|(index, url)| (jstr(&sites[*index], "key"), url.as_str()))
+        .collect();
 
     // 无主子站 = 已注册的 TVBox 源里、sidecar 记着 source_url=None 的
     let sources = local_tvbox_sources(state)?;
@@ -4062,37 +4271,58 @@ pub async fn adopt_tvbox_orphans(
     let mut claimed: Vec<String> = Vec::new();
     let mut unmatched: Vec<serde_json::Value> = Vec::new();
     let orphan_metas: Vec<_> = orphan_ids.iter().filter_map(|id| metas.get(id)).collect();
+    let persisted_xbpq_ids: HashSet<_> = sources.iter().filter(|(_, _, api, ext, _)| {
+        is_xbpq_api(api) && ext.as_deref().is_some_and(crate::csp::xbpq::matches_inline_config)
+    }).map(|(id, _, _, _, _)| id.as_str()).collect();
     for sid in &orphan_ids {
         let Some(m) = metas.get(sid) else { continue };
+        let key = m.site_key.trim();
+        let has_unresolved_reference = |url: &str| unresolved_rules.iter()
+            .any(|(rule_key, address)| rule_key == key && *address == url);
         let hit = match select_orphan_remote_index(m, &orphan_metas, &remote_jobs, &used_remote) {
-            Ok(hit) => hit,
+            Ok(Some(index)) => {
+                let job = &remote_jobs[index];
+                (!job.rule_url.as_deref().is_some_and(has_unresolved_reference)).then_some(index)
+            }
+            Ok(None) => {
+                // Count all original references before inheriting the lineage
+                // of an already verified XBPQ rule with an unresolved adapter.
+                let exact_lineage = norm_tvbox_rule_url(m.rule_url.as_deref()).is_some_and(|url| {
+                    if !has_unresolved_reference(&url)
+                        || !persisted_xbpq_ids.contains(sid.as_str())
+                        || !is_xbpq_api(&m.api)
+                    {
+                        return false;
+                    }
+                    rule_urls.values().filter(|address| **address == url).count() == 1
+                        && sources.iter().filter_map(|(id, _, _, _, _)| metas.get(id)).filter(|meta| {
+                            norm_tvbox_rule_url(meta.rule_url.as_deref()).as_deref() == Some(url.as_str())
+                        }).count() == 1
+                });
+                if exact_lineage {
+                    let mut adopted = m.clone();
+                    adopted.source_url = Some(url.to_owned());
+                    write_tvbox_meta(&state.data_dir, sid, &adopted)?;
+                    claimed.push(sid.clone());
+                    continue;
+                }
+                None
+            }
             Err(()) => None,
         };
         match hit {
             Some(ri) => {
                 used_remote[ri] = true;
-                let old = m.clone();
-                let rule_url = remote_jobs[ri].rule_url.clone();
-                let group_id = rule_url.as_deref()
-                    .map(|url| tvbox_rule_group_id(url, &old.site_key, &old.api));
-                write_tvbox_meta(
-                    &state.data_dir,
-                    sid,
-                    &TvboxSourceMeta {
-                        // ★ 只补血缘，站点身份字段原样保留（换的是"从哪来"，不是站点）
-                        source_url: norm_source_url(Some(url)),
-                        site_key: old.site_key,
-                        site_name: old.site_name,
-                        api: old.api,
-                        installed_at: old.installed_at,
-                        last_update_at: old.last_update_at,
-                        last_update_ok: old.last_update_ok,
-                        last_update_error: old.last_update_error,
-                        probe_pending: old.probe_pending,
-                        rule_url: rule_url.clone(),
-                        group_id,
-                    },
-                )?;
+                let mut adopted = m.clone();
+                adopted.source_url = norm_source_url(Some(url));
+                if norm_tvbox_rule_url(adopted.rule_url.as_deref()).is_none() {
+                    adopted.rule_url = remote_jobs[ri].rule_url.clone();
+                }
+                if adopted.group_id.is_none() {
+                    adopted.group_id = adopted.rule_url.as_deref()
+                        .map(|url| tvbox_rule_group_id(url, &adopted.site_key, &adopted.api));
+                }
+                write_tvbox_meta(&state.data_dir, sid, &adopted)?;
                 claimed.push(sid.clone());
             }
             None => unmatched.push(serde_json::json!({
@@ -4401,11 +4631,19 @@ pub async fn check_tvbox_updates(
                 },
             })
             .collect();
-        let mut diff = diff_with_rule_failures(&locals, &remote, &cfg, &rule_failures);
+        let mut diff = diff_with_rule_failures(&locals, &remote, &cfg, &rule_failures, &rule_urls);
         keep_unconfigured_members(&mut diff, &skipped);
+        let mut warnings = Vec::new();
+        if !diff.ambiguous.is_empty() {
+            warnings.push(format!("{} 个站点无法确认与原来源的对应关系", diff.ambiguous.len()));
+        }
+        if let Some(failure) = rule_failures.first() {
+            warnings.push(format!("{} 个远程规则未通过检查：{}", rule_failures.len(), failure.reason));
+        }
+        let warning = (!warnings.is_empty()).then(|| warnings.join("；"));
         let tools: Vec<_> = skipped.iter().filter(|row| row["stage"] == "tool").collect();
         items.push(serde_json::json!({"sourceUrl":url,"originId":origin_id,"ids":ids,"ok":true,
-            "error": rule_failures.first().map(|failure| format!("{} 个远程规则未通过检查：{}", rule_failures.len(), failure.reason)),
+            "error":warning,
             "remoteTotalSites":cfg.get("sites").and_then(|value|value.as_array()).map(|rows|rows.len()).unwrap_or(0),
             "remoteConvertible":jobs.len(),
             "remoteUnsupported":skipped.iter().filter(|row| row["stage"] == "type").count(),
@@ -4732,13 +4970,13 @@ async fn update_tvbox_source_inner(
             },
         })
         .collect();
-    let mut diff = diff_with_rule_failures(&locals, &remote, &cfg, &rule_failures);
+    let mut diff = diff_with_rule_failures(&locals, &remote, &cfg, &rule_failures, &rule_urls);
     keep_unconfigured_members(&mut diff, &needs_configuration);
     let mut failed_out = rule_failure_rows(&cfg, &rule_failures);
     for id in &diff.ambiguous {
         failed_out.push(serde_json::json!({
             "id": id,
-            "reason": "同一 siteKey 的订阅规则存在歧义，已冻结对应旧源，未猜测配对",
+            "reason": "订阅站点无法唯一配对，已保留对应旧源",
         }));
     }
 
@@ -5547,6 +5785,164 @@ mod tests {
     }
 
     #[test]
+    fn pan_html_reorder_matches_site_config_and_freezes_ambiguous_rows() {
+        for key in ["", "repeated"] {
+            let local = |id: &str| LocalSite {
+                id: id.into(), name: "Same".into(), api: "csp_PanWebShare".into(), key: key.into(),
+                ext: Some(serde_json::json!({"site":[format!("https://{id}.example")]}).to_string()),
+                searchable: Some(1), in_link: true, rule_url: None, probe_pending: false,
+            };
+            let remote = |row: &LocalSite, searchable| RemoteSite {
+                key: row.key.clone(), name: row.name.clone(), api: row.api.clone(),
+                ext: row.ext.clone(), searchable: Some(searchable), rule_url: None,
+            };
+            let rows = [local("a"), local("b")];
+            let diff = diff_sites(&rows, &[remote(&rows[1], 0), remote(&rows[0], 1)]);
+            assert_eq!(diff.unchanged, 1);
+            assert_eq!(diff.changed_idx, [0]);
+            assert_eq!(diff.changed[0].id, "b");
+            assert!(diff.ambiguous.is_empty() && diff.added.is_empty() && diff.removed.is_empty());
+            let duplicated = [remote(&rows[0], 1), remote(&rows[0], 0)];
+            let diff = diff_sites(&rows, &duplicated);
+            assert_eq!(diff.ambiguous, ["a", "b"]);
+            assert!(diff.changed.is_empty() && diff.removed.is_empty() && diff.added.is_empty());
+        }
+    }
+
+    #[test]
+    fn type3_cms_only_accepts_plain_public_endpoints() {
+        let mut sites = vec![
+            serde_json::json!({"type":3,"api":"https://a.example/api.php/provide/vod/from/dbm3u8/at/json?ac={ac}&t={t}&pg={pg}&wd={wd}&ids={ids}"}),
+            serde_json::json!({"type":"3","api":"http://b.example/api.php/provide/vod/"}),
+        ];
+        for api in ["/api.php/provide/vod", "http://127.0.0.1/api.php/provide/vod?ac={ac}&t={t}&pg={pg}&wd={wd}",
+            "http://localhost./api.php/provide/vod", "http://[::ffff:127.0.0.1]/api.php/provide/vod",
+            "http://nas/api.php/provide/vod", "http://host.internal/api.php/provide/vod", "http://10.0.0.8/api.php/provide/vod",
+            "http://localhost/api.php/provide/vod", "http://[::1]/api.php/provide/vod", "https://a.example/api.php/provide/vod.js",
+            "https://a.example/api.php/provide/vod?redirect=plugin.js", "https://a.example/api.php/provide/vod/from/x/at/xml",
+            "https://a.example/other/../api.php/provide/vod", "https://user@a.example/api.php/provide/vod"] {
+            sites.push(serde_json::json!({"type":3,"api":api}));
+        }
+        for key in ["ext", "rules", "script", "jar", "spider", "headers"] {
+            let mut row = serde_json::json!({"type":3,"api":"https://a.example/api.php/provide/vod"});
+            row[key] = serde_json::json!("./rule.json");
+            sites.push(row);
+        }
+        let (jobs, skipped, _) = collect_sites(&serde_json::json!({"sites":sites}), "https://config.example/sub.json");
+        assert_eq!(jobs.len(), 2);
+        assert!(jobs.iter().all(|job| job.kind == Some(1) && job.csp.is_none()));
+        assert_eq!(skipped.len(), sites.len() - 2);
+        assert!(skipped[1]["reason"].as_str().unwrap().contains("非公开地址"));
+    }
+
+    #[test]
+    fn pan_html_preserves_each_site_and_search_policy() {
+        let sites: Vec<_> = (0..5).map(|i| serde_json::json!({
+            "type":"pan_html", "key":format!("key{i}"), "name":format!("Site {i}"),
+            "api":format!("https://site{i}.example/sub///"), "searchable":i % 2,
+        })).collect();
+        let cfg = serde_json::json!({"sites":sites});
+        let (jobs, skipped, _) = collect_sites(&cfg, "https://config.example/config.json");
+        assert_eq!(jobs.len(), 5);
+        assert!(skipped.is_empty());
+        for (i, job) in jobs.iter().enumerate() {
+            assert_eq!(job.key, sites[i]["key"]);
+            assert_eq!(job.name, sites[i]["name"]);
+            assert_eq!(job.searchable, sites[i]["searchable"].as_i64());
+            assert_eq!(job.kind, Some(3));
+            assert_eq!(job.csp.as_deref(), Some("PanWebShare"));
+            assert_eq!(job.api, "csp_PanWebShare");
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&job.ext).unwrap(),
+                serde_json::json!({"site":[format!("https://site{i}.example/sub")]}));
+            assert!(keep_ext_on_probe_failure(job));
+            assert!(remote_xbpq_rule_url(&sites[i], "https://config.example/config.json").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn pan_html_import_reopens_usable_and_failed_rows_independently() {
+        use crate::csp::http_context::test_support::{custom, scratch, serve};
+        use axum::{http::StatusCode, response::IntoResponse};
+        let proxy = serve(|req| match (req.uri.host(), req.uri.path()) {
+            (Some("config.invalid"), "/sub.json") => axum::Json(serde_json::json!({"sites":[
+                {"type":"pan_html","key":"ready","name":"Ready","api":"http://ready.invalid/base/","searchable":0},
+                {"type":"pan_html","key":"retry","name":"Retry","api":"http://retry.invalid/","searchable":1}
+            ]})).into_response(),
+            (Some("retry.invalid"), "/index.php/vod/show/id/1.html") => StatusCode::BAD_GATEWAY.into_response(),
+            (Some("ready.invalid"), "/base/index.php/vod/show/id/1.html" | "/base/index.php/vod/show/id/1/page/1.html") => {
+                r#"<a href="/index.php/vod/show/id/1.html">Category</a><div class="module-item"><a href="/index.php/vod/detail/id/1234.html" title="Fixture"></a></div>"#.into_response()
+            }
+            _ => panic!("unexpected proxy request"),
+        }).await;
+        let dir = scratch("pan-html");
+        let state = crate::state::AppState::bootstrap(dir.clone()).await.unwrap();
+        custom(&state.proxy, &proxy.url);
+        let url = "http://config.invalid/sub.json";
+        let report = import_tvbox_config(&state, url).await.unwrap();
+        assert!(report["skipped"].as_array().unwrap().is_empty());
+        let rows = report["imported"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        let ready = rows.iter().find(|r| r["name"] == "Ready").unwrap();
+        let retry = rows.iter().find(|r| r["name"] == "Retry").unwrap();
+        assert!(ready["probeFailed"].is_null());
+        assert_eq!(ready["categories"], 1);
+        assert!(retry["probeFailed"].as_str().unwrap().contains("502"));
+        assert_eq!(retry["categories"], 0);
+        drop(state);
+        let restored = crate::state::AppState::bootstrap(dir.clone()).await.unwrap();
+        let metas = load_tvbox_metas(&dir);
+        let saved = crate::persist::load_persisted(&dir);
+        assert_eq!(metas.len(), 2);
+        for (row, key, base, search) in [(ready, "ready", "http://ready.invalid/base", 0),
+                                         (retry, "retry", "http://retry.invalid", 1)] {
+            let id = row["id"].as_str().unwrap();
+            assert!(restored.registry.get(id).is_some());
+            let meta = &metas[id];
+            assert_eq!(meta.site_key, key);
+            assert_eq!(meta.source_url.as_deref(), Some(url));
+            assert_eq!(meta.probe_pending.as_deref(), row["probeFailed"].as_str());
+            assert_eq!(meta.last_update_ok, key == "ready");
+            let crate::model::PersistedProvider::Tvbox { api, ext, searchable, .. } =
+                saved.iter().find(|p| p.id() == id).unwrap() else { panic!("expected TVBox provider") };
+            assert_eq!(api, "csp_PanWebShare");
+            assert_eq!(*searchable, Some(search));
+            assert_eq!(crate::csp::pan_web_share::PanWebShare::sites_of(ext.as_deref().unwrap()), [base]);
+        }
+        let provider = restored.registry.get(ready["id"].as_str().unwrap()).unwrap();
+        let page = provider.list(crate::provider::ListRequest {
+            category_id: "1".into(), page: 1, ..Default::default()
+        }).await.unwrap();
+        assert_eq!(page.items[0].title, "Fixture");
+        assert_eq!(proxy.hits.lock().unwrap().len(), 4);
+        drop(restored);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pan_html_requires_an_explicit_type_and_a_valid_base() {
+        let mut sites: Vec<_> = ["", "./relative", "file:///tmp/site", "https://", "https://user@a.example",
+            "https://a.example/?q=value", "https://a.example/#part", "csp_Config", "csp_Push"]
+            .into_iter().map(|api| serde_json::json!({
+                "type":"pan_html", "api":api, "ext":{"site":["https://other.example"]}
+            })).collect();
+        let invalid = sites.len();
+        sites.extend([
+            serde_json::json!({"type":"unrecognized", "api":"https://source.example"}),
+            serde_json::json!({"api":"https://source.example"}),
+            serde_json::json!({"type":3, "api":"csp_PanWebShare", "ext":{"site":["https://a.example","https://b.example"]}}),
+            serde_json::json!({"type":"cms", "api":"https://cms.example", "ext":"./meta"}),
+        ]);
+        let (jobs, skipped, _) = collect_sites(&serde_json::json!({"sites":sites}), "https://config.example/sub.json");
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(skipped.len(), invalid + 2);
+        assert!(skipped[..invalid].iter().all(|s| s["stage"] == "config"));
+        assert!(skipped[invalid..].iter().all(|s| s["stage"] == "type"));
+        assert_eq!(crate::csp::pan_web_share::PanWebShare::sites_of(&jobs[0].ext).len(), 2);
+        assert_eq!(jobs[1].kind, Some(1));
+        assert_eq!(jobs[1].ext, "https://config.example/meta");
+    }
+
+    #[test]
     fn collect_sites_classifies_by_type() {
         // SAMPLE 里的 4 个站 = 2 个 type:1（可用）+ type:3 csp_DongLi（未实现）
         //                    + type:0 解析式 JSON（不支持）
@@ -5665,6 +6061,10 @@ mod tests {
         );
         let malformed = serde_json::json!({"type":3,"api":"csp_Unknown","ext":"javascript:alert(1)"});
         assert!(super::remote_xbpq_rule_url(&malformed, "https://config.invalid/tv.json").is_none());
+        for ext in ["", " \t "] {
+            let site = serde_json::json!({"type":3,"api":"csp_XBPQ","ext":ext});
+            assert!(super::remote_xbpq_rule_url(&site, "https://config.invalid/tv.json").is_none());
+        }
     }
 
     #[test]
@@ -5708,6 +6108,89 @@ mod tests {
         assert_eq!(changed.changed[0].id, "a");
         assert!(changed.added.is_empty());
         assert!(changed.removed.is_empty());
+    }
+
+    #[test]
+    fn expanded_remote_rule_body_is_not_a_relative_rule_url() {
+        let base = "https://config.invalid/subscriptions/current.json";
+        let make_site = |ext| serde_json::json!({"type":3,"api":"csp_XBPQ","ext":ext});
+        let expanded = r#" {"分类":"Drama$1","分类url":"https://catalog.invalid/list/{cateId}/{catePg}"} "#;
+        assert_eq!(remote_xbpq_rule_url(&make_site(expanded), base), None);
+        assert_eq!(
+            remote_xbpq_rule_url(&make_site("rules-a.json?rev=2#fragment"), base).as_deref(),
+            Some("https://config.invalid/subscriptions/rules-a.json?rev=2"),
+        );
+    }
+
+    #[test]
+    fn repeated_xbpq_keys_never_override_conflicting_rule_addresses_by_name() {
+        let make_local = |id: &str, name: &str, rule_url: &str| LocalSite {
+            id: id.into(), key: "duplicate".into(), name: name.into(), api: "csp_XBPQ".into(),
+            searchable: None, ext: None, rule_url: Some(rule_url.into()),
+            probe_pending: false, in_link: true,
+        };
+        let make_remote = |name: &str, rule_url: &str| RemoteSite {
+            key: "duplicate".into(), name: name.into(), api: "csp_XBPQ".into(),
+            searchable: None, ext: None, rule_url: Some(rule_url.into()),
+        };
+        let one = "https://rules.invalid/xbpq.json?rev=1";
+        let two = "https://rules.invalid/xbpq.json?rev=2";
+        let three = "https://rules.invalid/xbpq.json?rev=3";
+        let four = "https://rules.invalid/xbpq.json?rev=4";
+        let separate = [make_local("a", "Alpha", one), make_local("b", "Beta", two)];
+        let paired = diff_sites(&separate, &[make_remote("Alpha", two), make_remote("Beta", one)]);
+        assert!(paired.ambiguous.is_empty());
+        assert_eq!(paired.changed_idx, vec![1, 0], "query values distinguish rule addresses");
+
+        let duplicated = [make_local("a", "Alpha", one), make_local("b", "Beta", one)];
+        for (local, remote) in [
+            (&separate, [make_remote("Beta", four), make_remote("Alpha", three)]),
+            (&duplicated, [make_remote("Beta", one), make_remote("Alpha", one)]),
+        ] {
+            let diff = diff_sites(local, &remote);
+            assert_eq!(diff.ambiguous, vec!["a", "b"]);
+            assert!(diff.changed.is_empty());
+            assert!(diff.added.is_empty());
+            assert!(diff.removed.is_empty());
+        }
+    }
+
+    #[test]
+    fn failed_xbpq_rules_participate_in_identity_without_being_applied() {
+        let first = "https://rules.invalid/first.json";
+        let second = "https://rules.invalid/second.json";
+        let new = "https://rules.invalid/new.json";
+        let local = |id: &str, name: &str, url: &str| LocalSite {
+            id: id.into(), key: "shared".into(), name: name.into(), api: "csp_XBPQ".into(),
+            searchable: None, ext: Some("old".into()), rule_url: Some(url.into()),
+            probe_pending: false, in_link: true,
+        };
+        let remote = |name: &str, url: &str| RemoteSite {
+            key: "shared".into(), name: name.into(), api: "csp_XBPQ".into(),
+            searchable: None, ext: Some("updated".into()), rule_url: Some(url.into()),
+        };
+        let config = serde_json::json!({"sites":[{"key":"shared","name":"Alpha"}]});
+        let failures = [RemoteRuleFailure { index: 0, reason: "HTTP 404".into() }];
+        let a = local("a", "Alpha", first);
+        let b = local("b", "Beta", second);
+        let first_failure = HashMap::from([(0, first.to_owned())]);
+        let diff = diff_with_rule_failures(&[a.clone(), b], &[remote("Renamed Beta", second)], &config, &failures, &first_failure);
+        assert_eq!(diff.changed.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(diff.changed_idx, vec![0]);
+        assert_eq!(diff.unchanged, 1);
+        assert!(diff.added.is_empty() && diff.removed.is_empty() && diff.ambiguous.is_empty());
+
+        let changed_failure = HashMap::from([(0, new.to_owned())]);
+        let diff = diff_with_rule_failures(std::slice::from_ref(&a), &[], &config, &failures, &changed_failure);
+        assert_eq!(diff.unchanged, 1, "a single failed row retains its unique key identity");
+        assert!(diff.changed_idx.is_empty() && diff.added_idx.is_empty() && diff.removed.is_empty());
+
+        let diff = diff_with_rule_failures(std::slice::from_ref(&a), &[remote("Alpha", second)], &config, &failures, &changed_failure);
+        assert_eq!(diff.ambiguous, vec!["a"], "a failed sibling does not make a conflicting address unique");
+        assert!(diff.changed_idx.is_empty() && diff.added_idx.is_empty() && diff.removed.is_empty());
+
+        let diff = diff_with_rule_failures(&[], &[], &config, &failures, &first_failure);
+        assert!(diff.added.is_empty() && diff.added_idx.is_empty());
     }
 
     #[test]
@@ -5766,21 +6249,53 @@ mod tests {
         ]);
         let ids = vec!["old-a".into(), "old-b".into()];
         let mut claimed = HashSet::new();
-        let first = select_existing_import_id(&jobs[0], &jobs, &old_metas, &ids, &claimed).unwrap();
+        let first = select_existing_import_id(&jobs[0], &jobs, &old_metas, &ids, &claimed, jobs.len()).unwrap();
         assert_eq!(first.as_deref(), Some("old-a"));
         claimed.insert(first.unwrap());
-        let second = select_existing_import_id(&jobs[1], &jobs, &old_metas, &ids, &claimed).unwrap();
+        let second = select_existing_import_id(&jobs[1], &jobs, &old_metas, &ids, &claimed, jobs.len()).unwrap();
         assert_eq!(second.as_deref(), Some("old-b"));
         claimed.insert(second.unwrap());
-        assert!(select_existing_import_id(&jobs[0], &jobs, &old_metas, &ids, &claimed).is_err());
+        assert!(select_existing_import_id(&jobs[0], &jobs, &old_metas, &ids, &claimed, jobs.len()).is_err());
 
         let ambiguous_jobs = vec![
             make_job("Renamed", "https://rules.invalid/new-a.json"),
             make_job("Renamed", "https://rules.invalid/new-b.json"),
         ];
         assert!(select_existing_import_id(
-            &ambiguous_jobs[0], &ambiguous_jobs, &old_metas, &ids, &HashSet::new(),
+            &ambiguous_jobs[0], &ambiguous_jobs, &old_metas, &ids, &HashSet::new(), ambiguous_jobs.len(),
         ).is_err());
+    }
+
+    #[test]
+    fn import_identity_uses_the_original_key_count_after_rule_failure() {
+        let mut job = SiteJob {
+            index: 1, key: "member".into(), name: "Same".into(),
+            api: "csp_Xbpq".into(), kind: Some(3), searchable: None,
+            csp: Some("Xbpq".into()), rule_url: Some("https://rules.invalid/new.json".into()),
+            ext: String::new(),
+        };
+        let mut meta = TvboxSourceMeta {
+            site_key: job.key.clone(), site_name: job.name.clone(), api: job.api.clone(),
+            rule_url: Some("https://rules.invalid/old.json".into()), ..Default::default()
+        };
+        let ids = ["old".to_owned()];
+        let claimed = HashSet::new();
+        let mut old_metas = HashMap::from([(ids[0].clone(), meta.clone())]);
+        let pair = |job: &SiteJob, metas: &HashMap<String, TvboxSourceMeta>, original_key_count| select_existing_import_id(
+            job, std::slice::from_ref(job), metas, &ids, &claimed, original_key_count,
+        );
+        assert_eq!(pair(&job, &old_metas, 1), Ok(Some(ids[0].clone())));
+        assert_eq!(pair(&job, &old_metas, 2), Err(()));
+
+        job.key.clear();
+        meta.site_key.clear();
+        old_metas.insert(ids[0].clone(), meta.clone());
+        assert_eq!(pair(&job, &old_metas, 1), Err(()));
+        assert!(select_orphan_remote_index(&meta, &[&meta], std::slice::from_ref(&job), &[false]).is_err());
+        meta.rule_url = None;
+        old_metas.insert(ids[0].clone(), meta.clone());
+        assert_eq!(pair(&job, &old_metas, 1), Ok(Some(ids[0].clone())));
+        assert_eq!(select_orphan_remote_index(&meta, &[&meta], std::slice::from_ref(&job), &[false]), Ok(Some(0)));
     }
 
     #[test]
@@ -6016,6 +6531,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cms_business_status_distinguishes_rejection_from_empty_directory() {
+        use serde_json::json;
+        let (url, state, server) = category_fixture(json!({"class":[]})).await;
+        let provider = TvboxAppleCmsProvider::new("cms", "Fixture", &url, imported_categories()).unwrap();
+        assert!(provider.categories().await.unwrap().is_empty());
+        for code in [json!(1), json!(200), json!("1"), json!("200")] {
+            let body = json!({"code":code,"class":[],"list":[]});
+            state.response.lock().unwrap().1 = body.clone();
+            assert!(provider.categories().await.unwrap().is_empty());
+            assert!(provider.page_of(&body, 1).unwrap().items.is_empty());
+        }
+        for code in [json!(500), json!("0"), json!(null), json!(false), json!("private-code")] {
+            let body = json!({"code":code,"class":[],"list":[],"msg":"private-response"});
+            state.response.lock().unwrap().1 = body.clone();
+            for error in [provider.categories().await.unwrap_err(), provider.home().await.unwrap_err(),
+                          provider.page_of(&body, 1).unwrap_err()] {
+                assert_eq!(error.kind, ErrorKind::Parse);
+                assert!(!error.message.contains("private"));
+                if code == 500 { assert!(error.message.contains("code=500")); }
+            }
+        }
+        state.response.lock().unwrap().1 = json!({"code":"200","class":[{"type_id":2,"type_name":"Current"}]});
+        assert_eq!(provider.categories().await.unwrap()[0].id, "2");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn cms_business_status_rejects_stale_detail_before_reading_episodes() {
+        use serde_json::json;
+        let stale = json!({"vod_id":7,"vod_name":"Stale","vod_play_url":"Episode$https://example.invalid/stale.mp4"});
+        let (url, state, server) = category_fixture(json!({
+            "code":500,"msg":"private-response","list":[stale]
+        })).await;
+        let provider = TvboxAppleCmsProvider::new("cms", "Fixture", &url, vec![]).unwrap();
+        let id = MediaId::new("cms", "7");
+        let error = provider.detail(&id).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Parse);
+        assert_eq!(error.message, "详情接口返回失败状态（code=500）");
+        state.response.lock().unwrap().1 = json!({"code":"200","list":[]});
+        assert_eq!(provider.detail(&id).await.unwrap_err().kind, ErrorKind::NotFound);
+        state.response.lock().unwrap().1 = json!({"code":1,"list":[stale]});
+        assert_eq!(provider.detail(&id).await.unwrap().episodes.len(), 1);
+        assert_eq!(*state.requests.lock().unwrap(), ["ac=videolist&ids=7"; 3]);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn cms_paging_empty_category_pages_do_not_scan_the_full_catalogue() {
         use serde_json::json;
         let (url, state, server) = category_fixture(json!({"code":1,"list":[]})).await;
@@ -6049,6 +6611,84 @@ mod tests {
         *state.response.lock().unwrap() = (StatusCode::SERVICE_UNAVAILABLE, json!({"list":[]}));
         assert!(provider.list(request()).await.unwrap_err().message.contains("503"));
         assert_eq!(*state.requests.lock().unwrap(), ["ac=videolist&t=7&pg=2"; 6]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn cms_paging_unknown_page_count_retries_failed_page_then_stops_on_empty() {
+        use axum::{
+            extract::{RawQuery, State},
+            http::StatusCode,
+            Json, Router,
+        };
+        use serde_json::json;
+        use std::{collections::VecDeque, sync::{Arc, Mutex}};
+
+        type Response = (StatusCode, serde_json::Value);
+        #[derive(Clone)]
+        struct Script {
+            responses: Arc<Mutex<VecDeque<Response>>>,
+            requests: Arc<Mutex<Vec<String>>>,
+        }
+        async fn handler(
+            State(script): State<Script>, RawQuery(query): RawQuery,
+        ) -> (StatusCode, Json<serde_json::Value>) {
+            script.requests.lock().unwrap().push(query.unwrap_or_default());
+            let (status, body) = script.responses.lock().unwrap().pop_front()
+                .expect("unexpected extra CMS request");
+            (status, Json(body))
+        }
+
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let script = Script {
+            responses: Arc::new(Mutex::new(VecDeque::from([
+                (StatusCode::OK, json!({"code": 1, "list": [
+                    {"vod_id": "first", "vod_name": "First page"}
+                ]})),
+                (StatusCode::BAD_GATEWAY, json!({"message": "transient proxy failure"})),
+                (StatusCode::OK, json!({"code": 1, "list": [
+                    {"vod_id": "second", "vod_name": "Second page"}
+                ]})),
+                (StatusCode::OK, json!({"code": 1, "list": []})),
+            ]))),
+            requests: requests.clone(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, Router::new().fallback(handler).with_state(script))
+                .await.unwrap()
+        });
+        let provider = TvboxAppleCmsProvider::new("cms", "Fixture", &url, vec![]).unwrap();
+        let request = |page| ListRequest {
+            category_id: "7".into(), page, ..Default::default()
+        };
+
+        let first = provider.list(request(1)).await.unwrap();
+        assert_eq!(first.items[0].title, "First page");
+        assert_eq!((first.page, first.page_count), (1, None));
+
+        let error = provider.list(request(2)).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Network);
+        assert!(error.message.contains("502"));
+
+        let retried = provider.list(request(2)).await.unwrap();
+        assert_eq!(retried.items[0].title, "Second page");
+        assert_eq!((retried.page, retried.page_count), (2, None));
+
+        let empty = provider.list(request(3)).await.unwrap();
+        assert!(empty.items.is_empty());
+        assert_eq!((empty.page, empty.page_count), (3, None));
+
+        assert_eq!(
+            *requests.lock().unwrap(),
+            [
+                "ac=videolist&t=7&pg=1",
+                "ac=videolist&t=7&pg=2",
+                "ac=videolist&t=7&pg=2",
+                "ac=videolist&t=7&pg=3",
+            ],
+        );
         server.abort();
     }
 

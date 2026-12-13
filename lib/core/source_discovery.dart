@@ -5,17 +5,21 @@ import 'package:flutter/foundation.dart';
 import 'ffi.dart';
 
 class DiscoveredSource {
+  static const unsupportedLabel = '暂不支持自动校验';
+  static const deferredLabel = '本轮未校验';
+
   DiscoveredSource(Map<String, dynamic> json)
     : id = json['id'] as String? ?? '',
       name = json['name'] as String? ?? '',
       repository = json['repository'] as String? ?? '',
+      api = json['api'] as String?,
       status = json['status'] as String? ?? '',
       message = json['message'] as String? ?? '',
       providerId = json['providerId'] as String?,
       installed = json['installed'] == true,
       checkedAt = json['checkedAt'] as int? ?? 0;
   final String id, name, repository, status, message;
-  final String? providerId;
+  final String? providerId, api;
   final int checkedAt;
   final bool installed;
   bool get opensPanAccounts => status == 'panAccounts';
@@ -23,12 +27,14 @@ class DiscoveredSource {
   bool get isTool => opensPanAccounts || opensPushLink;
   bool get requiresAuthorization => status == 'manualAuthorization';
   bool get needsConfiguration => status == 'needsConfiguration';
+  bool get isDeferred => status == 'deferred';
   bool get canEnable => (status == 'ready' || requiresAuthorization) && !installed;
   String get statusLabel => installed ? '已加入源页面' : switch (status) {
     'ready' => '启用',
     'manualAuthorization' => '校验并启用',
     'needsConfiguration' => '待配置',
-    'unsupported' => '类型不支持',
+    'unsupported' => unsupportedLabel,
+    'deferred' => deferredLabel,
     'failed' => '校验失败',
     _ => '待校验',
   };
@@ -64,11 +70,27 @@ class DiscoverySnapshot {
   final int lastScan;
   final List<DiscoveredSource> candidates;
   final List<DiscoveryNotice> notices;
+  // Reuse the current snapshot. Multiple claims on an ID are not a reliable match.
+  late final Map<String, String?> _installedApis = _indexInstalledApis();
+  Map<String, String?> _indexInstalledApis() {
+    final result = <String, String?>{};
+    for (final candidate in candidates) {
+      final id = candidate.providerId;
+      if (candidate.installed && id != null && id.isNotEmpty) {
+        result[id] = result.containsKey(id) ? null : candidate.api;
+      }
+    }
+    return result;
+  }
+
+  String? installedApiFor(String providerId) => _installedApis[providerId];
+
   int get unread => notices.where((n) => n.unread).length;
   int get readyCount => candidates.where((c) => c.status == 'ready').length;
   int get toolCount => candidates.where((c) => c.isTool).length;
   int get unsupportedCount => candidates.where((c) => c.status == 'unsupported').length;
   int get failedCount => candidates.where((c) => c.status == 'failed').length;
+  int get deferredCount => candidates.where((c) => c.isDeferred).length;
   int get authorizationCount => candidates.where((c) => c.requiresAuthorization).length;
   int get configurationCount => candidates.where((c) => c.needsConfiguration).length;
 }

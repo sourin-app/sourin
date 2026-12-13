@@ -485,10 +485,11 @@ impl Douban {
             .await
             .map_err(|e| format!("请求豆瓣失败（{url}）：{e}"))?;
         let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| format!("读取豆瓣响应失败（{url}）：{e}"))?;
+        let body = if self.client.is_discovery()? {
+            super::http_context::bounded_response_text(resp, 2 * 1024 * 1024, "豆瓣").await?
+        } else {
+            resp.text().await.map_err(|e| format!("读取豆瓣响应失败（{url}）：{e}"))?
+        };
         if !status.is_success() {
             let head = body.chars().take(80).collect::<String>();
             return Err(format!(
@@ -525,6 +526,13 @@ impl Default for Douban {
 impl CspSite for Douban {
     fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
         self.client.set_proxy(proxy, provider);
+    }
+
+    fn discovery_proxy(&self, proxy: Option<reqwest::Proxy>) -> bool {
+        if let Some(proxy) = proxy {
+            self.client.set_discovery_proxy(proxy);
+        }
+        true
     }
 
     fn class(&self) -> &'static str {

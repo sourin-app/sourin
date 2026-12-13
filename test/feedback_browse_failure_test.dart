@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/disk_cache.dart';
@@ -189,6 +190,42 @@ void main() {
   );
 
   testWidgets(
+    'CMS directory business code allows retry without treating it as HTTP or empty',
+    (tester) async {
+      var attempts = 0;
+      final ids = <String>[];
+      await mount(tester, (command, args) async {
+        if (command == 'get_categories') {
+          if (++attempts == 1) {
+            throw SourinCoreException(
+              '分类接口返回失败状态（code=500） private-response',
+              'parse',
+            );
+          }
+          return [categories.last];
+        }
+        expect(command, 'get_list');
+        ids.add(args['category_id'] as String);
+        return page(ids.last == 'b' ? '乙作品' : '甲作品');
+      });
+      expect(find.text('分类目录加载失败'), findsOneWidget);
+      expect(find.text('源返回错误码 500'), findsOneWidget);
+      expect(find.textContaining('HTTP 500'), findsNothing);
+      expect(find.textContaining('private-response'), findsNothing);
+      expect(find.text('当前源暂时没有分类'), findsNothing);
+      expect(find.text('甲作品'), findsOneWidget);
+      await tester.tap(find.widgetWithText(ui.TextButton, '重试分类'));
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+      expect(ids, ['a', 'b']);
+      expect(find.text('源返回错误码 500'), findsNothing);
+      expect(find.text('甲作品'), findsNothing);
+      expect(find.text('乙作品'), findsOneWidget);
+      await finish(tester);
+    },
+  );
+
+  testWidgets(
     'failed next page retains content and retry requests the same page',
     (tester) async {
       final requests = <int>[];
@@ -221,42 +258,92 @@ void main() {
   );
 
   testWidgets(
-    '502 page retry stays on the same page and unknown empty page stops loading',
+    'wheel pagination retries a 502 at the grid footer and stops after an empty page',
     (tester) async {
       final requests = <int>[];
-      var failPageTwo = true;
+      const firstTitle = '第一页作品 1';
+      const recoveredTitle = '重试后作品';
       await mount(tester, (command, args) async {
         if (command == 'get_categories') return categories;
+        expect(command, 'get_list');
         final requested = args['page'] as int;
+        final firstPageTwoAttempt = requested == 2 && !requests.contains(2);
         requests.add(requested);
-        if (requested == 2 && failPageTwo) {
+        if (firstPageTwoAttempt) {
           throw SourinCoreException('HTTP 502', 'network');
         }
-        if (requested == 1) {
-          return {
-            ...page('第一页作品', page: 1, pageCount: 2),
-            'total': 2,
-          };
-        }
-        return {'items': <Object>[], 'page': 2, 'page_count': null, 'total': null};
+        return {
+          'page': requested,
+          'items': [
+            if (requested == 1)
+              for (var i = 1; i <= 48; i++)
+                {'id': 'first-$i', 'title': '第一页作品 $i'},
+            if (requested == 2) {'id': 'recovered', 'title': recoveredTitle},
+          ],
+        };
       });
-      final state = tester.state<BrowsePageState>(find.byType(BrowsePage));
-      expect(requests, [1, 2]);
-      expect(find.text('下一页加载失败'), findsOneWidget);
-      expect(find.text('源请求返回 HTTP 502'), findsOneWidget);
+      final browse = find.byType(BrowsePage);
+      final scroller = find.descendant(
+        of: browse,
+        matching: find.byType(CustomScrollView),
+      );
+      final state = tester.state<BrowsePageState>(browse);
+      final scroll = state.debugScrollController.position;
+      final firstIds = state.debugItems.map((item) => item.id).toList();
+      expect(firstIds, hasLength(48));
+      Future<void> wheel(double delta) async {
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            kind: PointerDeviceKind.mouse,
+            position: tester.getCenter(scroller),
+            scrollDelta: Offset(0, delta),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
 
-      failPageTwo = false;
-      await tester.tap(find.widgetWithText(ui.TextButton, '重试'));
+      expect(requests, [1]);
+      expect(find.text(firstTitle).hitTestable(), findsOneWidget);
+      final toBottom = scroll.maxScrollExtent;
+      expect(toBottom, greaterThan(0));
+      await wheel(toBottom);
+      expect(requests, [1, 2]);
+      await wheel(scroll.extentAfter);
+      expect(scroll.pixels, greaterThan(0));
+      expect(state.debugItems.map((item) => item.id), firstIds);
+      expect(find.text('第一页作品 48').hitTestable(), findsOneWidget);
+      expect(find.text('下一页加载失败').hitTestable(), findsOneWidget);
+      expect(find.text('源请求返回 HTTP 502').hitTestable(), findsOneWidget);
+      expect(find.text('已经到底了'), findsNothing);
+      final retry = find.widgetWithText(ui.TextButton, '重试');
+      expect(retry.hitTestable(), findsOneWidget);
+      expect(requests, [1, 2]);
+
+      await tester.tap(retry, kind: PointerDeviceKind.mouse);
       await tester.pumpAndSettle();
       expect(requests, [1, 2, 2]);
-      expect(state.debugPage, 2);
-      expect(state.debugHasMore, isFalse);
-      expect(find.text('第一页作品'), findsOneWidget);
+      expect(state.debugItems, hasLength(49));
+      expect(state.debugItems.take(48).map((item) => item.id), firstIds);
+      expect(state.debugItems.last.title, recoveredTitle);
       expect(find.text('下一页加载失败'), findsNothing);
 
-      await state.debugLoadMore();
-      await tester.pumpAndSettle();
-      expect(requests, [1, 2, 2]);
+      // The new item may fit in the last row without extending the grid.
+      await wheel(-scroll.viewportDimension);
+      await wheel(scroll.extentAfter);
+      expect(requests, [1, 2, 2, 3]);
+      expect(state.debugHasMore, isFalse);
+      expect(state.debugItems, hasLength(49));
+      // The terminal footer can change the scroll extent when page 3 arrives.
+      await wheel(scroll.extentAfter);
+      expect(find.text(recoveredTitle).hitTestable(), findsOneWidget);
+      expect(find.text('已经到底了').hitTestable(), findsOneWidget);
+      expect(find.text('这个分类暂无内容'), findsNothing);
+
+      await wheel(-scroll.viewportDimension);
+      expect(scroll.pixels, lessThan(scroll.maxScrollExtent));
+      await wheel(scroll.extentAfter);
+      expect(scroll.pixels, scroll.maxScrollExtent);
+      expect(requests, [1, 2, 2, 3]);
       await finish(tester);
     },
   );

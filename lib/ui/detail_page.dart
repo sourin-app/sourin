@@ -51,8 +51,11 @@ import '../core/download_queue.dart';
 import '../core/sourin_api.dart';
 import '../core/ffi.dart' show userErrorText;
 import '../core/source_health.dart';
+import '../core/source_discovery.dart';
 import '../core/ui_prefs.dart';
 import 'app_scaffold.dart';
+import 'home_page.dart' show kTvboxAggregateId;
+import 'search_page.dart' show aggregateChildOf;
 import 'widgets/overlay_motion.dart';
 // ★ task-58：`PlayRequestData` / `MediaSession` 现在住这里（中立契约文件）。
 //   ⚠️ 这条 `import` 是**本文件自己用**那些名字所必需的；
@@ -88,6 +91,7 @@ import 'widgets/episode_wrap_layout.dart';
 import 'widgets/episode_filter.dart';
 import 'player/episode_line_selection.dart';
 import 'widgets/provider_name.dart';
+import 'widgets/source_pan_badge.dart';
 import 'widgets/source_switch_dialog.dart';
 import '../design/icons/app_icons.dart';
 
@@ -1425,7 +1429,7 @@ class _DetailPageState extends State<DetailPage> {
     }
 
     debugPrint(
-      '[DETAIL] 选集自动滚动: $id '
+      '[DETAIL] 选集自动滚动'
       '（offset ${_epsCtrl.offset.toStringAsFixed(0)} → '
       '${want.toStringAsFixed(0)}，dy=${dy.toStringAsFixed(0)}）',
     );
@@ -1636,7 +1640,7 @@ class _DetailPageState extends State<DetailPage> {
     if (old.currentEpisodeId == widget.currentEpisodeId) return;
     _browsedLineFlag = null;
     if (widget.currentEpisodeId == null) return;
-    debugPrint('[DETAIL] 播放器切集 → ${widget.currentEpisodeId}（自动滚动）');
+    debugPrint('[DETAIL] 播放器切集（自动滚动）');
     unawaited(_followPlayerEpisodeSource());
   }
 
@@ -1807,7 +1811,7 @@ class _DetailPageState extends State<DetailPage> {
         setState(() => _resume = p);
       }
     } catch (e) {
-      debugPrint('[DETAIL] 本地模式读续播进度失败（不影响其它区块）: $e');
+      debugPrint('[DETAIL] 本地模式读续播进度失败（不影响其它区块）');
     }
   }
 
@@ -2374,7 +2378,7 @@ class _DetailPageState extends State<DetailPage> {
       }
     } catch (e) {
       if (isCurrent()) {
-        debugPrint('[DETAIL] 加载剧集失败: $e');
+        debugPrint('[DETAIL] 加载剧集失败');
       }
     } finally {
       if (isCurrent()) setState(() => _epsLoading = false);
@@ -2912,8 +2916,7 @@ class _DetailPageState extends State<DetailPage> {
      * （只能靠"导航日志没有增加"这种**否定证据**，那不够）。
      */
     debugPrint(
-      '[DETAIL] 打开换源弹层：当前=${widget.provider}:${widget.id} '
-      '站名=${_activeSourceName ?? "(未知)"} epIdx=$epIdx pos=${pos}s',
+      '[DETAIL] 打开换源弹层：epIdx=$epIdx pos=${pos}s',
     );
 
     final pick = await showSourceSwitchDialog(
@@ -2930,8 +2933,7 @@ class _DetailPageState extends State<DetailPage> {
     }
 
     debugPrint(
-      '[DETAIL] 换源弹层选中 ⇒ ${pick.provider}:${pick.id} '
-      '⇒ 交给外层（合并页里 = 页内换源，不 push 路由）',
+      '[DETAIL] 换源弹层选中 ⇒ 交给外层（合并页里 = 页内换源，不 push 路由）',
     );
 
     /*
@@ -3293,6 +3295,7 @@ class _DetailPageState extends State<DetailPage> {
         // ★ task-12 ⑤：本地模式的"来源"是 _localOrigin（站点名 / 「本地」）；
         //   在线模式仍是 _providerName —— 逐字不变。
         providerName: widget.isLocalFile ? _localOrigin : _providerName,
+        activeEpisodeId: _activeEpisodeId,
         localMode: widget.isLocalFile,
         showActions: _showLocalActions,
         // ★★★ OPS-9：这一集磁盘上有没有可播文件 ⇒ 只决定那枚「换源」画不画
@@ -4622,6 +4625,7 @@ Widget debugBuildDetailControlsForTest({
   episodeCount: episodeCount,
   sourceCount: sourceCount,
   providerName: providerName,
+  activeEpisodeId: detail.episodes.firstOrNull?.id,
   isFav: isFav,
   following: following,
   resume: null,
@@ -4647,6 +4651,7 @@ class _Info extends StatelessWidget {
     this.hasLocalFile = false,
     required this.sourceCount,
     required this.providerName,
+    this.activeEpisodeId,
     required this.isFav,
     required this.following,
     required this.resume,
@@ -4734,6 +4739,7 @@ class _Info extends StatelessWidget {
   /// 原版 `SourcePicker.vue:33` 的注释声称"详情页标题区已展示过站名"，
   /// 而实际没有 —— 这里就是补上那一处。
   final String? providerName;
+  final String? activeEpisodeId;
 
   final bool isFav;
   final bool following;
@@ -4825,6 +4831,32 @@ class _Info extends StatelessWidget {
   }
 
   Widget _head(BuildContext context) {
+    var episode = activeEpisodeId ?? '';
+    if (localMode || episode.isEmpty) return _buildHead(context, null);
+    final separator = detail.id.indexOf(':');
+    var provider = separator > 0 ? detail.id.substring(0, separator) : '';
+    if (provider == kTvboxAggregateId) {
+      // The aggregate prefixes both the work and every episode with the child.
+      final child = aggregateChildOf(detail.id);
+      if (child == null || detail.id == '$provider:$child::' || !episode.startsWith('$child::')) {
+        return _buildHead(context, null);
+      }
+      provider = child;
+      episode = episode.substring(child.length + 2);
+    }
+    final line = linePanLabel(episode);
+    if (line != null) return _buildHead(context, line);
+    if (provider.startsWith('github-')) {
+      return ValueListenableBuilder<DiscoverySnapshot?>(
+        valueListenable: SourceDiscoveryService.current,
+        builder: (context, _, _) =>
+            _buildHead(context, opaqueFilePanLabel(provider, episode)),
+      );
+    }
+    return _buildHead(context, opaqueFilePanLabel(provider, episode));
+  }
+
+  Widget _buildHead(BuildContext context, String? panLabel) {
     final colors = Theme.of(context).colorScheme;
 
     /*
@@ -4878,8 +4910,9 @@ class _Info extends StatelessWidget {
             episodeCount > 0 ||
             localCount > 0 ||
             sourceCount > 1 ||
-            providerName != null)
+            providerName != null || panLabel != null)
           Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
             spacing: Sp.x2,
             runSpacing: Sp.x2,
             children: [
@@ -4922,6 +4955,7 @@ class _Info extends StatelessWidget {
                   text: providerName!,
                   brand: true,
                 ),
+              if (panLabel != null) SourcePanBadge(label: panLabel),
             ],
           ),
       ],

@@ -44,6 +44,46 @@ async fn proxy_with_status(
     (url, requests, server)
 }
 
+async fn proxy_recording_authorization(
+    route: impl Fn(&str) -> Value + Send + Sync + 'static,
+) -> (String, Arc<Mutex<Vec<(String, bool)>>>, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let observed = requests.clone();
+    let route = Arc::new(route);
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let observed = observed.clone();
+            let route = route.clone();
+            tokio::spawn(async move {
+                let mut bytes = Vec::new();
+                let mut chunk = [0; 4096];
+                while !bytes.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let count = socket.read(&mut chunk).await.unwrap();
+                    if count == 0 || bytes.len() + count > 16384 {
+                        return;
+                    }
+                    bytes.extend_from_slice(&chunk[..count]);
+                }
+                let request = String::from_utf8_lossy(&bytes);
+                let target = request.lines().next().unwrap().split_whitespace().nth(1).unwrap();
+                let has_authorization = request.lines().any(|line| {
+                    line.split_once(':').is_some_and(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                });
+                observed.lock().unwrap().push((target.to_owned(), has_authorization));
+                let body = route(target).to_string();
+                let response = format!(
+                    "HTTP/1.1 200 Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+        }
+    });
+    (url, requests, server)
+}
+
 fn repositories(names: &[&str]) -> Value {
     json!({"items": names.iter().map(|name| json!({"full_name":name,"default_branch":"main"})).collect::<Vec<_>>()})
 }
@@ -101,6 +141,50 @@ fn catalog(api: &str) -> Value {
 
 fn valid_catalog() -> Value {
     json!({"class":[{"type_id":"1","type_name":"Examples"}],"list":[{"vod_id":"1","vod_name":"Example"}],"total":1})
+}
+
+#[tokio::test]
+async fn scan_falls_back_to_anonymous_requests_when_keyring_read_fails() {
+    let state = tests::fixture().await;
+    let (proxy, requests, server) = proxy_recording_authorization(|url| {
+        if url.contains("/search/repositories") {
+            repositories(&["fixture/anonymous-config"])
+        } else if url.contains("/git/trees/") {
+            tree(1)
+        } else if url.contains("raw.invalid") {
+            catalog("http://content.invalid/api")
+        } else if url.contains("ac=list") {
+            json!({"class":[{"type_id":"1","type_name":"Examples"}]})
+        } else if url.contains("ac=videolist") {
+            json!({"list":[{"vod_id":"1","vod_name":"Example"}],"total":1})
+        } else {
+            panic!("unexpected discovery request: {url}");
+        }
+    }).await;
+    configure(&state, &proxy, false).unwrap();
+
+    let result = scan_at_with_token(
+        &state,
+        "http://github.invalid",
+        "http://raw.invalid",
+        || Err("无法读取 GitHub Token，请检查系统凭据库".into()),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result["coverage"]["repositories"], 1);
+    assert_eq!(result["coverage"]["configurations"], 1);
+    assert_eq!(result["candidates"][0]["status"], "ready");
+    assert_eq!(result["candidates"][0]["repository"], "fixture/anonymous-config");
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 7, "search, tree, raw config, and both catalog probes must run");
+    assert_eq!(requests.iter().filter(|(target, _)| target.contains("/search/repositories")).count(), 3);
+    assert_eq!(requests.iter().filter(|(target, _)| target.contains("/git/trees/")).count(), 1);
+    assert_eq!(requests.iter().filter(|(target, _)| target.contains("raw.invalid")).count(), 1);
+    assert_eq!(requests.iter().filter(|(target, _)| target.contains("ac=list")).count(), 1);
+    assert_eq!(requests.iter().filter(|(target, _)| target.contains("ac=videolist")).count(), 1);
+    assert!(requests.iter().all(|(_, present)| !present), "anonymous scan sent Authorization");
+    server.abort();
 }
 
 #[tokio::test]
@@ -165,43 +249,123 @@ async fn pasted_catalogue_must_not_reuse_an_installed_discovery_id() {
 async fn recorded_repository_and_directory_sampling_reaches_later_configuration() {
     let snapshot: Value = serde_json::from_str(include_str!(
         "../tests/fixtures/discovery-sampling-20261208.json")).unwrap();
-    let expected_heads: Vec<_> = snapshot["queries"].as_array().unwrap().iter()
+    let expected_heads: Vec<_> = snapshot["queries"].as_array().unwrap().iter().take(2)
         .map(|q| q["items"][0]["full_name"].as_str().unwrap().to_string()).collect();
     let (proxy, hits, server) = proxy(move |url| {
         if url.contains("/search/repositories") {
             let parsed = reqwest::Url::parse(url).unwrap();
             let query = parsed.query_pairs().find(|(key, _)| key == "q").unwrap().1;
-            let cohort = if query.contains("language:Python") { 2 }
-                else if query.starts_with("topic:") { 0 } else { 1 };
-            snapshot["queries"][cohort].clone()
-        } else if url.contains("/DodgeZhang/tvbox/git/trees/") {
-            snapshot["tree"].clone()
+            if query.starts_with("topic:") {
+                snapshot["queries"][0].clone()
+            } else if query.contains("xbpq") {
+                repositories(&[
+                    "fixture/xbpq-0", "fixture/xbpq-1", "fixture/xbpq-2", "fixture/xbpq-3",
+                    "fixture/xbpq-4", "fixture/xbpq-5", "fixture/xbpq-6", "fixture/xbpq-7",
+                ])
+            } else {
+                snapshot["queries"][1].clone()
+            }
         } else if url.contains("/git/trees/") {
             tree(6)
         } else if url.contains("raw.invalid") {
-            if url.contains("/DodgeZhang/tvbox/") && !url.ends_with("/haitun/config.json") {
-                json!({"assets": []})
-            } else {
-                // Only catalogue bodies are synthetic; search ordering and every
-                // target path/size come from the unmodified public response projection.
-                let parsed = reqwest::Url::parse(url).unwrap();
-                let repository = parsed.path_segments().unwrap().take(2).collect::<Vec<_>>().join("/");
-                catalog(&format!("http://content.invalid/{repository}/api"))
-            }
+            let parsed = reqwest::Url::parse(url).unwrap();
+            let repository = parsed.path_segments().unwrap().take(2).collect::<Vec<_>>().join("/");
+            catalog(&format!("http://content.invalid/{repository}/api"))
         } else { valid_catalog() }
     }).await;
     let result = collect(&strict_client(&proxy).unwrap(), "http://github.invalid", "http://raw.invalid")
         .await.unwrap();
-    assert!(result.candidates.iter().any(|c| c.status == "ready"
-        && c.config_url.ends_with("/DodgeZhang/tvbox/main/haitun/config.json")));
     for repository in expected_heads {
         assert!(result.candidates.iter().any(|c| c.repository == repository && c.status == "ready"),
-            "Leading cohort candidate lost: {repository}");
+            "Leading retained cohort candidate lost: {repository}");
     }
     let requests = hits.lock().unwrap();
     assert_eq!(requests.iter().filter(|url| url.contains("/search/repositories")).count(), 3);
     assert_eq!(requests.iter().filter(|url| url.contains("/git/trees/")).count(), 12);
     assert_eq!(requests.iter().filter(|url| url.contains("raw.invalid")).count(), 48);
+    server.abort();
+}
+
+#[tokio::test]
+async fn xbpq_search_replaces_python_cohort_without_changing_request_or_repository_caps() {
+    let (proxy, hits, server) = proxy(|url| {
+        if url.contains("/search/repositories") {
+            let parsed = reqwest::Url::parse(url).unwrap();
+            let query = parsed.query_pairs().find(|(key, _)| key == "q").unwrap().1;
+            let prefix = if query.starts_with("topic:") {
+                "topic"
+            } else if query.contains("xbpq") {
+                "xbpq"
+            } else if query.contains("language:Python") {
+                "python"
+            } else {
+                "broad"
+            };
+            json!({"items": (0..8).map(|index| {
+                let name = if prefix == "xbpq" && index == 0 {
+                    "fixture/topic-0".to_owned()
+                } else {
+                    format!("fixture/{prefix}-{index}")
+                };
+                json!({"full_name": name, "default_branch": "main"})
+            }).collect::<Vec<_>>()})
+        } else if url.contains("/git/trees/") {
+            tree(6)
+        } else if url.contains("raw.invalid") {
+            let parsed = reqwest::Url::parse(url).unwrap();
+            let repository = parsed.path_segments().unwrap().take(2).collect::<Vec<_>>().join("/");
+            json!({"sites": (0..4).map(|index| json!({
+                "key": format!("rule-{index}"),
+                "name": "Synthetic XBPQ rule",
+                "type": 3,
+                "api": "csp_UnseenBoundary",
+                "ext": format!("https://rules.invalid/{repository}/{index}.json")
+            })).collect::<Vec<_>>()})
+        } else if url.contains("rules.invalid") {
+            json!({})
+        } else {
+            valid_catalog()
+        }
+    }).await;
+    let result = collect(&strict_client(&proxy).unwrap(), "http://github.invalid", "http://raw.invalid")
+        .await.unwrap();
+    assert_eq!(result.coverage.repositories, MAX_REPOSITORIES);
+    assert_eq!(result.coverage.configurations, MAX_CONFIGS);
+    let requests = hits.lock().unwrap();
+    let searches: Vec<_> = requests.iter().filter(|url| url.contains("/search/repositories")).collect();
+    assert_eq!(searches.len(), 3);
+    let expected_queries = [
+        "topic:tvbox archived:false is:public",
+        "tvbox in:name,description archived:false is:public",
+        "xbpq in:name,description archived:false is:public",
+    ];
+    for request in &searches {
+        let parsed = reqwest::Url::parse(request)
+            .or_else(|_| reqwest::Url::parse(&format!("http://github.invalid{request}")))
+            .unwrap();
+        let pairs: HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+        assert!(expected_queries.contains(&pairs.get("q").unwrap().as_str()));
+        assert_eq!(pairs.get("per_page").map(String::as_str), Some("8"));
+    }
+    for query in expected_queries {
+        assert!(searches.iter().any(|request| {
+            reqwest::Url::parse(request)
+                .or_else(|_| reqwest::Url::parse(&format!("http://github.invalid{request}")))
+                .unwrap()
+                .query_pairs().any(|(key, value)| key == "q" && value == query)
+        }), "missing query cohort: {query}");
+    }
+    let trees: Vec<_> = requests.iter().filter(|url| url.contains("/git/trees/")).collect();
+    assert_eq!(trees.len(), MAX_REPOSITORIES);
+    assert_eq!(trees.iter().copied().collect::<HashSet<_>>().len(), MAX_REPOSITORIES,
+        "overlapping cohorts must not fetch a repository twice");
+    for (prefix, expected) in [("topic", 5), ("broad", 4), ("xbpq", 3)] {
+        let count = trees.iter().filter(|url| url.contains(&format!("/fixture/{prefix}-"))).count();
+        assert_eq!(count, expected, "unexpected interleaving for {prefix}");
+    }
+    assert_eq!(requests.iter().filter(|url| url.contains("raw.invalid")).count(), MAX_CONFIGS);
+    assert_eq!(requests.iter().filter(|url| url.contains("rules.invalid")).count(), MAX_XBPQ_RULES);
+    assert_eq!(result.coverage.configurations, MAX_CONFIGS);
     server.abort();
 }
 
@@ -216,6 +380,206 @@ fn recorded_index_sampling_reaches_later_links_without_duplicates() {
     assert_eq!(selected.len(), 12);
     assert!(selected.iter().any(|url| url.ends_with("/haitun/ht.json")));
     assert!(selected.iter().any(|url| url.ends_with("/fantaiying/fty.json")));
+}
+
+#[tokio::test]
+async fn repository_rotation_reopens_after_empty_rules_and_retries_failed_selection() {
+    let failed = Arc::new(AtomicBool::new(false));
+    let fail = failed.clone();
+    let (proxy, hits, server) = proxy_with_status(move |url| {
+        let parsed = reqwest::Url::parse(url).unwrap();
+        if parsed.path() == "/search/repositories" {
+            if fail.load(Ordering::Relaxed) { return (502, String::new()); }
+            let params: HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+            let group = params["q"].split_whitespace().next().unwrap().replace(':', "-");
+            let count = params["per_page"].parse::<usize>().unwrap();
+            let body = json!({"items": (1..=count).map(|i| json!({
+                "full_name":format!("fixture/{group}-{i}"), "default_branch":"main",
+                "description":"x".repeat(6144)
+            })).collect::<Vec<_>>()}).to_string();
+            assert!(body.len() < MAX_BYTES);
+            (200, body)
+        } else if url.contains("/git/trees/") {
+            (200, tree(6).to_string())
+        } else {
+            assert_eq!(parsed.host_str(), Some("raw.invalid"));
+            (200, json!({"sites":[]}).to_string())
+        }
+    }).await;
+    let state = tests::fixture().await;
+    configure(&state, &proxy, false).unwrap();
+    let dir = state.data_dir.clone();
+    let old = std::fs::read(dir.join(FILE)).unwrap();
+    assert!(serde_json::from_slice::<Value>(&old).unwrap().get("repositoryRound").is_none());
+    assert!(status(&state).unwrap().get("repositoryRound").is_none());
+    assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), old);
+    let scan = |state: Arc<AppState>| async move {
+        scan_at_with_token(&state, "http://github.invalid", "http://raw.invalid", || Ok(None)).await.unwrap()
+    };
+    let verify = |page_size: usize, selected: usize| {
+        let requests = std::mem::take(&mut *hits.lock().unwrap());
+        let searches = requests.iter().filter(|url| url.contains("/search/repositories")).collect::<Vec<_>>();
+        assert_eq!(searches.len(), 3);
+        assert!(searches.iter().all(|url| url.ends_with(&format!("per_page={page_size}"))));
+        let trees = requests.iter().filter(|url| url.contains("/git/trees/")).collect::<HashSet<_>>();
+        assert_eq!(trees.len(), 12);
+        for (group, middle) in [("topic-tvbox", 2), ("tvbox", 4), ("xbpq", 2)] {
+            for rank in [1, 8, middle, selected] {
+                let path = format!("/repos/fixture/{group}-{rank}/git/trees/main?");
+                assert!(trees.iter().any(|url| url.contains(&path)), "missing {path}");
+            }
+        }
+        assert_eq!(requests.iter().filter(|url| url.contains("raw.invalid")).count(), 48);
+        assert_eq!(requests.len(), 3 + 12 + 48);
+    };
+    let first = scan(state).await;
+    assert_eq!(first["repositoryRound"], 1);
+    assert_eq!(first["xbpqRuleRound"], 0);
+    verify(8, 7);
+    let restored = AppState::bootstrap(dir).await.unwrap();
+    assert_eq!(status(&restored).unwrap()["repositoryRound"], 1);
+    failed.store(true, Ordering::Relaxed);
+    let error = scan(restored.clone()).await;
+    assert_eq!(error["repositoryRound"], 1);
+    assert_eq!(error["xbpqRuleRound"], 0);
+    assert!(error["lastError"].as_str().unwrap().contains("502"));
+    assert_eq!(std::mem::take(&mut *hits.lock().unwrap()).len(), 3);
+    failed.store(false, Ordering::Relaxed);
+    for (round, rank) in [(2, 9), (3, 17), (4, 25)] {
+        let result = scan(restored.clone()).await;
+        assert_eq!(result["repositoryRound"], round);
+        assert_eq!(result["xbpqRuleRound"], 0);
+        verify(32, rank);
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn root_config_rotation_reaches_the_sixth_file_and_validates_its_remote_rule() {
+    const LAST: &str = "http://raw.invalid/fixture/xbpq-3/main/config5.json";
+    const RULE: &str = "http://rules.invalid/catalogue.json";
+    const PAGE: &str = "http://catalogue.invalid/items/1";
+    let (proxy, hits, server) = proxy_with_status(|url| {
+        let body = if url.contains("/search/repositories") {
+            let group = if url.contains("topic%3A") { "topic" } else if url.contains("xbpq") { "xbpq" } else { "broad" };
+            json!({"items": (0..4).map(|i| json!({
+                "full_name":format!("fixture/{group}-{i}"), "default_branch":"main"
+            })).collect::<Vec<_>>()})
+        } else if url.contains("/git/trees/") {
+            tree(6)
+        } else if url == LAST {
+            json!({"sites":[{"key":"sixth", "type":3, "api":format!("csp_{}", Xbpq::CLASS), "ext":RULE}]})
+        } else if url.starts_with("http://raw.invalid/") {
+            json!({"sites":[]})
+        } else if url == RULE {
+            json!({"分类":"Examples$1", "分类url":"http://catalogue.invalid/items/{cateId}",
+                "数组":"<row>&&</row>", "链接":"ID:&&;", "标题":"Title:&&;"})
+        } else if url == PAGE {
+            return (200, "<row>ID:123;Title:Example;</row>".into());
+        } else {
+            return (404, "unexpected request".into());
+        };
+        (200, body.to_string())
+    }).await;
+    let state = tests::fixture().await;
+    configure(&state, &proxy, false).unwrap();
+    for round in 0..3 {
+        let result = scan_at_with_token(&state, "http://github.invalid", "http://raw.invalid", || Ok(None)).await.unwrap();
+        assert_eq!(result["repositoryRound"], round + 1);
+        assert_eq!(result["coverage"]["repositories"], 12);
+        assert_eq!(result["coverage"]["configurations"], 48);
+        let requests = std::mem::take(&mut *hits.lock().unwrap());
+        assert_eq!(requests.iter().filter(|url| url.contains("/search/repositories")).count(), 3);
+        assert_eq!(requests.iter().filter(|url| url.contains("/git/trees/")).count(), 12);
+        assert_eq!(requests.iter().filter(|url| url.starts_with("http://raw.invalid/")).count(), 48);
+        for group in ["topic", "broad", "xbpq"] {
+            for i in 0..4 {
+                let root = format!("http://raw.invalid/fixture/{group}-{i}/main/");
+                let mut fetched: Vec<_> = requests.iter().filter_map(|url| url.strip_prefix(&root)).collect();
+                fetched.sort_unstable();
+                let tail = format!("config{}.json", 3 + round);
+                assert_eq!(fetched, ["config0.json", "config1.json", "config2.json", &tail], "{root} round {round}");
+            }
+        }
+        let rows = result["candidates"].as_array().unwrap();
+        if round < 2 {
+            assert!(rows.is_empty());
+            assert_eq!(result["xbpqRuleRound"], 0);
+            assert_eq!(requests.len(), 3 + 12 + 48);
+        } else {
+            assert_eq!(result["xbpqRuleRound"], 1);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["configUrl"], LAST);
+            assert_eq!(rows[0]["ruleUrl"], RULE);
+            assert_eq!(rows[0]["status"], "ready");
+            assert_eq!(requests.iter().filter(|url| *url == RULE).count(), 1);
+            assert_eq!(requests.iter().filter(|url| *url == PAGE).count(), 2);
+            assert_eq!(requests.len(), 3 + 12 + 48 + 1 + 2);
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn root_config_rotation_keeps_unsaturated_repository_in_rank_order() {
+    let (proxy, hits, server) = proxy(|url| {
+        if url.contains("/search/repositories") {
+            repositories(&["fixture/single"])
+        } else if url.contains("/git/trees/") {
+            tree(6)
+        } else if let Some(path) = url.strip_prefix("http://raw.invalid/fixture/single/main/") {
+            catalog(&format!("http://content.invalid/{path}/api"))
+        } else {
+            valid_catalog()
+        }
+    }).await;
+    let client = strict_client(&proxy).unwrap();
+    let expected: Vec<_> = (0..6).map(|i| format!("http://raw.invalid/fixture/single/main/config{i}.json")).collect();
+    for round in [0, 1, 2] {
+        let result = collect_round(&client, None, "http://github.invalid", "http://raw.invalid",
+            round, None, 0, &mut RuleChecks::default()).await.unwrap();
+        let requests = std::mem::take(&mut *hits.lock().unwrap());
+        let mut roots: Vec<_> = requests.iter().filter(|url| url.starts_with("http://raw.invalid/")).collect();
+        roots.sort_unstable();
+        assert_eq!(roots, expected.iter().collect::<Vec<_>>());
+        // Downloads run concurrently; candidate order reflects configuration priority, not arrival order.
+        assert_eq!(result.candidates.iter().map(|c| &c.config_url).collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>());
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn repository_rotation_backfills_short_duplicate_and_invalid_cohorts() {
+    let (proxy, hits, server) = proxy(|url| {
+        if url.contains("/search/repositories") {
+            if url.contains("topic%3A") { return repositories(&["fixture/shared"]); }
+            if url.contains("xbpq") { return repositories(&[]); }
+            let mut rows = vec![
+                json!({"full_name":"fixture/SHARED","default_branch":"main"}),
+                json!({"full_name":"fixture/private","default_branch":"main","private":true}),
+                json!({"full_name":"fixture/missing"}),
+                json!({"full_name":"fixture/blank","default_branch":" "}),
+                json!({"full_name":"fixture/..","default_branch":"main"}),
+                json!({"full_name":"a/b/c","default_branch":"main"}),
+            ];
+            rows.extend((0..15).map(|i|json!({"full_name":format!("fixture/valid{i}"),"default_branch":"main"})));
+            json!({"items":rows})
+        } else {
+            tree(0)
+        }
+    }).await;
+    let state = tests::fixture().await;
+    configure(&state, &proxy, false).unwrap();
+    edit(&state.data_dir, |s| s.repository_round = 1).unwrap();
+    let result = scan_at_with_token(&state, "http://github.invalid", "http://raw.invalid", || Ok(None)).await.unwrap();
+    assert_eq!(result["coverage"]["repositories"], 12);
+    let requests = hits.lock().unwrap();
+    assert_eq!(requests.len(), 15);
+    let trees = requests.iter().filter(|url| url.contains("/git/trees/")).map(|url|url.to_ascii_lowercase()).collect::<HashSet<_>>();
+    assert_eq!(trees.len(), 12);
+    assert_eq!(trees.iter().filter(|url|url.contains("/fixture/shared/")).count(), 1);
+    assert_eq!(trees.iter().filter(|url|url.contains("/fixture/valid")).count(), 11);
+    server.abort();
 }
 
 #[tokio::test]
@@ -367,6 +731,63 @@ fn scripts() -> Value {
     json!({"sites": (0..100).map(|i| json!({"key":format!("script{i}"),"name":"Synthetic script","type":3,"api":format!("http://scripts.invalid/{i}.js")})).collect::<Vec<_>>()})
 }
 
+const CHART_ENGINE: &str = "https://raw.githubusercontent.com/qist/tvbox/94e797a1daf727c51a8a61c91388dd52a29f0057/lib/drpy2.min.js";
+const CHART_RULE: &str = "https://raw.githubusercontent.com/qist/tvbox/94e797a1daf727c51a8a61c91388dd52a29f0057/js/drpy.js";
+
+#[test]
+fn pinned_chart_pair_retains_discovery_id_without_loading_scripts_or_enabling_search() {
+    use crate::provider::MediaProvider;
+
+    let repo = "P-bit-display/chiguo-tv";
+    let url = "https://raw.githubusercontent.com/P-bit-display/chiguo-tv/main/tvbox/config-family.json";
+    let config = json!({"sites":[{"type":3,"key":"drpy_js_豆瓣","name":"Renamed","searchable":1,
+        "api":CHART_ENGINE,"ext":CHART_RULE}]});
+    let (jobs, skipped, _) = tvbox::collect_sites(&config, url);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let [job] = jobs.as_slice() else { panic!("expected one native chart source") };
+    assert_eq!(job.api, "csp_Douban");
+    assert!(job.ext.is_empty() && job.rule_url.is_none());
+    let configs = [(repo.to_owned(), url.to_owned(), config.clone())];
+    assert!(ordered_xbpq_rule_urls(&configs, &DiscoveryRules::new()).is_empty());
+    let rows = candidates_with_rules(&config, repo, url, Some(&DiscoveryRules::new()), XBPQ_RULE_BUDGET);
+    let [row] = rows.as_slice() else { panic!("expected one chart candidate") };
+    assert_eq!(row.id, "4d1f5edfd8c89e252afd76b4ee34b129");
+    assert_eq!((&row.api, &row.ext, row.searchable), (&job.api, &job.ext, job.searchable));
+    assert!(row.rule_url.is_none() && discoverable_csp(row));
+    assert!(validated_message(row).contains("仅支持浏览"));
+    let provider = crate::csp::provider::CspProvider::new("chart", "Chart", &row.api, &row.ext, vec![], true, false)
+        .unwrap().with_searchable(row.searchable);
+    assert!(!provider.manifest().capabilities.search);
+    let mut duplicated = config;
+    duplicated["sites"].as_array_mut().unwrap().push(json!({"type":3,"key":"other","api":"csp_Douban"}));
+    assert_eq!(config_candidates(&duplicated, repo, url).len(), 1);
+}
+
+#[test]
+fn pinned_chart_pair_requires_both_original_absolute_addresses() {
+    let base = CHART_ENGINE.replace("lib/drpy2.min.js", "config.json");
+    let original = json!({"type":3,"name":"豆瓣","api":CHART_ENGINE,"ext":CHART_RULE});
+    for (field, address, relative) in [("api", CHART_ENGINE, "./lib/drpy2.min.js"), ("ext", CHART_RULE, "./js/drpy.js")] {
+        for other in [
+            address.replace("https://", "http://"), address.replace("/qist/", "/someone/"),
+            address.replace("94e797a1", "04e797a1"), address.replace(".com/", ".com:443/"),
+            format!("{address}?rev=1"), format!("{address}#fragment"), format!(" {address}"),
+            relative.to_owned(),
+        ] {
+            let mut site = original.clone();
+            site[field] = json!(other);
+            assert_ne!(tvbox::site_api(&site, &base), "csp_Douban", "{site}");
+        }
+    }
+    for kind in [json!(1), Value::Null, json!("pan_html")] {
+        let mut site = original.clone();
+        site["type"] = kind;
+        assert_ne!(tvbox::site_api(&site, &base), "csp_Douban");
+    }
+    assert!(crate::csp::reference_script::native_api(CHART_ENGINE).is_none());
+    assert!(crate::csp::reference_script::native_api(CHART_RULE).is_none());
+}
+
 #[tokio::test]
 async fn coverage_reference_music_scripts_use_native_catalogues_and_filters() {
     let (proxy_url, hits, server) = proxy(|url| {
@@ -474,6 +895,75 @@ async fn coverage_probes_csp_after_a_full_cms_catalogue() {
     assert!(result.candidates.iter().any(|c| c.api == "csp_Czsapp" && c.status == "ready"));
     assert_eq!(hits.lock().unwrap().iter().filter(|url| url.starts_with("http://catalog.invalid/")).count(), 2);
     server.abort();
+}
+
+#[tokio::test]
+async fn xbpq_incomplete_selectors_do_not_crowd_out_supported_catalogues() {
+    let (proxy_url, hits, server) = proxy_with_status(|url| {
+        let body = if url.contains("/search/repositories") {
+            repositories(&["fixture/mixed"])
+        } else if url.contains("/git/trees/") {
+            tree(1)
+        } else if url.ends_with("config0.json") {
+            let mut sites: Vec<_> = (0..MAX_NATIVE_CANDIDATES)
+                .map(|i| json!({"key":format!("cms{i}"), "type":1, "api":format!("http://content.invalid/{i}")}))
+                .collect();
+            let api = format!("csp_{}", Xbpq::CLASS);
+            sites.extend((0..RESERVED_CSP_CANDIDATES).map(|i| json!({
+                "key":format!("partial{i}"), "type":3, "api":api,
+                "ext":{"分类":"电影$1", "分类url":format!("http://partial.invalid/{i}/{{cateId}}"), "数组":"<row>&&</row>"}
+            })));
+            sites.push(json!({"key":"default", "type":3, "api":api,
+                "ext":{"分类":"电影$1", "分类url":"http://default.invalid/items/{cateId}"}}));
+            sites.push(json!({"key":"explicit", "type":3, "api":api,
+                "ext":{"分类":"电影$1", "分类url":"http://explicit.invalid/items/{cateId}",
+                    "数组":"<row>&&</row>", "链接":"ID:&&;", "副标题":"Title:&&;"}}));
+            json!({"sites":sites})
+        } else if url == "http://default.invalid/items/1" {
+            return (200, r#"<li><a href="/movie/42" title="Example" data-original="/cover.jpg"></a><h3><a href="/movie/42">Example</a></h3></li>"#.into());
+        } else if url.starts_with("http://partial.invalid/") || url == "http://explicit.invalid/items/1" {
+            return (200, "<row>ID:123;Title:Explicit;</row>".into());
+        } else {
+            assert!(url.starts_with("http://content.invalid/"), "{url}");
+            valid_catalog()
+        };
+        (200, body.to_string())
+    }).await;
+    let result = collect_with_proxy(
+        &strict_client(&proxy_url).unwrap(),
+        Some(reqwest::Proxy::all(&proxy_url).unwrap()),
+        "http://github.invalid",
+        "http://raw.invalid",
+    ).await.unwrap();
+    for key in ["default", "explicit"] {
+        assert!(result.candidates.iter().any(|c| c.key == key && c.status == "ready"), "{key}");
+    }
+    let pending: Vec<_> = result.candidates.iter().filter(|c| c.key.starts_with("partial")).collect();
+    assert_eq!(pending.len(), RESERVED_CSP_CANDIDATES);
+    assert!(pending.iter().all(|c| c.status == "needsConfiguration" && c.message.contains("链接") && c.message.contains("标题")));
+    assert_eq!(result.candidates.iter().filter(|c| c.status == "ready").count(), MAX_NATIVE_CANDIDATES);
+    let requests = hits.lock().unwrap();
+    assert!(!requests.iter().any(|url| url.starts_with("http://partial.invalid/")));
+    assert_eq!(requests.iter().filter(|url| url.starts_with("http://content.invalid/")).count(), (MAX_NATIVE_CANDIDATES - 2) * 2);
+    server.abort();
+}
+
+#[test]
+fn xbpq_catalogue_preflight_keeps_shorthand_and_rejects_unusable_rules() {
+    let api = format!("csp_{}", Xbpq::CLASS);
+    let config = json!({"sites":[
+        {"key":"shorthand", "type":3, "api":api, "ext":"分类url:https://media.invalid/{cateId},分类:电影$1"},
+        {"key":"missing", "type":3, "api":api, "ext":{"分类":"电影$1"}},
+        {"key":"broken", "type":3, "api":api, "ext":{"分类":"电影$1", "分类url":"https://media.invalid/{cateId}",
+            "数组":"<row>&&</row>", "链接":"ID:&&;", "标题":"invalid"}}
+    ]});
+    let rows = config_candidates(&config, "fixture/mixed", "https://raw.invalid/config.json");
+    assert_eq!(rows.len(), 3);
+    assert_ne!(rows[0].status, "needsConfiguration");
+    assert_eq!(rows[1].status, "needsConfiguration");
+    assert!(rows[1].message.contains("分类url"));
+    assert_eq!(rows[2].status, "needsConfiguration");
+    assert!(rows[2].message.contains("标题"));
 }
 
 #[tokio::test]

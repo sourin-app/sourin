@@ -4811,15 +4811,20 @@ class _ProviderCard extends StatelessWidget {
   //  ★ T5：TVBox 源的「上次更新」行（Owner：「源里面没显示上次更新时间」）
   // ═══════════════════════════════════════════════════════════════════
 
+  bool get _tvboxSubscriptionChild => provider.id != kTvboxAggregateId;
+
   /// 副标题文案；**`null` = 整行不画**（非 TVBox 源 / 没有订阅信息时）
   ///
   /// 文案口径单一来源：`tvboxLastUpdateText`（tvbox_source_panel.dart），
   /// 与聚合二级页管理面板**同一份**（两处各写一遍必然漂移）。
   /// ⚠️ 失败必须**看得出来**：只显示时间不显示成败，用户会把
   ///    "定时更新一直在失败"读成"一直有在更新"。
-  String? get _tvboxUpdatedLine => tvboxLastUpdateText(tvboxSource);
+  String? get _tvboxUpdatedLine => tvboxLastUpdateText(
+    tvboxSource,
+    subscriptionChild: _tvboxSubscriptionChild,
+  );
 
-  /// 「上次更新」那一行（失败态红色；原因在 Tooltip 里，不丢字节）
+  /// 「上次更新」那一行（失败态红色；Tooltip 只显示安全摘要）
   Widget _tvboxUpdatedText(ColorScheme colors) {
     final s = tvboxSource!;
     final failed = tvboxLastUpdateFailed(s);
@@ -4835,7 +4840,13 @@ class _ProviderCard extends StatelessWidget {
       ),
     );
     if (!failed || (s.lastUpdateError ?? '').isEmpty) return text;
-    return ui.Tooltip(message: '失败原因：${s.lastUpdateError}', child: text);
+    return ui.Tooltip(
+      message: tvboxLastUpdateFailureHint(
+        s,
+        subscriptionChild: _tvboxSubscriptionChild,
+      ),
+      child: text,
+    );
   }
 
   /// 能力标签行

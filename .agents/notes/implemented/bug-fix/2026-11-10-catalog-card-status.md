@@ -30,6 +30,16 @@ List and search share extraction, preserving search action-prefix stripping, ID
 deduplication and the sixty-card limit. Cover decoding and the successful
 response URL, global proxy and mirror fallback remain unchanged.
 
+The 2026-12-12 template extension accepts both `type/id` and `show/id`
+navigation links for the same category ID. Search keeps valid
+`module-search-item` results first. Only when none are present does it use
+`module-card-item` and the link inside `module-card-item-title`. Use the
+title link's detail ID, not the first incidental ID in the card. If that link
+has no href, accept only a single distinct detail ID within the card; skip an
+invalid href or ambiguous fallback. Keep the existing detail metadata first,
+then look for an `h1` inside `module-info-heading` and a paragraph inside
+`module-info-introduction-content`. Unrelated recommendations are not results.
+
 ## Alternatives considered
 
 Substring splitting cannot distinguish a card from its child classes. Searching

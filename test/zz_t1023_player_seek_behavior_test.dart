@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:material_ui/material_ui.dart';
@@ -35,6 +36,11 @@ Future<void> _finishPlayer(WidgetTester tester) async {
 
 void main() {
   setUpAll(() {
+    final override = Platform.environment['SOURIN_TEST_MPV'];
+    if (override != null && override.isNotEmpty) {
+      MediaKit.ensureInitialized(libmpv: override);
+      return;
+    }
     final dll = File('build/windows/x64/libmpv/libmpv-2.dll');
     if (dll.existsSync()) {
       MediaKit.ensureInitialized(libmpv: dll.absolute.path);
@@ -59,6 +65,56 @@ void main() {
     SourinApi.debugResolveStreamFetcher = null;
     SourinApi.debugSkipMarkerFetcher = null;
     SourinCore.debugCallAsyncTransport = null;
+  });
+
+  testWidgets('resume and session diagnostics omit synthetic private IDs', (t) async {
+    const secret = 'synthetic-private';
+    final previousPrinter = debugPrint;
+    final events = <String>[];
+    debugPrint = (message, {wrapWidth}) {
+      if (message != null) events.add(message);
+    };
+    try {
+      await _mountPlayer(t);
+      Map<String, dynamic>? progress;
+      SourinCore.debugCallAsyncTransport = (command, arguments) async {
+        if (command == 'get_progress') return progress;
+        if (command == 'list_all_progress') return <Object>[];
+        if (command == 'list_providers') return <Object>[];
+        return <String, dynamic>{};
+      };
+      progress = const Progress(
+        key: 'owned', provider: 'cctv', nativeId: 'cctv1', title: 'Owned',
+        episodeId: '$secret-other', position: 100, duration: 1000,
+      ).toJson();
+      events.clear();
+      expect(debugPlayerResetResumeGuardForProbe(), isTrue);
+      expect(await debugPlayerPrepareResumeForProbe(), isTrue);
+      expect(debugPlayerPendingSeekForProbe(), isNull);
+      final dynamic state = t.state(find.byType(PlayerPage));
+      expect(await state.readRewatchProgress('$secret-target'), isNull);
+      progress!['episode_id'] = '$secret-local.mp4';
+      expect(await state.readRewatchProgress('$secret-target'), isNull);
+      progress!['episode_id'] = '$secret-target';
+      progress!['position'] = 995;
+      expect(await state.readRewatchProgress('$secret-target'), isNull);
+      expect(events.where((event) => event.contains('不续播')).length, 1);
+      expect(events.where((event) => event.contains('丢弃')).length, 2);
+      expect(events.where((event) => event.contains('快结束')).length, 1);
+      progress = null;
+      const request = PlayRequestData(
+        provider: '$secret-provider', id: '$secret-work', title: 'Owned',
+        episodeId: '$secret-episode', sourceCode: '$secret-source',
+      );
+      expect(await debugPlayerApplySessionForProbe(request), isTrue);
+      expect(await debugPlayerApplySessionForProbe(request), isTrue);
+      expect(events.where((event) => event.contains('applySession')).length, 2);
+      expect(events.where((event) => event.contains(secret)).length, 0);
+      expect(t.takeException(), isNull);
+      await _finishPlayer(t);
+    } finally {
+      debugPrint = previousPrinter;
+    }
   });
 
   testWidgets('automatic startup still seeks to intro end', (t) async {

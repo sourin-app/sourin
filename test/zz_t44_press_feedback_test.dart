@@ -154,6 +154,30 @@ void main() {
     });
   });
 
+  group('手势期间卸载', () {
+    for (final cancel in [false, true]) {
+      testWidgets('忽略卸载后派发的 ${cancel ? 'PointerCancel' : 'PointerUp'}',
+          (t) async {
+        await pumpPress(t, onTap: () {}, reduceMotion: true);
+
+        final gesture =
+            await t.startGesture(t.getCenter(find.byType(PressFeedback)));
+        await t.pump();
+        expect(renderedScale(t), closeTo(0.97, 0.001));
+
+        await t.pumpWidget(const SizedBox.shrink());
+        expect(find.byType(PressFeedback), findsNothing);
+
+        if (cancel) {
+          await gesture.cancel();
+        } else {
+          await gesture.up();
+        }
+        expect(t.takeException(), isNull);
+      });
+    }
+  });
+
   group('② ★★★ 不破坏外层点击（Listener vs GestureDetector）', () {
     testWidgets('★★★ 包了 PressFeedback 后，外层 onTap **照常触发**',
         (t) async {

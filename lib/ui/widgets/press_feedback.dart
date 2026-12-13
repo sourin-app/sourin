@@ -128,12 +128,13 @@ class _PressFeedbackState extends State<PressFeedback> {
       onPointerDown: (_) {
         if (!_down) setState(() => _down = true);
       },
+      // Flutter 沿用按下时的命中结果，松开或取消时卡片可能已被滚动回收。
       onPointerUp: (_) {
-        if (_down) setState(() => _down = false);
+        if (mounted && _down) setState(() => _down = false);
       },
       // ★ 指针被取消（滑出/被抢）也要回弹，否则会**卡在按下态**
       onPointerCancel: (_) {
-        if (_down) setState(() => _down = false);
+        if (mounted && _down) setState(() => _down = false);
       },
       child: AnimatedScale(
         scale: _down ? widget.scale : 1.0,

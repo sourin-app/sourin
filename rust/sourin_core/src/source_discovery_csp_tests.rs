@@ -329,7 +329,87 @@ async fn xbpq_discovery_reports_malformed_remote_rule_in_the_rule_stage() {
         | "/fixture/rules/main/tvbox.json" | "/fixture/rules/main/broken"
     )));
     assert!(!candidate.message.contains("body-marker") && !candidate.message.contains("query-marker"));
-    assert_eq!(candidate.message, "CSP 规则文件读取或解析失败");
+    assert_eq!(candidate.message, "CSP 规则文件不是有效 JSON");
+}
+
+#[tokio::test]
+async fn xbpq_rule_failures_identify_the_stage_without_echoing_response_data() {
+    for (response, expected) in [
+        (b"".as_slice(), "CSP 规则文件请求未完成"),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\nbody-marker", "CSP 规则文件响应读取失败"),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n\xff", "CSP 规则文件不是有效 UTF-8"),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 999999\r\n\r\n", "CSP 规则文件超过大小上限"),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]", "CSP 规则文件需要非空 JSON 对象"),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", "CSP 规则文件需要非空 JSON 对象"),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = strict_client(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut headers = Vec::new();
+            while !headers.ends_with(b"\r\n\r\n") {
+                headers.push(socket.read_u8().await.unwrap());
+            }
+            socket.write_all(response).await.unwrap();
+        });
+        let error = read_public_xbpq_rule(&client, "http://rules.invalid/rule?fixture=query-marker")
+            .await.unwrap_err();
+        server.await.unwrap();
+        assert_eq!(error, expected);
+    }
+}
+
+#[tokio::test]
+async fn xbpq_rule_rotation_preserves_http_failure_and_identity_for_bare_relative_urls() {
+    use axum::{http::StatusCode, response::IntoResponse, Json};
+    let dotted = Arc::new(AtomicBool::new(false));
+    let mode = dotted.clone();
+    let proxy = crate::csp::http_context::test_support::serve(move |request| {
+        match request.uri.path() {
+            "/search/repositories" => Json(json!({"items":[{"full_name":"fixture/relative","default_branch":"main"}]})).into_response(),
+            path if path.ends_with("/git/trees/main") => Json(json!({"tree":[{"path":"tvbox.json","type":"blob","size":1200}]})).into_response(),
+            path if path.ends_with("/tvbox.json") => {
+                let prefix = if mode.load(Ordering::Relaxed) { "./" } else { "" };
+                Json(json!({"sites":[{"key":"rule","type":3,"api":format!("csp_{}", Xbpq::CLASS),
+                    "ext":format!("{prefix}a.json?fixture=query-marker")}]})).into_response()
+            }
+            "/fixture/relative/main/a.json" => (StatusCode::NOT_FOUND, "body-marker").into_response(),
+            _ => StatusCode::BAD_REQUEST.into_response(),
+        }
+    }).await;
+    let state = tests::fixture().await;
+    configure(&state, &proxy.url, false).unwrap();
+    let mut id = Value::Null;
+    for use_dot in [false, true] {
+        dotted.store(use_dot, Ordering::Relaxed);
+        let scan = scan_at(&state, "http://github.invalid", "http://raw.invalid").await.unwrap();
+        let [row] = scan["candidates"].as_array().unwrap().as_slice() else { panic!("one identity expected") };
+        assert_eq!(row["status"], "failed");
+        assert_eq!(row["message"], "CSP 规则文件请求失败（HTTP 404）");
+        assert_eq!(row["ext"], row["ruleUrl"]);
+        if use_dot { assert_eq!(row["id"], id); } else { id = row["id"].clone(); }
+    }
+    assert_eq!(proxy.hits.lock().unwrap().iter().filter(|hit| hit.uri.path().ends_with("/a.json")).count(), 2);
+}
+
+#[test]
+fn xbpq_rule_diagnostics_require_known_errors_and_do_not_guess_the_catalogue_stage() {
+    for error in [
+        "network: XBPQ 请求未完成",
+        "network: 读取XBPQ响应失败：https://rules.invalid/?fixture=query-marker",
+    ] {
+        assert_eq!(csp_catalogue_error(Xbpq::CLASS, error), "CSP 分类请求失败，请检查代理或源配置");
+    }
+    for error in [
+        "network: XBPQ 请求未完成 private-message", "XBPQ 配置不是合法 JSON body-marker",
+        "network: XBPQ 内容返回 HTTP 503", "network: unknown",
+        "network: XBPQ 规则文件返回 HTTP 502 private-message", "network: XBPQ 规则文件返回 HTTP +502",
+        "network: XBPQ 规则文件返回 HTTP 0999", "network: XBPQ 规则文件返回 HTTP 200",
+    ] {
+        assert_eq!(xbpq_rule_error(error), "CSP 规则文件读取或解析失败");
+    }
+    assert_eq!(xbpq_rule_error("network: 读取XBPQ响应失败：https://rules.invalid/?fixture=query-marker"),
+        "CSP 规则文件响应读取失败");
 }
 
 #[tokio::test]
@@ -362,6 +442,413 @@ async fn xbpq_rule_budget_rotates_between_repositories_in_the_same_round() {
     assert!(rules.contains_key(&format!("{base}/b/second")));
     assert!(!rules.contains_key(&last_rule));
     assert_eq!(proxy.hits.lock().unwrap().len(), MAX_XBPQ_RULES);
+}
+
+#[test]
+fn xbpq_inferred_rotation_covers_all_twenty_five_rules() {
+    let sites: Vec<_> = (0..25).map(|i| json!({
+        "type":3, "api":"csp_Unknown", "ext":format!("./rule-{i}"),
+    })).collect();
+    let configs = [("fixture/index".into(), "http://rules.invalid/index".into(), json!({"sites":sites}))];
+    let url = |i| format!("http://rules.invalid/rule-{i}");
+    for round in (0..=14u64).chain([u64::MAX]) {
+        let batch = xbpq_rule_batch(&configs, &DiscoveryRules::new(), MAX_XBPQ_RULES, round);
+        let expected: Vec<_> = (0..11).chain([11 + round % 14]).map(url).collect();
+        assert_eq!(batch, expected, "inferred round {round}");
+    }
+}
+
+#[test]
+fn xbpq_inferred_rotation_reaches_aliases_behind_twelve_explicit_rules() {
+    let mut sites: Vec<_> = (0..25).map(|i| json!({
+        "type":3, "api":"csp_xBPQ", "ext":format!("./alias-{i}"),
+    })).collect();
+    sites.extend((0..12).map(|i| json!({
+        "type":3, "api":format!("csp_{}", Xbpq::CLASS), "ext":format!("./rule-{i}"),
+    })));
+    let configs = [("fixture/index".into(), "http://rules.invalid/index".into(), json!({"sites":sites}))];
+    let prefix: Vec<_> = (0..12).map(|i| format!("http://rules.invalid/rule-{i}")).collect();
+    for round in 0..=26 {
+        let batch = xbpq_rule_batch(&configs, &DiscoveryRules::new(), MAX_XBPQ_RULES, round);
+        assert_eq!(batch.len(), MAX_XBPQ_RULES);
+        assert_eq!(batch[..11], prefix[..11]);
+        if round == 0 || round == 26 {
+            assert_eq!(batch, prefix);
+        } else {
+            assert_eq!(batch[11], format!("http://rules.invalid/alias-{}", round - 1));
+        }
+    }
+}
+
+#[test]
+fn xbpq_inferred_rotation_deduplicates_across_classes_and_parent_requests() {
+    let url = |n| format!("http://rules.invalid/rule-{n}");
+    let mut sites = vec![
+        json!({"type":3, "api":"csp_Unknown", "ext":"./rule-0#same"}),
+        json!({"type":3, "api":"csp_Unknown", "ext":"http://127.0.0.1/private"}),
+        json!({"type":3, "api":"csp_Config", "ext":"./tool"}),
+        json!({"type":3, "api":format!("csp_{}", Xbpq::CLASS), "ext":url(0)}),
+    ];
+    for i in 1..16 {
+        let site = json!({"type":3, "api":"csp_Unknown", "ext":url(i)});
+        sites.extend([site.clone(), site]);
+    }
+    let configs = [("fixture/index".into(), "http://rules.invalid/index".into(), json!({"sites":sites}))];
+    let mut covered = HashSet::new();
+    for round in 0..13 {
+        let parents: DiscoveryRules = [0, 2, 17, 18, 19, 20, 21, 6 + round % 2]
+            .into_iter().map(|i| (url(i), Err(XBPQ_RULE_TIMEOUT.into()))).collect();
+        let batch = xbpq_rule_batch(&configs, &parents, XBPQ_RULE_CONCURRENCY, round);
+        assert_eq!(batch.len(), MAX_XBPQ_RULES);
+        assert_eq!(batch.iter().collect::<HashSet<_>>().len(), batch.len());
+        assert!(batch.iter().all(|u| !parents.contains_key(u) && u.starts_with("http://rules.invalid/rule-")));
+        let mut scheduled: HashSet<_> = parents.into_keys().collect();
+        scheduled.extend(batch.into_iter().take(XBPQ_RULE_CONCURRENCY));
+        assert_eq!(scheduled.len(), MAX_XBPQ_RULES);
+        assert!(scheduled.contains(&url(3 + round)), "child cursor moved at round {round}");
+        covered.extend(scheduled);
+    }
+    assert!((0..16).all(|i| covered.contains(&url(i))));
+}
+
+#[test]
+fn xbpq_rule_rotation_keeps_parent_child_order_and_covers_the_tail() {
+    let configs = |range: std::ops::Range<usize>| {
+        let mut sites = vec![
+            json!({"type":3,"api":"csp_Config","ext":"./tool"}),
+            json!({"type":3,"api":"csp_Unknown","ext":"./inferred"}),
+            json!({"type":3,"api":format!("csp_{}", Xbpq::CLASS),"ext":"http://127.0.0.1/private"}),
+        ];
+        for i in range {
+            let site = json!({"type":3,"api":format!("csp_{}", Xbpq::CLASS),"ext":format!("./rule-{i}")});
+            sites.extend([site.clone(), site]);
+        }
+        vec![("fixture/index".into(), "http://rules.invalid/tv.json".into(), json!({"sites":sites}))]
+    };
+    let url = |n| format!("http://rules.invalid/rule-{n}");
+    for (parents, children, shared) in [(13, None, 0), (25, None, 0), (17, Some(0), 0),
+        (18, Some(11), 0), (40, Some(31), 14), (6, Some(32), 2)] {
+        let parent = configs(0..parents);
+        let first_child = parents - shared;
+        let end = first_child + children.unwrap_or(0);
+        let mut child = configs(first_child..end);
+        if children == Some(0) { child.clear(); }
+        let quota = if children.is_some() { 8 } else { 12 };
+        let rounds = parents.saturating_sub(quota - 1).max(children.unwrap_or(0).saturating_sub(3));
+        let mut covered = HashSet::new();
+        for round in 0..rounds {
+            let mut rules = DiscoveryRules::new();
+            let p = xbpq_rule_batch(&parent, &rules, quota, round as u64);
+            assert!(p.len() <= MAX_XBPQ_RULES);
+            for key in p.iter().take(quota) {
+                assert!(rules.insert(key.clone(), Err(XBPQ_RULE_TIMEOUT.into())).is_none());
+            }
+            let c = xbpq_rule_batch(&child, &rules, XBPQ_RULE_CONCURRENCY, round as u64);
+            assert!(c.iter().all(|key| !rules.contains_key(key)));
+            for key in c.iter().chain(&p) {
+                if rules.len() == MAX_XBPQ_RULES { break; }
+                rules.entry(key.clone()).or_insert(Err(XBPQ_RULE_TIMEOUT.into()));
+            }
+            assert_eq!(rules.len(), MAX_XBPQ_RULES);
+            if round == 0 && parents >= quota {
+                let expected: HashSet<_> = (0..quota).chain(first_child..end).chain(quota..parents)
+                    .map(url).take(MAX_XBPQ_RULES).collect();
+                assert_eq!(rules.keys().cloned().collect::<HashSet<_>>(), expected);
+            }
+            covered.extend(rules.into_keys());
+        }
+        for i in 0..parents.max(end) { assert!(covered.contains(&url(i)), "{parents} {children:?} missed {i}"); }
+        assert!(!covered.iter().any(|key| key.ends_with("/tool") || key.ends_with("/private")));
+    }
+}
+
+#[tokio::test]
+async fn xbpq_inferred_rotation_probes_and_admits_the_last_matching_rule() {
+    use axum::{http::StatusCode, response::IntoResponse, Json};
+    for explicit in [0, 12] {
+        let proxy = crate::csp::http_context::test_support::serve(move |request| {
+            match request.uri.path() {
+                "/search/repositories" => Json(json!({"items":[{"full_name":"fixture/rotate","default_branch":"main"}]})).into_response(),
+                path if path.ends_with("/git/trees/main") => Json(json!({"tree":[{"path":"tvbox.json","type":"blob","size":1200}]})).into_response(),
+                path if path.ends_with("/tvbox.json") => {
+                    let mut sites: Vec<_> = (0..explicit).map(|i| json!({"key":format!("explicit{i}"),"type":3,
+                        "api":format!("csp_{}", Xbpq::CLASS),"ext":format!("./rules/explicit{i}")})).collect();
+                    let api = if explicit == 0 { "csp_Unknown" } else { "csp_xBPQ" };
+                    sites.extend((0..25).map(|i| json!({"key":format!("alias{i}"),"type":3,
+                        "api":api,"ext":format!("./rules/alias{i}")})));
+                    Json(json!({"sites":sites})).into_response()
+                }
+                path if path.ends_with("/rules/alias24") => Json(xbpq_rules("http://catalogue.invalid")).into_response(),
+                "/items/1/1" => "<entry><title>First</title><id>entry-one</id></entry>".into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }).await;
+        let state = tests::fixture().await;
+        configure(&state, &proxy.url, false).unwrap();
+        edit(&state.data_dir, |s| s.xbpq_rule_round = if explicit == 0 { 13 } else { 25 }).unwrap();
+        let scan = scan_at(&state, "http://github.invalid", "http://raw.invalid").await.unwrap();
+        let hits = proxy.hits.lock().unwrap();
+        let paths: Vec<_> = hits.iter().map(|hit| hit.uri.path()).filter(|path| path.contains("/rules/")).collect();
+        assert_eq!(paths.len(), MAX_XBPQ_RULES);
+        assert_eq!(paths.iter().collect::<HashSet<_>>().len(), MAX_XBPQ_RULES);
+        assert!(paths.iter().any(|path| path.ends_with("/rules/alias24")), "explicit: {explicit}");
+        assert!(hits.iter().any(|hit| hit.uri.path() == "/items/1/1"));
+        let tail = scan["candidates"].as_array().unwrap().iter().find(|row| row["key"] == "alias24").unwrap();
+        assert_eq!(tail["api"], format!("csp_{}", Xbpq::CLASS));
+        assert_eq!(tail["status"], "ready");
+    }
+}
+
+#[tokio::test]
+async fn xbpq_downloaded_rules_reach_catalogues_under_local_and_global_pressure() {
+    use axum::{http::StatusCode, response::IntoResponse, Json};
+    let mut missing = Vec::new();
+    for inline in [0, MAX_NATIVE_CANDIDATES] {
+        let proxy = crate::csp::http_context::test_support::serve(move |request| {
+            match request.uri.path() {
+                "/search/repositories" => Json(json!({"items":[{"full_name":"fixture/mixed","default_branch":"main"}]})).into_response(),
+                path if path.ends_with("/git/trees/main") => Json(json!({"tree":[{"path":"tvbox.json","type":"blob","size":1200}]})).into_response(),
+                path if path.ends_with("/tvbox.json") => {
+                    let mut sites: Vec<_> = (0..MAX_NATIVE_CANDIDATES).map(|i| json!({
+                        "key":format!("cms{i}"),"type":1,"api":format!("http://cms.invalid/{i}")
+                    })).collect();
+                    sites.extend((0..inline).map(|i| json!({"key":format!("inline{i}"),"type":3,
+                        "api":format!("csp_{}", Xbpq::CLASS),"ext":xbpq_rules(&format!("http://inline{i}.invalid"))})));
+                    sites.extend((0..25).map(|i| json!({"key":format!("r{i}"),"type":3,
+                        "api":"csp_Unknown","ext":format!("./rules/r{i}")})));
+                    Json(json!({"sites":sites})).into_response()
+                }
+                path if path.contains("/rules/") => Json(xbpq_rules(&format!("http://{}.invalid", path.rsplit('/').next().unwrap()))).into_response(),
+                "/items/1/1" => "<entry><title>First</title><id>entry-one</id></entry>".into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }).await;
+        let state = tests::fixture().await;
+        configure(&state, &proxy.url, false).unwrap();
+        edit(&state.data_dir, |s| s.xbpq_rule_round = 13).unwrap();
+        let scan = scan_at(&state, "http://github.invalid", "http://raw.invalid").await.unwrap();
+        let rows = scan["candidates"].as_array().unwrap();
+        assert_eq!(scan["coverage"]["nativeCandidates"], MAX_NATIVE_CANDIDATES);
+        assert!(rows.iter().filter(|c| c["kind"] == 1).count() >= RESERVED_CMS_CANDIDATES);
+        let hits = proxy.hits.lock().unwrap();
+        let requests: Vec<_> = hits.iter().filter(|h| h.uri.path().contains("/rules/")).collect();
+        assert_eq!(requests.len(), MAX_XBPQ_RULES);
+        assert!(requests.iter().any(|h| h.uri.path().ends_with("/rules/r24")));
+        for hit in requests {
+            let key = hit.uri.path().rsplit('/').next().unwrap();
+            let host = format!("{key}.invalid");
+            // Both the home sample and the first category use this fixture's list URL.
+            let probes = hits.iter().filter(|h| h.uri.host() == Some(&host) && h.uri.path() == "/items/1/1").count();
+            if probes == 0 {
+                missing.push((inline, key.to_owned()));
+                continue;
+            }
+            assert_eq!(probes, 2);
+            assert!(rows.iter().any(|c| c["key"] == key && c["status"] == "ready" && c["installed"] == false));
+        }
+    }
+    assert!(missing.is_empty(), "downloaded but not probed (inline count, key): {missing:?}");
+}
+
+#[test]
+fn xbpq_rule_admission_replaces_only_redundant_valid_variants_with_duplicate_keys() {
+    let api = format!("csp_{}", Xbpq::CLASS);
+    let mut sites = vec![json!({"key":"first","type":3,"api":"csp_SeedHub","ext":{"site":"http://seed.invalid"}})];
+    sites.extend((0..MAX_NATIVE_CANDIDATES - 1).map(|i| json!({"key":"same","type":3,"api":api,
+        "ext":xbpq_rules(&format!("http://inline{i}.invalid"))})));
+    sites.push(json!({"key":"same","type":3,"api":api,"ext":{"标题":"missing"}}));
+    sites.push(json!({"key":"remote","type":3,"api":api,"ext":"./rule"}));
+    let rules = DiscoveryRules::from([("http://raw.invalid/rule".into(), Ok(xbpq_rules("http://last.invalid")))]);
+    let rows = candidates_with_rules(&json!({"sites":sites}), "fixture/mixed", "http://raw.invalid/config.json",
+        Some(&rules), XBPQ_RULE_BUDGET);
+    assert_eq!(rows.len(), MAX_NATIVE_CANDIDATES + 1);
+    assert_eq!(rows[0].key, "first");
+    assert!(rows[1].ext.contains("inline0.invalid"));
+    assert!(rows.iter().any(|c| c.status == "needsConfiguration"));
+    assert!(!rows.iter().any(|c| c.ext.contains("inline34.invalid")));
+    assert_eq!(rows.last().unwrap().key, "remote");
+}
+
+#[tokio::test]
+async fn xbpq_rule_rotation_preserves_verified_identity_on_reopen_but_not_after_a_real_failure() {
+    use axum::{http::StatusCode, response::IntoResponse, Json};
+    use std::sync::atomic::AtomicUsize;
+
+    let mode = Arc::new(AtomicUsize::new(0));
+    let response = mode.clone();
+    let proxy = crate::csp::http_context::test_support::serve(move |request| {
+        let stage = response.load(Ordering::Relaxed);
+        match request.uri.path() {
+            "/search/repositories" if stage == 3 => StatusCode::BAD_GATEWAY.into_response(),
+            "/search/repositories" => Json(json!({"items":[{"full_name":"fixture/round","default_branch":"main"}]})).into_response(),
+            path if path.ends_with("/git/trees/main") => Json(json!({"tree":[{"path":"tvbox.json","type":"blob","size":1200}]})).into_response(),
+            path if path.ends_with("/tvbox.json") => {
+                let count = if stage == 2 { 0 } else { 13 };
+                let sites: Vec<_> = (0..count).map(|i| json!({"key":format!("r{i}"),"type":3,
+                    "api":format!("csp_{}", Xbpq::CLASS),"ext":format!("./rules/r{i}")})).collect();
+                Json(json!({"sites":sites})).into_response()
+            }
+            path if path.ends_with("/rules/r11") && stage == 1 => StatusCode::NOT_FOUND.into_response(),
+            path if path.ends_with("/rules/r12") => Json(json!({"编码":"gb2312","分类":"栏目$1",
+                "分类url":"http://r12.invalid/items/{cateId}/{catePg}","标题":"<title>&&</title>"})).into_response(),
+            path if path.contains("/rules/") => Json(xbpq_rules(&format!("http://{}.invalid", path.rsplit('/').next().unwrap()))).into_response(),
+            "/items/1/1" => "<entry><title>One</title><id>one</id></entry>".into_response(),
+            _ => StatusCode::BAD_REQUEST.into_response(),
+        }
+    }).await;
+    let state = tests::fixture().await;
+    configure(&state, &proxy.url, false).unwrap();
+    let dir = state.data_dir.clone();
+    std::fs::write(dir.join(FILE), b"{\"candidates\":[]}").unwrap();
+    let scan = |state: Arc<AppState>| async move {
+        scan_at(&state, "http://github.invalid", "http://raw.invalid").await.unwrap()
+    };
+    let rule_hits = || std::mem::take(&mut *proxy.hits.lock().unwrap()).into_iter()
+        .filter(|hit| hit.uri.path().contains("/rules/"))
+        .map(|hit| hit.uri.path().rsplit('/').next().unwrap().to_owned()).collect::<Vec<_>>();
+    let row = |value: &Value, key: &str| value["candidates"].as_array().unwrap().iter()
+        .find(|entry| entry["key"] == key).unwrap().clone();
+    let first = scan(state.clone()).await;
+    assert_eq!(first["xbpqRuleRound"], 1);
+    let hits = rule_hits();
+    assert_eq!(hits.len(), 12);
+    assert_eq!(hits.into_iter().collect::<HashSet<_>>(), (0..12).map(|i| format!("r{i}")).collect());
+    let pending = row(&first, "r12");
+    assert_eq!(pending["status"], "deferred");
+    assert_eq!(pending["checkedAt"], 0);
+    assert!(enable(&state, pending["id"].as_str().unwrap()).await.is_err());
+    let ready = row(&first, "r11");
+    assert_eq!(ready["status"], "ready");
+    enable(&state, ready["id"].as_str().unwrap()).await.unwrap();
+    edit(&dir, |s| s.candidates.iter_mut().find(|c| c.key == "r11").unwrap().checked_at = 17).unwrap();
+    drop(state);
+    let reopened = AppState::bootstrap(dir.clone()).await.unwrap();
+    let restored = status(&reopened).unwrap();
+    assert_eq!(restored["xbpqRuleRound"], 1);
+    assert!(rule_hits().is_empty());
+    let installed = row(&restored, "r11");
+    assert_eq!(installed["installed"], true);
+    let second = scan(reopened.clone()).await;
+    assert_eq!(second["xbpqRuleRound"], 2);
+    let hits = rule_hits();
+    assert_eq!(hits.len(), 12);
+    assert!(hits.contains(&"r12".into()) && !hits.contains(&"r11".into()));
+    assert_eq!(row(&second, "r11"), installed);
+    assert_eq!(row(&second, "r12")["id"], pending["id"]);
+    assert_eq!(row(&second, "r12")["status"], "needsConfiguration");
+    assert!(second["notices"][0]["text"].as_str().unwrap().contains("11 个通过"));
+    mode.store(1, Ordering::Relaxed);
+    let third = scan(reopened.clone()).await;
+    let failure = row(&third, "r11");
+    assert_eq!(failure["id"], ready["id"]);
+    assert_eq!(failure["status"], "failed");
+    assert_eq!(failure["message"], "CSP 规则文件请求失败（HTTP 404）");
+    assert_eq!(failure["installed"], true);
+    assert_eq!(row(&third, "r12"), row(&second, "r12"));
+    assert_eq!(rule_hits().iter().filter(|key| *key == "r11").count(), 1);
+    for stage in [2, 3] {
+        mode.store(stage, Ordering::Relaxed);
+        assert_eq!(scan(reopened.clone()).await["xbpqRuleRound"], 3);
+        assert!(rule_hits().is_empty());
+    }
+}
+
+#[test]
+fn xbpq_child_rotation_numbers_multi_repo_duplicates_before_parent_filtering() {
+    let url = |i| format!("http://rules.invalid/{i}");
+    let configs = [vec![0, 1, 4, 6, 8, 10, 12], vec![1, 2, 5, 7, 9, 11, 13], vec![0, 2, 3, 8, 14, 15]]
+        .into_iter().enumerate().map(|(i, entries)| {
+            let sites: Vec<_> = entries.into_iter().map(|n| json!({"type":3, "api":format!("csp_{}", Xbpq::CLASS), "ext":url(n)})).collect();
+            (format!("fixture/repo-{i}"), url(i as i32), json!({"sites":sites}))
+        }).collect::<Vec<_>>();
+    let mut covered = HashSet::new();
+    for round in 0..=13 {
+        let parents: DiscoveryRules = [0, 2, 4, 5, 17, 18, 19, 6 + 2 * (round % 13 % 3) as i32]
+            .into_iter().map(|n| (url(n), Err(XBPQ_RULE_TIMEOUT.into()))).collect();
+        let batch = xbpq_rule_batch(&configs, &parents, 4, round);
+        if round == 0 || round == 13 {
+            assert_eq!(batch[..4], [1, 7, 3, 8].map(url));
+        }
+        let mut scheduled: HashSet<_> = parents.into_keys().collect();
+        for key in batch.into_iter().take(4) { assert!(scheduled.insert(key)); }
+        assert_eq!(scheduled.len(), 12);
+        covered.extend(scheduled);
+    }
+    assert!((0..16).all(|i| covered.contains(&url(i))));
+}
+
+#[tokio::test]
+async fn xbpq_legacy_budget_only_changes_the_read_view_and_not_real_timeouts() {
+    let state = tests::fixture().await;
+    edit(&state.data_dir, |s| {
+        for message in [XBPQ_RULE_BUDGET, XBPQ_RULE_TIMEOUT] {
+            s.candidates.push(Candidate { kind: Some(3), api: format!("csp_{}", Xbpq::CLASS),
+                ext: "http://rules.invalid/example".into(), message: message.into(),
+                status: "failed".into(), checked_at: 123, ..Default::default() });
+        }
+    }).unwrap();
+    let before = std::fs::read(state.data_dir.join(FILE)).unwrap();
+    let view = status(&state).unwrap();
+    assert_eq!(view["candidates"][0]["status"], "deferred");
+    assert_eq!(view["candidates"][0]["checkedAt"], 0);
+    assert_eq!(view["candidates"][1]["status"], "failed");
+    assert_eq!(view["candidates"][1]["checkedAt"], 123);
+    assert_eq!(std::fs::read(state.data_dir.join(FILE)).unwrap(), before);
+}
+
+#[tokio::test]
+async fn xbpq_rule_rotation_does_not_let_deferred_pools_hide_a_measured_tail_failure() {
+    use axum::{http::StatusCode, response::IntoResponse, Json};
+    use std::sync::atomic::AtomicUsize;
+    let mode = Arc::new(AtomicUsize::new(0));
+    let response = mode.clone();
+    let proxy = crate::csp::http_context::test_support::serve(move |request| {
+        match request.uri.path() {
+            "/search/repositories" => Json(json!({"items":[{"full_name":"fixture/rotate","default_branch":"main"}]})).into_response(),
+            path if path.ends_with("/git/trees/main") => Json(json!({"tree":[{"path":"tvbox.json","type":"blob","size":1200}]})).into_response(),
+            path if path.ends_with("/tvbox.json") => {
+                let mut sites: Vec<_> = (0..21).map(|i| json!({"key":format!("r{i}"),"type":3,
+                    "api":format!("csp_{}", Xbpq::CLASS),"ext":format!("./rules/r{i}")})).collect();
+                sites.push(json!({"key":"existing","type":3,"api":format!("csp_{}", Xbpq::CLASS),"ext":{}}));
+                Json(json!({"sites":sites, "urls":["./child.txt"]})).into_response()
+            }
+            path if path.ends_with("/child.txt") => {
+                let sites: Vec<_> = (0..18).map(|i| json!({"key":format!("child{i}"),"type":3,
+                    "api":format!("csp_{}", Xbpq::CLASS),"ext":format!("./rules/child{i}")})).collect();
+                Json(json!({"sites":sites})).into_response()
+            }
+            path if path.ends_with("/rules/r20") && response.load(Ordering::Relaxed) == 1 => StatusCode::NOT_FOUND.into_response(),
+            path if path.ends_with("/rules/r20") && response.load(Ordering::Relaxed) == 2 => Json(json!({"编码":"gb2312"})).into_response(),
+            path if path.contains("/rules/") => Json(xbpq_rules("http://catalogue.invalid")).into_response(),
+            "/items/1/1" => "<entry><title>One</title><id>one</id></entry>".into_response(),
+            _ => StatusCode::BAD_REQUEST.into_response(),
+        }
+    }).await;
+    let state = tests::fixture().await;
+    configure(&state, &proxy.url, false).unwrap();
+    let mut identity = Value::Null;
+    for (stage, expected) in ["ready", "failed", "needsConfiguration"].into_iter().enumerate() {
+        // Parents 0..6 plus 20 are scheduled; 7..19 remain deferred ahead of the last rule.
+        edit(&state.data_dir, |s| s.xbpq_rule_round = 13).unwrap();
+        mode.store(stage, Ordering::Relaxed);
+        let scan = scan_at(&state, "http://github.invalid", "http://raw.invalid").await.unwrap();
+        let candidates = scan["candidates"].as_array().unwrap();
+        let tail = candidates.iter().find(|row| row["key"] == "r20").unwrap();
+        assert_eq!(tail["status"], expected);
+        if stage == 0 {
+            identity = tail["id"].clone();
+            enable(&state, identity.as_str().unwrap()).await.unwrap();
+        } else {
+            assert_eq!(tail["id"], identity);
+            assert_eq!(tail["installed"], true);
+        }
+        if stage == 1 { assert_eq!(tail["message"], "CSP 规则文件请求失败（HTTP 404）"); }
+        assert_eq!(proxy.hits.lock().unwrap().iter().filter(|hit| hit.uri.path().ends_with("/rules/r20")).count(), stage + 1);
+        if stage > 0 {
+            assert!(candidates.iter().any(|row| row["key"] == "existing" && row["status"] == "needsConfiguration"));
+        }
+        assert!(scan["coverage"]["nativeCandidates"].as_u64().unwrap() <= (12 + MAX_CONFIGURATION_CANDIDATES) as u64);
+    }
 }
 
 #[tokio::test]

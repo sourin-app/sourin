@@ -55,6 +55,7 @@ import 'widgets/miuix_controls.dart' as ui;
 
 import '../core/ffi.dart';
 import '../core/sourin_api.dart';
+import '../core/source_discovery.dart';
 import '../core/source_health.dart';
 import '../core/title_match.dart';
 // 聚合源的 id 与「子站清单」FFI 契约的唯一所有者都在 home_page（不许在这里再写一遍字面量）
@@ -64,6 +65,7 @@ import 'widgets/fade_in_sliver.dart';
 import 'widgets/poster_card.dart';
 import 'widgets/shelf_tabs.dart';
 import 'widgets/settings_kit.dart';
+import 'widgets/source_pan_badge.dart';
 import '../design/icons/app_icons.dart';
 
 /// 一个命中源的结果组：(provider 标识, 源显示名, 该源返回的条目)
@@ -117,6 +119,46 @@ String? aggregateChildOf(String id) {
   final j = rest.indexOf('::');
   if (j <= 0) return null;
   return rest.substring(0, j);
+}
+
+/// Search splits aggregate hits by child, but the switch dialog can mix them.
+/// A badge describes the entire group, never just the first matching item.
+String? _groupProvider(String provider, List<MediaItem> items) {
+  if (provider != kTvboxAggregateId) return provider;
+  String? child;
+  for (final item in items) {
+    if (!item.id.startsWith('$kTvboxAggregateId:')) return null;
+    final id = aggregateChildOf(item.id);
+    if (id == null || (child != null && child != id)) return null;
+    child = id;
+  }
+  return child;
+}
+
+String? sourceGroupPanLabel(String provider, List<MediaItem> items) =>
+    sourcePanLabel(providerId: _groupProvider(provider, items));
+
+Widget? sourceGroupPanBadge(
+  String provider,
+  List<MediaItem> items, {
+  double gap = 4,
+}) {
+  final id = _groupProvider(provider, items);
+  if (id == null) return null;
+  Widget? badge() {
+    final label = sourcePanLabel(providerId: id);
+    if (label == null) return null;
+    final badge = SourcePanBadge(label: label);
+    return gap == 0
+        ? badge
+        : Padding(padding: EdgeInsets.only(right: gap), child: badge);
+  }
+
+  if (!id.startsWith('github-')) return badge();
+  return ValueListenableBuilder<DiscoverySnapshot?>(
+    valueListenable: SourceDiscoveryService.current,
+    builder: (_, _, _) => badge() ?? const SizedBox.shrink(),
+  );
 }
 
 /// 把一个 `hit` 事件拆成**按源分组**的若干组
@@ -348,7 +390,7 @@ class SearchPageState extends State<SearchPage> {
       ? _hits
       : _hits.where((h) => h.name == _selectedSource).toList(growable: false);
 
-  /// 左栏数据：null = 不画左栏（一个源的命中都还没有 ⇒ 无源可切）
+  /// 窄屏文字标签只需名称和数量；宽屏直接使用命中组保留子源身份。
   ///
   /// 每行 = (源显示名, 该源条数)；顺序跟随 `_hits`（匹配度降序）。
   /// 失败源不进左栏（它们在 `_SkippedList` 有专门的去处，两处不重复）。
@@ -899,7 +941,6 @@ class SearchPageState extends State<SearchPage> {
            */
           child: LayoutBuilder(
             builder: (context, cons) {
-              final rail = _sourceRailData;
               final results = CustomScrollView(
                 // ★ 主滚动区**显式 key**：门禁按 key 定位它再滚动
                 //
@@ -1204,7 +1245,7 @@ class SearchPageState extends State<SearchPage> {
                   ),
                 ],
               );
-              if (rail == null) return results;
+              if (_hits.isEmpty) return results;
               if (cons.maxWidth >= _kSourceRailBreakpoint) {
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1214,7 +1255,7 @@ class SearchPageState extends State<SearchPage> {
                       child: _SourceRail(
                         key: const ValueKey<String>('search-source-rail'),
                         selected: _selectedSource,
-                        sources: rail,
+                        sources: _hits,
                         onSelect: (name) =>
                             setState(() => _selectedSource = name),
                       ),
@@ -1229,7 +1270,7 @@ class SearchPageState extends State<SearchPage> {
                   _SourceChips(
                     key: const ValueKey<String>('search-source-chips'),
                     selected: _selectedSource,
-                    sources: rail,
+                    sources: _sourceRailData!,
                     onSelect: (name) => setState(() => _selectedSource = name),
                   ),
                   Expanded(child: results),
@@ -1441,10 +1482,15 @@ class _ResultGroup extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: Sp.x2),
-                    Text(
-                      group.name,
-                      style: TextStyle(
-                        /*
+                    if (sourceGroupPanBadge(group.provider, group.items)
+                        case final badge?) badge,
+                    Flexible(
+                      child: Text(
+                        group.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          /*
                      * ★★★ 2026-10-09（Owner 第 12 条「文字大小/粗细不一致」）
                      *     这里原本是 `FontSizes.base`(16)，已统一为 `lg`(20)。
                      * ```text
@@ -1462,9 +1508,10 @@ class _ResultGroup extends StatelessWidget {
                      *    不要因为「搜索页字小一点更紧凑」再把它改回 base ——
                      *    那会让同角色刻度再次分裂。
                      */
-                        fontSize: FontSizes.lg,
-                        fontWeight: FontWeight.w600,
-                        color: colors.onSurface,
+                          fontSize: FontSizes.lg,
+                          fontWeight: FontWeight.w600,
+                          color: colors.onSurface,
+                        ),
                       ),
                     ),
                     const SizedBox(width: Sp.x2),
@@ -1780,7 +1827,7 @@ class _SourceRail extends StatelessWidget {
   });
 
   final String? selected;
-  final List<({String name, int count})> sources;
+  final List<SearchHitGroup> sources;
   final ValueChanged<String?> onSelect;
 
   @override
@@ -1805,7 +1852,7 @@ class _SourceRail extends StatelessWidget {
             return _sourceRow(
               context,
               name: '全部',
-              count: sources.fold(0, (n, s) => n + s.count),
+              count: sources.fold(0, (n, s) => n + s.items.length),
               rowKey: const ValueKey<String>('search-source-all'),
               isAll: true,
             );
@@ -1814,7 +1861,8 @@ class _SourceRail extends StatelessWidget {
           return _sourceRow(
             context,
             name: s.name,
-            count: s.count,
+            count: s.items.length,
+            panBadge: sourceGroupPanBadge(s.provider, s.items, gap: 0),
             isAll: false,
           );
         },
@@ -1827,6 +1875,7 @@ class _SourceRail extends StatelessWidget {
     required String name,
     required int count,
     required bool isAll,
+    Widget? panBadge,
     Key? rowKey,
   }) {
     final c = miuix.MiuixTheme.of(context).colors;
@@ -1847,6 +1896,7 @@ class _SourceRail extends StatelessWidget {
             ),
             child: miuix.MiuixBasicComponent(
               role: miuix.MiuixBasicComponentRole.tab,
+              startAction: panBadge,
               content: [
                 Text(
                   name,

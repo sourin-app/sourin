@@ -42,6 +42,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/sourin_api.dart';
 import '../../core/title_match.dart';
+import '../search_page.dart' show sourceGroupPanBadge;
 import 'app_dialog_shell.dart';
 import 'overlay_motion.dart';
 import '../tokens.dart';
@@ -603,12 +604,18 @@ class _CandidateBlock extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: Sp.x2),
-              Text(
-                candidate.providerName,
-                style: TextStyle(
-                  fontSize: FontSizes.sm,
-                  fontWeight: FontWeight.w600,
-                  color: colors.onSurface,
+              if (sourceGroupPanBadge(candidate.provider, candidate.items)
+                  case final badge?) badge,
+              Flexible(
+                child: Text(
+                  candidate.providerName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: FontSizes.sm,
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurface,
+                  ),
                 ),
               ),
               const SizedBox(width: Sp.x2),

@@ -64,6 +64,7 @@ import '../core/sourin_api.dart';
 import '../core/source_health.dart';
 import '../core/ui_prefs.dart';
 import 'live_availability.dart';
+import 'browse_page.dart';
 import 'tokens.dart';
 import 'widgets/fade_in_sliver.dart';
 import 'widgets/poster_card.dart';
@@ -2413,6 +2414,21 @@ class HomePageState extends State<HomePage> {
 
   void _openDetail(MediaItem item) {
     final (provider, id) = _splitKey(item.id);
+    if (item.note?.trim() == '目录' && provider.isNotEmpty && id.isNotEmpty) {
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => BrowsePage(
+            provider: provider,
+            categoryId: id,
+            title: item.title,
+            onOpenDetail: widget.onOpenDetail,
+            isTv: widget.isTv,
+            isDirectory: true,
+          ),
+        ),
+      );
+      return;
+    }
     widget.onOpenDetail?.call(provider, id);
   }
 
@@ -4064,6 +4080,7 @@ class _AggChannelRail extends StatelessWidget {
           return Center(
             child: SourcePill(
               label: ch.name,
+              providerId: ch.id,
               active: active,
               secondary: true,
               onTap: () => onSelect(ch.id),

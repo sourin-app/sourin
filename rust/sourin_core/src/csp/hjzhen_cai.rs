@@ -588,6 +588,14 @@ impl CspSite for HJZhenCai {
 
 /// `ajax/suggest` 的 JSON → 条目（字段：id / name / pic / remark）
 pub fn parse_suggest(v: &serde_json::Value) -> Vec<CspItem> {
+    parse_suggest_with(v, Some, |url| url.starts_with("http").then(|| url.to_owned()))
+}
+
+pub(super) fn parse_suggest_with(
+    v: &serde_json::Value,
+    detail: impl Fn(String) -> Option<String>,
+    cover: impl Fn(&str) -> Option<String>,
+) -> Vec<CspItem> {
     let mut out: Vec<CspItem> = Vec::new();
     let Some(arr) = v.get("list").and_then(|x| x.as_array()) else {
         return out;
@@ -606,14 +614,11 @@ pub fn parse_suggest(v: &serde_json::Value) -> Vec<CspItem> {
         if id.is_empty() || title.is_empty() {
             continue;
         }
+        let Some(id) = detail(id) else { continue; };
         out.push(CspItem {
             id,
             title,
-            cover: it
-                .get("pic")
-                .and_then(|x| x.as_str())
-                .map(|s| s.to_string())
-                .filter(|s| s.starts_with("http")),
+            cover: it.get("pic").and_then(|x| x.as_str()).and_then(&cover),
             subtitle: it
                 .get("remark")
                 .and_then(|x| x.as_str())

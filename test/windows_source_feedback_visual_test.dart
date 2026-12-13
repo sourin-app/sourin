@@ -51,7 +51,7 @@ void main() {
         'source_discovery_status' => {
           'candidates':[for (var i = 0; i < 12; i++) {
             'id':'candidate-$i', 'name':'订阅候选 ${i + 1}', 'repository':'fixture/sources',
-            'status':'unsupported', 'message':'这是 CSP 源，需通过完整 TVBox 订阅导入其配置；自动发现目前只校验采集接口',
+            'status':'unsupported', 'message':'请在源管理中选择本机目录，远端订阅不能授权访问本机文件',
           }],
         },
         _ => throw StateError('Unexpected command: $command'),
@@ -93,7 +93,7 @@ void main() {
       await capture('subscription-address');
       await mount(const SizedBox.shrink());
       await mount(const SourceDiscoveryPage());
-      final counts = find.text('通过 0 · 类型不支持 12 · 校验失败 0');
+      final counts = find.text('通过 0 · 暂不支持自动校验 12 · 校验失败 0');
       await tester.ensureVisible(counts);
       await tester.pumpAndSettle();
       expect(counts.hitTestable(), findsOneWidget);

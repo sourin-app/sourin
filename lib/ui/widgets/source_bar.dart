@@ -31,7 +31,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../tokens.dart';
 import 'motion_prefs.dart';
+import 'source_pan_badge.dart';
 import '../../core/sourin_api.dart';
+import '../../core/source_discovery.dart';
 import '../../design/icons/app_icons.dart';
 
 /// ★★★ 源条的**可见性判据** —— 照抄原版 `stores/app.ts` 的 `enabledProviders`
@@ -379,6 +381,7 @@ class _SourceBarState extends State<SourceBar> {
                         key: _pillKeys[s.id],
                         child: SourcePill(
                           label: s.name,
+                          providerId: s.id,
                           icon: s.icon,
                           active: active,
                           focused: focused,
@@ -477,6 +480,7 @@ class SourcePill extends StatelessWidget {
   const SourcePill({
     super.key,
     required this.label,
+    this.providerId,
     this.icon,
     required this.active,
     this.focused = false,
@@ -487,6 +491,7 @@ class SourcePill extends StatelessWidget {
 
   /// 药丸文字（源名 / 渠道名）
   final String label;
+  final String? providerId;
 
   /// 源图标（emoji/单字短文本才画；URL 或超长文本 ⇒ 忽略，见 build 内规则）
   final String? icon;
@@ -515,8 +520,19 @@ class SourcePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (providerId?.startsWith('github-') == true) {
+      return ValueListenableBuilder<DiscoverySnapshot?>(
+        valueListenable: SourceDiscoveryService.current,
+        builder: (context, _, _) => _buildPill(context),
+      );
+    }
+    return _buildPill(context);
+  }
+
+  Widget _buildPill(BuildContext context) {
     final colors = miuix.MiuixTheme.of(context).colors;
     final iconText = _shortIconText;
+    final pan = sourcePanLabel(providerId: providerId);
     final dark = colors.background.computeLuminance() < .5;
     final selectedText = dark
         ? const Color(0xff9dbfff)
@@ -538,7 +554,9 @@ class SourcePill extends StatelessWidget {
         fontWeight: active ? FontWeight.w600 : FontWeight.w400,
         height: 1.25,
       ),
-      avatar: iconText == null ? null : Text(iconText),
+      avatar: pan != null
+          ? SourcePanBadge(label: pan)
+          : iconText == null ? null : Text(iconText),
       label: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 168),
         child: Text(

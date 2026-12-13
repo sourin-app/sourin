@@ -176,6 +176,7 @@ import 'widgets/player_settings_sheet.dart';
 import 'widgets/provider_login_panel.dart';
 import 'widgets/pan_qr_login_dialog.dart' show panKindOfProvider, showPanQrLoginDialog;
 import 'widgets/provider_name.dart';
+import 'widgets/source_pan_badge.dart';
 import 'widgets/skip_marker_dialog.dart';
 import '../core/skip_window.dart' show SkipWindow, skipTarget, windowsOf;
 import '../core/skip_memory.dart' show classifyIntroMemorySeek;
@@ -606,13 +607,7 @@ bool isPanShareUrl(String url) {
   } catch (_) {
     return false; // 解析不了 ⇒ 不是（不是"当作网盘去问一遍"）
   }
-  if (parsed.scheme != 'http' && parsed.scheme != 'https') return false;
-  final host = parsed.host.toLowerCase();
-  if (host.isEmpty) return false;
-  for (final d in kPanShareHosts) {
-    if (host == d || host.endsWith('.$d')) return true;
-  }
-  return false;
+  return panShareHostKind(parsed) != null;
 }
 
 /// 网盘族的**主域名表**（与 Rust `pan.rs::detect_kind` 的域名逐字同源）
@@ -620,23 +615,7 @@ bool isPanShareUrl(String url) {
 /// ⚠️ 增补域名时必须**同时**动 Rust 侧 —— 两侧不同步的后果是"Dart 认为是网盘、
 /// Rust 认不出来"（Rust 会回 `bad + 链接格式无效`，比不标更糟）。
 @visibleForTesting
-const List<String> kPanShareHosts = <String>[
-  'pan.quark.cn', // 夸克
-  'drive.uc.cn', // UC
-  'pan.baidu.com', // 百度
-  'aliyundrive.com', // 阿里云盘
-  'alipan.com', // 阿里云盘（新域名）
-  '123pan.com', // 123
-  '123684.com',
-  '123pan.cn',
-  '115.com', // 115
-  '115cdn.com',
-  'anxia.com',
-  'cloud.189.cn', // 天翼
-  'guangyapan.com', // 光鸭
-  'pan.xunlei.com', // 迅雷
-  'xunlei.com',
-];
+final List<String> kPanShareHosts = List.unmodifiable(panShareHostKinds.keys);
 
 /// ★★★ ②（2026-11-01，lead 批复）：「候选为什么空 / 被摘了几条」的**留痕串**
 ///
@@ -4717,7 +4696,10 @@ class _PlayerPageState extends State<PlayerPage>
     _player = AppPlayer(
       beforeDispose: _retireNativePlayer,
       configuration: PlayerConfiguration(
-        logLevel: Platform.isWindows ? MPVLogLevel.warn : MPVLogLevel.error,
+        // Desktop libmpv can emit HTTP status clues at warning level.
+        logLevel: Platform.isWindows || Platform.isMacOS
+            ? MPVLogLevel.warn
+            : MPVLogLevel.error,
         /*
          * ★ `libass: true` 是 ASS 字幕开关
          *
@@ -5038,13 +5020,13 @@ class _PlayerPageState extends State<PlayerPage>
        * 收弹幕与发弹幕本来就是两种能力（很多源只能收不能发）。
        */
       canSend = danmakuSendAllowed(list, id);
-      debugPrint('[PLAYER] 源 $id 可发送弹幕 = $canSend');
+      debugPrint('[PLAYER] 当前源可发送弹幕 = $canSend');
     } catch (e) {
       /*
        * 查不到 ⇒ **当作不能发**（安全方向，见字段注释），但要留痕：
        * 排查「为什么这个源没有发送入口」时需要这条日志。
        */
-      debugPrint('[PLAYER] 取源能力失败（按不可发送处理）: $e');
+      debugPrint('[PLAYER] 取源能力失败（按不可发送处理）');
       canSend = false;
     }
     if (!mounted || _provider != playbackProvider) return;
@@ -5410,8 +5392,9 @@ class _PlayerPageState extends State<PlayerPage>
     AppLog.write(
       'PLAY',
       emptyCandidateLogLine(
-        provider: _provider,
-        contentId: _contentId,
+        // Keep raw keys only in the in-memory deduplication set above.
+        provider: '[redacted]',
+        contentId: '[redacted]',
         empty: list.isEmpty,
         droppedCount: dropped,
         droppedReasons: StreamPreparer.lastDroppedReasons,
@@ -7640,7 +7623,7 @@ class _PlayerPageState extends State<PlayerPage>
           );
         } catch (e) {
           // ★ 镜像那条读失败**绝不影响续播** —— 会话自己的键已经拿到了
-          debugPrint('[PLAYER] 读镜像进度失败（忽略，用本键那条）: $e');
+          debugPrint('[PLAYER] 读镜像进度失败（忽略，用本键那条）');
         }
       }
       /*
@@ -7668,8 +7651,7 @@ class _PlayerPageState extends State<PlayerPage>
           peer.episodeId!.isNotEmpty &&
           peer.episodeId != widget.originEpisodeId) {
         debugPrint(
-          '[PLAYER] 本地会话：镜像那条的站点集（${peer.episodeId}）'
-          '与本集（${widget.originEpisodeId}）对不上 ⇒ 丢弃该镜像，'
+          '[PLAYER] 本地会话：镜像进度与本集对不上 ⇒ 丢弃该镜像，'
           '回落到本会话自己的进度',
         );
         peer = null;
@@ -7714,7 +7696,7 @@ class _PlayerPageState extends State<PlayerPage>
         progressEpisodeId: p.episodeId,
         currentEpisodeId: curEpId,
       )) {
-        debugPrint('[PLAYER] 进度属于另一集（${p.episodeId} ≠ $curEpId），不续播');
+        debugPrint('[PLAYER] 进度属于另一集，不续播');
         return;
       }
 
@@ -7773,7 +7755,7 @@ class _PlayerPageState extends State<PlayerPage>
       debugPrint('[PLAYER] ★ 检测到上次进度 ${pos}s，将续播');
     } catch (e) {
       // 读进度失败不该影响播放（原版：`catch { /* 无进度不影响播放 */ }`）
-      debugPrint('[PLAYER] 读播放进度失败（按从头播处理）: $e');
+      debugPrint('[PLAYER] 读播放进度失败（按从头播处理）');
     }
   }
 
@@ -7830,7 +7812,7 @@ class _PlayerPageState extends State<PlayerPage>
             mirrorTarget.mediaId,
           );
         } catch (e) {
-          debugPrint('[PLAYER] 读目标集镜像进度失败（忽略）: $e');
+          debugPrint('[PLAYER] 读目标集镜像进度失败（忽略）');
         }
       }
       /*
@@ -7854,7 +7836,7 @@ class _PlayerPageState extends State<PlayerPage>
           currentEpisodeId: target,
         )) {
           debugPrint(
-            '[PLAYER] 目标集 $target 的候选进度属于另一集（${candidate.episodeId}），丢弃',
+            '[PLAYER] 目标集候选进度属于另一集，丢弃',
           );
           return null;
         }
@@ -7862,7 +7844,7 @@ class _PlayerPageState extends State<PlayerPage>
           progressEpisodeId: candidate.episodeId,
           currentEpisodeId: target,
         )) {
-          debugPrint('[PLAYER] 候选记录（集=${candidate.episodeId}）≠ 目标集 $target，丢弃');
+          debugPrint('[PLAYER] 候选进度不匹配目标集，丢弃');
           return null;
         }
         return candidate;
@@ -7879,12 +7861,12 @@ class _PlayerPageState extends State<PlayerPage>
       if (pos <= 5) return null;
       // ③ 快看完了不提示（剩不到 10 秒 ⇒ 从头播）—— 与 `_prepareResume` 同义
       if (p.duration > 0 && pos >= p.duration - 10) {
-        debugPrint('[PLAYER] 目标集 $target 上次已看到 $pos/${p.duration}s（快结束），不提示');
+        debugPrint('[PLAYER] 目标集上次已看到 $pos/${p.duration}s（快结束），不提示');
         return null;
       }
       return p;
     } catch (e) {
-      debugPrint('[PLAYER] 读目标集进度失败（不提示）: $e');
+      debugPrint('[PLAYER] 读目标集进度失败（不提示）');
       return null;
     }
   }
@@ -13859,8 +13841,7 @@ class _PlayerPageState extends State<PlayerPage>
     );
     if (req.isSameSessionAs(cur)) {
       debugPrint(
-        '[PLAYER] applySession：同一会话 ⇒ 不重启 '
-        '(${req.provider}:${req.id} ep=${req.episodeId} src=${req.sourceCode})',
+        '[PLAYER] applySession：同一会话 ⇒ 不重启',
       );
       return;
     }
@@ -13870,9 +13851,7 @@ class _PlayerPageState extends State<PlayerPage>
     ++_seekToken;
 
     debugPrint(
-      '[PLAYER] applySession：换会话 ⇒ ${req.provider}:${req.id} '
-      'ep=${req.episodeId ?? "(无)"} src=${req.sourceCode ?? "(默认)"} '
-      '共 ${req.episodes.length} 集',
+      '[PLAYER] applySession：换会话 ⇒ 共 ${req.episodes.length} 集',
     );
 
     /*
@@ -14290,7 +14269,7 @@ class _PlayerPageState extends State<PlayerPage>
     if (id == _lastReportedEpisodeId) return;
     _lastReportedEpisodeId = id;
     debugPrint(
-      '[PLAYER] 当前集变化 ⇒ ${id ?? "(无)"}'
+      '[PLAYER] 当前集变化'
       '（第 ${_epIndex + 1}/${_episodes.length} 集）',
     );
     _onEpisodeChanged?.call(id);
@@ -27253,6 +27232,10 @@ class _StreamSheet extends StatelessWidget {
                         //     是什么"的属性，与名字同级。
                         title: Row(
                           children: [
+                            if (linePanLabel(s.url, checkedKind: pan?.kind) case final label?) ...[
+                              SourcePanBadge(label: label),
+                              const SizedBox(width: Sp.x1),
+                            ],
                             Flexible(
                               child: Text(
                                 rowTitle,

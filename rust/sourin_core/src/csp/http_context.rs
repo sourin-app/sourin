@@ -64,6 +64,10 @@ impl CspHttpContext {
         *self.cached.lock().unwrap() = None;
     }
 
+    pub(super) fn is_discovery(&self) -> Result<bool, String> {
+        Ok(self.discovery_proxy.read().map_err(|_| "HTTP 请求策略忙")?.is_some())
+    }
+
     /// Remote configuration can introduce another target after discovery has
     /// checked the outer URL. Check that target before its first request too.
     pub(crate) fn check_url(&self, url: &str) -> Result<(), String> {
@@ -72,8 +76,7 @@ impl CspHttpContext {
             || !url.username().is_empty() || url.password().is_some() {
             return Err("源地址必须是有效的 HTTP 地址".into());
         }
-        if self.discovery_proxy.read().map_err(|_| "HTTP 请求策略忙")?.is_some()
-            && !crate::source_discovery::public_url(&url) {
+        if self.is_discovery()? && !crate::source_discovery::public_url(&url) {
             return Err("源发现的配置包含非公开地址，未自动请求".into());
         }
         Ok(())

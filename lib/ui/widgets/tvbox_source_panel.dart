@@ -47,6 +47,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 
 import 'miuix_controls.dart' as ui;
+import 'source_pan_badge.dart';
 import 'tvbox_tool_entries.dart';
 
 import '../../core/ffi.dart' show userErrorText;
@@ -263,13 +264,19 @@ TvboxProbeResult tvboxProbeOf(TvboxUpdateItem? it) {
 ///   且用户不知道该去哪里补救（静默黑洞）。
 /// ⇒ 如实报原因 + 给出路：本仓一贯口径（宁可少一个按钮，也不给假的）。
 /// ```
-String? tvboxLastUpdateText(TvboxSourceInfo? info, {bool? needsSource}) {
+String? tvboxLastUpdateText(
+  TvboxSourceInfo? info, {
+  bool? needsSource,
+  bool subscriptionChild = false,
+}) {
   if (info == null) return null;
   // ★ 没有可更新的来源 ≠ 还没更新过 —— 这两件事不许合并成一句
   if (needsSource ?? info.needsSource) return tvboxNoSourceHint;
   if (info.lastUpdateAt <= 0) return '从未更新';
   final t = tvboxShortTime(info.lastUpdateAt);
-  return info.lastUpdateOk ? '上次更新：$t' : '上次更新失败 $t';
+  if (info.lastUpdateOk) return '上次更新：$t';
+  // Child rows inherit the subscription result, not a per-site health check.
+  return subscriptionChild ? '上次订阅更新失败 $t' : '上次更新失败 $t';
 }
 
 /// 「没有订阅链接」时的如实文案（原因 + 出路，**单一事实源**）
@@ -300,6 +307,60 @@ String tvboxShortTime(int secs) {
 /// 「上次更新」是否处于**失败态**（调用方据此红色渲染；纯函数）
 bool tvboxLastUpdateFailed(TvboxSourceInfo? info) =>
     info != null && info.lastUpdateAt > 0 && !info.lastUpdateOk;
+
+// Older PanWebShare probes joined the mirror URL and HTTP status with no
+// whitespace. Only trust that exact probe shape, including its repeated base.
+final _legacyPanProbe = RegExp(
+  r'^csp_PanWebShare 探测失败：试了 [1-9]\d* 个镜像都没打开。前 [1-5] 条失败：'
+  r'(https?://[^\s?#@；：（）]+)：HTTP ([45]\d{2})（\1/index\.php/vod/show/id/1\.html）(?:；|$)',
+);
+
+String _probeFailureSummary(String reason, String api) {
+  if (api == 'csp_Kanya' &&
+      reason == 'csp_Kanya 探测失败：network: 看鸭要求人机验证，当前未取得内容') {
+    return '站点要求人机验证，当前无法读取内容';
+  }
+  final legacy = _legacyPanProbe.firstMatch(reason);
+  if (legacy != null) {
+    return SourceFailure(httpStatus: int.parse(legacy[2]!)).safeSummary;
+  }
+  // Strip headers before looking for markers: they can themselves contain
+  // text that resembles a diagnostic or a response status.
+  final facts = reason
+      .replaceAll(RegExp(r'`https?://[^`\r\n]*`', caseSensitive: false), ' ')
+      .replaceAll(RegExp(r'https?://[^\s<>]+', caseSensitive: false), ' ')
+      .replaceAll(
+        RegExp(
+          r'\b(?:authorization|cookie|set-cookie|x-api-key)\s*[:=][^\r\n]*',
+          caseSensitive: false,
+        ),
+        ' ',
+      );
+  const prefix = ' 探测失败：';
+  final marker = facts.indexOf(prefix);
+  if (marker >= 0) {
+    final message = facts.substring(marker + prefix.length).trim();
+    if (message.contains('签名密钥未取证')) return '缺少请求签名配置';
+    if (message.contains('握手「未取证」')) return '当前版本尚未支持此源的握手协议';
+    if (message.contains('还未登录') && message.endsWith('请前往【配置中心】登录')) {
+      return '请先在配置中心登录账号';
+    }
+  }
+  return SourceFailure.fromError(facts).safeSummary;
+}
+
+String tvboxLastUpdateFailureHint(
+  TvboxSourceInfo info, {
+  bool subscriptionChild = false,
+}) {
+  final reason = info.lastUpdateError?.trim() ?? '';
+  final summary = switch (reason) {
+    '' || '更新失败（后端没有给出原因）' => '后端没有给出原因',
+    '下载配置失败：连接被拒' || '连接超时' || '请求超时' => reason,
+    _ => _probeFailureSummary(reason, info.api),
+  };
+  return subscriptionChild ? '订阅更新失败：$summary' : '失败原因：$summary';
+}
 
 /// 打开「TVBox 订阅更新」弹窗
 ///
@@ -914,13 +975,17 @@ class _TvboxUpdateDialogState extends State<TvboxUpdateDialog> {
       ),
       const SizedBox(height: Sp.x1),
       for (final s in removed.take(8))
-        Text(
-          '· ${s.name.isEmpty ? s.id : s.name}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: FontSizes.cap,
-            color: colors.onSurfaceVariant,
+        sourcePanRow(
+          providerId: s.id,
+          api: s.api,
+          text: Text(
+            '· ${s.name.isEmpty ? s.id : s.name}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              color: colors.onSurfaceVariant,
+            ),
           ),
         ),
       if (removed.length > 8)
@@ -1245,18 +1310,27 @@ class TvboxUpdateResultView extends StatelessWidget {
       const SizedBox(height: Sp.x2),
       Text('${result.needsConfiguration.length} 个站点待配置'),
       for (final site in result.needsConfiguration)
-        Text(
-          '${site.name.trim().isEmpty ? '未命名源' : site.name}：'
-          '${site.reason?.trim().isNotEmpty == true ? site.reason!.trim() : '缺少源配置'}',
-          style: TextStyle(fontSize: FontSizes.cap, color: colors.onSurfaceVariant),
+        sourcePanRow(
+          providerId: site.id,
+          api: site.api,
+          text: Text(
+            '${site.name.trim().isEmpty ? '未命名源' : site.name}：'
+            '${site.reason?.trim().isNotEmpty == true ? site.reason!.trim() : '缺少源配置'}',
+            style: TextStyle(fontSize: FontSizes.cap, color: colors.onSurfaceVariant),
+          ),
         ),
     ],
     if (result.skippedByType > 0) ...[
       const SizedBox(height: Sp.x2),
       Text('${result.skippedByType} 个订阅条目尚不兼容，未加入源列表'),
       for (final site in result.unsupported)
-        Text('${site.name.trim().isEmpty ? '未命名源' : site.name}：${_unsupportedReason(site)}',
-          style: TextStyle(fontSize: FontSizes.cap, color: colors.onSurfaceVariant)),
+        sourcePanRow(
+          api: site.api,
+          text: Text(
+            '${site.name.trim().isEmpty ? '未命名源' : site.name}：${_unsupportedReason(site)}',
+            style: TextStyle(fontSize: FontSizes.cap, color: colors.onSurfaceVariant),
+          ),
+        ),
     ],
   ];
 
@@ -1270,34 +1344,15 @@ class TvboxUpdateResultView extends StatelessWidget {
 
   Widget _failureRow(ColorScheme colors, TvboxRemoteSite site, String? reason) {
     final name = site.name.trim().isEmpty ? '未命名源' : site.name;
-    final knownVerificationFailure =
-        site.api == 'csp_Kanya' &&
-        reason == 'csp_Kanya 探测失败：network: 看鸭要求人机验证，当前未取得内容';
-    final summary = knownVerificationFailure
-        ? '站点要求人机验证，当前无法读取内容'
-        : _probeFailureSummary(reason ?? '');
-    return Text(
-      '$name：$summary',
-      style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
+    final summary = _probeFailureSummary(reason ?? '', site.api);
+    return sourcePanRow(
+      providerId: site.id,
+      api: site.api,
+      text: Text(
+        '$name：$summary',
+        style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
+      ),
     );
-  }
-
-  String _probeFailureSummary(String reason) {
-    final marker = reason.indexOf(' 探测失败：');
-    if (marker >= 0) {
-      final message = reason.substring(marker + ' 探测失败：'.length)
-          .replaceAll(RegExp(r'`https?://[^`\r\n]*`', caseSensitive: false), ' ')
-          .replaceAll(RegExp(r'https?://[^\s<>]+', caseSensitive: false), ' ')
-          .replaceAll(RegExp(r'\b(?:authorization|cookie|set-cookie|x-api-key)\s*[:=][^\r\n]*',
-              caseSensitive: false), ' ')
-          .trim();
-      if (message.contains('签名密钥未取证')) return '缺少请求签名配置';
-      if (message.contains('握手「未取证」')) return '当前版本尚未支持此源的握手协议';
-      if (message.contains('还未登录') && message.endsWith('请前往【配置中心】登录')) {
-        return '请先在配置中心登录账号';
-      }
-    }
-    return SourceFailure.fromError(reason).safeSummary;
   }
 }
 
@@ -1540,6 +1595,7 @@ class _TvboxSourceManagePanelState extends State<TvboxSourceManagePanel> {
     final updateText = tvboxLastUpdateText(
       widget.info,
       needsSource: _savedNeedsSource,
+      subscriptionChild: true,
     );
 
     return Column(
@@ -1603,12 +1659,12 @@ class _TvboxSourceManagePanelState extends State<TvboxSourceManagePanel> {
             color: colors.onSurfaceVariant,
           ),
         ),
-        // ── ★ T5：上次更新时间（失败红色；原因进 Tooltip，一个字节不丢）──
+        // 旧版记录可能包含完整请求地址，提示和无障碍说明只用安全摘要。
         if (updateText != null) ...<Widget>[
           const SizedBox(height: Sp.x1),
           ui.Tooltip(
             message: updateFailed
-                ? '失败原因：${widget.info!.lastUpdateError ?? '后端没有给出原因'}'
+                ? tvboxLastUpdateFailureHint(widget.info!, subscriptionChild: true)
                 : (noSource
                       /*
                      * ★ 没有链接时的**完整**解释（行内 60 字放不下，Tooltip 补）：

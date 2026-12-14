@@ -191,8 +191,14 @@ async fn quark_video_fallback_leaves_successful_original_download_unchanged() {
     let fixture = replay(PanKind::Quark, 0, video()).await;
     let result = fixture.drive.play("", "EXACT-SECOND-COPY", "").await.unwrap();
     assert_eq!(result[0].url, "https://fixture.invalid/original.mp4");
+    assert_eq!(result[0].label.as_deref(), Some("原画"));
+    assert_eq!(result.len(), 3, "原画直链之后应合并 file/v2/play 返回的可用转码清晰度");
+    assert_eq!(result[1].url, "https://fixture.invalid/high.mp4");
+    assert_eq!(result[1].label.as_deref(), Some("高清"));
+    assert_eq!(result[2].url, "https://fixture.invalid/low.m3u8");
+    assert_eq!(result[2].label.as_deref(), Some("流畅"));
     let requests = fixture.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     assert!(requests[0].target.starts_with("/1/clouddrive/chat/conv/file/acquire_dl_token?"));
     assert_eq!(requests[0].body["conversation_type"], 3);
     let conversation = requests[0].body["conversation_id"].as_str().unwrap();
@@ -204,6 +210,7 @@ async fn quark_video_fallback_leaves_successful_original_download_unchanged() {
     }));
     assert!(requests[1].cookie.contains("__puus=token-session"));
     assert!(!requests[1].cookie.contains("__puus=old-session"));
+    assert!(requests[2].target.starts_with("/1/clouddrive/file/v2/play?"));
 }
 
 #[tokio::test]
@@ -219,9 +226,10 @@ async fn quark_optional_download_token_failure_keeps_original_download_usable() 
         let result = fixture.drive.play("", "EXACT-SECOND-COPY", "").await.unwrap();
         assert_eq!(result[0].url, "https://fixture.invalid/original.mp4");
         let requests = fixture.requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
+        assert_eq!(requests.len(), 3);
         assert_eq!(requests[1].body, serde_json::json!({"fids":["EXACT-SECOND-COPY"]}));
         assert!(requests[1].cookie.contains("__puus=old-session"));
+        assert!(requests[2].target.starts_with("/1/clouddrive/file/v2/play?"));
     }
 }
 

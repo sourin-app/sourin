@@ -961,6 +961,39 @@ pub async fn get_live_stream(
     provider: &str,
     channel_id: &str,
 ) -> Result<Vec<crate::model::StreamCandidate>, String> {
+    get_live_stream_with_quality(state, provider, channel_id, None).await
+}
+
+pub fn prioritize_live_stream_quality(
+    streams: &mut Vec<crate::model::StreamCandidate>,
+    quality: Option<&str>,
+) {
+    let Some(wanted) = quality.map(str::trim).filter(|q| !q.is_empty()) else {
+        return;
+    };
+    let wanted_lower = wanted.to_ascii_lowercase();
+    if let Some(pos) = streams.iter().position(|s| {
+        s.quality
+            .as_deref()
+            .is_some_and(|q| q.trim().eq_ignore_ascii_case(&wanted_lower))
+            || s.label
+                .as_deref()
+                .is_some_and(|l| l.trim().eq_ignore_ascii_case(&wanted_lower))
+            || s.url == wanted
+    }) {
+        if pos > 0 {
+            let picked = streams.remove(pos);
+            streams.insert(0, picked);
+        }
+    }
+}
+
+pub async fn get_live_stream_with_quality(
+    state: &AppState,
+    provider: &str,
+    channel_id: &str,
+    quality: Option<&str>,
+) -> Result<Vec<crate::model::StreamCandidate>, String> {
     /*
      * 计数器：进程内自增。
      *
@@ -986,7 +1019,29 @@ pub async fn get_live_stream(
             return Err("当前全部流量代理无法转发这条直播线路（RTMP）".into());
         }
     }
+    prioritize_live_stream_quality(&mut streams, quality);
     Ok(streams)
+}
+
+/// 解析直播房间（尤其是 `ALLLive` 聚合房间）到真实平台与弹幕通道映射
+pub fn resolve_live_danmaku_target(
+    provider: &str,
+    channel_id: &str,
+) -> Option<crate::csp::all_live::LiveDanmakuTarget> {
+    if let Some(target) = crate::csp::all_live::resolve_live_danmaku_target(channel_id) {
+        return Some(target);
+    }
+    let p = provider.trim().to_ascii_lowercase();
+    let room = channel_id.trim();
+    if room.is_empty() || !room.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    for prefix in ["hu\u{79}a", "dou\u{79}u", "bilibili", "bili", "dou\u{79}in", "wangyi"] {
+        if p.contains(prefix) {
+            return crate::csp::all_live::resolve_live_danmaku_target(&format!("{prefix}@{room}"));
+        }
+    }
+    None
 }
 
 /// 取电子节目单（EPG）
@@ -1107,5 +1162,41 @@ mod tests {
         assert!(!disabled_file(&dir).with_extension("json.tmp").exists());
         assert!(!order_file(&dir).with_extension("json.tmp").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prioritize_live_stream_quality_moves_selected_quality_to_front() {
+        let mut streams = vec![
+            crate::model::StreamCandidate::new("https://cdn.invalid/8m.m3u8", crate::model::StreamKind::Hls)
+                .with_quality("蓝光8M")
+                .with_label("蓝光8M"),
+            crate::model::StreamCandidate::new("https://cdn.invalid/4m.m3u8", crate::model::StreamKind::Hls)
+                .with_quality("蓝光4M")
+                .with_label("蓝光4M"),
+            crate::model::StreamCandidate::new("https://cdn.invalid/sd.m3u8", crate::model::StreamKind::Hls)
+                .with_quality("流畅")
+                .with_label("流畅"),
+        ];
+        prioritize_live_stream_quality(&mut streams, Some("蓝光4M"));
+        assert_eq!(streams[0].quality.as_deref(), Some("蓝光4M"));
+        assert_eq!(streams.len(), 3);
+
+        prioritize_live_stream_quality(&mut streams, Some("不存在的档位"));
+        assert_eq!(streams[0].quality.as_deref(), Some("蓝光4M"), "未命中时保持当前顺序不丢流");
+    }
+
+    #[test]
+    fn resolve_live_danmaku_target_maps_alllive_and_provider_scoped_rooms() {
+        let all_live = resolve_live_danmaku_target("csp-alllive", "hu\u{79}a@10188").expect("ALLLive 虎牙");
+        assert_eq!(all_live.platform, "hu\u{79}a");
+        assert_eq!(all_live.room_id, "10188");
+        assert!(all_live.supported);
+
+        let direct = resolve_live_danmaku_target("dou\u{79}u-live", "6979222").expect("独立斗鱼源");
+        assert_eq!(direct.platform, "dou\u{79}u");
+        assert_eq!(direct.room_id, "6979222");
+        assert!(direct.supported);
+
+        assert!(resolve_live_danmaku_target("m3u-iptv", "cctv1").is_none());
     }
 }

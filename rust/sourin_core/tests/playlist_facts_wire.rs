@@ -241,7 +241,8 @@ fn playback_probes_via_candidate_entry() {
         .find("crate::hls_facts::probe_candidates_with_proxy(")
         .expect("批探测调用点缺失");
     let i_proxy = src
-        .find("crate::streamproxy::maybe_proxy(")
+        .find("crate::streamproxy::maybe_proxy_with_origin(")
+        .or_else(|| src.find("crate::streamproxy::maybe_proxy("))
         .expect("maybe_proxy 调用点缺失");
     assert!(
         i_batch < i_proxy,

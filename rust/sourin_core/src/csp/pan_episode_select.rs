@@ -224,7 +224,7 @@ pub fn pick_episode_file<'a>(spec: &EpisodeSpec, files: &'a [DriveEntry], fid: O
 pub async fn resolve_family_with(
     checker: &PanChecker, drive: &PanDrive, url: &str, share_id: &str,
     passcode: &str, fid: Option<&str>, spec: &EpisodeSpec,
-) -> Result<CspPlay, String> {
+) -> Result<Vec<CspPlay>, String> {
     check_before_listing(checker, url, passcode).await?;
     let cookie = drive.cookie().ok_or_else(|| format!(
         "NEED_LOGIN:{}|还未登录{}账号，请前往配置中心登录",
@@ -237,13 +237,23 @@ pub async fn resolve_family_with(
     super::pan_playback_guard::check_current()?;
     drive.purge_previous_with_cookie(&cookie).await;
     super::pan_playback_guard::check_current()?;
-    let mut play = drive.degrade_attempt(&cookie, share_id, passcode, selected).await?;
+    let mut plays = drive.degrade_attempt_all(&cookie, share_id, passcode, selected).await?;
     super::pan_playback_guard::check_current()?;
-    play.label = Some(format!("{} · {}", drive.kind().display(), selected.name));
-    Ok(play)
+    let fallback_label = format!("{} · {}", drive.kind().display(), selected.name);
+    if plays.len() == 1 {
+        plays[0].label = Some(fallback_label);
+    } else {
+        for play in &mut plays {
+            let has_label = play.label.as_deref().is_some_and(|l| !l.trim().is_empty());
+            if !has_label {
+                play.label = Some(fallback_label.clone());
+            }
+        }
+    }
+    Ok(plays)
 }
 
-pub async fn resolve_family(url: &str, fid: Option<&str>, spec: &EpisodeSpec) -> Result<CspPlay, String> {
+pub async fn resolve_family(url: &str, fid: Option<&str>, spec: &EpisodeSpec) -> Result<Vec<CspPlay>, String> {
     let share = super::pan_share_play::parse_share_page(url).ok_or("网盘分享地址无效")?;
     let drive = super::pan_share_play::drive_for(share.kind).ok_or("该网盘的分享解析尚未接入")?;
     let checker = operation_checker(None)?;
@@ -251,7 +261,7 @@ pub async fn resolve_family(url: &str, fid: Option<&str>, spec: &EpisodeSpec) ->
         &share.share_id, &share.passcode, fid, spec).await
 }
 
-pub async fn resolve_share(url: &str, fid: Option<&str>, spec: &EpisodeSpec) -> Result<CspPlay, String> {
+pub async fn resolve_share(url: &str, fid: Option<&str>, spec: &EpisodeSpec) -> Result<Vec<CspPlay>, String> {
     if super::pan_share_play::parse_share_page(url).is_some() {
         return resolve_family(url, fid, spec).await;
     }
@@ -260,14 +270,18 @@ pub async fn resolve_share(url: &str, fid: Option<&str>, spec: &EpisodeSpec) -> 
     let checker = operation_checker(None)?;
     let outcome = check_before_listing(&checker, url, passcode).await?;
     match share.kind {
-        PanKind::Xunlei => super::pan_xunlei_play::resolve_selected(&share.share_id, passcode, fid, spec).await,
+        PanKind::Xunlei => super::pan_xunlei_play::resolve_selected(&share.share_id, passcode, fid, spec)
+            .await
+            .map(|play| vec![play]),
         // 百度使用真实文件标识与完整下载直链，不把分享页交回播放器。
-        PanKind::Baidu => super::pan_baidu_play::resolve_selected(&share.share_id, passcode, fid, spec).await,
+        PanKind::Baidu => super::pan_baidu_play::resolve_selected(&share.share_id, passcode, fid, spec)
+            .await
+            .map(|play| vec![play]),
         _ => Err(format!("{}的分享播放尚未接入：{}", share.kind.display(), outcome.summary)),
     }
 }
 
-pub async fn resolve_file_id(id: &str, spec: &EpisodeSpec) -> Result<CspPlay, String> {
+pub async fn resolve_file_id(id: &str, spec: &EpisodeSpec) -> Result<Vec<CspPlay>, String> {
     let file = decode_file_id(id)?;
     let kind = kind_of_code(&file.kind).ok_or("无法识别网盘种类")?;
     let url = share_url(kind, &file.share_id, &file.passcode)?;

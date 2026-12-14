@@ -133,6 +133,7 @@ impl CspProvider {
             search: config_error.is_none() && site.supports_configured_search(ext),
             multi_source: unavailable_reason.is_none(),
             catalog_only: unavailable_reason.is_none() && site.is_catalog_only(),
+            danmaku: unavailable_reason.is_none() && site.class() == super::all_live::AllLive::CLASS,
             ..Default::default()
         };
         /*
@@ -577,7 +578,9 @@ impl MediaProvider for CspProvider {
                 Ok(plays) => for play in plays {
                     let kind = StreamKind::from_url(&play.url);
                     let mut stream = StreamCandidate::new(play.url, kind).with_headers(play.headers);
-                    stream.label = play.label.or_else(|| Some(episode.title.clone()));
+                    let resolved_label = play.label.or_else(|| Some(episode.title.clone()));
+                    stream.quality = resolved_label.clone();
+                    stream.label = resolved_label;
                     stream.hls_query_policy = self.site.hls_query_policy(&stream.url, &self.ext);
                     streams.push(stream);
                 },
@@ -588,6 +591,24 @@ impl MediaProvider for CspProvider {
             return Err(classify_err(self.site.class(), first_error.unwrap_or_else(|| "当前直播没有可用线路".into())));
         }
         Ok(streams)
+    }
+
+    async fn danmaku_list(&self, req: crate::model::DanmakuRequest) -> Result<crate::model::DanmakuBundle> {
+        if self.site.class() == super::all_live::AllLive::CLASS {
+            let channel = if !req.episode_id.trim().is_empty() {
+                req.episode_id.trim()
+            } else {
+                req.media_id.trim()
+            };
+            if let Some(target) = super::all_live::resolve_live_danmaku_target(channel) {
+                return Ok(crate::model::DanmakuBundle {
+                    items: Vec::new(),
+                    source: Some(format!("{}:{}", target.platform, target.room_id)),
+                    truncated: false,
+                });
+            }
+        }
+        Err(ProviderError::unsupported("该源不支持弹幕"))
     }
 
     async fn detail(&self, id: &MediaId) -> Result<MediaDetail> {
@@ -795,11 +816,22 @@ impl MediaProvider for CspProvider {
         super::pan_playback_guard::check_current()
             .map_err(|e| classify_err(self.site.class(), e))?;
         if super::pan_episode_select::is_file_id(&episode) {
-            let play = super::pan_episode_select::resolve_file_id(&episode, &spec).await
+            let plays = super::pan_episode_select::resolve_file_id(&episode, &spec).await
                 .map_err(|e| classify_err(self.site.class(), e))?;
-            let mut candidate = StreamCandidate::new(play.url, StreamKind::Mp4).with_headers(play.headers);
-            if let Some(label) = play.label { candidate = candidate.with_label(label); }
-            return Ok(vec![candidate]);
+            let mut candidates = Vec::with_capacity(plays.len());
+            for play in plays {
+                let kind = if crate::hls_facts::looks_like_hls_url(&play.url) {
+                    StreamKind::Hls
+                } else {
+                    StreamKind::Mp4
+                };
+                let mut candidate = StreamCandidate::new(play.url, kind).with_headers(play.headers);
+                if let Some(label) = play.label {
+                    candidate = candidate.with_quality(label.clone()).with_label(label);
+                }
+                candidates.push(candidate);
+            }
+            return Ok(candidates);
         }
         // Explicit flag wins; otherwise use the selected source/episode's actual flag.
         let plays = self
@@ -820,11 +852,20 @@ impl MediaProvider for CspProvider {
         for (p, origin) in plays {
             let ps = crate::pan::parse_share(&p.url);
             if ps.kind != crate::pan::PanKind::Unknown && !ps.share_id.is_empty() {
-                let resolved = super::pan_episode_select::resolve_share(&p.url, None, &spec).await
+                let resolved_list = super::pan_episode_select::resolve_share(&p.url, None, &spec).await
                     .map_err(|e| classify_err(self.site.class(), e))?;
-                let mut c = StreamCandidate::new(resolved.url, StreamKind::Mp4).with_headers(resolved.headers);
-                if let Some(label) = resolved.label { c = c.with_label(label); }
-                out.push(c);
+                for resolved in resolved_list {
+                    let kind = if crate::hls_facts::looks_like_hls_url(&resolved.url) {
+                        StreamKind::Hls
+                    } else {
+                        StreamKind::Mp4
+                    };
+                    let mut c = StreamCandidate::new(resolved.url, kind).with_headers(resolved.headers);
+                    if let Some(label) = resolved.label {
+                        c = c.with_quality(label.clone()).with_label(label);
+                    }
+                    out.push(c);
+                }
                 continue;
             }
             if ps.kind != crate::pan::PanKind::Unknown {
@@ -846,7 +887,7 @@ impl MediaProvider for CspProvider {
             c.hls_query_policy = self.site.hls_query_policy(&c.url, &self.ext);
             if c.hls_query_policy.is_some() { c.kind = StreamKind::Hls; }
             if let Some(label) = p.label {
-                c = c.with_label(label);
+                c = c.with_quality(label.clone()).with_label(label);
             }
             out.push(c);
         }

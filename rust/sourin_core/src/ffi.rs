@@ -1276,8 +1276,9 @@ async fn dispatch_inner(req: &str) -> String {
                 Err(e) => return health_parameter_error(&e),
             };
             let with_health = a.bool_or("with_health_lease", false);
+            let force_refresh = a.bool_or("force_refresh", false);
             with_state_health_async(with_health, move |st| async move {
-                crate::playback::get_detail_with_health(st, &provider, &id).await
+                crate::playback::get_detail_with_health_opts(st, &provider, &id, force_refresh).await
             }).await
         }
         "get_sources" => {
@@ -1309,8 +1310,9 @@ async fn dispatch_inner(req: &str) -> String {
                 Err(e) => return health_parameter_error(&e),
             };
             let with_health = a.bool_or("with_health_lease", false);
+            let force_refresh = a.bool_or("force_refresh", false);
             with_state_health_async(with_health, move |st| async move {
-                crate::playback::get_episodes_with_health(st, &provider, &id, &source_code).await
+                crate::playback::get_episodes_with_health_opts(st, &provider, &id, &source_code, force_refresh).await
             }).await
         }
 
@@ -1774,9 +1776,30 @@ async fn dispatch_inner(req: &str) -> String {
                 Ok(s) => s.to_string(),
                 Err(e) => return err_json(&e, "other"),
             };
+            let quality = a
+                .nullable_str("quality")
+                .ok()
+                .flatten()
+                .map(str::to_string);
             with_state_async(move |st| async move {
-                crate::commands::get_live_stream(st, &provider, &channel_id).await
+                crate::commands::get_live_stream_with_quality(
+                    st,
+                    &provider,
+                    &channel_id,
+                    quality.as_deref(),
+                )
+                .await
             }).await
+        }
+        "resolve_live_danmaku_target" => {
+            let provider = a.str_or("provider", "").to_string();
+            let channel_id = match a.str("channel_id") {
+                Ok(s) => s.to_string(),
+                Err(e) => return err_json(&e, "other"),
+            };
+            let target = crate::commands::resolve_live_danmaku_target(&provider, &channel_id);
+            serde_json::to_string(&target)
+                .unwrap_or_else(|e| err_json(&format!("序列化返回值失败: {e}"), "other"))
         }
         "get_epg" => {
             let provider = match a.str("provider") {

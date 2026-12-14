@@ -1691,15 +1691,41 @@ impl PanDrive {
         }
         // 把 Set-Cookie（主要是 `__puus`）并进 Cookie —— 缺它 CDN 一律 403
         let merged = playback_cookie(&cookie, &set_cookie);
-        Ok(vec![CspPlay {
+        let mut plays = vec![CspPlay {
             url: direct.to_string(),
             headers: vec![
-                ("Cookie".to_string(), merged),
+                ("Cookie".to_string(), merged.clone()),
                 ("Referer".to_string(), self.spec.share_host.to_string()),
                 ("User-Agent".to_string(), PAN_UA.to_string()),
             ],
             label: Some("原画".to_string()),
-        }])
+        }];
+        // 夸克/UC 在拿到原画直链后，按需补充 file/v2/play 的多档转码清晰度；
+        // 转码接口失败、无可用档位或未就绪时静默降级，不影响原画播放。
+        if matches!(self.spec.kind, PanKind::Quark | PanKind::Uc) {
+            if let Ok(variants) = self.video_play(&fid, &merged).await {
+                let mut seen_urls: std::collections::HashSet<String> =
+                    plays.iter().map(|p| p.url.clone()).collect();
+                let mut seen_labels: std::collections::HashSet<String> = plays
+                    .iter()
+                    .filter_map(|p| p.label.clone())
+                    .collect();
+                for variant in variants {
+                    let dup_label = variant
+                        .label
+                        .as_ref()
+                        .is_some_and(|l| seen_labels.contains(l));
+                    if dup_label || !seen_urls.insert(variant.url.clone()) {
+                        continue;
+                    }
+                    if let Some(l) = variant.label.as_ref() {
+                        seen_labels.insert(l.clone());
+                    }
+                    plays.push(variant);
+                }
+            }
+        }
+        Ok(plays)
     }
 }
 
@@ -2251,8 +2277,15 @@ impl PanDrive {
                 let share_id = share_id.clone();
                 let passcode = passcode.clone();
                 async move {
-                    self.degrade_attempt(&cookie, &share_id, &passcode, entry)
+                    self.degrade_attempt_all(&cookie, &share_id, &passcode, entry)
                         .await
+                        .and_then(|mut plays| {
+                            if plays.is_empty() {
+                                Err("转存后取直链没有返回地址".to_string())
+                            } else {
+                                Ok(plays.remove(0))
+                            }
+                        })
                 }
             },
         )
@@ -2300,6 +2333,22 @@ impl PanDrive {
         passcode: &str,
         entry: &DriveEntry,
     ) -> Result<CspPlay, String> {
+        let mut plays = self
+            .degrade_attempt_all(cookie, share_id, passcode, entry)
+            .await?;
+        if plays.is_empty() {
+            return Err("转存后取直链没有返回地址".to_string());
+        }
+        Ok(plays.remove(0))
+    }
+
+    pub(crate) async fn degrade_attempt_all(
+        &self,
+        cookie: &str,
+        share_id: &str,
+        passcode: &str,
+        entry: &DriveEntry,
+    ) -> Result<Vec<CspPlay>, String> {
         super::pan_playback_guard::check_current()?;
         self.degrade_attempt_with_budget(
             cookie, share_id, passcode, entry, SELFHEAL_TOTAL_BUDGET, SELFHEAL_BACKOFF_BASE,
@@ -2309,7 +2358,7 @@ impl PanDrive {
     async fn degrade_attempt_with_budget(
         &self, cookie: &str, share_id: &str, passcode: &str, entry: &DriveEntry,
         budget: std::time::Duration, backoff: std::time::Duration,
-    ) -> Result<CspPlay, String> {
+    ) -> Result<Vec<CspPlay>, String> {
         let session = TempSession::capture(&self.spec, cookie);
         let token = entry.fid_token.clone().unwrap_or_default();
         let mut fid = self
@@ -2422,11 +2471,12 @@ impl PanDrive {
         } else {
             format!("{} 临时转存自愈超过时间预算，请稍后重试或换一条线路", self.spec.kind.display())
         }));
-        let mut plays = result?;
+        let plays = result?;
         super::pan_playback_guard::check_current()?;
-        plays
-            .pop()
-            .ok_or_else(|| "转存后取直链没有返回地址".to_string())
+        if plays.is_empty() {
+            return Err("转存后取直链没有返回地址".to_string());
+        }
+        Ok(plays)
     }
 
     /// 在分享里收集**视频文件候选**（BFS ≤ [`SHARE_PICK_MAX_DEPTH`] 层）
@@ -4385,7 +4435,7 @@ mod tests {
             let out = super::super::pan_episode_select::resolve_family_with(
                 &checker, &drive, "https://pan.quark.cn/s/fixture", "fixture", "", None, &spec
             ).await.unwrap();
-            assert!(out.url.contains("cdn.example.com"));
+            assert!(out[0].url.contains("cdn.example.com"));
             let replay = script.selection.as_ref().unwrap();
             let saved = replay.saved.lock().unwrap();
             let body = saved.last().unwrap();

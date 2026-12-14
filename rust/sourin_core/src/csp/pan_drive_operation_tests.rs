@@ -234,7 +234,7 @@ async fn run_entry(replay: &Replay, kind: PanKind, entry: Entry) -> Result<CspPl
             super::super::pan_episode_select::resolve_family_with(
                 &replay.checker, &replay.drive, url, "fixture", "", Some("SELECTED-FILE"),
                 &super::super::pan_episode_select::EpisodeSpec::default(),
-            ).await
+            ).await.map(|mut plays| plays.remove(0))
         }
     }
 }

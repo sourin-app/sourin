@@ -623,7 +623,7 @@ impl CspSite for PanShare {
     async fn play(&self, _flag: &str, id: &str, _ext: &str) -> Result<Vec<CspPlay>, String> {
         let episode = super::pan_episode_select::EpisodeSpec::default();
         if super::pan_episode_select::is_file_id(id) {
-            return Ok(vec![super::pan_episode_select::resolve_file_id(id, &episode).await?]);
+            return super::pan_episode_select::resolve_file_id(id, &episode).await;
         }
         let (drive_key, share_id, pwd, fid) = decode_id(id)?;
         let spec = drive_of_key(&drive_key).ok_or_else(|| format!("{UNSUPPORTED}（键 `{drive_key}`）"))?;
@@ -637,7 +637,7 @@ impl CspSite for PanShare {
             if spec.key == "xl" { "xunlei" } else { spec.key }
         ).ok_or(UNSUPPORTED)?;
         let url = super::pan_episode_select::share_url(kind, &share_id, &pwd)?;
-        Ok(vec![super::pan_episode_select::resolve_share(&url, Some(&fid), &episode).await?])
+        super::pan_episode_select::resolve_share(&url, Some(&fid), &episode).await
     }
 }
 

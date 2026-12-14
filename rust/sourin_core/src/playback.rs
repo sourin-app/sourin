@@ -31,10 +31,211 @@
 // 必经之路（与 `ensure_session` 同理）—— 放这里，新接入的源只要
 // 按契约声明 `notWebReady` + `headers` 就自动获得此能力。
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use tokio::sync::watch;
 
 use crate::model::{Episode, MediaDetail, MediaId, PlayRequest, PlaySource, ProviderError, StreamCandidate};
 use crate::state::AppState;
+
+const DETAIL_CACHE_TTL: Duration = Duration::from_secs(600);
+const DETAIL_CACHE_MAX_ENTRIES: usize = 256;
+
+struct CacheEntry<T> {
+    value: T,
+    inserted_at: Instant,
+    expires_at: Instant,
+}
+
+struct CacheState<T, E> {
+    entries: HashMap<String, CacheEntry<T>>,
+    inflight: HashMap<String, watch::Receiver<Option<Result<T, E>>>>,
+}
+
+struct PlaybackTtlCache<T, E> {
+    ttl: Duration,
+    max_entries: usize,
+    state: Mutex<CacheState<T, E>>,
+}
+
+struct InflightGuard<'a, T: Clone, E: Clone> {
+    cache: &'a PlaybackTtlCache<T, E>,
+    key: String,
+    tx: Option<watch::Sender<Option<Result<T, E>>>>,
+}
+
+impl<'a, T: Clone, E: Clone> InflightGuard<'a, T, E> {
+    fn finish<P>(mut self, result: Result<T, E>, should_cache: P) -> Result<T, E>
+    where
+        P: FnOnce(&T) -> bool,
+    {
+        let now = Instant::now();
+        if let Ok(mut guard) = self.cache.state.lock() {
+            guard.inflight.remove(&self.key);
+            if let Ok(ref value) = result {
+                if should_cache(value) {
+                    guard.entries.retain(|_, e| e.expires_at > now);
+                    if !guard.entries.contains_key(&self.key)
+                        && guard.entries.len() >= self.cache.max_entries
+                    {
+                        if let Some(evict_key) = guard
+                            .entries
+                            .iter()
+                            .min_by_key(|(_, e)| (e.inserted_at, e.expires_at))
+                            .map(|(k, _)| k.clone())
+                        {
+                            guard.entries.remove(&evict_key);
+                        }
+                    }
+                    guard.entries.insert(
+                        self.key.clone(),
+                        CacheEntry {
+                            value: value.clone(),
+                            inserted_at: now,
+                            expires_at: now + self.cache.ttl,
+                        },
+                    );
+                }
+            }
+        }
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(result.clone()));
+        }
+        result
+    }
+}
+
+impl<T: Clone, E: Clone> Drop for InflightGuard<'_, T, E> {
+    fn drop(&mut self) {
+        if self.tx.take().is_some() {
+            if let Ok(mut guard) = self.cache.state.lock() {
+                guard.inflight.remove(&self.key);
+            }
+        }
+    }
+}
+
+impl<T: Clone + Send + Sync + 'static, E: Clone + Send + Sync + 'static> PlaybackTtlCache<T, E> {
+    fn new(ttl: Duration, max_entries: usize) -> Self {
+        Self {
+            ttl,
+            max_entries: max_entries.max(1),
+            state: Mutex::new(CacheState {
+                entries: HashMap::new(),
+                inflight: HashMap::new(),
+            }),
+        }
+    }
+
+    async fn get_or_fetch<F, Fut, P>(
+        &self,
+        key: String,
+        force_refresh: bool,
+        should_cache: P,
+        fetcher: F,
+    ) -> Result<T, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+        P: FnOnce(&T) -> bool,
+    {
+        if force_refresh {
+            let res = fetcher().await;
+            let now = Instant::now();
+            if let Ok(mut guard) = self.state.lock() {
+                if let Ok(ref value) = res {
+                    if should_cache(value) {
+                        guard.entries.retain(|_, e| e.expires_at > now);
+                        if !guard.entries.contains_key(&key)
+                            && guard.entries.len() >= self.max_entries
+                        {
+                            if let Some(evict_key) = guard
+                                .entries
+                                .iter()
+                                .min_by_key(|(_, e)| (e.inserted_at, e.expires_at))
+                                .map(|(k, _)| k.clone())
+                            {
+                                guard.entries.remove(&evict_key);
+                            }
+                        }
+                        guard.entries.insert(
+                            key,
+                            CacheEntry {
+                                value: value.clone(),
+                                inserted_at: now,
+                                expires_at: now + self.ttl,
+                            },
+                        );
+                    } else {
+                        guard.entries.remove(&key);
+                    }
+                }
+            }
+            return res;
+        }
+
+        let mut existing_rx = None;
+        let mut leader_tx = None;
+        if let Ok(mut guard) = self.state.lock() {
+            let now = Instant::now();
+            if let Some(entry) = guard.entries.get(&key) {
+                if entry.expires_at > now {
+                    return Ok(entry.value.clone());
+                }
+                guard.entries.remove(&key);
+            }
+            if let Some(rx) = guard.inflight.get(&key) {
+                existing_rx = Some(rx.clone());
+            } else {
+                let (tx, rx) = watch::channel(None);
+                guard.inflight.insert(key.clone(), rx);
+                leader_tx = Some(tx);
+            }
+        }
+
+        if let Some(mut rx) = existing_rx {
+            if let Ok(ready) = rx.wait_for(|v| v.is_some()).await {
+                if let Some(res) = ready.clone() {
+                    return res;
+                }
+            }
+            return fetcher().await;
+        }
+
+        let guard = InflightGuard {
+            cache: self,
+            key,
+            tx: leader_tx,
+        };
+        let res = fetcher().await;
+        guard.finish(res, should_cache)
+    }
+}
+
+fn detail_cache() -> &'static PlaybackTtlCache<MediaDetail, ProviderError> {
+    static CACHE: OnceLock<PlaybackTtlCache<MediaDetail, ProviderError>> = OnceLock::new();
+    CACHE.get_or_init(|| PlaybackTtlCache::new(DETAIL_CACHE_TTL, DETAIL_CACHE_MAX_ENTRIES))
+}
+
+fn episodes_cache() -> &'static PlaybackTtlCache<Vec<Episode>, String> {
+    static CACHE: OnceLock<PlaybackTtlCache<Vec<Episode>, String>> = OnceLock::new();
+    CACHE.get_or_init(|| PlaybackTtlCache::new(DETAIL_CACHE_TTL, DETAIL_CACHE_MAX_ENTRIES))
+}
+
+fn state_cache_scope(state: &AppState) -> usize {
+    Arc::as_ptr(&state.registry) as usize
+}
+
+fn detail_cache_key(state: &AppState, provider: &str, id: &str) -> String {
+    format!("{}::{provider}::{id}", state_cache_scope(state))
+}
+
+fn episodes_cache_key(state: &AppState, provider: &str, id: &str, source_code: &str) -> String {
+    format!("{}::{provider}::{id}::{source_code}", state_cache_scope(state))
+}
 
 /// 取媒体详情
 ///
@@ -60,27 +261,45 @@ pub async fn get_detail_with_health(
     provider: &str,
     id: &str,
 ) -> crate::health_config::HealthOutcome<MediaDetail, ProviderError> {
+    get_detail_with_health_opts(state, provider, id, false).await
+}
+
+pub async fn get_detail_with_health_opts(
+    state: &AppState,
+    provider: &str,
+    id: &str,
+    force_refresh: bool,
+) -> crate::health_config::HealthOutcome<MediaDetail, ProviderError> {
     let lease = state.registry.route_lease(&MediaId::new(provider, id));
     let health = lease.as_ref().and_then(|lease| lease.health.clone());
+    let cache_key = detail_cache_key(state, provider, id);
     let result = async {
         let mid = MediaId::new(provider, id);
         let p = lease.ok_or_else(|| ProviderError::new(crate::model::ErrorKind::Other,
             format!("无法路由: {provider}:{id}")))?.provider;
-        let mut d = p.detail(&mid).await.map_err(|e| {
-            /*
-             * ★★★ T4-C 附带（2026-10-31，lead addendum：csp-appget 静默失败必留痕）
-             * cleanenv 审计实锤（.probe/play-audit-cleanenv-2026-10-31.md n=10）：
-             * play_item cmd ok、日志零行、playing=false —— resolve 阶段的失败有
-             * 1214799 补的 write_file_log，而 **detail 阶段**的失败（上游偶发断连）
-             * 在 `map_err(|e| e.message)` 里无声消失 ⇒ 排障黑洞，与 resolve 同构。
-             * 落盘口径与 resolve 完全同款：tag=PLAY、scrub_err_msg 脱敏、id 截 24 字符。
-             */
-            log_detail_failure(provider, id, &e);
-            e
-        })?;
-        proxy_cover_one(state, provider, id, &mut d.cover).await;
-        Ok(d)
-
+        detail_cache()
+            .get_or_fetch(
+                cache_key,
+                force_refresh,
+                |d| !d.title.trim().is_empty() || !d.episodes.is_empty(),
+                || async {
+                    let mut d = p.detail(&mid).await.map_err(|e| {
+                        /*
+                         * ★★★ T4-C 附带（2026-10-31，lead addendum：csp-appget 静默失败必留痕）
+                         * cleanenv 审计实锤（.probe/play-audit-cleanenv-2026-10-31.md n=10）：
+                         * play_item cmd ok、日志零行、playing=false —— resolve 阶段的失败有
+                         * 1214799 补的 write_file_log，而 **detail 阶段**的失败（上游偶发断连）
+                         * 在 `map_err(|e| e.message)` 里无声消失 ⇒ 排障黑洞，与 resolve 同构。
+                         * 落盘口径与 resolve 完全同款：tag=PLAY、scrub_err_msg 脱敏、id 截 24 字符。
+                         */
+                        log_detail_failure(provider, id, &e);
+                        e
+                    })?;
+                    proxy_cover_one(state, provider, id, &mut d.cover).await;
+                    Ok(d)
+                },
+            )
+            .await
     }.await;
     crate::health_config::HealthOutcome { result, health }
 }
@@ -154,15 +373,34 @@ pub async fn get_episodes_with_health(
     id: &str,
     source_code: &str,
 ) -> crate::health_config::HealthOutcome<Vec<Episode>> {
+    get_episodes_with_health_opts(state, provider, id, source_code, false).await
+}
+
+pub async fn get_episodes_with_health_opts(
+    state: &AppState,
+    provider: &str,
+    id: &str,
+    source_code: &str,
+    force_refresh: bool,
+) -> crate::health_config::HealthOutcome<Vec<Episode>> {
     let lease = state.registry.route_lease(&MediaId::new(provider, id));
     let health = lease.as_ref().and_then(|lease| lease.health.clone());
+    let cache_key = episodes_cache_key(state, provider, id, source_code);
     let result = async {
         let mid = MediaId::new(provider, id);
         let p = lease.ok_or_else(|| format!("无法路由: {provider}:{id}"))?.provider;
-        p.episodes(&mid, source_code)
+        episodes_cache()
+            .get_or_fetch(
+                cache_key,
+                force_refresh,
+                |eps| !eps.is_empty(),
+                || async {
+                    p.episodes(&mid, source_code)
+                        .await
+                        .map_err(|e| e.message)
+                },
+            )
             .await
-            .map_err(|e| e.message)
-
     }.await;
     crate::health_config::HealthOutcome { result, health }
 }
@@ -347,6 +585,7 @@ pub(crate) async fn resolve_stream_with_health(
         // Other candidates retain the existing probe-before-wrapper order.
         prepare_scoped_hls_candidates(&mut list, &state.stream_proxy).await?;
         crate::hls_facts::probe_candidates_with_proxy(&mut list, state.stream_proxy.clone()).await;
+        crate::hls_facts::expand_hls_master_variants_with_proxy(&mut list, state.stream_proxy.clone()).await;
         {
             let id_head: String = id.chars().take(24).collect();
             // ★ T9-P1 分段②：探测结束（含上游 resolve 全程；P9 的 2500ms 批截止在这段里）
@@ -583,5 +822,68 @@ mod play_segment_seam_tests {
             prod.contains("seg_id_head: String = id.chars().take(24)"),
             "分段日志的脱敏口径丢了（id 必须截 24 字符）"
         );
+    }
+}
+
+#[cfg(test)]
+mod playback_ttl_cache_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn ttl_cache_hits_dedups_concurrent_and_respects_force_refresh() {
+        let cache: PlaybackTtlCache<String, String> =
+            PlaybackTtlCache::new(Duration::from_secs(60), 2);
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let c1 = calls.clone();
+        let c2 = calls.clone();
+        let (a, b) = tokio::join!(
+            cache.get_or_fetch("k1".into(), false, |v| !v.is_empty(), || async move {
+                c1.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                Ok("v1".to_string())
+            }),
+            cache.get_or_fetch("k1".into(), false, |v| !v.is_empty(), || async move {
+                c2.fetch_add(1, Ordering::SeqCst);
+                Ok("v1-dup".to_string())
+            }),
+        );
+        assert_eq!(a.unwrap(), "v1");
+        assert_eq!(b.unwrap(), "v1");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "并发同 key 只应回源一次");
+
+        let cached = cache
+            .get_or_fetch("k1".into(), false, |v| !v.is_empty(), || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok("v2".to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(cached, "v1");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "TTL 内应命中缓存");
+
+        let refreshed = cache
+            .get_or_fetch("k1".into(), true, |v| !v.is_empty(), || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok("v2".to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(refreshed, "v2");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "force_refresh 应绕过缓存并更新");
+
+        let _ = cache
+            .get_or_fetch("err".into(), false, |v| !v.is_empty(), || async {
+                Err::<String, String>("boom".into())
+            })
+            .await;
+        let after_err = cache
+            .get_or_fetch("err".into(), false, |v| !v.is_empty(), || async {
+                Ok("recovered".to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(after_err, "recovered", "错误结果不得被缓存");
     }
 }

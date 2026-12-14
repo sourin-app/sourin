@@ -264,7 +264,7 @@ async fn selected_playback_routes(kind: PanKind, video_fallback: bool, switch_mi
     for suffix in ["/token","/detail","/save","/task","/download"] {
         assert!(requests.iter().any(|r| r.uri.path().ends_with(suffix)),"missing {suffix}");
     }
-    assert_eq!(requests.iter().any(|r|r.uri.path().ends_with("/file/v2/play")),video_fallback);
+    assert!(requests.iter().any(|r| r.uri.path().ends_with("/file/v2/play")));
     // A subsequent operation takes the new policy; do not re-use the old one.
     custom(&store,&second.url);
     req.extra = Some(json!({"play_consumer":owner.consumer,"play_generation":2}));

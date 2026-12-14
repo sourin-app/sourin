@@ -341,6 +341,23 @@ pub fn clear_cache() {
 //  解析（纯函数，全部可离线测）
 // ═══════════════════════════════════════════════════════════════════════
 
+/// 将豆瓣图床普通海报路径规范化为 `l_ratio_poster`（高清且加载快，不强升 `raw`）
+pub fn normalize_douban_poster_url(url: &str) -> String {
+    let u = url.trim();
+    if u.is_empty() {
+        return String::new();
+    }
+    if !u.contains("doubanio.com/") {
+        return u.to_string();
+    }
+    for ratio in ["/s_ratio_poster/", "/m_ratio_poster/", "/raw/"] {
+        if u.contains(ratio) {
+            return u.replacen(ratio, "/l_ratio_poster/", 1);
+        }
+    }
+    u.to_string()
+}
+
 /// 将豆瓣图床缩略图路径提升为 `raw` 高清原图，保留纯裸 URL
 pub fn upgrade_douban_image_url(url: &str) -> String {
     let u = url.trim();
@@ -374,7 +391,7 @@ pub fn id_of(o: &Value) -> Option<String> {
 }
 
 /// 从条目里取封面，兼容 `cover.url` / `pic.large` / `pic.normal` / `cover_url` / `images[0]` / `photos[0]`，
-/// 并将豆瓣图床缩略图路径提升为 `raw` 原图（返回纯裸 URL，不带 `@Referer=...`）。
+/// 并将豆瓣图床海报路径规范化为 `l_ratio_poster`（返回纯裸 URL，不带 `@Referer=...`）。
 pub fn cover_of(o: &Value) -> Option<String> {
     let candidates = [
         o.get("cover").and_then(|c| c.get("url")).and_then(|x| x.as_str()),
@@ -393,7 +410,7 @@ pub fn cover_of(o: &Value) -> Option<String> {
     for candidate in candidates.into_iter().flatten() {
         let trimmed = candidate.trim();
         if !trimmed.is_empty() {
-            return Some(upgrade_douban_image_url(trimmed));
+            return Some(normalize_douban_poster_url(trimmed));
         }
     }
     None
@@ -933,12 +950,12 @@ mod tests {
         assert_eq!(l[0].title, "怒刺");
         assert_eq!(
             l[0].cover.as_deref(),
-            Some("https://img9.doubanio.com/view/photo/raw/public/p1.jpg")
+            Some("https://img9.doubanio.com/view/photo/l_ratio_poster/public/p1.jpg")
         );
         assert_eq!(l[0].subtitle.as_deref(), Some("评分：4.6"));
         assert_eq!(
             l[1].cover.as_deref(),
-            Some("https://img1.doubanio.com/view/photo/raw/public/p2.jpg")
+            Some("https://img1.doubanio.com/view/photo/l_ratio_poster/public/p2.jpg")
         );
         assert_eq!(
             l[1].subtitle.as_deref(),
@@ -955,7 +972,7 @@ mod tests {
         assert_eq!(l2[0].id, "36675942");
         assert_eq!(
             l2[0].cover.as_deref(),
-            Some("https://img3.doubanio.com/view/photo/raw/public/p3.jpg")
+            Some("https://img3.doubanio.com/view/photo/l_ratio_poster/public/p3.jpg")
         );
         assert_eq!(l2[0].subtitle.as_deref(), Some("更新至第14集"));
 
@@ -977,7 +994,7 @@ mod tests {
         let l4 = items_of(&v4, "items", "x").unwrap();
         assert_eq!(
             l4[0].cover.as_deref(),
-            Some("https://img2.doubanio.com/view/photo/raw/public/p4.jpg")
+            Some("https://img2.doubanio.com/view/photo/l_ratio_poster/public/p4.jpg")
         );
         assert_eq!(l4[1].cover.as_deref(), Some("https://img/p.jpg"));
     }
@@ -989,7 +1006,7 @@ mod tests {
         )
         .unwrap();
         let c = items_of(&v, "items", "x").unwrap()[0].cover.clone().unwrap();
-        assert_eq!(c, "https://img9.doubanio.com/view/photo/raw/public/p.jpg");
+        assert_eq!(c, "https://img9.doubanio.com/view/photo/l_ratio_poster/public/p.jpg");
         assert!(!c.contains('@'), "★ 不许带 @ 尾巴（本仓没有那个地址语法）：{c}");
         assert!(!c.contains("Referer"), "★ 不许把 Referer 拼进 URL：{c}");
 

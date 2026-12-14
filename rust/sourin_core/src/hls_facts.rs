@@ -155,6 +155,216 @@ pub struct PlaylistProbe {
     pub discontinuous: bool,
 }
 
+/// Master Playlist 拆解出的单个变体流
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MasterVariant {
+    pub url: String,
+    pub quality: String,
+    pub height: Option<u32>,
+    pub bandwidth: Option<u64>,
+}
+
+fn parse_stream_inf_attr<'a>(attrs: &'a str, key: &str) -> Option<&'a str> {
+    let bytes = attrs.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b',') {
+            i += 1;
+        }
+        let k_start = i;
+        while i < bytes.len() && bytes[i] != b'=' && bytes[i] != b',' {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            while i < bytes.len() && bytes[i] != b',' {
+                i += 1;
+            }
+            continue;
+        }
+        let k = attrs[k_start..i].trim();
+        i += 1;
+        let val = if i < bytes.len() && bytes[i] == b'"' {
+            i += 1;
+            let v_start = i;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            let v = &attrs[v_start..i];
+            if i < bytes.len() && bytes[i] == b'"' {
+                i += 1;
+            }
+            v
+        } else {
+            let v_start = i;
+            while i < bytes.len() && bytes[i] != b',' {
+                i += 1;
+            }
+            attrs[v_start..i].trim()
+        };
+        if k.eq_ignore_ascii_case(key) {
+            return Some(val);
+        }
+    }
+    None
+}
+
+fn parse_resolution_height(val: &str) -> Option<u32> {
+    let (_, h) = val.split_once(['x', 'X'])?;
+    let height = h.trim().parse::<u32>().ok()?;
+    (height > 0).then_some(height)
+}
+
+fn quality_label_for_variant(
+    height: Option<u32>,
+    bandwidth: Option<u64>,
+    name: Option<&str>,
+) -> String {
+    if let Some(h) = height {
+        return match h {
+            2160.. => "4K".to_string(),
+            1440..=2159 => "2K".to_string(),
+            1080..=1439 => "1080P".to_string(),
+            720..=1079 => "720P".to_string(),
+            480..=719 => "480P".to_string(),
+            _ => format!("{h}P"),
+        };
+    }
+    if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+        return n.to_string();
+    }
+    if let Some(bw) = bandwidth.filter(|b| *b > 0) {
+        if bw >= 1_000_000 {
+            return format!("{:.1}M", bw as f64 / 1_000_000.0);
+        }
+        return format!("{}K", bw / 1000);
+    }
+    "标清".to_string()
+}
+
+/// 解析 HLS Master Playlist 中全部 `#EXT-X-STREAM-INF` 变体流（纯函数）
+///
+/// 返回按清晰度（高度降序、码率降序）排序且按绝对 URL 去重的列表；
+/// 非 Master 清单返回空列表。
+pub fn parse_master_variants(base_url: &str, text: &str) -> Vec<MasterVariant> {
+    let mut pending: Option<(Option<u32>, Option<u64>, Option<String>)> = None;
+    let mut raw_variants: Vec<MasterVariant> = Vec::new();
+    let mut seen_urls = std::collections::HashSet::new();
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") {
+            let height = parse_stream_inf_attr(attrs, "RESOLUTION")
+                .and_then(parse_resolution_height);
+            let bandwidth = parse_stream_inf_attr(attrs, "BANDWIDTH")
+                .or_else(|| parse_stream_inf_attr(attrs, "AVERAGE-BANDWIDTH"))
+                .and_then(|s| s.trim().parse::<u64>().ok());
+            let name = parse_stream_inf_attr(attrs, "NAME")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            pending = Some((height, bandwidth, name));
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        if let Some((height, bandwidth, name)) = pending.take() {
+            let url = resolve_uri(base_url, line);
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                continue;
+            }
+            if !seen_urls.insert(url.clone()) {
+                continue;
+            }
+            let quality = quality_label_for_variant(height, bandwidth, name.as_deref());
+            raw_variants.push(MasterVariant {
+                url,
+                quality,
+                height,
+                bandwidth,
+            });
+        }
+    }
+
+    raw_variants.sort_by(|a, b| {
+        b.height
+            .unwrap_or(0)
+            .cmp(&a.height.unwrap_or(0))
+            .then_with(|| b.bandwidth.unwrap_or(0).cmp(&a.bandwidth.unwrap_or(0)))
+    });
+    raw_variants
+}
+
+/// 当候选列表中仅有一条 HLS 候选且其为多码率 Master Playlist（>= 2 条变体）时，
+/// 在保留原自适应流之外追加各清晰度子流候选。超时（2s）、非 Master 或单变体原样返回。
+pub async fn expand_hls_master_variants_with_proxy(
+    list: &mut Vec<crate::model::StreamCandidate>,
+    proxy: std::sync::Arc<crate::streamproxy::StreamProxy>,
+) {
+    expand_hls_master_variants_using(list, ProbeClient::Stream(proxy)).await;
+}
+
+async fn expand_hls_master_variants_using(
+    list: &mut Vec<crate::model::StreamCandidate>,
+    source: ProbeClient,
+) {
+    const MASTER_EXPAND_BUDGET_MS: u64 = 2000;
+
+    if list.len() != 1 {
+        return;
+    }
+    let base = list[0].clone();
+    if !(base.url.starts_with("http://") || base.url.starts_with("https://"))
+        || !should_probe_candidate(&base.kind, &base.url)
+    {
+        return;
+    }
+    let text = match tokio::time::timeout(
+        std::time::Duration::from_millis(MASTER_EXPAND_BUDGET_MS),
+        fetch_text(&source, &base.url, &base.headers),
+    )
+    .await
+    {
+        Ok(Some(t)) => t,
+        _ => return,
+    };
+    let variants = parse_master_variants(&base.url, &text);
+    if variants.len() < 2 {
+        return;
+    }
+    if list[0].quality.is_none() {
+        list[0].quality = Some("自动".to_string());
+    }
+    if list[0].label.is_none() {
+        list[0].label = Some("自动".to_string());
+    }
+    let mut used_labels = std::collections::HashSet::new();
+    for variant in variants {
+        if variant.url == base.url {
+            continue;
+        }
+        let quality = if used_labels.insert(variant.quality.clone()) {
+            variant.quality
+        } else if let Some(bw) = variant.bandwidth.filter(|b| *b > 0) {
+            format!("{} ({}K)", variant.quality, bw / 1000)
+        } else {
+            variant.quality
+        };
+        let mut child = crate::model::StreamCandidate::new(variant.url, crate::model::StreamKind::Hls)
+            .with_headers(base.headers.clone())
+            .with_quality(quality.clone())
+            .with_label(quality)
+            .with_origin(base.stream_origin);
+        child.not_web_ready = base.not_web_ready;
+        child.hls_query_policy = base.hls_query_policy.clone();
+        child.playlist_total_ms = base.playlist_total_ms;
+        child.playlist_discontinuous = base.playlist_discontinuous;
+        list.push(child);
+    }
+}
+
 /// 纯决策：清单事实 → 候选字段（离线门禁直接喂，不发网络）
 ///
 /// ```text
@@ -578,5 +788,67 @@ mod tests {
             "★ 硬约束①：无 ENDLIST ⇒ total 必须 None（注入证红的正向常驻对）"
         );
         assert!(!probe.discontinuous, "无 DISCONTINUITY ⇒ 事实标记为 false");
+    }
+
+    #[test]
+    fn parse_master_variants_extracts_sorted_qualities_and_dedups() {
+        let master = "#EXTM3U\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720\n\
+720/index.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=3840x2160\n\
+/4k/index.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=3200000,RESOLUTION=1920x1080\n\
+https://cdn.example.com/1080/index.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480\n\
+480/index.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720\n\
+720/index.m3u8\n";
+        let variants = parse_master_variants("https://cdn.example.com/live/master.m3u8?token=abc", master);
+        assert_eq!(variants.len(), 4);
+        assert_eq!(variants[0].quality, "4K");
+        assert_eq!(variants[0].url, "https://cdn.example.com/4k/index.m3u8");
+        assert_eq!(variants[1].quality, "1080P");
+        assert_eq!(variants[1].url, "https://cdn.example.com/1080/index.m3u8");
+        assert_eq!(variants[2].quality, "720P");
+        assert_eq!(variants[2].url, "https://cdn.example.com/live/720/index.m3u8");
+        assert_eq!(variants[3].quality, "480P");
+        assert_eq!(variants[3].url, "https://cdn.example.com/live/480/index.m3u8");
+    }
+
+    #[test]
+    fn parse_master_variants_returns_empty_for_media_playlist() {
+        let variants = parse_master_variants("https://cdn.example.com/index.m3u8", REAL_CASE);
+        assert!(variants.is_empty());
+    }
+
+    #[tokio::test]
+    async fn expand_hls_master_variants_appends_children_for_multi_variant_master() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/master.m3u8",
+            axum::routing::get(|| async {
+                "#EXTM3U\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1280x720\n\
+720/index.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080\n\
+1080/index.m3u8\n"
+            }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let mut list = vec![crate::model::StreamCandidate::new(
+            format!("http://{addr}/master.m3u8"),
+            crate::model::StreamKind::Hls,
+        )];
+        expand_hls_master_variants_using(&mut list, ProbeClient::Direct).await;
+        server.abort();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].quality.as_deref(), Some("自动"));
+        assert_eq!(list[1].quality.as_deref(), Some("1080P"));
+        assert_eq!(list[1].url, format!("http://{addr}/1080/index.m3u8"));
+        assert_eq!(list[2].quality.as_deref(), Some("720P"));
+        assert_eq!(list[2].url, format!("http://{addr}/720/index.m3u8"));
     }
 }

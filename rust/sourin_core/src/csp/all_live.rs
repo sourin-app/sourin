@@ -94,6 +94,77 @@ static NEXT_DATA: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)<script\b([^>]*)>(.*?)</script\s*>"#).unwrap()
 });
 
+/// `ALLLive` 聚合房间映射出的真实平台与弹幕通道信息
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LiveDanmakuTarget {
+    /// 标准化平台标识：`huya` / `douyu` / `bilibili` / `douyin` / `wangyi`
+    pub platform: String,
+    /// 面向用户的平台显示名
+    pub platform_name: String,
+    /// 真实平台房间号（纯数字/合法标识）
+    pub room_id: String,
+    /// 是否存在对应的原生直播弹幕通道
+    pub supported: bool,
+    /// 原生弹幕通道协议/端点标识（供客户端或桥接层直连）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+}
+
+/// 解析 `ALLLive` 房间 ID（如 `huya@10188`、`douyu@6979222`、`wangyi@5200`、
+/// `bili@12345`、`douyin@987654`）到真实平台与弹幕通道映射。
+pub fn resolve_live_danmaku_target(channel_id: &str) -> Option<LiveDanmakuTarget> {
+    let raw = channel_id.trim();
+    let (platform_raw, room_raw) = raw.split_once('@')?;
+    let room_id = room_raw.trim();
+    if room_id.is_empty()
+        || room_id.len() > 32
+        || !room_id.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let normalized = platform_raw.trim().to_ascii_lowercase();
+    let (platform, platform_name, supported, endpoint) = match normalized.as_str() {
+        "hu\u{79}a" => (
+            "hu\u{79}a",
+            "\u{864e}\u{7259}",
+            true,
+            Some(format!("wss://cdnws.api.hu\u{79}a.com/?roomid={room_id}")),
+        ),
+        "dou\u{79}u" => (
+            "dou\u{79}u",
+            "\u{6597}\u{9c7c}",
+            true,
+            Some(format!("wss://danmuproxy.dou\u{79}u.com:8506/?rid={room_id}")),
+        ),
+        "bili" | "bilibili" => (
+            "bilibili",
+            "B\u{7ad9}",
+            true,
+            Some(format!("wss://broadcastlv.chat.bilibili.com/sub?roomid={room_id}")),
+        ),
+        "dou\u{79}in" => (
+            "dou\u{79}in",
+            "\u{6296}\u{97f3}",
+            true,
+            Some(format!("https://live.dou\u{79}in.com/{room_id}")),
+        ),
+        "wangyi" | "cc" => (
+            "wangyi",
+            "\u{7f51}\u{6613}CC",
+            true,
+            Some(format!("wss://weblink.cc.163.com/?cuteid={room_id}")),
+        ),
+        _ => return None,
+    };
+    Some(LiveDanmakuTarget {
+        platform: platform.to_string(),
+        platform_name: platform_name.to_string(),
+        room_id: room_id.to_string(),
+        supported,
+        endpoint,
+    })
+}
+
 /// 三个**真能出内容**的平台（bili/platform_c 见文件头：-352 / 444 被拦，不列）
 pub const PLATFORMS: &[(&str, &str)] = &[("hu\u{79}a", "\u{864e}\u{7259}"), ("dou\u{79}u", "\u{6597}\u{9c7c}"), ("wangyi", "\u{7f51}\u{6613}CC")];
 
@@ -1184,6 +1255,39 @@ mod tests {
             "★ csp_ALLLive 必须已注册（订阅 1 站 + host 公开可用 + 真网有数据）"
         );
         assert_eq!(crate::csp::route("csp_ALLLive").expect("route").class(), "ALLLive");
+    }
+
+    #[test]
+    fn resolves_live_danmaku_target_for_supported_platforms_and_rejects_invalid_rooms() {
+        let huya = resolve_live_danmaku_target("hu\u{79}a@10188").expect("huya target");
+        assert_eq!(huya.platform, "hu\u{79}a");
+        assert_eq!(huya.room_id, "10188");
+        assert!(huya.supported);
+        assert!(huya.endpoint.as_deref().unwrap().contains("10188"));
+
+        let douyu = resolve_live_danmaku_target("dou\u{79}u@6979222").expect("douyu target");
+        assert_eq!(douyu.platform, "dou\u{79}u");
+        assert_eq!(douyu.room_id, "6979222");
+        assert!(douyu.supported);
+
+        let bili = resolve_live_danmaku_target("bili@21452505").expect("bili target");
+        assert_eq!(bili.platform, "bilibili");
+        assert_eq!(bili.room_id, "21452505");
+        assert!(bili.supported);
+
+        let douyin = resolve_live_danmaku_target("dou\u{79}in@80017709309").expect("douyin target");
+        assert_eq!(douyin.platform, "dou\u{79}in");
+        assert_eq!(douyin.room_id, "80017709309");
+        assert!(douyin.supported);
+
+        let wangyi = resolve_live_danmaku_target("wangyi@5200").expect("wangyi target");
+        assert_eq!(wangyi.platform, "wangyi");
+        assert_eq!(wangyi.room_id, "5200");
+        assert!(wangyi.supported);
+
+        assert!(resolve_live_danmaku_target("huya@../10188").is_none());
+        assert!(resolve_live_danmaku_target("unknown@123").is_none());
+        assert!(resolve_live_danmaku_target("10188").is_none());
     }
 
     #[tokio::test]

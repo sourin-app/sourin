@@ -62,6 +62,7 @@ import '../core/json_utils.dart' show jmapOrNull, jmap, jlist;
 import '../core/snapshot_cover_codec.dart';
 import '../core/sourin_api.dart';
 import '../core/source_health.dart';
+import '../core/source_origin_display.dart';
 import '../core/ui_prefs.dart';
 import 'live_availability.dart';
 import 'browse_page.dart';
@@ -146,7 +147,8 @@ const kLivePreview = <({String id, String name})>[
 /// vod == false    2 个  ← 只有这两个被排除（iptv / tvbox-live）
 /// ```
 /// ★ 即：这个过滤在真实数据上**只减 2 个**，不会误伤点播源。
-bool providesHomeContent(ProviderManifest p) => p.capabilities.vod;
+bool providesHomeContent(ProviderManifest p) =>
+    p.capabilities.vod || isCatalogOnlyProvider(p);
 
 /// 从「已启用的源」里挑出**首页可用的**那些（顺序原样保留）
 ///
@@ -158,6 +160,7 @@ List<ProviderManifest> homeSourceList(List<ProviderManifest> all) => all
           p.enabled &&
           p.working &&
           !p.hidden &&
+          !isDemoProvider(p.id) &&
           p.id != kTvboxAggregateId &&
           p.kind != 'declarative' &&
           providesHomeContent(p),
@@ -1000,6 +1003,7 @@ class HomePage extends StatefulWidget {
   const HomePage({
     super.key,
     this.onOpenDetail,
+    this.onDirectPlayCatalogItem,
     this.onOpenProgressDetail,
     this.onOpenLive,
     this.onBrowse,
@@ -1016,6 +1020,9 @@ class HomePage extends StatefulWidget {
   /// > 多集内容需要选集、多源内容需要换源，这些都挂在 DetailView 上。
   /// > 直接开播放器会让用户**永远只能看第一集**。
   final void Function(String provider, String id)? onOpenDetail;
+
+  /// 点击仅推荐榜单源（如豆瓣推荐）卡片时跳过源详情，直接进入自动寻源播放
+  final void Function(MediaItem item)? onDirectPlayCatalogItem;
 
   /// Opens the same detail route while retaining the clicked history episode.
   final void Function(String provider, String id, String episodeId)?
@@ -1634,6 +1641,7 @@ class HomePageState extends State<HomePage> {
     if (reason != 'source-switch') {
       unawaited(_shelfKey.currentState?.load() ?? Future.value());
     }
+    unawaited(SourceOriginRegistry.refresh());
     var providersLoaded = false;
     try {
       // ① 无条件刷新源列表（见文件头注释 —— 这是修过的真 bug）
@@ -1670,7 +1678,10 @@ class HomePageState extends State<HomePage> {
       final homeSources = homeSourceList(enabled);
       final visibleEnabled = enabled.where(
         (p) =>
-            !p.hidden && p.id != kTvboxAggregateId && p.kind != 'declarative',
+            !p.hidden &&
+            !isDemoProvider(p.id) &&
+            p.id != kTvboxAggregateId &&
+            p.kind != 'declarative',
       );
       final (String, String)? unavailableHomeHint =
           homeSources.isNotEmpty || visibleEnabled.isEmpty
@@ -2414,6 +2425,11 @@ class HomePageState extends State<HomePage> {
 
   void _openDetail(MediaItem item) {
     final (provider, id) = _splitKey(item.id);
+    final effectiveProvider = provider.isNotEmpty
+        ? provider
+        : (item.provider?.trim().isNotEmpty == true
+              ? item.provider!.trim()
+              : _currentSource);
     if (item.note?.trim() == '目录' && provider.isNotEmpty && id.isNotEmpty) {
       Navigator.of(context).push(
         MaterialPageRoute(
@@ -2427,6 +2443,15 @@ class HomePageState extends State<HomePage> {
           ),
         ),
       );
+      return;
+    }
+    final manifest =
+        _enabled.where((p) => p.id == effectiveProvider).firstOrNull;
+    final isCatalog =
+        effectiveProvider.toLowerCase() == 'csp-douban' ||
+        (manifest != null && isCatalogOnlyProvider(manifest));
+    if (isCatalog && widget.onDirectPlayCatalogItem != null) {
+      widget.onDirectPlayCatalogItem!(item);
       return;
     }
     widget.onOpenDetail?.call(provider, id);

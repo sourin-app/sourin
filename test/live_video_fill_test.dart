@@ -63,18 +63,11 @@ const _sizes = <Size>[
 
 void main() {
   // ────────────────────────────────────────────────────────────────
-  // ① fit 策略：不拉伸、不裁切（黑边只能来自片源）
+  // ① fit 策略：内嵌直播等比铺满（BoxFit.cover），消除四周黑边且不拉伸变形
   // ────────────────────────────────────────────────────────────────
-  test('① 视频缩放策略是 contain（不拉伸、不裁切）', () {
-    /*
-     * 判据线：`Video(fit: liveEmbeddedVideoFit)` 与这里读的是同一个常量。
-     * · `BoxFit.fill`   ⇒ 画面变形（4:3 源被拉成 16:9）
-     * · `BoxFit.cover`  ⇒ 画面被裁掉上下/左右
-     * · `BoxFit.contain`⇒ 完整画面 + 由 mpv 补齐黑边 = 片源自带黑边
-     */
-    expect(liveEmbeddedVideoFit, BoxFit.contain,
-        reason: '★ fit 改成 $liveEmbeddedVideoFit ⇒ '
-            '不再是"完整画面 + 片源自带黑边"的语义（拉伸/裁切都属于新缺陷）');
+  test('① 视频缩放策略是 cover（等比铺满、不拉伸、无黑边）', () {
+    expect(liveEmbeddedVideoFit, BoxFit.cover,
+        reason: '内嵌直播缩放策略应为 BoxFit.cover，确保视频等比填满播放器且无黑边');
 
     // 三个测量锚点必须互不相同，否则下面的几何判据会退化成同一条
     expect(liveVideoSlotKey, isNot(liveVideoGroundKey));

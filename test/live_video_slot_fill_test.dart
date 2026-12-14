@@ -231,12 +231,11 @@ void main() {
   });
 
   // ══════════════════════════════════════════════════════════════════
-  //  ⑥ 一致性：两侧的缩放语义必须是同一个（contain）
+  //  ⑥ 缩放语义：内嵌直播为 cover（无黑边铺满），全屏保持默认 contain
   // ══════════════════════════════════════════════════════════════════
-  test('⑥ 内嵌与全屏的缩放语义一致（都 = BoxFit.contain）', () {
-    // 内嵌：显式常量（单点定义）
-    expect(liveEmbeddedVideoFit, BoxFit.contain,
-        reason: '★ 内嵌缩放策略变了（cover/fill 都会改变"画面是否被裁/被拉"）');
+  test('⑥ 内嵌直播使用 BoxFit.cover，全屏保持默认 BoxFit.contain', () {
+    expect(liveEmbeddedVideoFit, BoxFit.cover,
+        reason: '内嵌直播应使用 BoxFit.cover 等比铺满播放器容器');
 
     final src = File('lib/ui/player_page.dart').readAsStringSync();
     final i = src.indexOf('controls: NoVideoControls');

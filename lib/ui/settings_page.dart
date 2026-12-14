@@ -229,6 +229,7 @@ import 'settings/emby_page.dart';
  */
 import 'widgets/overlay_motion.dart';
 import 'widgets/app_toast.dart';
+import '../core/source_origin_display.dart';
 import 'widgets/plugin_edit_dialog.dart';
 // ★ 第 06 项：源个性化覆盖层编辑器
 import 'widgets/override_editor_dialog.dart';
@@ -994,6 +995,10 @@ class SettingsPageState extends State<SettingsPage> {
   /// ⚠️ 提示文案要用**读回的真相**，不是 `p.enabled` 取反 ——
   ///    否则"点了停用但其实没停成"时用户会收到一条假成功提示。
   Future<void> _toggleProvider(ProviderManifest p) async {
+    if (isDemoProvider(p.id)) {
+      _flash('示例源仅用于查看源码，无法启用');
+      return;
+    }
     try {
       // ① 写（期望的新状态）
       final want = !p.enabled;
@@ -1123,7 +1128,13 @@ class SettingsPageState extends State<SettingsPage> {
   /// ```
   Future<void> _sortBySpeed() async {
     final enabled = managedSourceList(_providers)
-        .where((p) => p.enabled && p.capabilities.vod)
+        .where(
+          (p) =>
+              p.enabled &&
+              p.capabilities.vod &&
+              !isCatalogOnlyProvider(p) &&
+              !isDemoProvider(p.id),
+        )
         .toList();
     if (enabled.length < 2) {
       _flash('可测速的源不足 2 个，无需排序');
@@ -2850,9 +2861,9 @@ class SettingsPageState extends State<SettingsPage> {
              * ```
              */
             SettingsEntryRow(
-              icon: AppIcons.cloud_outlined,
-              title: '网盘账号',
-              subtitle: '扫码登录 · 查看登录状态 · 列目录（当前可列不可播）',
+              icon: AppIcons.person_outline,
+              title: '账号中心',
+              subtitle: '网盘账号、站点源登录与登录态复用',
               /*
                * ⚠️ 这里**直接构造** `PanSettingsPage`（而不是调该文件的
                *    `showPanSettingsPage(context)` 便捷函数）—— 两条理由：
@@ -2867,12 +2878,7 @@ class SettingsPageState extends State<SettingsPage> {
                *    直接构造就会命中。这是那条守卫的真实口径，不是它坏了。
                * ```
                */
-              onTap: () => unawaited(
-                showAppDialog<void>(
-                  context: context,
-                  builder: (_) => const PanSettingsPage(),
-                ),
-              ),
+              onTap: () => _openSubPage(const PanSettingsPage()),
             ),
 
             /*
@@ -3987,7 +3993,9 @@ class _ProviderCard extends StatelessWidget {
   /// 具体场景：后端的 `kind` 是 `String` 不是 enum，将来加
   /// `"wasm"` 之类的新形态时，`!= "builtin"` 会立刻放行，
   /// 用户点进去才发现没有可编辑的配置。
-  bool get _canEdit => provider.kind == 'http' || provider.kind == 'js';
+  bool get _canEdit =>
+      !isDemoProvider(provider.id) &&
+      (provider.kind == 'http' || provider.kind == 'js');
 
   /// kind 的中文标签
   ///
@@ -4308,7 +4316,9 @@ class _ProviderCard extends StatelessWidget {
              *    卡片正文只有 ~211px，面板内部已用 Expanded + ellipsis 防溢出
              *    （speed-dev 实测三个状态 overflow = 0）。
              */
-            if (expanded)
+            if (expanded &&
+                !isCatalogOnlyProvider(provider) &&
+                !isDemoProvider(provider.id))
               PluginSpeedTestPanel(
                 providerId: provider.id,
                 providerName: provider.name,
@@ -4530,9 +4540,16 @@ class _ProviderCard extends StatelessWidget {
          * ```
          * 只显示一个会让用户以为"我明明没停用它啊"。
          */
-        if (!provider.enabled) ...[
+        if (isDemoProvider(provider.id)) ...[
+          const SizedBox(width: 4),
+          const _MiniChip(text: '示例 · 仅查看', tone: _ChipTone.off),
+        ] else if (!provider.enabled) ...[
           const SizedBox(width: 4),
           _MiniChip(text: '已停用', tone: _ChipTone.off),
+        ],
+        if (isCatalogOnlyProvider(provider)) ...[
+          const SizedBox(width: 4),
+          const _MiniChip(text: '推荐榜单 · 自动寻源', tone: _ChipTone.brand),
         ],
         if (!provider.working) ...[
           const SizedBox(width: 4),
@@ -4971,13 +4988,15 @@ class _ProviderCard extends StatelessWidget {
         if (toggleEnabled != null) ...<Widget>[
           AppSwitch(
             key: ValueKey<String>('provider-enabled-switch-${provider.id}'),
-            value: provider.enabled,
+            value: isDemoProvider(provider.id) ? false : provider.enabled,
             /*
              * ⚠️ 回调**忽略** `v`，直接转给宿主的 `onToggle` ——
              *    因为"目标状态"由 `_toggleProvider` 自己算（`want = !p.enabled`）。
              *    这里若用 `v`，就等于让同一个状态有了第二个真相来源，两边一旦不一致就分叉。
              */
-            onChanged: (_) => toggleEnabled(),
+            onChanged: isDemoProvider(provider.id)
+                ? null
+                : (_) => toggleEnabled(),
           ),
           const SizedBox(width: Sp.x2),
         ],

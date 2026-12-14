@@ -85,6 +85,7 @@ import '../core/app_log.dart';
 //   ⚠️ 不单独 import `../core/models.dart` —— `sourin_api.dart` 已经
 //      re-export 了它（analyze 会报 unnecessary_import）
 import '../core/sourin_api.dart';
+import '../core/live_stream_loader.dart';
 import '../core/stream_prepare.dart';
 import '../core/ui_prefs.dart';
 // ★ 为 `ShellScope` / `AppTab`（task-42 的双来源门控）——
@@ -108,6 +109,8 @@ import 'widgets/cover_image.dart';
 //   `widgets/collapsible_epg.dart` / `widgets/epg_panel.dart`
 //   （那两个文件本身**保留** —— 别的页面可能还在用；只删本页的引用）
 import 'widgets/app_dialog_shell.dart';
+import 'widgets/app_inline_spinner.dart';
+import 'widgets/app_loading.dart';
 import 'widgets/live_embedded_player.dart';
 import 'widgets/motion_prefs.dart';
 import 'widgets/overlay_motion.dart' show showAppDialog;
@@ -533,6 +536,12 @@ class LivePageState extends State<LivePage> {
 
   List<LiveGroup> _groups = [];
   bool _loading = true;
+  bool _streamLoadingActive = false;
+  bool _refreshingInBackground = false;
+  int _loadingTotalProviders = 0;
+  int _loadingDoneProviders = 0;
+  String? _loadingCurrentSource;
+  int _loadGeneration = 0;
   String _activeProvider = '';
 
   /// ★★★ 第 65 轮批次 D：最近一次取数**失败**的原因（null = 没失败过）
@@ -1523,6 +1532,7 @@ class LivePageState extends State<LivePage> {
 
   @override
   void dispose() {
+    _loadGeneration++;
     _streamRequestGeneration++;
     // ★ 2026-09-26【A】`_clock?.cancel()` 已移除（定时器本身删了）
     /*
@@ -1617,6 +1627,36 @@ class LivePageState extends State<LivePage> {
     }
   }
 
+  void _upsertLiveGroup(List<LiveGroup> target, LiveGroup group) {
+    final idx = target.indexWhere((g) => g.provider == group.provider);
+    if (idx >= 0) {
+      target[idx] = group;
+    } else {
+      target.add(group);
+    }
+  }
+
+  (LiveChannel, String)? _findChannelInGroups(
+    List<LiveGroup> groups, {
+    required LiveChannelSel? prevSel,
+    required String? prevId,
+  }) {
+    if (prevSel != null && prevSel.provider.isNotEmpty) {
+      for (final g in groups) {
+        if (g.provider != prevSel.provider) continue;
+        final hit = g.channels.where((c) => c.id == prevSel.id).firstOrNull;
+        if (hit != null) return (hit, g.provider);
+      }
+      return null;
+    }
+    if (prevId == null) return null;
+    for (final g in groups) {
+      final hit = g.channels.where((c) => c.id == prevId).firstOrNull;
+      if (hit != null) return (hit, g.provider);
+    }
+    return null;
+  }
+
   Future<void> _loadAllOnce({required bool keepSelection}) async {
     /*
      * ★ 主动把焦点拿过来（task-42）
@@ -1660,161 +1700,316 @@ class LivePageState extends State<LivePage> {
           '${DateTime.now().difference(_mountedAt).inMilliseconds} ms',
     );
 
-    /*
-     * ★ 第 15 项缺口：恢复选中要用**选中身份**（provider:id）。
-     * ```text
-     * 只记 id 的话，两个源撞同一 id 时 `_findChannel(prevId)` 会取
-     * **第一个命中**的源 ⇒ 用户切走再回来，选中的台悄悄换成了另一个源的。
-     * ```
-     * ⚠️ 老路径（`_selectedProvider` 为空）仍按 id 恢复 —— 行为不变。
-     */
+    final loadGeneration = ++_loadGeneration;
+    bool isStale() => !mounted || loadGeneration != _loadGeneration;
+
+    final hadExistingGroups = _groups.isNotEmpty;
+    final startedFromCache = _cacheHit && hadExistingGroups;
+    final progressiveCold = !hadExistingGroups;
+
+    setState(() {
+      _streamLoadingActive = true;
+      _refreshingInBackground = hadExistingGroups;
+      _loadingTotalProviders = 0;
+      _loadingDoneProviders = 0;
+      _loadingCurrentSource = null;
+      if (!hadExistingGroups) {
+        _loading = true;
+      }
+    });
+
+    final collected = <LiveGroup>[];
+    final providerErrors = <String>[];
+    var firstGroupAutoSelected = false;
+
     try {
-      // ★ 第 16 项验收：`debugLiveGroupsFetcher` 只在测试里非 null（生产恒走 FFI）
-      final groups =
-          await (LivePageState.debugLiveGroupsFetcher?.call() ??
-              SourinApi.getLiveChannels());
+      await LiveStreamLoader.load(
+        legacyFetcher: LivePageState.debugLiveGroupsFetcher,
+        onEvent: (event) {
+          if (isStale()) return false;
+          switch (event) {
+            case LiveStreamInitEvent(:final total):
+              setState(() {
+                _loadingTotalProviders = total;
+                _loadingDoneProviders = 0;
+              });
+            case LiveStreamGroupEvent(:final group, :final done, :final total):
+              final nextTotal = total > _loadingTotalProviders
+                  ? total
+                  : _loadingTotalProviders;
+              if (group.channels.isEmpty) {
+                setState(() {
+                  _loadingDoneProviders = done;
+                  _loadingTotalProviders = nextTotal;
+                  _loadingCurrentSource = group.providerName;
+                });
+                return true;
+              }
+              _upsertLiveGroup(collected, group);
+              if (progressiveCold) {
+                setState(() {
+                  _groups = List<LiveGroup>.of(collected);
+                  _loading = false;
+                  _loadError = null;
+                  _cacheHit = false;
+                  if (_activeProvider.isEmpty) {
+                    _activeProvider = collected.first.provider;
+                  }
+                  _loadingDoneProviders = done;
+                  _loadingTotalProviders = nextTotal;
+                  _loadingCurrentSource = group.providerName;
+                });
+                if (!firstGroupAutoSelected && _selected == null) {
+                  final target = _firstVisible(group.channels);
+                  if (target != null) {
+                    firstGroupAutoSelected = true;
+                    mark(
+                      '首源就绪并起播（${group.providerName} / '
+                      '${group.channels.length} 个频道）',
+                    );
+                    if (_fullscreenHandoffInFlight) {
+                      _adoptChannelForFullscreen(
+                        target,
+                        provider: group.provider,
+                      );
+                    } else {
+                      unawaited(
+                        _select(
+                          target,
+                          provider: group.provider,
+                          restoring: false,
+                        ),
+                      );
+                    }
+                  }
+                }
+              } else if (startedFromCache) {
+                final merged = List<LiveGroup>.of(_groups);
+                _upsertLiveGroup(merged, group);
+                setState(() {
+                  _groups = merged;
+                  _loadError = null;
+                  if (_activeProvider.isEmpty) {
+                    _activeProvider = merged.first.provider;
+                  }
+                  _loadingDoneProviders = done;
+                  _loadingTotalProviders = nextTotal;
+                  _loadingCurrentSource = group.providerName;
+                });
+                if (!firstGroupAutoSelected && _selected == null) {
+                  final target = _firstVisible(group.channels);
+                  if (target != null) {
+                    firstGroupAutoSelected = true;
+                    mark(
+                      '缓存预热后首源就绪并起播（${group.providerName} / '
+                      '${group.channels.length} 个频道）',
+                    );
+                    if (_fullscreenHandoffInFlight) {
+                      _adoptChannelForFullscreen(
+                        target,
+                        provider: group.provider,
+                      );
+                    } else {
+                      unawaited(
+                        _select(
+                          target,
+                          provider: group.provider,
+                          restoring: false,
+                        ),
+                      );
+                    }
+                  }
+                }
+              } else {
+                setState(() {
+                  _loadingDoneProviders = done;
+                  _loadingTotalProviders = nextTotal;
+                  _loadingCurrentSource = group.providerName;
+                });
+              }
+            case LiveStreamProviderEmptyEvent(
+              :final providerName,
+              :final done,
+              :final total,
+            ):
+              final nextTotal = total > _loadingTotalProviders
+                  ? total
+                  : _loadingTotalProviders;
+              setState(() {
+                _loadingDoneProviders = done;
+                _loadingTotalProviders = nextTotal;
+                _loadingCurrentSource = providerName;
+              });
+            case LiveStreamProviderErrorEvent(
+              :final provider,
+              :final providerName,
+              :final error,
+              :final done,
+              :final total,
+            ):
+              providerErrors.add(error);
+              debugPrint('[LIVE] 直播源 $provider ($providerName) 加载失败: $error');
+              final nextTotal = total > _loadingTotalProviders
+                  ? total
+                  : _loadingTotalProviders;
+              setState(() {
+                _loadingDoneProviders = done;
+                _loadingTotalProviders = nextTotal;
+                _loadingCurrentSource = providerName;
+              });
+            case LiveStreamDoneEvent():
+              break;
+          }
+          return true;
+        },
+      );
+      if (isStale()) return;
+
+      final groups = List<LiveGroup>.of(collected);
+      if (groups.isEmpty && providerErrors.isNotEmpty) {
+        if (!hadExistingGroups) {
+          mark('全部直播源失败（${providerErrors.length} 个源报错）');
+          setState(() {
+            _groups = [];
+            _loadError = _describeLoadError(providerErrors.first);
+            _loading = false;
+            _streamLoadingActive = false;
+            _refreshingInBackground = false;
+            _loadingTotalProviders = 0;
+            _loadingDoneProviders = 0;
+            _loadingCurrentSource = null;
+          });
+        } else {
+          mark('后台刷新全部直播源失败，保留已有频道列表');
+          setState(() {
+            _streamLoadingActive = false;
+            _refreshingInBackground = false;
+            _loadingTotalProviders = 0;
+            _loadingDoneProviders = 0;
+            _loadingCurrentSource = null;
+          });
+        }
+        return;
+      }
+
       mark(
         '真数据就绪（${groups.length} 个源 / '
         '${groups.fold<int>(0, (n, g) => n + g.channels.length)} 个频道）',
       );
-      if (!mounted) return;
-      // A user can select another row while membership is loading.
-      // Restore the latest identity against the newly received groups.
       final prevSel = keepSelection ? _selectedSel : null;
       final prevId = keepSelection ? _selected?.id : null;
       setState(() {
         _groups = groups;
-        // ★ 成功 ⇒ 清掉上一次的失败态（否则错误界面会一直挂着）
         _loadError = null;
+        _cacheHit = false;
+        _loading = false;
+        _streamLoadingActive = false;
+        _refreshingInBackground = false;
+        _loadingTotalProviders = 0;
+        _loadingDoneProviders = 0;
+        _loadingCurrentSource = null;
         if (groups.isNotEmpty) {
           _activeProvider = groups.first.provider;
         }
       });
-      // ★ ② 落盘快照 —— 下次冷启动直接有内容（不 await，不阻塞首帧）
       unawaited(_persistCache(groups));
-      /*
-       * ★★ 先探测可用性，**再**选频道
-       *
-       * 顺序很重要：若先选第一个频道，可能选中的是一个"视频线全 DRM"
-       * 的台（srcl1 就是）⇒ 用户一进页面就看到黑屏 —— 正是他报的问题。
-       * ⇒ 探测完再选，选到的第一个就是**能播的**。
-       *
-       * ══════════════════════════════════════════════════════════════
-       * ★★★ P0 改：**先读盘，再决定要不要探**（Owner：「迟早要被拉黑」）
-       * ══════════════════════════════════════════════════════════════
-       *
-       * 改前：无条件 `unawaited(_probeAll())` ⇒ 每次启动全量探测 1248 个频道。
-       * 改后：
-       * ```text
-       * ① 读 <dataDir>/live-availability.json
-       * ② 有**未超过 10 分钟**的条目 ⇒ 灌进 `_health` 与 `_probe`，
-       *    并**完全跳过**探测（这是"不被拉黑"的关键路径）
-       * ③ 没有 ⇒ 延迟 [_probeDelay]（30 秒）再探，
-       *    这段时间 UI 显示「可用性检查将稍后开始」
-       * ```
-       *
-       * ⚠️ 过期条目**保留**（不删）：Owner 要求"定时再刷新掉状态"，
-       *    直接清掉会让灰/红点突然消失，用户以为状态丢了。
-       */
       unawaited(_loadHealthThenMaybeProbe());
-      /*
-       * ★ N15 ②：启动后台定时刷新。
-       *
-       * 放在**真数据就绪之后**（不是 initState）：否则第一轮 tick 会在
-       * 还没有频道列表时跑，`pendingRetries()` 必然为空，白跑一次。
-       * `_startHealthTimer` 内部会先 cancel 旧定时器 ⇒ 重复调用安全。
-       */
       _startHealthTimer();
 
       if (groups.isNotEmpty) {
-        /*
-         * ★ 不能无脑「默认选中第一个频道」
-         *
-         * 用户切走又切回时，那样会把他在看的台重置成第一个。
-         * 所以优先找回原来那个频道（见文件头注释）。
-         */
-        final all = groups.expand((g) => g.channels).toList();
-        // A known provider/native identity cannot restore another provider's
-        // same native ID. ID-only lookup is reserved for legacy empty providers.
-        LiveChannel? restored;
-        String? restoredProvider;
-        if (prevSel != null && prevSel.provider.isNotEmpty) {
-          for (final g in groups) {
-            if (g.provider != prevSel.provider) continue;
-            restored = g.channels.where((c) => c.id == prevSel.id).firstOrNull;
-            if (restored != null) {
-              restoredProvider = g.provider;
-              break;
-            }
-          }
-        } else if (prevId != null) {
-          for (final g in groups) {
-            restored = g.channels.where((c) => c.id == prevId).firstOrNull;
-            if (restored != null) {
-              restoredProvider = g.provider;
-              break;
-            }
-          }
-        }
-        final target = restored ?? _firstVisible(all);
-        final targetProvider =
-            restoredProvider ??
-            groups
-                .where((g) => g.channels.any((c) => identical(c, target)))
-                .map((g) => g.provider)
-                .firstOrNull;
-        /*
-         * ★★★ task-82【Q4】：只有"**真的找回了原来那个台**"才算 restoring。
-         *
-         * ⚠️ 判据必须是 `restored != null`，**不能**只写 `keepSelection`：
-         *   `keepSelection == true` 但 `restored == null` 时（原台已从源里
-         *   消失）`target` 是 `_firstVisible(all)` —— 那是**换了一个台**。
-         *   若那时也走 restoring 短路，就会留下"UI 选中新台、播放器还挂着
-         *   旧台的流"这种**自相矛盾**的状态（比原来的 bug 更糟）。
-         */
-        if (target != null) {
-          if (_fullscreenHandoffInFlight) {
-            if (restored != null) {
-              // Refresh membership only. Fullscreen keeps its loaded player;
-              // the accepted route return remains the embedded stream owner.
+        if ((progressiveCold || startedFromCache) && _selected != null) {
+          final kept = _findChannelInGroups(
+            groups,
+            prevSel: _selectedSel,
+            prevId: _selected?.id,
+          );
+          if (kept != null) {
+            if (!identical(_selected, kept.$1) || _selectedProvider != kept.$2) {
               setState(() {
-                _selected = restored;
-                _selectedProvider = targetProvider ?? '';
-                if (_pendingFullscreenChannel != null) {
-                  _pendingFullscreenChannel = restored;
-                }
+                _selected = kept.$1;
+                _selectedProvider = kept.$2;
               });
-            } else {
-              // The selected identity disappeared. Select a real current row
-              // without resolving it until fullscreen returns.
-              _adoptChannelForFullscreen(target, provider: targetProvider);
             }
           } else {
-            await _select(
-              target,
-              provider: targetProvider,
-              restoring: keepSelection && restored != null,
-            );
+            final all = groups.expand((g) => g.channels).toList();
+            final fallback = _firstVisible(all);
+            final fallbackProvider = groups
+                .where((g) => g.channels.any((c) => identical(c, fallback)))
+                .map((g) => g.provider)
+                .firstOrNull;
+            if (fallback != null) {
+              if (_fullscreenHandoffInFlight) {
+                _adoptChannelForFullscreen(
+                  fallback,
+                  provider: fallbackProvider,
+                );
+              } else {
+                await _select(
+                  fallback,
+                  provider: fallbackProvider,
+                  restoring: false,
+                );
+              }
+            }
+          }
+        } else {
+          final all = groups.expand((g) => g.channels).toList();
+          final restoredHit = _findChannelInGroups(
+            groups,
+            prevSel: prevSel,
+            prevId: prevId,
+          );
+          final restored = restoredHit?.$1;
+          final restoredProvider = restoredHit?.$2;
+          final target = restored ?? _firstVisible(all);
+          final targetProvider =
+              restoredProvider ??
+              groups
+                  .where((g) => g.channels.any((c) => identical(c, target)))
+                  .map((g) => g.provider)
+                  .firstOrNull;
+          if (target != null) {
+            if (_fullscreenHandoffInFlight) {
+              if (restored != null) {
+                setState(() {
+                  _selected = restored;
+                  _selectedProvider = targetProvider ?? '';
+                  if (_pendingFullscreenChannel != null) {
+                    _pendingFullscreenChannel = restored;
+                  }
+                });
+              } else {
+                _adoptChannelForFullscreen(target, provider: targetProvider);
+              }
+            } else {
+              await _select(
+                target,
+                provider: targetProvider,
+                restoring: keepSelection && restored != null,
+              );
+            }
           }
         }
       }
     } catch (e) {
-      /*
-       * ★★★ ② 失败**不再静默**（这是 Owner "首次打开显示 0 个"的一半真因）
-       *
-       * 改前只有 `debugPrint` ⇒ 界面上与"真的没有源"一模一样。
-       * 现在把原因交给 UI：`LiveLoadPhase.failed` 会显示「重试」，
-       * 而不是骗用户去设置里配置（那条路对他的处境是错的）。
-       */
       debugPrint('[LIVE] 加载直播频道失败: $e');
       mark('取数失败（$e）');
-      if (mounted) {
+      if (!isStale()) {
         setState(() {
           _loadError = _describeLoadError(e);
         });
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (!isStale()) {
+        setState(() {
+          _loading = false;
+          _streamLoadingActive = false;
+          _refreshingInBackground = false;
+          _loadingTotalProviders = 0;
+          _loadingDoneProviders = 0;
+          _loadingCurrentSource = null;
+        });
+      }
     }
   }
 
@@ -3312,65 +3507,94 @@ class LivePageState extends State<LivePage> {
     );
 
     if (phase == LiveLoadPhase.loading) {
-      /*
-       * ★ 加载骨架 —— 原版是**两栏骨架**（`LiveView.vue:162-165`）
-       *
-       * ```html
-       * <div v-if="loading" class="live-layout">
-       *   <div class="skeleton" style="height: 400px" />   ← 左：频道列表
-       *   <div class="skeleton" style="height: 400px" />   ← 右：节目单
-       * </div>
-       * ```
-       *
-       * 原来这里是一个居中转圈。转圈的**布局跳动**很明显：
-       * 转圈消失后两栏才出现，页面从"居中一个小圆"突然变成
-       * 左 268px + 右自适应 —— 骨架能把这个跳动消掉。
-       *
-       * ⚠️ 用 `IgnorePointer` 包住：骨架期间不允许交互，
-       *    否则用户可能在半成品布局上点到不该点的东西。
-       */
+      // 加载骨架与就绪态使用同一外层容器和宽窄分栏几何，避免首批数据到达时跳动。
       return IgnorePointer(
-        child: ListView(
-          clipBehavior: Clip.antiAlias,
-          // ⚠️ 不能加 `const` —— `Sp.bottomBarInset` 是 getter（TV/非 TV 不同值）
-          // ★ 内容带（t509）：原版 `LiveView.vue:153 <div class="container">` 那一层
-          //   —— 整页只有这一个 `.container`，页头与 `.live-layout` 都是它的子节点、
-          //   自身**没有**横向内边距（`LiveView.vue` 的 28 条 scoped 规则里无 horizontal
-          //   padding）⇒ 本页是 **×1**，不像首页分区轨道那样 ×2。
-          //   `Layout.horizontalInsetOf` 一次给出两层：居中留白 + 容器内边距。
+        child: Padding(
           padding:
               Layout.horizontalInsetOf(context) +
               EdgeInsets.only(top: Sp.x8, bottom: Sp.bottomBarInset),
-          children: [
-            const _PageHead(channelCount: 0, showEpgHint: false),
-            const SizedBox(height: Sp.x5),
-            // ★ 内容带（t509）：原来这里是 `AppMetrics.contentPadding`（24）
-            //   —— 那一层已由上面 `ListView.padding` 的 `Layout.horizontalInsetOf` 提供，
-            //   留着会变成 ×2（TV 上会从 72 变 96，与原版不符）。
-            Padding(
-              padding: EdgeInsets.zero,
-              child: isNarrow
-                  ? const Column(
-                      children: [
-                        SizedBox(height: 320, child: _PanelSkeleton()),
-                        SizedBox(height: Sp.x5),
-                        _PanelSkeleton(),
-                      ],
-                    )
-                  : const Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SizedBox(
-                          width: 268,
-                          height: 520,
-                          child: _PanelSkeleton(),
-                        ),
-                        SizedBox(width: Sp.x5),
-                        Expanded(child: _PanelSkeleton()),
-                      ],
-                    ),
-            ),
-          ],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const _PageHead(channelCount: 0, showEpgHint: false),
+              const SizedBox(height: Sp.x5),
+              Expanded(
+                child: isNarrow
+                    ? LayoutBuilder(
+                        builder: (context, constraints) {
+                          final maxPlayerHeight =
+                              (constraints.maxHeight - Sp.x5) * 0.62;
+                          final idealPlayerHeight =
+                              constraints.maxWidth * 9 / 16;
+                          final playerHeight = maxPlayerHeight <= 0
+                              ? constraints.maxHeight
+                              : idealPlayerHeight.clamp(0.0, maxPlayerHeight);
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              SizedBox(
+                                key: const ValueKey(
+                                  'live-loading-player-skeleton',
+                                ),
+                                height: playerHeight,
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    const _PanelSkeleton(),
+                                    _buildPlayerLoadingOverlay(context),
+                                  ],
+                                ),
+                              ),
+                              if (constraints.maxHeight >
+                                  playerHeight + Sp.x5) ...[
+                                const SizedBox(height: Sp.x5),
+                                Expanded(
+                                  key: const ValueKey(
+                                    'live-loading-list-skeleton',
+                                  ),
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      const _PanelSkeleton(),
+                                      _buildListSkeletonOverlay(context),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ],
+                          );
+                        },
+                      )
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(
+                            key: const ValueKey('live-loading-player-skeleton'),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                const _PanelSkeleton(),
+                                _buildPlayerLoadingOverlay(context),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: Sp.x5),
+                          SizedBox(
+                            key: const ValueKey('live-loading-list-skeleton'),
+                            width: 300,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                const _PanelSkeleton(),
+                                _buildListSkeletonOverlay(context),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+            ],
+          ),
         ),
       );
     }
@@ -3741,45 +3965,46 @@ class LivePageState extends State<LivePage> {
         ? 0
         : allChannelEntries.indexWhere((e) => e.channel.id == _selected!.id);
 
-    /*
-     * ★ 线路选择（只有**多于一条可播线路**时才显示）
-     *
-     * # 为什么需要
-     * ```text
-     * srcl1 返回 [高清(drm) / 标清(drm) / 仅音频(可播)]
-     *   ⇒ 可播的只有一条 ⇒ 不显示切换器（没得选）
-     * 但别的源常有 高清/标清/备用 多条可播线
-     *   ⇒ 用户需要能在"清晰但可能卡"和"糊但流畅"之间选
-     * ```
-     * ★ 只列**可播**的 —— 列上 DRM 线路等于给用户一个必然黑屏的按钮。
-     */
-    final playableLines = _streams.where((s) => s.isPlayable).toList();
-    final lineSwitcher = playableLines.length > 1 || _lineSwitchNotice != null
-        ? Padding(
-            padding: const EdgeInsets.only(top: Sp.x2),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (playableLines.length > 1)
-                  Wrap(
-                    spacing: Sp.x2,
-                    runSpacing: Sp.x2,
-                    children: [
-                      for (final s in playableLines)
-                        _LineChip(
-                          label: s.displayName,
-                          active: s.url == _stream?.url,
-                          onTap: () => _selectLiveLine(s),
+    // 线路与清晰度统一由播放器底部控制栏的 HQ 菜单切换，不再在播放器外平铺胶囊。
+    // 线路切换状态或失败提示叠加在播放器内部顶部，不挤占播放器高度。
+    final playerWithNotice = _lineSwitchNotice == null
+        ? player
+        : Stack(
+            fit: StackFit.expand,
+            children: [
+              player,
+              Positioned(
+                left: Sp.x3,
+                right: Sp.x3,
+                top: Sp.x3,
+                child: IgnorePointer(
+                  child: Center(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.72),
+                        borderRadius: Radii.rFull,
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Sp.x3,
+                          vertical: Sp.x1,
                         ),
-                    ],
+                        child: Text(
+                          _lineSwitchNotice!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: FontSizes.cap,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                if (_lineSwitchNotice case final notice?)
-                  Text(notice, maxLines: 2, overflow: TextOverflow.ellipsis),
-              ],
-            ),
-          )
-        : const SizedBox.shrink();
+                ),
+              ),
+            ],
+          );
 
     /*
      * ★★ 整页包一层 `Focus` —— 方向键切频道（循环）
@@ -3869,6 +4094,7 @@ class LivePageState extends State<LivePage> {
                   channelCount: _visibleChannels.length,
                   // ★ 节目单已删 ⇒ 不再显示"支持节目单与回看"提示
                   showEpgHint: false,
+                  status: _buildStreamStatusPill(context, isNarrow: isNarrow),
                   // ★★【C】"所有直播"入口（有频道才给 —— 没频道时点开是空面板）
                   onShowAll: allEpisodes.isEmpty
                       ? null
@@ -3943,7 +4169,10 @@ class LivePageState extends State<LivePage> {
              *   （见 `_probeAll` 收尾那个 setState）。
              * ```
              */
-                if (_cacheHit && _cacheAt != null && !_probed)
+                if (_cacheHit &&
+                    _cacheAt != null &&
+                    !_probed &&
+                    !_streamLoadingActive)
                   Padding(
                     padding: const EdgeInsets.only(top: Sp.x1),
                     child: Text(
@@ -3964,8 +4193,8 @@ class LivePageState extends State<LivePage> {
              */
                 Expanded(
                   child: isNarrow
-                      ? _buildNarrowBody(list, player, lineSwitcher)
-                      : _buildWideBody(list, player, lineSwitcher),
+                      ? _buildNarrowBody(list, playerWithNotice)
+                      : _buildWideBody(list, playerWithNotice),
                 ),
               ],
             ),
@@ -4030,7 +4259,7 @@ class LivePageState extends State<LivePage> {
   ///   ⇒ 播放器挪到**上**、频道列表挪到**下**。
   ///   `lineSwitcher` 跟着播放器走（与宽屏 `Column(min, [player, lineSwitcher])`
   ///   同一约定：它是播放器的线路控件，不能与播放器分开）。
-  Widget _buildNarrowBody(Widget list, Widget player, Widget lineSwitcher) {
+  Widget _buildNarrowBody(Widget list, Widget player) {
     // ★ 内容带（t509）：原来这里是 `AppMetrics.contentPadding`（24）
     //   —— 已由页根的 `Layout.horizontalInsetOf` 提供，留着会变成 ×2。
     return Padding(
@@ -4040,7 +4269,6 @@ class LivePageState extends State<LivePage> {
           // ★ 播放器在上（task-92 调换）：宽度 = 屏宽 − 两侧 contentPadding，
           //   高度由 AspectRatio 的 16:9 决定
           AspectRatio(aspectRatio: 16 / 9, child: player),
-          lineSwitcher,
           const SizedBox(height: Sp.x5),
           // 列表在下，吃掉剩余高度 —— 自身可滚
           Expanded(child: list),
@@ -4073,6 +4301,186 @@ class LivePageState extends State<LivePage> {
         compact: true,
         onChanged: (v) => setState(() => _searchQuery = v),
       ),
+    );
+  }
+
+  Widget _buildPlayerLoadingOverlay(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final sourceSuffix =
+        _loadingCurrentSource != null && _loadingCurrentSource!.isNotEmpty
+            ? ' · $_loadingCurrentSource'
+            : '';
+    final progressText = _loadingTotalProviders > 0
+        ? '已响应 $_loadingDoneProviders / $_loadingTotalProviders 个直播源$sourceSuffix'
+        : '正在读取已启用的直播源…';
+    return Center(
+      child: SingleChildScrollView(
+        physics: const NeverScrollableScrollPhysics(),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Sp.x5),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const AppLoading(),
+              const SizedBox(height: Sp.x3),
+              Text(
+                '正在连接直播源…',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: FontSizes.base,
+                  fontWeight: FontWeights.semibold,
+                  color: colors.onSurface,
+                ),
+              ),
+              const SizedBox(height: Sp.x1),
+              Text(
+                progressText,
+                key: const ValueKey('live-loading-progress'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: FontSizes.sm,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildListSkeletonOverlay(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final barColor = colors.onSurface.withValues(alpha: 0.08);
+    final subBarColor = colors.onSurface.withValues(alpha: 0.05);
+    const titleFractions = <double>[0.68, 0.56, 0.74, 0.62, 0.52, 0.70, 0.58];
+    const subFractions = <double>[0.42, 0.34, 0.46, 0.38, 0.32, 0.44, 0.36];
+
+    return ClipRRect(
+      borderRadius: Radii.rLg,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final innerHeight = constraints.maxHeight - Sp.x3 * 2;
+          if (innerHeight < 34) return const SizedBox.shrink();
+          final showFilters = innerHeight >= 66;
+          const headerHeight = 78.0;
+          const rowExtent = 46.0;
+          final available = innerHeight - headerHeight;
+          final rowCount = available <= 0
+              ? 0
+              : (available ~/ rowExtent).clamp(0, titleFractions.length);
+          return Padding(
+            padding: const EdgeInsets.all(Sp.x3),
+            child: _SkeletonPulse(
+              child: SingleChildScrollView(
+                physics: const NeverScrollableScrollPhysics(),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: barColor,
+                        borderRadius: Radii.rMd,
+                      ),
+                    ),
+                    if (showFilters) ...[
+                      const SizedBox(height: Sp.x2),
+                      Row(
+                        children: [
+                          for (final width in const <double>[54, 68, 58]) ...[
+                            Container(
+                              width: width,
+                              height: 24,
+                              decoration: BoxDecoration(
+                                color: subBarColor,
+                                borderRadius: Radii.rFull,
+                              ),
+                            ),
+                            const SizedBox(width: Sp.x2),
+                          ],
+                        ],
+                      ),
+                    ],
+                    if (rowCount > 0) const SizedBox(height: Sp.x3),
+                    for (var i = 0; i < rowCount; i++) ...[
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: Sp.x2),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: barColor,
+                                borderRadius: Radii.rSm,
+                              ),
+                            ),
+                            const SizedBox(width: Sp.x2),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  FractionallySizedBox(
+                                    widthFactor: titleFractions[i],
+                                    child: Container(
+                                      height: 11,
+                                      decoration: BoxDecoration(
+                                        color: barColor,
+                                        borderRadius: Radii.rSm,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  FractionallySizedBox(
+                                    widthFactor: subFractions[i],
+                                    child: Container(
+                                      height: 9,
+                                      decoration: BoxDecoration(
+                                        color: subBarColor,
+                                        borderRadius: Radii.rSm,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget? _buildStreamStatusPill(
+    BuildContext context, {
+    required bool isNarrow,
+  }) {
+    if (!_streamLoadingActive || _loading) return null;
+    final String label;
+    if (_refreshingInBackground) {
+      label = _loadingTotalProviders > 0
+          ? '更新频道列表中 $_loadingDoneProviders/$_loadingTotalProviders…'
+          : '正在更新频道列表…';
+    } else {
+      label = _loadingTotalProviders > 0
+          ? '正在加载其余直播源 $_loadingDoneProviders/$_loadingTotalProviders…'
+          : '正在加载其余直播源…';
+    }
+    return _LiveStreamProgressPill(
+      key: const ValueKey('live-loading-status-pill'),
+      label: label,
+      maxWidth: isNarrow ? 184 : 280,
     );
   }
 
@@ -4137,86 +4545,16 @@ class LivePageState extends State<LivePage> {
   /// ⚠️ 窄屏分支（`_buildNarrowBody`）**不需要**这套机制 —— 那里是上下结构，
   ///    播放器宽度就是屏幕宽，`AspectRatio` 满宽铺开本来就没有"对齐"问题。
   ///    （2026-09-30【task-92】窄屏只调换了播放器/列表的上下顺序，机制不变。）
-  Widget _buildWideBody(Widget list, Widget player, Widget lineSwitcher) {
+  Widget _buildWideBody(Widget list, Widget player) {
     // ★ 内容带（t509）：同 `_buildNarrowBody` —— 那一层已由页根提供。
     return Padding(
       padding: EdgeInsets.zero,
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          /*
-           * ★ 左栏（task-92 调换后 = 原来的右栏）：**吃满高度**（与右栏等高）
-           *   + 视频按 16:9 居中
-           *
-           * `Expanded` 在这里是给**宽度**用的（Row 的主轴）；让它**满高**的是
-           * 里面那层 `Center`（在高度有界且未设 heightFactor 时会吃满 maxHeight）
-           * ⇒ 见下面 `Center` 的说明。
-           */
+          // 宽屏左栏直接铺满可用宽高，与右侧频道列表等高对齐，消除外层 16:9 留白。
           Expanded(
-            child: ClipRRect(
-              borderRadius: Radii.rLg,
-              child: ColoredBox(
-                // ★ 黑边颜色与播放器内部黑边一致 ⇒ 两者的接缝看不出来
-                color: Colors.black,
-                child: Center(
-                  /*
-                   * ★ `Center` + `AspectRatio` = "能多大就多大，但保持比例"
-                   *
-                   * `AspectRatio` 在**宽松**约束下的行为（读 Flutter 实现）：
-                   *   先试满宽 → 高 = 宽/16*9 ≤ 可用高 ⇒ 取该宽x该高
-                   *   （若可用高更小，它会反过来按高算宽 ⇒ **永不溢出**）
-                   * ⇒ 这正是 letterbox 语义，且**不需要**我们手算任何数字。
-                   */
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      /*
-                       * ★★★ 2026-10-19【R5】`Flexible` 不是装饰 —— 它是「窗口契合」
-                       *     的唯一硬保证（缺了它，chip 会把视频挤出可播高度）
-                       *
-                       * # 缺陷（Owner 原话）
-                       * ```text
-                       * > 你看那个静音按钮，都有一半没显示出来，这个窗口都没契合
-                       * ```
-                       * 但★ R5 这一轮我**推翻了"控件被 chip 压住"这个假设**，
-                       * 真正的重叠对象是**首页的源切换条**
-                       * （那张证据截图其实是首页源条 + 一个 50% 过渡帧；
-                       *  裁决与反证见提交 `3b92d2e` 的说明，-99 行）。
-                       * ★ 本段下方「机理」里的像素读数是**本处**的，
-                       *   与「首页源条」那条结论**无关**，别混起来读。
-                       * 本处修的是**同一个窗口里另一件真事**：
-                       * 播放窗口在 900×600 下**没契合**（视频区被 chip 挤到比可用高还大）。
-                       *
-                       * # 机理（用 `.probe` 里一次性探针扫出来的，不是推理）
-                       * ```text
-                       * Column(mainAxisSize: min) 在**有界**高里不是"想要多少给多少"：
-                       * 子项之和 > 可用高时，它会**溢出**（RenderFlex overflow）
-                       * ⇒ 溢出部分被外层 `ClipRRect` 裁掉 ⇒ 底部的线路 chip 消失一半。
-                       * 实测（clip=532×356，n=可播线路数）：
-                       *   n=2 ⇒ 视频 299.3 / chip 317.6..345.6   ✅ 装得下
-                       *   n=4 ⇒ 视频 299.3 / chip 307.3..371.3   ✗ 溢出 15.3px
-                       *   n=8 ⇒ 视频 299.3 / chip 307.3..407.3   ✗ 溢出 51.3px
-                       * 1280×800 / 1444×845 同 n 装得下 ⇒ 正是「大窗不复现」的定量解释。
-                       * ```
-                       *
-                       * # 修法：让**视频**让出 chip 需要的高度（`Flexible`）
-                       * ```text
-                       * 视频按 16:9 **等比缩**（实测 r=1.778 恒定，画面不变形）
-                       * chip 永远完整可见（实测 n≤20 时「chip 越界」= 0.0px）
-                       * ```
-                       * ⚠️ **代价（如实记录）**：线路极多时（实测 n=40）视频会被压到 0 高。
-                       *    根因是 `lineSwitcher` 自己没有滚动区，属 R6 范围；
-                       *    本轮只保证 chip 不被裁。
-                       */
-                      Flexible(
-                        child: AspectRatio(aspectRatio: 16 / 9, child: player),
-                      ),
-                      lineSwitcher,
-                    ],
-                  ),
-                ),
-              ),
-            ),
+            child: ClipRRect(borderRadius: Radii.rLg, child: player),
           ),
           const SizedBox(width: Sp.x5),
           // ★ 右栏（task-92 调换后 = 原来的左栏）：固定宽 + 满高（内部自滚）
@@ -6330,50 +6668,6 @@ class _SourceGroupManagerDialogState extends State<_SourceGroupManagerDialog> {
   }
 }
 
-class _LineChip extends StatelessWidget {
-  const _LineChip({
-    required this.label,
-    required this.active,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    /*
-     * ★ 2026-10-15（Owner：「…换成 ui 框架提供的…不手写组件」）
-     *
-     * 与 `_FilterChip` 同族但语义不同：这条是**选择**（选了会换流），
-     * 所以用 `ChoiceChip` 而不是 FilterChip。颜色 / 描边 / 圆角 / 内边距
-     * 显式给死 ⇒ 长相与改前一致。
-     */
-    return ui.ChoiceChip(
-      label: Text(
-        label,
-        style: TextStyle(
-          fontSize: FontSizes.cap,
-          color: active ? colors.primary : colors.onSurfaceVariant,
-        ),
-      ),
-      selected: active,
-      onSelected: (_) => onTap(),
-      showCheckmark: false,
-      backgroundColor: Colors.transparent,
-      selectedColor: colors.primary.withValues(alpha: 0.16),
-      side: BorderSide(color: active ? colors.primary : colors.outlineVariant),
-      shape: const RoundedRectangleBorder(borderRadius: Radii.rFull),
-      padding: const EdgeInsets.symmetric(horizontal: Sp.x3, vertical: 4),
-      labelPadding: EdgeInsets.zero,
-      visualDensity: VisualDensity.compact,
-      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    );
-  }
-}
-
 /// 频道行（task-42：平铺 + 行尾来源 tag）
 class _ChannelTile extends StatefulWidget {
   const _ChannelTile({
@@ -6641,6 +6935,7 @@ class _PageHead extends StatelessWidget {
     required this.channelCount,
     required this.showEpgHint,
     this.onShowAll,
+    this.status,
   });
 
   final int channelCount;
@@ -6650,6 +6945,7 @@ class _PageHead extends StatelessWidget {
   ///
   /// null = 不显示按钮（加载骨架里传 null —— 那时还没有频道可选）。
   final VoidCallback? onShowAll;
+  final Widget? status;
 
   @override
   Widget build(BuildContext context) {
@@ -6659,7 +6955,7 @@ class _PageHead extends StatelessWidget {
     return Padding(
       padding: EdgeInsets.zero,
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Expanded(
             child: Column(
@@ -6684,6 +6980,10 @@ class _PageHead extends StatelessWidget {
               ],
             ),
           ),
+          if (status != null) ...[
+            status!,
+            if (onShowAll != null) const SizedBox(width: Sp.x2),
+          ],
           /*
            * ★★【C】"所有直播"按钮 —— 用户原话：
            *   「直播页面可以看所有的直播,就跟选集逻辑一样,点击出来所有的直播」
@@ -6730,6 +7030,103 @@ class _PageHead extends StatelessWidget {
   }
 }
 
+class _LiveStreamProgressPill extends StatelessWidget {
+  const _LiveStreamProgressPill({
+    super.key,
+    required this.label,
+    required this.maxWidth,
+  });
+
+  final String label;
+  final double maxWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: Sp.x3, vertical: 6),
+        decoration: BoxDecoration(
+          color: colors.onSurface.withValues(alpha: 0.06),
+          borderRadius: Radii.rFull,
+          border: Border.all(color: colors.outlineVariant),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AppInlineSpinner(size: 13, color: colors.onSurfaceVariant),
+            const SizedBox(width: Sp.x2),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SkeletonPulse extends StatefulWidget {
+  const _SkeletonPulse({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_SkeletonPulse> createState() => _SkeletonPulseState();
+}
+
+class _SkeletonPulseState extends State<_SkeletonPulse>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _controller;
+  Animation<double>? _opacity;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MotionPrefs.reduce(context);
+    if (reduce) {
+      _controller?.stop();
+      _controller?.dispose();
+      _controller = null;
+      _opacity = null;
+    } else if (_controller == null) {
+      final ctrl = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 1400),
+      )..repeat(reverse: true);
+      _controller = ctrl;
+      _opacity = ctrl.drive(
+        Tween<double>(
+          begin: 0.55,
+          end: 1.0,
+        ).chain(CurveTween(curve: Curves.easeInOut)),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final opacity = _opacity;
+    if (opacity == null) return widget.child;
+    return FadeTransition(opacity: opacity, child: widget.child);
+  }
+}
+
 /// 面板骨架 —— 原版 `.skeleton`（`LiveView.vue:163-164`，两块 400px 高的）
 ///
 /// 原版骨架是**整块**灰底（不是"一行行假卡片"）—— 这里保持一致：
@@ -6740,10 +7137,12 @@ class _PanelSkeleton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Container(
-      decoration: BoxDecoration(
-        color: colors.onSurface.withValues(alpha: 0.05),
-        borderRadius: Radii.rLg,
+    return _SkeletonPulse(
+      child: Container(
+        decoration: BoxDecoration(
+          color: colors.onSurface.withValues(alpha: 0.05),
+          borderRadius: Radii.rLg,
+        ),
       ),
     );
   }

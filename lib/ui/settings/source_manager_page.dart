@@ -8,21 +8,27 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/ffi.dart' show SourinCoreException, userErrorText;
 import '../../core/home_failure_retry.dart';
+import '../../core/provider_display.dart';
 import '../../core/source_discovery.dart';
 import '../../core/source_health.dart';
+import '../../core/source_origin_display.dart';
 import '../../core/sourin_api.dart';
+import '../../design/icons/app_icons.dart';
 import '../tokens.dart';
 import '../widgets/app_dialog_shell.dart';
 import '../widgets/app_menu.dart';
+import '../widgets/app_toast.dart';
 import '../widgets/miuix_controls.dart' as ui;
 import '../widgets/overlay_motion.dart';
 import '../widgets/plugin_speedtest.dart';
 import '../widgets/plugin_edit_dialog.dart';
+import '../widgets/source_availability_dialog.dart';
 import '../widgets/settings_dropdown.dart';
 import '../widgets/settings_sub_page.dart';
 import '../widgets/reorderable_card_grid.dart' show ReorderableCardGrid;
 import '../widgets/source_bar.dart' show sourceDisplayLabel;
 import '../widgets/source_address_fields.dart';
+import '../widgets/source_origin_badge.dart';
 import '../widgets/source_pan_badge.dart';
 import '../widgets/tvbox_source_panel.dart';
 import 'source_discovery_page.dart';
@@ -44,6 +50,14 @@ enum ManagedSourceStatus {
   disabled('已停用');
 
   const ManagedSourceStatus(this.label);
+  final String label;
+}
+
+enum ManagedSourceViewMode {
+  flat('平铺列表'),
+  grouped('按聚合分组');
+
+  const ManagedSourceViewMode(this.label);
   final String label;
 }
 
@@ -69,7 +83,9 @@ List<ProviderManifest> managedSourceList(
           return false;
         }
         if (needle.isNotEmpty &&
-            !'${p.name} ${p.id}'.toLowerCase().contains(needle))
+            !'${p.name} ${chineseSourceNameFor(p.name, providerId: p.id)} ${p.id} ${ProviderRemarks.of(p.id)}'
+                .toLowerCase()
+                .contains(needle))
           return false;
         return switch (type) {
           ManagedSourceType.all => true,
@@ -105,14 +121,11 @@ String sourceOriginDescription(
         o.relatedProviderIds.contains(provider.id),
   );
   if (parents.isNotEmpty) {
-    final names = parents
-        .map((o) => o.name.trim().isEmpty ? 'TVBox 订阅' : o.name.trim())
-        .toSet();
+    final names = parents.map(formatOriginShortName).toSet();
     return '来自 ${names.join('、')}';
   }
   if (origin != null && isTvboxSubscriptionOrigin(origin)) {
-    final name = origin.name.trim();
-    return '来自 ${name.isEmpty ? 'TVBox 订阅' : name}';
+    return '来自 ${formatOriginShortName(origin)}';
   }
   final remote = origin != null && _hasRemoteSourceAddress(origin);
   return switch (provider.kind) {
@@ -139,7 +152,7 @@ String _githubOriginDescription(DiscoveredSource source) {
 }
 
 Widget _managedSourceTitle(ProviderManifest provider, {TextStyle? style}) {
-  final name = sourceDisplayLabel(provider.name);
+  final name = sourceDisplayLabel(provider.name, providerId: provider.id);
   final title = ui.Tooltip(
     message: name,
     child: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: style),
@@ -249,10 +262,12 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
   Map<String, SourceOriginGroup> _groupsByProvider = const {};
   ManagedSourceType _type = ManagedSourceType.all;
   ManagedSourceStatus _status = ManagedSourceStatus.all;
+  ManagedSourceViewMode _viewMode = ManagedSourceViewMode.flat;
   String _query = '';
   final _searchController = TextEditingController();
   String? _originId;
   bool _subscriptionsExpanded = false;
+  final Set<String> _collapsedGroupKeys = <String>{};
   bool _loading = true;
   bool _busy = false;
   String? _error;
@@ -328,9 +343,12 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
         SourinApi.sourceCatalogGet(),
       ]);
       if (!mounted || epoch != _loadEpoch) return;
+      final providers = results[0] as List<ProviderManifest>;
+      final catalog = results[1] as SourceCatalog;
+      SourceOriginRegistry.syncCatalog(catalog);
       setState(() {
-        _providers = results[0] as List<ProviderManifest>;
-        _catalog = results[1] as SourceCatalog;
+        _providers = providers;
+        _catalog = catalog;
         final origins = <String, SourceOrigin>{};
         final groups = <String, SourceOriginGroup>{};
         for (final origin in _catalog!.origins) {
@@ -406,7 +424,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     final changed = await TvboxUpdateDialog.show(
       context,
       id: origin.id,
-      name: origin.name.trim().isEmpty ? 'TVBox 订阅' : origin.name,
+      name: formatOriginShortName(origin),
       sourceUrl: origin.primaryUrl,
       readOnlySourceUrl: true,
     );
@@ -418,6 +436,169 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     }
     // 成功无变更和失败尝试也能更新 clock，关闭后读取持久化结果。
     await _load();
+  }
+
+  Future<void> _openAvailabilityCheck() async {
+    if (_busy) return;
+    final visible = managedSourceList(
+      _providers,
+      type: _type,
+      status: _status,
+      query: _query,
+      origin: _selectedOrigin,
+    );
+    final targets = visible.isNotEmpty
+        ? visible
+        : managedSourceList(_providers);
+    if (targets.isEmpty) {
+      showAppToast(context, '当前没有可检测的源');
+      return;
+    }
+    await showSourceAvailabilityDialog(
+      context,
+      providers: targets,
+      origins: _catalog?.origins ?? const [],
+      onMutated: () async {
+        widget.onSourcesChanged();
+        await _load();
+      },
+      onViewDemoSource: () => _openDemoSourceViewer(),
+    );
+  }
+
+  Future<void> _openDemoSourceViewer([ProviderManifest? provider]) =>
+      showDemoSourceViewerDialog(
+        context,
+        file: 'demo.js',
+        title: provider == null
+            ? '示例源源码（仅查看）'
+            : '${sourceDisplayLabel(provider.name, providerId: provider.id)} · 源码（仅查看）',
+      );
+
+  bool _isUnavailableOrReadonlyForEnable(ProviderManifest provider) {
+    if (isDemoProvider(provider.id)) return true;
+    if (!provider.working) return true;
+    final avail = SourceAvailabilityStore.of(provider.id);
+    if (avail != null &&
+        (avail.status == SourceAvailabilityStatus.unavailable ||
+            avail.status == SourceAvailabilityStatus.demoReadonly)) {
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> _batchSetGroupEnabled(
+    _ManagedSourceGroup group,
+    bool enable,
+  ) async {
+    if (_busy) return;
+    final candidates = <ProviderManifest>[];
+    var skipped = 0;
+    for (final provider in group.providers) {
+      if (isDemoProvider(provider.id)) {
+        skipped++;
+        continue;
+      }
+      if (enable) {
+        if (_isUnavailableOrReadonlyForEnable(provider)) {
+          skipped++;
+          continue;
+        }
+        if (!provider.enabled) candidates.add(provider);
+      } else {
+        if (provider.enabled) candidates.add(provider);
+      }
+    }
+    if (candidates.isEmpty) {
+      showAppToast(
+        context,
+        enable
+            ? (skipped > 0
+                ? '该分组没有可启用的源（已跳过 $skipped 个不可用或只读源）'
+                : '该分组源均已启用')
+            : '该分组没有已启用的源',
+      );
+      return;
+    }
+    var changed = 0;
+    var failed = 0;
+    await _run(() async {
+      for (final provider in candidates) {
+        try {
+          final ok = await SourinApi.setProviderEnabled(provider.id, enable);
+          if (ok) {
+            changed++;
+          } else {
+            failed++;
+          }
+        } catch (_) {
+          failed++;
+        }
+      }
+      if (changed > 0) {
+        widget.onSourcesChanged();
+      }
+    });
+    if (!mounted) return;
+    final verb = enable ? '启用' : '停用';
+    final parts = <String>[
+      '已$verb $changed 个源',
+      if (enable && skipped > 0) '跳过 $skipped 个不可用或只读源',
+      if (failed > 0) '$failed 个失败',
+    ];
+    showAppToast(
+      context,
+      parts.join('，'),
+      style: failed == 0 && changed > 0 ? okToastStyle() : null,
+    );
+  }
+
+  List<_ManagedSourceGroup> _buildSourceGroups(List<ProviderManifest> visible) {
+    final subscriptions = (_catalog?.origins ?? const <SourceOrigin>[])
+        .where(isTvboxSubscriptionOrigin)
+        .toList(growable: false);
+    final assignedIds = <String>{};
+    final groups = <_ManagedSourceGroup>[];
+    for (final origin in subscriptions) {
+      final memberSet = <String>{
+        ...origin.providerIds,
+        ...origin.relatedProviderIds,
+      };
+      final members = visible
+          .where((p) => memberSet.contains(p.id))
+          .toList(growable: false);
+      if (members.isEmpty) continue;
+      for (final p in members) {
+        assignedIds.add(p.id);
+      }
+      final host = Uri.tryParse(origin.primaryUrl.trim())?.host ?? '';
+      groups.add(
+        _ManagedSourceGroup(
+          groupKey: 'origin:${origin.id}',
+          title: formatOriginShortName(origin),
+          hostLabel: host,
+          origin: origin,
+          badgeInfo: badgeInfoForOrigin(origin),
+          providers: members,
+        ),
+      );
+    }
+    final standalone = visible
+        .where((p) => !assignedIds.contains(p.id))
+        .toList(growable: false);
+    if (standalone.isNotEmpty) {
+      groups.add(
+        _ManagedSourceGroup(
+          groupKey: 'standalone',
+          title: '独立 / 内置源',
+          hostLabel: '',
+          origin: null,
+          badgeInfo: null,
+          providers: standalone,
+        ),
+      );
+    }
+    return groups;
   }
 
   Future<void> _editOrigin(SourceOrigin origin) async {
@@ -577,7 +758,10 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
               children: [
                 ui.TextButton(
                   onPressed: () => setState(() => _originId = origin.id),
-                  child: Text('${origin.name.trim().isEmpty ? 'TVBox 订阅' : origin.name} · ${origin.providerIds.length} 个子源'),
+                  child: Text(
+                    '${formatOriginShortName(origin)} · ${origin.providerIds.length} 个子源',
+                    style: const TextStyle(letterSpacing: 0),
+                  ),
                 ),
                 ui.TextButton(
                   key: ValueKey('subscription-edit-${origin.id}'),
@@ -598,7 +782,8 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     children: [
       Wrap(
         spacing: Sp.x2,
-        runSpacing: Sp.x2,
+        runSpacing: Sp.x1,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           for (final type in ManagedSourceType.values)
             ui.ChoiceChip(
@@ -613,7 +798,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
             onSelected: (id) => setState(() => _originId = id),
           ),
           SizedBox(
-            width: 180,
+            width: 156,
             child: Row(
               children: [
                 const Text('状态：'),
@@ -631,10 +816,14 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
               ],
             ),
           ),
+          _SourceViewModeSwitch(
+            value: _viewMode,
+            onChanged: (mode) => setState(() => _viewMode = mode),
+          ),
         ],
       ),
       if (_selectedOrigin case final origin?) ...[
-        const SizedBox(height: Sp.x3),
+        const SizedBox(height: Sp.x2),
         Wrap(
           key: const ValueKey('source-origin-summary'),
           spacing: Sp.x2,
@@ -642,7 +831,8 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(
-              '${origin.name.trim().isEmpty ? 'TVBox 订阅' : origin.name} · ${({...origin.providerIds, ...origin.relatedProviderIds}).length} 个源',
+              '${formatOriginShortName(origin)} · ${({...origin.providerIds, ...origin.relatedProviderIds}).length} 个源',
+              style: const TextStyle(letterSpacing: 0),
             ),
             ui.TextButton(
               key: const ValueKey('source-origin-edit'),
@@ -658,21 +848,21 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
           ],
         ),
       ],
-      const SizedBox(height: Sp.x3),
+      const SizedBox(height: Sp.x2),
       ui.TextField(
         key: const ValueKey('source-manager-search'),
         controller: _searchController,
         semanticLabel: '搜索源名称',
         onChanged: (value) => setState(() => _query = value),
         decoration: const InputDecoration(
-          hintText: '搜索源名称',
+          hintText: '搜索源名称或备注',
           prefixIcon: Icon(Icons.search),
         ),
       ),
-      const SizedBox(height: Sp.x3),
+      const SizedBox(height: Sp.x2),
       Wrap(
         spacing: Sp.x2,
-        runSpacing: Sp.x2,
+        runSpacing: Sp.x1,
         children: [
           ui.FilledButton.icon(
             onPressed: _busy ? null : () => _run(widget.onImportTvbox),
@@ -745,25 +935,51 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
               const AppMenuItem(value: 'discover', label: 'GitHub 源发现'),
             ],
           ),
+          ui.OutlinedButton(
+            key: const ValueKey('source-availability-check'),
+            onPressed: _busy ? null : _openAvailabilityCheck,
+            child: const Text('检测可用性'),
+          ),
           PluginSpeedTestAllButton(
             pluginIds: managedSourceList(_providers)
-                .where((p) => p.enabled && p.capabilities.vod)
+                .where(
+                  (p) =>
+                      p.enabled &&
+                      p.capabilities.vod &&
+                      !isCatalogOnlyProvider(p) &&
+                      !isDemoProvider(p.id),
+                )
                 .map((p) => p.id)
                 .toList(),
             onFinished: widget.onSpeedTestFinished,
           ),
         ],
       ),
-      const SizedBox(height: Sp.x3),
+      const SizedBox(height: Sp.x2),
     ],
   );
+
+  Future<void> _editRemark(ProviderManifest provider) async {
+    final saved = await showAppDialog<String?>(
+      context: context,
+      builder: (_) => _SourceRemarkDialog(
+        providerId: provider.id,
+        title: sourceDisplayLabel(provider.name, providerId: provider.id),
+        initialRemark: ProviderRemarks.of(provider.id),
+      ),
+    );
+    if (saved != null) {
+      ProviderRemarks.set(provider.id, saved);
+      if (mounted) setState(() {});
+    }
+  }
 
   Future<void> _showRequestDetails(
     ProviderManifest provider,
   ) => showAppDialog<void>(
     context: context,
     builder: (dialogContext) => AppDialogShell(
-      title: '${provider.name} · 请求记录',
+      title: '${sourceDisplayLabel(provider.name, providerId: provider.id)} · 请求记录',
       subtitle: '按操作显示最近结果，不代表整个源不可用',
       fill: false,
       onClose: () => Navigator.of(dialogContext).pop(),
@@ -833,9 +1049,94 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     },
   );
 
+  Widget _sourceBadges(
+    ProviderManifest provider, {
+    required bool isDemo,
+    required bool isCatalogOnly,
+  }) {
+    final originBadges = aggregateOriginsForProvider(
+      provider.id,
+      _catalog?.origins ?? const [],
+    );
+    return ValueListenableBuilder<int>(
+      valueListenable: SourceAvailabilityStore.revision,
+      builder: (context, _, _) {
+        final availability = isDemo || isCatalogOnly
+            ? null
+            : SourceAvailabilityStore.of(provider.id);
+        final availabilityChip = _availabilityBadgeFor(provider.id, availability);
+        final hasAny =
+            isDemo ||
+            isCatalogOnly ||
+            originBadges.isNotEmpty ||
+            availabilityChip != null;
+        if (!hasAny) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.only(top: Sp.x1),
+          child: Wrap(
+            spacing: Sp.x1,
+            runSpacing: Sp.x1,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (isDemo)
+                _SourceMetaChip(
+                  key: ValueKey('source-demo-badge-${provider.id}'),
+                  label: '示例 · 仅查看',
+                  tone: _SourceMetaTone.neutral,
+                ),
+              if (isCatalogOnly)
+                _SourceMetaChip(
+                  key: ValueKey('source-catalog-badge-${provider.id}'),
+                  label: '推荐榜单 · 自动寻源',
+                  tone: _SourceMetaTone.info,
+                ),
+              if (originBadges.length == 1)
+                SourceOriginBadge(info: originBadges.first, compact: true)
+              else if (originBadges.length == 2) ...[
+                SourceOriginBadge(info: originBadges[0], compact: true),
+                SourceOriginBadge(info: originBadges[1], compact: true),
+              ] else if (originBadges.length > 2)
+                SourceOriginBadge(
+                  info: originBadges.first,
+                  compact: true,
+                  extraCount: originBadges.length - 1,
+                ),
+              if (availabilityChip != null) availabilityChip,
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget? _availabilityBadgeFor(
+    String providerId,
+    SourceAvailabilityResult? result,
+  ) {
+    if (result == null) return null;
+    final (label, tone) = switch (result.status) {
+      SourceAvailabilityStatus.available => (
+        result.latencyMs != null ? '可用 ${result.latencyMs}ms' : '可用',
+        _SourceMetaTone.success,
+      ),
+      SourceAvailabilityStatus.unavailable => ('不可用', _SourceMetaTone.danger),
+      SourceAvailabilityStatus.loginRequired => ('需登录', _SourceMetaTone.warning),
+      SourceAvailabilityStatus.catalogOnly ||
+      SourceAvailabilityStatus.demoReadonly => ('', _SourceMetaTone.neutral),
+    };
+    if (label.isEmpty) return null;
+    return _SourceMetaChip(
+      key: ValueKey('source-availability-badge-$providerId'),
+      label: label,
+      tone: tone,
+    );
+  }
+
   Widget _sourceRow(ProviderManifest provider, {bool stretch = false}) {
     final origin = _originOf(provider.id);
     final group = _groupOf(provider.id);
+    final isDemo = isDemoProvider(provider.id);
+    final isCatalogOnly = isCatalogOnlyProvider(provider);
     final followsSubscription =
         (origin != null && isTvboxSubscriptionOrigin(origin)) ||
         (_catalog?.origins.any(
@@ -859,22 +1160,34 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
-                    child: _managedSourceTitle(
-                      provider,
-                      style: const TextStyle(
-                        fontSize: FontSizes.base,
-                        fontWeight: FontWeight.w600,
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _managedSourceTitle(
+                          provider,
+                          style: const TextStyle(
+                            fontSize: FontSizes.base,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0,
+                          ),
+                        ),
+                        _sourceBadges(
+                          provider,
+                          isDemo: isDemo,
+                          isCatalogOnly: isCatalogOnly,
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(width: Sp.x2),
                   Semantics(
                     container: true,
-                    label: '启用 ${sourceDisplayLabel(provider.name)}',
+                    label: '启用 ${sourceDisplayLabel(provider.name, providerId: provider.id)}',
                     child: ui.Switch(
                       key: ValueKey('source-enabled-${provider.id}'),
-                      value: provider.enabled,
-                      onChanged: _busy
+                      value: isDemo ? false : provider.enabled,
+                      onChanged: _busy || isDemo
                           ? null
                           : (value) => _change(() async {
                               final saved = await SourinApi.setProviderEnabled(
@@ -887,12 +1200,43 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                   ),
                   AppMenuButton<String>(
                     tooltip: '源操作',
-                    items: const [AppMenuItem(value: 'remove', label: '移除源')],
-                    onSelected: (_) => unawaited(
-                      _run(() => widget.onRemoveProvider(provider)),
-                    ),
+                    items: [
+                      if (isDemo)
+                        const AppMenuItem(value: 'view-demo', label: '查看源码'),
+                      const AppMenuItem(value: 'remark', label: '编辑备注'),
+                      const AppMenuItem(value: 'remove', label: '移除源'),
+                    ],
+                    onSelected: (value) {
+                      if (value == 'view-demo') {
+                        unawaited(_openDemoSourceViewer(provider));
+                      } else if (value == 'remark') {
+                        unawaited(_editRemark(provider));
+                      } else if (value == 'remove') {
+                        unawaited(_run(() => widget.onRemoveProvider(provider)));
+                      }
+                    },
                   ),
                 ],
+              ),
+              ValueListenableBuilder<int>(
+                valueListenable: ProviderRemarks.revision,
+                builder: (context, _, _) {
+                  final remark = ProviderRemarks.of(provider.id);
+                  if (remark.isEmpty) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.only(top: Sp.x1),
+                    child: Text(
+                      '备注：$remark',
+                      key: ValueKey('source-remark-${provider.id}'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: FontSizes.cap,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    ),
+                  );
+                },
               ),
               const SizedBox(height: Sp.x1),
               ValueListenableBuilder<DiscoverySnapshot?>(
@@ -902,7 +1246,9 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                     snapshot,
                     provider.id,
                   );
-                  final status = provider.enabled ? '已启用' : '已停用';
+                  final status = isDemo
+                      ? '仅查看'
+                      : (provider.enabled ? '已启用' : '已停用');
                   final live =
                       provider.capabilities.live && provider.kind != 'm3u_live'
                       ? ' · 直播'
@@ -921,8 +1267,33 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                         style: TextStyle(
                           fontSize: FontSizes.sm,
                           color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          letterSpacing: 0,
                         ),
                       ),
+                      if (isCatalogOnly)
+                        Text(
+                          '提供推荐榜单与片单浏览，点击影片后将自动匹配可用播放源',
+                          key: ValueKey('source-catalog-hint-${provider.id}'),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: FontSizes.cap,
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            letterSpacing: 0,
+                          ),
+                        ),
+                      if (isDemo)
+                        Text(
+                          '示例插件仅供查看源码参考，不可启用或编辑保存',
+                          key: ValueKey('source-demo-hint-${provider.id}'),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: FontSizes.cap,
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            letterSpacing: 0,
+                          ),
+                        ),
                       if (followsSubscription)
                         Text(
                           '随聚合源更新',
@@ -977,17 +1348,35 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                 spacing: Sp.x2,
                 runSpacing: Sp.x1,
                 children: [
-                  ui.OutlinedButton(
-                    key: ValueKey('source-configure-${provider.id}'),
-                    onPressed: _busy
-                        ? null
-                        : () async {
-                            await widget.onConfigureProvider(provider);
-                            if (mounted) await _load();
-                          },
-                    child: const Text('配置'),
+                  if (isDemo)
+                    ui.OutlinedButton.icon(
+                      key: ValueKey('source-view-demo-${provider.id}'),
+                      onPressed: _busy
+                          ? null
+                          : () => _openDemoSourceViewer(provider),
+                      icon: const Icon(AppIcons.code, size: 16),
+                      label: const Text('查看源码'),
+                    )
+                  else
+                    ui.OutlinedButton(
+                      key: ValueKey('source-configure-${provider.id}'),
+                      onPressed: _busy
+                          ? null
+                          : () async {
+                              await widget.onConfigureProvider(provider);
+                              if (mounted) await _load();
+                            },
+                      child: const Text('配置'),
+                    ),
+                  ui.TextButton(
+                    key: ValueKey('source-remark-edit-${provider.id}'),
+                    onPressed: _busy ? null : () => _editRemark(provider),
+                    child: const Text('备注'),
                   ),
-                  if (widget.onRetryHomeFailures != null && provider.capabilities.vod)
+                  if (!isDemo &&
+                      !isCatalogOnly &&
+                      widget.onRetryHomeFailures != null &&
+                      provider.capabilities.vod)
                     ui.TextButton(
                       key: ValueKey('source-retry-home-${provider.id}'),
                       onPressed: _busy || _retryingHomeSource != null
@@ -1018,7 +1407,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                         '提供方 ${group.selectedProviderIds.length}/${group.providerIds.length}',
                       ),
                     ),
-                  if (provider.kind == 'js' || provider.kind == 'http')
+                  if (!isDemo && (provider.kind == 'js' || provider.kind == 'http'))
                     ui.TextButton(
                       onPressed: _busy
                           ? null
@@ -1030,6 +1419,157 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _groupHeader(_ManagedSourceGroup group) {
+    final colors = Theme.of(context).colorScheme;
+    final collapsed = _collapsedGroupKeys.contains(group.groupKey);
+    final enabledCount = group.providers
+        .where((p) => !isDemoProvider(p.id) && p.enabled)
+        .length;
+    final showHost =
+        group.hostLabel.isNotEmpty &&
+        group.hostLabel.toLowerCase() != group.title.toLowerCase();
+    return Padding(
+      key: ValueKey('source-group-header-${group.groupKey}'),
+      padding: const EdgeInsets.only(top: Sp.x2, bottom: Sp.x2),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: colors.surfaceContainerHighest.withValues(alpha: 0.45),
+          borderRadius: BorderRadius.circular(Radii.xs),
+          border: Border.all(color: colors.outlineVariant),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Sp.x3,
+            vertical: Sp.x2,
+          ),
+          child: Wrap(
+            spacing: Sp.x2,
+            runSpacing: Sp.x1,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  key: ValueKey('source-group-toggle-${group.groupKey}'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() {
+                    if (collapsed) {
+                      _collapsedGroupKeys.remove(group.groupKey);
+                    } else {
+                      _collapsedGroupKeys.add(group.groupKey);
+                    }
+                  }),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: Sp.x1),
+                  child: Wrap(
+                    spacing: Sp.x2,
+                    runSpacing: Sp.x1,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Icon(
+                        collapsed ? Icons.chevron_right : Icons.expand_more,
+                        size: 20,
+                        color: colors.onSurfaceVariant,
+                      ),
+                      if (group.badgeInfo != null)
+                        SourceOriginBadge(
+                          info: group.badgeInfo!,
+                          compact: false,
+                          maxWidth: 180,
+                        )
+                      else
+                        Icon(
+                          AppIcons.folder_outlined,
+                          size: 16,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      Text(
+                        group.title,
+                        style: TextStyle(
+                          fontSize: FontSizes.base,
+                          fontWeight: FontWeight.w600,
+                          color: colors.onSurface,
+                          letterSpacing: 0,
+                        ),
+                      ),
+                      if (showHost)
+                        Text(
+                          group.hostLabel,
+                          style: TextStyle(
+                            fontSize: FontSizes.cap,
+                            color: colors.onSurfaceVariant,
+                            letterSpacing: 0,
+                          ),
+                        ),
+                      Text(
+                        '已启用 $enabledCount/${group.providers.length}',
+                        key: ValueKey('source-group-count-${group.groupKey}'),
+                        style: TextStyle(
+                          fontSize: FontSizes.cap,
+                          color: colors.onSurfaceVariant,
+                          letterSpacing: 0,
+                        ),
+                      ),
+                    ],
+                  ),
+                  ),
+                ),
+              ),
+              Wrap(
+                spacing: Sp.x1,
+                runSpacing: Sp.x1,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  ui.TextButton(
+                    key: ValueKey('source-group-enable-${group.groupKey}'),
+                    onPressed: _busy
+                        ? null
+                        : () => _batchSetGroupEnabled(group, true),
+                    child: const Text('整组启用'),
+                  ),
+                  ui.TextButton(
+                    key: ValueKey('source-group-disable-${group.groupKey}'),
+                    onPressed: _busy
+                        ? null
+                        : () => _batchSetGroupEnabled(group, false),
+                    child: const Text('整组停用'),
+                  ),
+                  if (group.origin != null)
+                    ui.TextButton(
+                      key: ValueKey('source-group-update-${group.origin!.id}'),
+                      onPressed: _busy ? null : () => _updateOrigin(group.origin!),
+                      child: const Text('订阅更新'),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCardRow(List<ProviderManifest> rowProviders, int columns, Key key) {
+    if (columns == 1) return _sourceRow(rowProviders.first);
+    return IntrinsicHeight(
+      key: key,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var column = 0; column < columns; column++) ...[
+            if (column > 0) const SizedBox(width: Sp.x3),
+            Expanded(
+              child: column < rowProviders.length
+                  ? _sourceRow(rowProviders[column], stretch: true)
+                  : const SizedBox.shrink(),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -1047,9 +1587,13 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     // On touch-sized pages the multi-row filters must share the scroll area
     // with results, so a soft keyboard cannot consume the whole list viewport.
     final scrollFilters = Layout.isNarrow(MediaQuery.sizeOf(context).width);
-    final subscriptions = _originId == null && _query.trim().isEmpty
-        ? (_catalog?.origins ?? <SourceOrigin>[]).where(isTvboxSubscriptionOrigin).toList()
-        : <SourceOrigin>[];
+    final groupedMode = _viewMode == ManagedSourceViewMode.grouped;
+    final subscriptions =
+        !groupedMode && _originId == null && _query.trim().isEmpty
+            ? (_catalog?.origins ?? <SourceOrigin>[])
+                .where(isTvboxSubscriptionOrigin)
+                .toList()
+            : <SourceOrigin>[];
     final hasSubscriptionDisclosure =
         subscriptions.length > _inlineSubscriptionLimit;
     final shownSubscriptions = hasSubscriptionDisclosure && !_subscriptionsExpanded
@@ -1066,21 +1610,43 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
       scrollBody: LayoutBuilder(
         builder: (context, constraints) {
           final columns = ReorderableCardGrid.columnsFor(constraints.maxWidth);
-          final rows = (visible.length + columns - 1) ~/ columns;
+          final groupedEntries = <_GroupedListEntry>[];
+          if (groupedMode) {
+            for (final group in _buildSourceGroups(visible)) {
+              groupedEntries.add(_GroupedHeaderEntry(group));
+              if (_collapsedGroupKeys.contains(group.groupKey)) continue;
+              for (var i = 0; i < group.providers.length; i += columns) {
+                final end = math.min(i + columns, group.providers.length);
+                groupedEntries.add(
+                  _GroupedCardsRowEntry(
+                    groupKey: group.groupKey,
+                    providers: group.providers.sublist(i, end),
+                  ),
+                );
+              }
+            }
+          }
+          final contentRows = groupedMode
+              ? groupedEntries.length
+              : (visible.length + columns - 1) ~/ columns;
           final rowIndices = <Key, int>{
             if (hasSubscriptionDisclosure)
               const ValueKey('source-subscriptions-disclosure'): filterCount,
             for (var index = 0; index < shownSubscriptions.length; index++)
               ValueKey('subscription-overview-${shownSubscriptions[index].id}'):
                   subscriptionStart + index,
-            for (var index = 0; index < visible.length; index += columns)
-              ValueKey('managed-source-row-${visible[index].id}'):
-                  index ~/ columns + rowStart,
+            if (groupedMode)
+              for (var index = 0; index < groupedEntries.length; index++)
+                groupedEntries[index].listKey: rowStart + index
+            else
+              for (var index = 0; index < visible.length; index += columns)
+                ValueKey('managed-source-row-${visible[index].id}'):
+                    index ~/ columns + rowStart,
           };
           return ListView.builder(
             key: const PageStorageKey('source-manager-list'),
             padding: EdgeInsets.only(bottom: Sp.bottomBarInset),
-            itemCount: rows + rowStart,
+            itemCount: contentRows + rowStart,
             findChildIndexCallback: (key) =>
                 scrollFilters && key == const ValueKey('source-manager-filters')
                 ? 0
@@ -1115,23 +1681,21 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                 return _subscriptionRow(shownSubscriptions[index - subscriptionStart]);
               }
               if (index >= rowStart) {
+                if (groupedMode) {
+                  final entry = groupedEntries[index - rowStart];
+                  return switch (entry) {
+                    _GroupedHeaderEntry(:final group) => _groupHeader(group),
+                    _GroupedCardsRowEntry(:final providers, :final listKey) =>
+                      _buildCardRow(providers, columns, listKey),
+                  };
+                }
                 final first = (index - rowStart) * columns;
                 if (columns == 1) return _sourceRow(visible[first]);
-                return IntrinsicHeight(
-                  key: ValueKey('managed-source-row-${visible[first].id}'),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (var column = 0; column < columns; column++) ...[
-                        if (column > 0) const SizedBox(width: Sp.x3),
-                        Expanded(
-                          child: first + column < visible.length
-                              ? _sourceRow(visible[first + column], stretch: true)
-                              : const SizedBox.shrink(),
-                        ),
-                      ],
-                    ],
-                  ),
+                final end = math.min(first + columns, visible.length);
+                return _buildCardRow(
+                  visible.sublist(first, end),
+                  columns,
+                  ValueKey('managed-source-row-${visible[first].id}'),
                 );
               }
               return Column(
@@ -1200,10 +1764,12 @@ class SearchableSourceOriginPicker extends StatelessWidget {
       final subscriptions = origins
           .where(isTvboxSubscriptionOrigin)
           .toList(growable: false);
-      final name = subscriptions
+      final selectedOrigin = subscriptions
           .where((o) => o.id == selected)
-          .firstOrNull
-          ?.name;
+          .firstOrNull;
+      final label = selectedOrigin == null
+          ? '全部聚合来源'
+          : formatOriginShortName(selectedOrigin);
       return ui.OutlinedButton(
         key: const ValueKey('source-origin-picker'),
         onPressed: () async {
@@ -1236,9 +1802,10 @@ class SearchableSourceOriginPicker extends StatelessWidget {
           children: [
             Flexible(
               child: Text(
-                name ?? '全部聚合来源',
+                label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
+                style: const TextStyle(letterSpacing: 0),
               ),
             ),
             const Icon(Icons.arrow_drop_down),
@@ -1343,12 +1910,15 @@ class _OriginSearchResultsState extends State<_OriginSearchResults> {
   String _query = '';
   @override
   Widget build(BuildContext context) {
+    final query = _query.trim().toLowerCase();
     final matches = widget.origins
-        .where(
-          (o) => '${o.name} ${o.kind}'.toLowerCase().contains(
-            _query.toLowerCase(),
-          ),
-        )
+        .where((o) {
+          if (query.isEmpty) return true;
+          final shortName = formatOriginShortName(o);
+          return '$shortName ${o.name} ${o.primaryUrl} ${o.kind}'
+              .toLowerCase()
+              .contains(query);
+        })
         .toList();
     return SizedBox(
       width: 280,
@@ -1370,18 +1940,38 @@ class _OriginSearchResultsState extends State<_OriginSearchResults> {
                       title: const Text('全部聚合来源'),
                       onTap: () => Navigator.of(context).pop(''),
                     ),
-                    for (final origin in matches)
-                      ui.ListTile(
+                    for (final origin in matches) () {
+                      final shortName = formatOriginShortName(origin);
+                      final host = Uri.tryParse(origin.primaryUrl.trim())?.host ?? '';
+                      final showHost = host.isNotEmpty &&
+                          host.toLowerCase() != shortName.toLowerCase();
+                      final count = {
+                        ...origin.providerIds,
+                        ...origin.relatedProviderIds,
+                      }.length;
+                      final subtitle = showHost
+                          ? '$host · $count 个源'
+                          : '${origin.kind.toUpperCase()} · $count 个源';
+                      return ui.ListTile(
                         key: ValueKey('source-origin-option-${origin.id}'),
-                        title: Text(origin.name),
+                        title: Text(
+                          shortName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(letterSpacing: 0),
+                        ),
                         subtitle: Text(
-                          '${origin.kind.toUpperCase()} · ${({...origin.providerIds, ...origin.relatedProviderIds}).length} 个源',
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(letterSpacing: 0),
                         ),
                         trailing: origin.id == widget.selected
                             ? const Icon(Icons.check)
                             : null,
                         onTap: () => Navigator.of(context).pop(origin.id),
-                      ),
+                      );
+                    }(),
                   ],
                 ),
               ),
@@ -1526,6 +2116,69 @@ class _SourceAddressDialogState extends State<SourceAddressDialog> {
   );
 }
 
+class _SourceRemarkDialog extends StatefulWidget {
+  const _SourceRemarkDialog({
+    required this.providerId,
+    required this.title,
+    required this.initialRemark,
+  });
+
+  final String providerId;
+  final String title;
+  final String initialRemark;
+
+  @override
+  State<_SourceRemarkDialog> createState() => _SourceRemarkDialogState();
+}
+
+class _SourceRemarkDialogState extends State<_SourceRemarkDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialRemark,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AppDialogShell(
+    title: '${widget.title} · 备注',
+    subtitle: '自定义备注仅用于界面识别与搜索，不影响源配置',
+    fill: false,
+    onClose: () => Navigator.of(context).pop(),
+    child: ui.TextField(
+      key: ValueKey('source-remark-input-${widget.providerId}'),
+      controller: _controller,
+      autofocus: true,
+      semanticLabel: '源备注',
+      decoration: const InputDecoration(
+        hintText: '输入备注（最多 60 字，留空清除）',
+      ),
+      onSubmitted: (v) => Navigator.of(context).pop(v),
+    ),
+    actions: Wrap(
+      spacing: Sp.x2,
+      runSpacing: Sp.x2,
+      children: [
+        ui.TextButton(
+          onPressed: () => Navigator.of(context).pop(''),
+          child: const Text('清除'),
+        ),
+        ui.TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        ui.FilledButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text),
+          child: const Text('保存'),
+        ),
+      ],
+    ),
+  );
+}
+
 class SourceProvidersDialog extends StatefulWidget {
   const SourceProvidersDialog({
     super.key,
@@ -1553,12 +2206,14 @@ class _SourceProvidersDialogState extends State<SourceProvidersDialog> {
   }
 
   Widget _providerChoice(String id) {
-    final title =
-        widget.origins
-            .where((origin) => origin.providerIds.contains(id))
-            .firstOrNull
-            ?.name ??
-        id;
+    final matchedOrigin = widget.origins
+        .where((origin) => origin.providerIds.contains(id))
+        .firstOrNull;
+    final title = matchedOrigin == null
+        ? id
+        : isTvboxSubscriptionOrigin(matchedOrigin)
+        ? formatOriginShortName(matchedOrigin)
+        : (matchedOrigin.name.trim().isEmpty ? id : matchedOrigin.name.trim());
     final summary = widget.providers
         .where((provider) => provider.id == id)
         .firstOrNull
@@ -1651,6 +2306,184 @@ class _SourceProvidersDialogState extends State<SourceProvidersDialog> {
       ),
     ),
   );
+}
+
+class _ManagedSourceGroup {
+  const _ManagedSourceGroup({
+    required this.groupKey,
+    required this.title,
+    required this.hostLabel,
+    required this.origin,
+    required this.badgeInfo,
+    required this.providers,
+  });
+
+  final String groupKey;
+  final String title;
+  final String hostLabel;
+  final SourceOrigin? origin;
+  final SourceOriginBadgeInfo? badgeInfo;
+  final List<ProviderManifest> providers;
+}
+
+sealed class _GroupedListEntry {
+  const _GroupedListEntry();
+  Key get listKey;
+}
+
+class _GroupedHeaderEntry extends _GroupedListEntry {
+  const _GroupedHeaderEntry(this.group);
+  final _ManagedSourceGroup group;
+
+  @override
+  Key get listKey => ValueKey('source-group-header-${group.groupKey}');
+}
+
+class _GroupedCardsRowEntry extends _GroupedListEntry {
+  const _GroupedCardsRowEntry({
+    required this.groupKey,
+    required this.providers,
+  });
+
+  final String groupKey;
+  final List<ProviderManifest> providers;
+
+  @override
+  Key get listKey =>
+      ValueKey('managed-group-row-$groupKey-${providers.first.id}');
+}
+
+enum _SourceMetaTone { neutral, info, success, warning, danger }
+
+class _SourceMetaChip extends StatelessWidget {
+  const _SourceMetaChip({
+    super.key,
+    required this.label,
+    required this.tone,
+  });
+
+  final String label;
+  final _SourceMetaTone tone;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    final (fg, bg) = switch (tone) {
+      _SourceMetaTone.neutral => (
+        colors.onSurfaceVariant,
+        colors.surfaceContainerHighest,
+      ),
+      _SourceMetaTone.info =>
+        dark
+            ? (const Color(0xFF7DD3FC), const Color(0xFF132A3A))
+            : (const Color(0xFF0369A1), const Color(0xFFE0F2FE)),
+      _SourceMetaTone.success =>
+        dark
+            ? (const Color(0xFF6BE09B), const Color(0xFF143020))
+            : (const Color(0xFF15803D), const Color(0xFFE6F6EC)),
+      _SourceMetaTone.warning =>
+        dark
+            ? (const Color(0xFFFCD34D), const Color(0xFF332610))
+            : (const Color(0xFF92400E), const Color(0xFFFEF3C7)),
+      _SourceMetaTone.danger =>
+        dark
+            ? (const Color(0xFFFCA5A5), const Color(0xFF3A181B))
+            : (const Color(0xFFB91C1C), const Color(0xFFFEE2E2)),
+    };
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: fg,
+            height: 1.2,
+            letterSpacing: 0,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SourceViewModeSwitch extends StatelessWidget {
+  const _SourceViewModeSwitch({
+    required this.value,
+    required this.onChanged,
+  });
+
+  final ManagedSourceViewMode value;
+  final ValueChanged<ManagedSourceViewMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final mode in ManagedSourceViewMode.values)
+              Semantics(
+                button: true,
+                selected: value == mode,
+                label: mode.label,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    key: ValueKey('source-view-mode-${mode.name}'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => onChanged(mode),
+                    child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: value == mode
+                          ? colors.primaryContainer
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: Sp.x2,
+                        vertical: 4,
+                      ),
+                      child: Text(
+                        mode.label,
+                        style: TextStyle(
+                          fontSize: FontSizes.cap,
+                          fontWeight: value == mode
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: value == mode
+                              ? colors.onPrimaryContainer
+                              : colors.onSurfaceVariant,
+                          letterSpacing: 0,
+                        ),
+                      ),
+                    ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class SourceOrderPage extends StatefulWidget {

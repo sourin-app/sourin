@@ -54,9 +54,11 @@ import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'widgets/miuix_controls.dart' as ui;
 
 import '../core/ffi.dart';
+import '../core/provider_display.dart';
 import '../core/sourin_api.dart';
 import '../core/source_discovery.dart';
 import '../core/source_health.dart';
+import '../core/source_origin_display.dart';
 import '../core/title_match.dart';
 // 聚合源的 id 与「子站清单」FFI 契约的唯一所有者都在 home_page（不许在这里再写一遍字面量）
 import 'home_page.dart' show kTvboxAggregateId, TvboxAggChannelApi;
@@ -65,6 +67,7 @@ import 'widgets/fade_in_sliver.dart';
 import 'widgets/poster_card.dart';
 import 'widgets/shelf_tabs.dart';
 import 'widgets/settings_kit.dart';
+import 'widgets/source_origin_badge.dart';
 import 'widgets/source_pan_badge.dart';
 import '../design/icons/app_icons.dart';
 
@@ -158,6 +161,35 @@ Widget? sourceGroupPanBadge(
   return ValueListenableBuilder<DiscoverySnapshot?>(
     valueListenable: SourceDiscoveryService.current,
     builder: (_, _, _) => badge() ?? const SizedBox.shrink(),
+  );
+}
+
+Widget? sourceGroupOriginBadge(
+  String provider,
+  List<MediaItem> items, {
+  double leftGap = Sp.x2,
+  double topGap = 0,
+  double? maxWidth,
+}) {
+  final id = _groupProvider(provider, items);
+  if (id == null || id.trim().isEmpty) return null;
+  return ValueListenableBuilder<int>(
+    valueListenable: SourceOriginRegistry.revision,
+    builder: (context, _, _) {
+      if (SourceOriginRegistry.originsOf(id).isEmpty) {
+        return const SizedBox.shrink();
+      }
+      final badge = SourceOriginBadge.forProvider(
+        id,
+        compact: true,
+        maxWidth: maxWidth,
+      );
+      if (leftGap == 0 && topGap == 0) return badge;
+      return Padding(
+        padding: EdgeInsets.only(left: leftGap, top: topGap),
+        child: badge,
+      );
+    },
   );
 }
 
@@ -456,7 +488,10 @@ class SearchPageState extends State<SearchPage> {
     final p = await TvboxAggChannelApi.channelsReal();
     // ⚠️ 名字为空 ⇒ 用 id 兜底（`AggChannel.fromJson` 已经这样做了，这里再过一遍
     //   是为了"契约万一变了"也不画空标题）
-    return {for (final c in p.channels) c.id: c.name.isEmpty ? c.id : c.name};
+    return {
+      for (final c in p.channels)
+        c.id: chineseSourceNameFor(c.name.isEmpty ? c.id : c.name, providerId: c.id),
+    };
   }
 
   Future<void> _loadAggChannelNames() async {
@@ -484,6 +519,7 @@ class SearchPageState extends State<SearchPage> {
     _providerLoad = _loadProviderCount();
     // ★ 聚合源"按源分组"的组标题（零网络命令；失败只退回子站 id）
     _loadAggChannelNames();
+    unawaited(SourceOriginRegistry.refresh());
     // MiuixTextField owns the focus border animation. The page does not render
     // focus-dependent state, so focus changes must not rebuild its result tree.
   }
@@ -511,7 +547,10 @@ class SearchPageState extends State<SearchPage> {
       if (mounted && epoch == _providerEpoch) {
         // Membership must refresh even when the displayed count is unchanged.
         _enabledProviderIds = enabled.map((p) => p.id).toSet();
-        _providerNames = {for (final p in enabled) p.id: p.name};
+        _providerNames = {
+          for (final p in enabled)
+            p.id: chineseSourceNameFor(p.name, providerId: p.id),
+        };
         _unavailableProviderIds = {
           for (final p in enabled)
             if (!p.working) p.id,
@@ -714,7 +753,10 @@ class SearchPageState extends State<SearchPage> {
         for (final g in groups)
           (
             provider: g.provider,
-            name: g.name,
+            name: chineseSourceNameFor(
+              g.name,
+              providerId: g.provider == kTvboxAggregateId ? null : g.provider,
+            ),
             /*
              * ★ 组内也排（task-73 ②）—— 与组间**同一套判据**。
              *
@@ -1514,6 +1556,9 @@ class _ResultGroup extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (sourceGroupOriginBadge(group.provider, group.items)
+                        case final originBadge?)
+                      originBadge,
                     const SizedBox(width: Sp.x2),
                     Text(
                       '${group.items.length} 个结果',
@@ -1655,7 +1700,10 @@ class _SkippedList extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      s.name.isEmpty ? s.provider : s.name,
+                      chineseSourceNameFor(
+                        s.name.isEmpty ? s.provider : s.name,
+                        providerId: s.provider,
+                      ),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1863,6 +1911,13 @@ class _SourceRail extends StatelessWidget {
             name: s.name,
             count: s.items.length,
             panBadge: sourceGroupPanBadge(s.provider, s.items, gap: 0),
+            originBadge: sourceGroupOriginBadge(
+              s.provider,
+              s.items,
+              leftGap: 0,
+              topGap: 3,
+              maxWidth: 112,
+            ),
             isAll: false,
           );
         },
@@ -1876,6 +1931,7 @@ class _SourceRail extends StatelessWidget {
     required int count,
     required bool isAll,
     Widget? panBadge,
+    Widget? originBadge,
     Key? rowKey,
   }) {
     final c = miuix.MiuixTheme.of(context).colors;
@@ -1908,6 +1964,7 @@ class _SourceRail extends StatelessWidget {
                     color: isSel ? c.onPrimaryVariant : c.onSurface,
                   ),
                 ),
+                if (originBadge != null) originBadge,
               ],
               insideMargin: const EdgeInsets.symmetric(
                 horizontal: Sp.x2,

@@ -282,7 +282,7 @@ void main() {
     expect(managedSourceList(_providers, origin: legacy).map((p) => p.id), [
       'a-vod',
     ]);
-    expect(sourceOriginDescription(legacy, _providers.first), '来自 TVBox 订阅');
+    expect(sourceOriginDescription(legacy, _providers.first), '来自 legacy.test');
     expect(sourceOriginDescription(null, _providers.last), '本地直播');
   });
 }

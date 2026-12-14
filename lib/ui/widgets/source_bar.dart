@@ -31,9 +31,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../tokens.dart';
 import 'motion_prefs.dart';
+import 'source_origin_badge.dart';
 import 'source_pan_badge.dart';
+import '../../core/provider_display.dart';
 import '../../core/sourin_api.dart';
 import '../../core/source_discovery.dart';
+import '../../core/source_origin_display.dart';
 import '../../design/icons/app_icons.dart';
 
 /// ★★★ 源条的**可见性判据** —— 照抄原版 `stores/app.ts` 的 `enabledProviders`
@@ -86,7 +89,7 @@ bool sourceIsUsable(ProviderManifest p) => p.working && p.enabled != false;
 /// ⚠️ 顺序**原样保留** —— 那是用户保存的排序（`provider-order.json`），
 ///    前端绝不能再 sort 一次（原版 `loadProviders` 注释强调过）。
 List<ProviderManifest> visibleSourceList(List<ProviderManifest> all) =>
-    all.where(sourceIsUsable).toList();
+    all.where((p) => sourceIsUsable(p) && !isDemoProvider(p.id)).toList();
 
 /// Compare the ordered inputs used by the source pills, including availability.
 /// Provider refreshes return new model instances even when nothing has changed.
@@ -100,7 +103,8 @@ bool sourceBarSourcesEqual(List<ProviderManifest> a, List<ProviderManifest> b) {
         left.icon != right.icon ||
         left.enabled != right.enabled ||
         left.working != right.working ||
-        left.brokenReason != right.brokenReason) {
+        left.brokenReason != right.brokenReason ||
+        left.capabilities.catalogOnly != right.capabilities.catalogOnly) {
       return false;
     }
   }
@@ -385,6 +389,7 @@ class _SourceBarState extends State<SourceBar> {
                           icon: s.icon,
                           active: active,
                           focused: focused,
+                          catalogOnly: isCatalogOnlyProvider(s),
                           // 源探测失败 ⇒ 药丸上画感叹号（tooltip 给原因）
                           errorTooltip: working
                               ? null
@@ -485,6 +490,7 @@ class SourcePill extends StatelessWidget {
     required this.active,
     this.focused = false,
     this.errorTooltip,
+    this.catalogOnly = false,
     this.secondary = false,
     required this.onTap,
   });
@@ -505,6 +511,7 @@ class SourcePill extends StatelessWidget {
   /// 非 null ⇒ 画失效感叹号，tooltip 用它的文本；源/渠道可用时传 null
   final String? errorTooltip;
 
+  final bool catalogOnly;
   final VoidCallback onTap;
   final bool secondary;
 
@@ -520,19 +527,42 @@ class SourcePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (providerId?.startsWith('github-') == true) {
-      return ValueListenableBuilder<DiscoverySnapshot?>(
-        valueListenable: SourceDiscoveryService.current,
-        builder: (context, _, _) => _buildPill(context),
+    Widget buildWithDiscovery(BuildContext context) {
+      if (providerId?.startsWith('github-') == true) {
+        return ValueListenableBuilder<DiscoverySnapshot?>(
+          valueListenable: SourceDiscoveryService.current,
+          builder: (context, _, _) => _buildPill(context),
+        );
+      }
+      return _buildPill(context);
+    }
+    if (providerId != null && providerId!.isNotEmpty) {
+      return ValueListenableBuilder<int>(
+        valueListenable: ProviderRemarks.revision,
+        builder: (context, _, _) => ValueListenableBuilder<int>(
+          valueListenable: SourceOriginRegistry.revision,
+          builder: (context, _, _) => buildWithDiscovery(context),
+        ),
       );
     }
-    return _buildPill(context);
+    return buildWithDiscovery(context);
   }
 
   Widget _buildPill(BuildContext context) {
     final colors = miuix.MiuixTheme.of(context).colors;
     final iconText = _shortIconText;
     final pan = sourcePanLabel(providerId: providerId);
+    final pid = providerId?.trim() ?? '';
+    final origins = pid.isNotEmpty
+        ? SourceOriginRegistry.originsOf(pid)
+        : const <SourceOriginBadgeInfo>[];
+    final displayLabel = formatProviderDisplayName(
+      label,
+      providerId: providerId,
+      includeRemark: true,
+    );
+    final hasRemark =
+        providerId != null && ProviderRemarks.of(providerId!).isNotEmpty;
     final dark = colors.background.computeLuminance() < .5;
     final selectedText = dark
         ? const Color(0xff9dbfff)
@@ -541,6 +571,35 @@ class SourcePill extends StatelessWidget {
       colors.primary.withValues(alpha: dark ? .20 : .09),
       colors.surface,
     );
+    final textWidget = ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 168),
+      child: Text(
+        displayLabel,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
+    final Widget labelWidget = !catalogOnly && origins.isEmpty
+        ? textWidget
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              textWidget,
+              if (catalogOnly) ...[
+                const SizedBox(width: Sp.x1),
+                _CatalogOnlyTag(active: active, dark: dark),
+              ],
+              if (origins.isNotEmpty) ...[
+                const SizedBox(width: Sp.x1),
+                SourceOriginBadge.forProvider(
+                  pid,
+                  compact: true,
+                  maxWidth: 72,
+                  showTooltip: false,
+                ),
+              ],
+            ],
+          );
     final button = ui.ChoiceChip(
       selected: active,
       onSelected: (_) => onTap(),
@@ -557,15 +616,17 @@ class SourcePill extends StatelessWidget {
       avatar: pan != null
           ? SourcePanBadge(label: pan)
           : iconText == null ? null : Text(iconText),
-      label: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 168),
-        child: Text(
-          sourceDisplayLabel(label),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-      ),
+      label: labelWidget,
     );
+    final tooltipParts = <String>[
+      if (catalogOnly) '豆瓣推荐榜单 · 点击自动寻源播放',
+      if (origins.isNotEmpty)
+        '来自聚合订阅：${origins.map((o) => o.label).join('、')}',
+      if (hasRemark) displayLabel,
+    ];
+    final pillBody = tooltipParts.isNotEmpty && errorTooltip == null
+        ? ui.Tooltip(message: tooltipParts.join('\n'), child: button)
+        : button;
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(999),
@@ -582,7 +643,7 @@ class SourcePill extends StatelessWidget {
                   : colors.surface.withValues(alpha: .72),
               stroke: miuix.MiuixGlassStrokes.small(dark),
               shadow: miuix.MiuixGlassShadows.floating,
-              child: button,
+              child: pillBody,
             )
           : ui.Tooltip(
               message: errorTooltip!,
@@ -602,12 +663,49 @@ class SourcePill extends StatelessWidget {
   }
 }
 
+class _CatalogOnlyTag extends StatelessWidget {
+  const _CatalogOnlyTag({required this.active, required this.dark});
+
+  final bool active;
+  final bool dark;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = dark
+        ? (active ? const Color(0xFFFFD68A) : const Color(0xFFE7B866))
+        : (active ? const Color(0xFF8A4B08) : const Color(0xFF9A5B13));
+    final bg = dark
+        ? const Color(0xFF332512)
+        : const Color(0xFFFEF3DC);
+    final border = dark
+        ? const Color(0xFF5A401B)
+        : const Color(0xFFF0CF95);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: border, width: 0.75),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+        child: Text(
+          '榜单',
+          maxLines: 1,
+          softWrap: false,
+          style: TextStyle(
+            color: fg,
+            fontSize: 10.5,
+            fontWeight: FontWeights.semibold,
+            height: 1.2,
+            letterSpacing: 0,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Channel providers often decorate names with repeated emoji and full-width
 /// separators. Keep identifiers and stored names intact; simplify only display.
-String sourceDisplayLabel(String label) {
-  final display = label
-      .replaceFirst(RegExp(r'^[^\p{L}\p{N}]+', unicode: true), '')
-      .replaceAll(RegExp(r'\s*[丨|｜]\s*'), ' · ')
-      .trim();
-  return display.isEmpty ? label.trim() : display;
-}
+String sourceDisplayLabel(String label, {String? providerId}) =>
+    chineseSourceNameFor(label, providerId: providerId);

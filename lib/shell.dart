@@ -46,7 +46,12 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
+import 'package:flutter/foundation.dart'
+    show
+        TargetPlatform,
+        ValueListenable,
+        ValueNotifier,
+        debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart'
     show GestureBinding, PointerDownEvent, PointerEvent, PointerHoverEvent;
@@ -108,13 +113,14 @@ import 'core/home_failure_retry.dart';
  * 无差别引入 `models.dart` 的全部类型会埋下与页面同名符号冲突的隐患
  * （本项目已因"两套 Material"吃过一次命名冲突的苦）。
  */
-import 'core/models.dart' show Episode, followRemainingByKey;
+import 'core/models.dart' show Episode, MediaItem, followRemainingByKey;
 import 'ui/browse_page.dart';
 import 'ui/spatial_nav.dart';
 import 'ui/app_theme.dart';
 import 'ui/theme/theme_pack.dart';
 import 'ui/tokens.dart';
 import 'ui/widgets/app_toast.dart';
+import 'ui/widgets/douban_direct_play_page.dart';
 import 'ui/widgets/window_frame.dart';
 // ★ task-17：手机端系统栏（状态栏/导航栏）刷成内容区同色
 import 'ui/system_ui.dart';
@@ -182,6 +188,32 @@ import './design/icons/app_icons.dart';
 /// ```
 final bool kIsDesktop =
     Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+
+/// macOS uses its native NSWindow title bar; Windows and Linux render the
+/// custom Flutter caption bar.
+bool usesCustomTitleBarForPlatform({TargetPlatform? platformOverride}) {
+  final override = platformOverride ?? debugDefaultTargetPlatformOverride;
+  if (override != null) {
+    return override == TargetPlatform.windows ||
+        override == TargetPlatform.linux;
+  }
+  return Platform.isWindows || Platform.isLinux;
+}
+
+WindowOptions desktopWindowOptionsForPlatform({
+  required Size size,
+  bool? customTitleBar,
+}) {
+  final useCustom = customTitleBar ?? usesCustomTitleBarForPlatform();
+  return WindowOptions(
+    size: size,
+    minimumSize: const Size(900, 600),
+    center: true,
+    titleBarStyle: useCustom ? TitleBarStyle.hidden : null,
+    backgroundColor: useCustom ? Colors.transparent : null,
+    title: '源影',
+  );
+}
 
 /// Shell's live route boundary; push completes only when the route exits.
 Future<LivePlaybackSnapshot?> handoffLivePlayback({
@@ -489,92 +521,8 @@ Future<void> main() async {
      * ⚠️ task-98 填充率实验开关：`SOURIN_WINDOW_SIZE=WxH`（默认逐字 1280x800）。
      *    只用于判定那 ~15ms 的 raster 地板是不是填充率（见 main() 的说明）。
      */
-    final windowOptions = WindowOptions(
+    final windowOptions = desktopWindowOptionsForPlatform(
       size: _probeWindowSize(),
-      /*
-       * ══════════════════════════════════════════════════════════════════
-       * ★★★ 最小窗口尺寸 = **原版 Tauri 的值**（900×600）
-       * ══════════════════════════════════════════════════════════════════
-       *
-       * # 为什么必须与 Tauri 一致
-       * ```text
-       * 原版 `src-tauri/tauri.conf.json`：
-       *   "width": 1280, "height": 800,
-       *   "minWidth": 900, "minHeight": 600
-       * ```
-       * ⇒ 原版**从来不允许**窗口小于 900×600 ⇒ 用户从未见过更小的形态。
-       *
-       * # ⚠️ 这里曾经被改成 200×200，且留了一句 `AG-EXPERIMENT-TEMP (revert)`
-       * ```text
-       * minimumSize: Size(200, 200), // AG-EXPERIMENT-TEMP (revert)
-       * ```
-       * ★ 那是**某次实验的临时值，忘了还原**。后果不只是"能缩得更小"：
-       * ```text
-       * ① 用户可以把窗口拖到 200×200 —— 而**右侧详情面板的头部自然高
-       *    就有 334~397px**（实测，见 `.probe/probe_tests/
-       *    t64_header_measure_test.dart`）
-       *    ⇒ 头部**必然**把视口吃光 ⇒ 选集区被整个推出可视区
-       *      ⇒ 用户**完全看不到剧集**（而那是详情页的主要功能）
-       * ② 它还会让测试去追一个**生产上不可达**的尺寸
-       *    （`t64_panel_fixed_test.dart` 原来那两条 360×300 / 400×200
-       *      的"不溢出"断言 —— 见该文件的说明）
-       * ```
-       *
-       * ⇒ 还原成 900×600：**与原版一致**，且 900 恰好是 `media_page.dart`
-       *   宽档阈值（`mq.size.width >= 900`）⇒ 窗口不可能窄到触发半屏形态。
-       *
-       * ⚠️ 不要为了"能缩小窗口"而调低它 ——
-       *    右侧详情面板在 <900 宽时会走上下分栏，头部 + 选集放不下。
-       */
-      minimumSize: const Size(900, 600),
-      center: true,
-      // ★ 关键：去掉系统标题栏，才能自绘
-      titleBarStyle: TitleBarStyle.hidden,
-      /*
-       * ★★ 窗口底色保留为**透明**（2026-09-24 复核后**保留**）
-       *
-       * # 本轮实测（两个方向都试过，结论是"必须留着"）
-       *
-       * 我先按"透明方案无效"的推断把它**删掉**，实测反而更糟：
-       * ```text
-       *              四角最外像素      说明
-       * 保留 transparent   241,241,241   主题浅色（不难看）
-       * 删掉 transparent    10,10,10      近黑 ← 回归成"黑角"！
-       * ```
-       * 两次运行都是首页、同坐标 (300,200)、同尺寸，可比。
-       *
-       * 原因：`backgroundColor: transparent` 会让 window_manager 调
-       * `SetWindowCompositionAttribute(ACCENT_ENABLE_TRANSPARENTGRADIENT)`，
-       * 那条 DWM 着色确实**不能**让 Flutter 表面真透明，但它把
-       * 窗口底色的**合成基调**改成了浅色 —— 于是 `ClipRRect` 之外
-       * 露出的不是近黑，而是接近主题底色。**方向是对的。**
-       *
-       * # 但要如实说明：这**不是**"真透明"
-       *
-       * 判据（同一位置 `mode=none` vs `mode=blur` 逐字节对比）：
-       * `DwmEnableBlurBehindWindow` / `WS_EX_LAYERED` / `SetWindowRgn`
-       * 三条路**全部实测无效** —— Flutter 的 Windows embedder 用 ANGLE
-       * 建 D3D11 swapchain，alpha 对 DWM 被忽略，所以圆角外露的是
-       * **Flutter 清屏色**，不可能"透出桌面"。
-       *
-       * 原版（Tauri/WebView2）同一招有效，是因为 WebView2 走
-       * DirectComposition（视觉树自带 per-pixel alpha）。
-       * **同一行代码，渲染架构不同则结果不同。**
-       *
-       * # Win10 + Flutter 能做到的程度
-       *
-       * ```text
-       * 做不到  "真透明圆角"（圆角外透出桌面）
-       * 做得到  圆角外是**接近主题的浅色**而非突兀的黑块 ——
-       *         视觉上"像圆角"，这是当前最佳可行效果
-       * 原因    ① Win10 无原生圆角 API（要 Win11 22000+）
-       *         ② Flutter D3D11 swapchain 不提供 alpha 合成
-       *         ③ SetWindowRgn 是二值裁剪、无抗锯齿（原版已否决）
-       * ```
-       * ⚠️ 不假装做到了"真透明"：这里没有实现，也不声称实现。
-       */
-      backgroundColor: Colors.transparent,
-      title: '源影',
     );
 
     /*
@@ -1847,7 +1795,8 @@ class _SourinAppState extends State<SourinApp> with WidgetsBindingObserver {
             // empty scope again from Route.didAdd's deferred callback.
             // Subsequent routes and non-desktop startup keep framework policy.
             requestFocus:
-                kIsDesktop && settings.name == Navigator.defaultRouteName
+                usesCustomTitleBarForPlatform() &&
+                    settings.name == Navigator.defaultRouteName
                 ? false
                 : null,
             pageBuilder: (context, animation, secondaryAnimation) =>
@@ -5188,6 +5137,7 @@ class _ShellPageState extends State<ShellPage>
           key: _homeKey,
           isTv: Device.isTv,
           onOpenDetail: _openDetail,
+          onDirectPlayCatalogItem: _openCatalogDirectPlay,
           onOpenProgressDetail: _openProgressDetail,
           onOpenLive: _openLiveChannel,
           onBrowse: _openBrowse,
@@ -6071,6 +6021,42 @@ class _ShellPageState extends State<ShellPage>
     });
   }
 
+  void _openCatalogDirectPlay(MediaItem item) {
+    debugPrint('[NAV] 豆瓣直达自动寻源播放: ${item.id} (${item.title})');
+    _playerOpen = true;
+    final gen = ++_playerOpenGen;
+
+    final route = MaterialPageRoute<void>(
+      builder: (_) => DoubanDirectPlayPage(
+        item: item,
+        onPlayerRoutePushed: (playerPopped) {
+          final playerGen = ++_playerOpenGen;
+          _playerOpen = true;
+          playerPopped.whenComplete(() {
+            if (playerGen == _playerOpenGen) _playerOpen = false;
+          });
+        },
+        playerBuilder: (match) => PlayerPage(
+          provider: match.provider,
+          id: match.mediaId,
+          title: match.title,
+          cover: match.cover,
+          episodeId: match.episodeId,
+          episodeTitle: match.episodeTitle,
+          sourceCode: match.sourceCode,
+          episodes: match.episodes,
+          episodeIndex: match.episodeIndex,
+          isTv: Device.isTv,
+          isTouchOnly: Device.isTouchOnly,
+        ),
+      ),
+    );
+
+    Navigator.of(context).push(route).whenComplete(() {
+      if (gen == _playerOpenGen) _playerOpen = false;
+    });
+  }
+
   /// 打开直播频道
   ///
   /// 直播没有剧集/多源可选，跳详情页反而是多余的一步，故直接进播放器。
@@ -6261,7 +6247,7 @@ class _TitleBarHostState extends State<_TitleBarHost>
     //   —— 那两个值的重建边界已下沉到 `build` 里的 ValueListenableBuilder
     //   （只包标题栏一支）。这里再监听 setState 会把整个 `widget.child`
     //   （首页/路由栈）一起重建，正是要修的东西。见 build 顶部长注释。
-    if (kIsDesktop) _syncMaximized();
+    if (usesCustomTitleBarForPlatform()) _syncMaximized();
   }
 
   @override
@@ -6279,11 +6265,11 @@ class _TitleBarHostState extends State<_TitleBarHost>
   /// 不监听的话按钮图标会停在"最大化"状态（该显示"还原"了）。
   @override
   void didChangeMetrics() {
-    if (kIsDesktop) _syncMaximized();
+    if (usesCustomTitleBarForPlatform()) _syncMaximized();
   }
 
   Future<void> _syncMaximized() async {
-    if (!kIsDesktop) return;
+    if (!usesCustomTitleBarForPlatform()) return;
     try {
       final m = await windowManager.isMaximized();
       if (mounted && m != _maximized) setState(() => _maximized = m);
@@ -6294,8 +6280,8 @@ class _TitleBarHostState extends State<_TitleBarHost>
 
   @override
   Widget build(BuildContext context) {
-    // 非桌面：没有窗口概念，不渲染标题栏
-    if (!kIsDesktop) return widget.child;
+    // Native title bar platforms (macOS, mobile) render no custom caption bar.
+    if (!usesCustomTitleBarForPlatform()) return widget.child;
 
     /*
      * ══════════════════════════════════════════════════════════════════

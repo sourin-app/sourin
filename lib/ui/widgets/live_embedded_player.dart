@@ -113,10 +113,8 @@ const Key liveEmbedBarKey = ValueKey('live-embed-bar');
 /// 纹理内部补黑边（= 片源自带黑边，不是布局留白）。
 ///
 /// ★ 单点定义：`Video(fit: liveEmbeddedVideoFit)` 与测试断言读的是**同一个值**
-///   ⇒ 想改成 `BoxFit.fill`（拉伸变形）或 `BoxFit.cover`（裁掉画面）必须同时
-///     改动这里，测试立刻变红。
-/// ⚠️ 与 `player_page.dart` 的取舍保持一致（那里也是按比例、不拉伸）。
-const BoxFit liveEmbeddedVideoFit = BoxFit.contain;
+/// 内嵌直播按等比铺满（`BoxFit.cover`）填满播放器容器，消除四周黑边且不拉伸变形。
+const BoxFit liveEmbeddedVideoFit = BoxFit.cover;
 
 /// ★★★ 第 17 项验收用的**叶子注入口**（生产恒 `null`）
 ///

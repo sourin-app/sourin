@@ -40,9 +40,11 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/provider_display.dart';
+import '../../core/source_origin_display.dart';
 import '../../core/sourin_api.dart';
 import '../../core/title_match.dart';
-import '../search_page.dart' show sourceGroupPanBadge;
+import '../search_page.dart' show sourceGroupOriginBadge, sourceGroupPanBadge;
 import 'app_dialog_shell.dart';
 import 'overlay_motion.dart';
 import '../tokens.dart';
@@ -231,6 +233,7 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
   @override
   void initState() {
     super.initState();
+    unawaited(SourceOriginRegistry.refresh());
     /*
      * ★ 打开就自动搜一次
      *
@@ -238,6 +241,16 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
      * > 用户点「换源」就是要看有哪些源 —— 不该还要再点一下「搜索」。
      */
     WidgetsBinding.instance.addPostFrameCallback((_) => _run());
+  }
+
+  bool _isExcludedProvider(String providerId) {
+    final normalized = providerId.trim().toLowerCase();
+    if (isDemoProvider(normalized) || normalized == 'csp-douban') {
+      return true;
+    }
+    final status = SourceAvailabilityStore.of(providerId)?.status;
+    return status == SourceAvailabilityStatus.catalogOnly ||
+        status == SourceAvailabilityStatus.demoReadonly;
   }
 
   @override
@@ -297,7 +310,14 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
         return;
       }
       setState(
-        () => _totalProviders = providers.where((p) => p.enabled).length,
+        () => _totalProviders = providers
+            .where(
+              (p) =>
+                  p.enabled &&
+                  !isDemoProvider(p.id) &&
+                  !isCatalogOnlyProvider(p),
+            )
+            .length,
       );
 
       await SourinApi.searchAllStream(kw, onEvent);
@@ -317,6 +337,7 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
   void _handleEvent(SearchStreamEvent ev) {
     switch (ev.kind) {
       case SearchEventKind.hit:
+        if (_isExcludedProvider(ev.provider)) return;
         /*
              * ★ 算相似度并**按相似度排序**（最可能"同一部"的排前面）
              *
@@ -353,6 +374,7 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
           _settled++;
         });
       case SearchEventKind.miss:
+        if (_isExcludedProvider(ev.provider)) return;
         setState(() {
           if (ev.reason != null && ev.reason!.isNotEmpty) {
             _misses.add((provider: ev.provider, reason: ev.reason!));
@@ -415,7 +437,11 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
      * ```
      */
     final candidates = _candidates
-        .where((c) => c.provider != widget.currentProvider)
+        .where(
+          (c) =>
+              c.provider != widget.currentProvider &&
+              !_isExcludedProvider(c.provider),
+        )
         .toList(growable: false);
     final excludedCurrent = _candidates.length - candidates.length;
     if (excludedCurrent > 0) {
@@ -608,7 +634,11 @@ class _CandidateBlock extends StatelessWidget {
                   case final badge?) badge,
               Flexible(
                 child: Text(
-                  candidate.providerName,
+                  formatProviderDisplayName(
+                    candidate.providerName,
+                    providerId: candidate.provider,
+                    includeRemark: true,
+                  ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -618,6 +648,13 @@ class _CandidateBlock extends StatelessWidget {
                   ),
                 ),
               ),
+              if (sourceGroupOriginBadge(
+                candidate.provider,
+                candidate.items,
+                maxWidth: 80,
+              )
+                  case final originBadge?)
+                originBadge,
               const SizedBox(width: Sp.x2),
               Text(
                 '${candidate.items.length} 个结果',

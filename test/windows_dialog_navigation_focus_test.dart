@@ -37,6 +37,7 @@ Future<List<String>> _mount(WidgetTester tester, {bool ready = false}) async {
         'list_skip_markers' ||
         'restore_failures' ||
         'global_proxy_migration_choices' ||
+        'list_history' ||
         'get_provider_order' => <Object>[],
         'list_tvbox_sources' => {'sources': <Object>[]},
         'list_plugin_sources' ||

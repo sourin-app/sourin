@@ -10116,7 +10116,7 @@ class _PlayerPageState extends State<PlayerPage>
     }
 
     final controlled = _controlledDanmakuInputs(inputs, bindingIdentity);
-    final agg = DanmakuAggregator.merge(controlled);
+    final agg = await DanmakuAggregator.mergeAsync(controlled);
     /*
      * ★★★ 2026-10-19（第 66 轮 R3-⑤）：把**逐路原料**留下来给弹幕设置面板。
      *

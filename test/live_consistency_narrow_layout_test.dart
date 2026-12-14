@@ -57,10 +57,11 @@ void main() {
         expect(rect.width, greaterThan(0), reason: '滑块宽度为 0 ⇒ 看似存在实则点不到');
 
         // 静音按钮同样不许被挤出。
+        final vol = tester.widget<ui.Slider>(slider).value;
         final mute = find.byIcon(
-          tester.widget<ui.Slider>(slider).value == 0
-              ? Icons.volume_off_outlined
-              : Icons.volume_up_outlined,
+          vol == 0
+              ? Icons.volume_off
+              : (vol < 50 ? Icons.volume_down : Icons.volume_up),
         );
         if (mute.evaluate().isNotEmpty) {
           final mrect = tester.getRect(mute.first);

@@ -153,7 +153,6 @@ import '../../core/app_player.dart';
 import '../../core/native_media_transport.dart';
 import '../tokens.dart';
 import 'app_dialog_shell.dart';
-import 'app_dialog_section.dart';
 import 'overlay_motion.dart';
 import 'app_loading.dart';
 import 'skip_timeline.dart';
@@ -336,7 +335,7 @@ const double kPreviewMinH = 96;
 ///    那会让预览把第四行挤出去。要么真的删掉那一行（同时删掉功能），
 ///    要么另找地方安置那两个按钮。
 // Reserve two range section headings without crowding the four existing rows.
-const double kMidRestH = 360 + Sp.x16;
+const double kMidRestH = 360;
 
 /// 中段**之外**的全部高度（**实测**值）
 ///
@@ -2418,7 +2417,7 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
                             // ── 独立预览画面 ──
                             _previewBox(colors, previewHeightFor(boxH)),
 
-                            const SizedBox(height: Sp.x4),
+                            const SizedBox(height: Sp.x3),
 
                             // ── 双区间时间轴 ──
                             SkipTimeline(
@@ -2550,31 +2549,19 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
                               },
                             ),
 
-                            const SizedBox(height: Sp.x4),
+                            const SizedBox(height: Sp.x3),
 
-                            // ── 四条读数 + 微调 ──
+                            // ── 左右两栏分组卡片（窄屏 < 560 自动单列）──
                             _rows(
                               colors,
-                              sideBySide: boxH < 640 && boxW >= 760,
+                              sideBySide: boxW >= 560,
                             ),
 
                             const SizedBox(height: Sp.x2),
 
-                            /*
-                             * ── ★ task-66：「整段」预览（片头 / 片尾）──
-                             *
-                             * Owner：「预览还要支持预览片头 片尾**整段**」
-                             * ⇒ 与四个"显示该帧"按钮**分开**：
-                             *   点 = 那一帧（静止）／段 = 循环播放（看运动）
-                             *
-                             * ⚠️ 这一行占 `kRowH`(36) + `Sp.x2`(8) = 44px，
-                             *    已计入 `kMidRestH`（300 → 340 → 360）。
-                             *    漏计会让预览算高 40px ⇒ 第四行被挤出视口
-                             *    （= 用户 2026-09-24 报的「只看到片头两行」）。
-                             */
                             _rangePreviewRow(colors),
 
-                            const SizedBox(height: Sp.x3),
+                            const SizedBox(height: Sp.x2),
 
                             // ── 自动跳过开关 ──
                             _autoSkipRow(colors),
@@ -2675,22 +2662,21 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
     }) {
       final set = from != null || to != null;
       final text = set
-          ? '$label ${from == null ? "—" : _fmtSeconds(from)}'
-              '-${to == null ? "—" : _fmtSeconds(to)}'
+          ? '$label区间 ${from == null ? "—" : _fmtSeconds(from)} - ${to == null ? "—" : _fmtSeconds(to)}'
           : '$label未设';
       return Container(
         padding: const EdgeInsets.symmetric(
-          horizontal: Sp.x2,
+          horizontal: 10,
           vertical: Sp.x1),
         decoration: BoxDecoration(
           color: set
-              ? accent.withValues(alpha: 0.10)
-              : colors.secondary.withValues(alpha: 0.5),
-          borderRadius: Radii.rSm,
+              ? accent.withValues(alpha: 0.12)
+              : colors.secondary.withValues(alpha: 0.48),
+          borderRadius: Radii.rFull,
           border: Border.all(
             color: set
-                ? accent.withValues(alpha: 0.35)
-                : colors.border.withValues(alpha: 0.6),
+                ? accent.withValues(alpha: 0.38)
+                : colors.border.withValues(alpha: 0.55),
           ),
         ),
         child: Row(
@@ -2706,32 +2692,15 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
                 shape: BoxShape.circle,
               ),
             ),
-            const SizedBox(width: Sp.x1),
-            /*
-             * ★★ 2026-10-19（t486 溢出归零）：文字必须**可缩**。
-             *
-             * # 极窄 300 逻辑宽下这一行曾报 `RenderFlex overflowed`：
-             * ```text
-             *   徽章内 Row 可用宽 202.0（删掉头部那个 32px 关闭钮之后）
-             *   子项 = 色点 7 + Sp.x1 4 + 文字 199.5 = 210.5  ⇒ 溢出 8.5
-             * ```
-             * 根因：文字是**无 flex 的子项**，在 `mainAxisSize.min` 的 Row 里
-             * 按自身固有宽度要空间，而外层 `Wrap` 给它的上限只有 202
-             * ⇒ 放不下就**溢出**（而不是被压缩）。
-             *
-             * # 修法（**不缩字号**、**不砍掉省略号**）
-             * `Flexible` + `TextOverflow.ellipsis`：空间不够时压缩文字本身、
-             * 末尾出省略号 ⇒ 既**零溢出**，又**保住**「放不下会省略」这个可见行为。
-             * ⚠️ 用 `Flexible` 而不是 `Expanded`：徽章在 `Wrap` 里，
-             *    宽裕时必须 shrink-wrap（`Expanded` 会强行撑满、两个徽章被拉开）。
-             */
+            const SizedBox(width: 6),
             Flexible(
               child: Text(
                 text,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: FontSizes.sm,
+                  fontSize: FontSizes.cap,
+                  fontFamily: set ? 'monospace' : null,
                   fontWeight: set ? FontWeight.w600 : FontWeight.w400,
                   color: set ? colors.foreground : colors.mutedForeground,
                 ),
@@ -2742,13 +2711,9 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
       );
     }
 
+    final totalSec = _total.toInt();
     return Row(
       children: [
-        /*
-         * ⚠️ `Flexible` + `Wrap` 而不是 `Row` + `Expanded`：
-         *    窄窗口（手机 411dp）下两个徽章放不进一行时**换行**，
-         *    而不是被裁掉或溢出（本仓已有 `RenderFlex overflow` 的教训）。
-         */
         Expanded(
           child: Wrap(
             spacing: Sp.x2,
@@ -2770,175 +2735,137 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
             ],
           ),
         ),
-        const SizedBox(width: Sp.x2),
-        /*
-         * ⚠️ 2026-10-19（R4）：这里**删掉了**旧的内联关闭按钮
-         *    （`SizedBox(width: kHeaderBtn, child: IconButton(...tooltip:'关闭'))`）。
-         *
-         * # 为什么（实测两个关闭钮）
-         * ```text
-         * 收拢到 AppDialogShell 后，外壳的 `_Header` 已经画了一个关闭钮
-         * （`tooltip: '关闭'`，`:573`）。再留这一个 ⇒ 同一张卡片上有**两个 ×**，
-         * 而且两者**不在同一条线上**：
-         *   探针读数  nClose=2
-         *     外壳那个  closeRight=1030  距卡片右缘 **20px**（Sp.x3=12 + 图标留白）
-         *     _header 那个 closeRight=?   距卡片右缘 **16px**
-         * ⇒ 两个 × 差 4px，视觉上就是"歪的"（Owner 说的「丑」正是这类）。
-         * ```
-         * 外壳的关闭钮是 §3.5 规定的**唯一**位置（标题栏右侧），
-         * 所以删内联那个，只保留外壳的。
-         *
-         * ⚠️ 预算：这条**不影响** `kChromeH` —— `_header` 这一行的高度
-         *    由徽章 + `kHeaderBtn`(32) 撑着，删掉按钮后这一行仍高 32
-         *    （徽章所在 Row 的 crossAxisAlignment 决定了行高），
-         *    已用探针复测（见报告 ③ 的 cardH / 视口读数）。
-         */
+        if (totalSec > 0) ...[
+          const SizedBox(width: Sp.x2),
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Sp.x2,
+              vertical: Sp.x1,
+            ),
+            decoration: BoxDecoration(
+              color: colors.secondary.withValues(alpha: 0.4),
+              borderRadius: Radii.rFull,
+              border: Border.all(
+                color: colors.border.withValues(alpha: 0.5),
+              ),
+            ),
+            child: Text(
+              '总长 ${_fmtSeconds(totalSec)}',
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                fontFamily: 'monospace',
+                color: colors.mutedForeground,
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }
 
   Widget _previewBox(AppPalette colors, double maxH) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(Radii.sm),
-      child: ConstrainedBox(
-        /*
-         * ⚠️ 限制预览最大高度 —— 值由**高度预算**动态算出
-         *    （`previewHeightFor(boxH)`，推导见文件头 `kMidRestH`）
-         *
-         * 纯 16:9 的 `AspectRatio` 在 720 宽的弹窗里 = **405px 高** ——
-         * 一个预览就吃掉弹窗 2/3。限高是为了让"时间轴 + 四行读数"
-         * 一屏可见（用户报的「只看到片头两行」）。
-         *
-         * ⚠️ 260 → **动态**（2026-09-24）：写死 260 时中段总高 560、
-         *    视口只有 488，**超 72px** → 第 4 行「片尾结束」被挤出视口。
-         *    现在把剩余高度全给预览，640 高时预览 = 156，四行无需滚动。
-         *
-         * `AspectRatio` 在 `ConstrainedBox` **内部** —— 顺序不能反，
-         * 否则宽高比会反过来撑高。
-         */
-        constraints: BoxConstraints(maxHeight: maxH),
-        /*
-         * ★★★ `Center` 是**必须**的（2026-09-24 用户截图：视频没居中）
-         *
-         * # 为什么没有它就会靠左
-         *
-         * `AspectRatio` 拿到 `720 x 228` 的约束后，会按比例**反推宽度**：
-         * ```text
-         * 高被卡在 228  →  宽 = 228 * 16/9 ≈ 405
-         * 结果 405x228，**左对齐**贴在 720 宽的列里
-         * → 右边空出 315px 白边，观感就是"视频没居中"
-         * ```
-         * 实测（探针 S1，窗口 1280，改前 maxHeight=260）：
-         * ```text
-         * 预览 AspectRatio  [292.0,152.0 462.2x260.0]
-         * SkipTimeline      [292.0,428.0 680.0x64.0]
-         *                    ↑ 同一列左边对齐，预览右边空 217.8px
-         * ```
-         *
-         * `Center` 让反推出来的宽度在可用宽里**水平居中** ——
-         * 这正是用户要的"视频居中"。
-         *
-         * ⚠️ 顺序：`Center` 必须在 `AspectRatio` **外面**。
-         *    放里面的话 `AspectRatio` 先拿到全宽 720 → 算出 405 高 →
-         *    `ConstrainedBox` 再把高裁到 228 → 画面被**压扁**（比例失真）。
-         */
-        child: Center(
-          child: AspectRatio(
-            /*
-             * ★ task-66 C「预览去黑边」：比例由**视频自己**决定，不再写死 16/9。
-             *
-             * # 黑边是谁画的（改前实测定性）
-             *
-             * `Video` 内部已经是 `FittedBox(fit: BoxFit.contain)`，库按 `rect`
-             * 给 `SizedBox` 定尺寸（`video_texture.dart` L390-415）。也就是说
-             * **库会自己把画面完整装进我们给的框**，装不满的那部分才是黑边。
-             * 框是 16:9 而片子是 4:3 ⇒ contain 只用到 3/4 宽度 ⇒ 左右两条黑边
-             * 正是我们自己那层 `ColoredBox(Colors.black)` 露出来的。
-             *
-             * ⇒ 把框改成片子自己的比例，contain 就退化成"刚好铺满"，
-             *   黑边消失，且**不裁切、不变形**（仍然是 contain 语义）。
-             *
-             * 值来自 [_previewAspect]，在 `onRect()` 里由 `VideoController.rect`
-             * 读出（`rect.width / rect.height` = 视频原生宽高比）。
-             * 首帧出来前它是兜底的 16/9，但那时框里显示的是加载提示、
-             * 根本不是画面，所以看不见。
-             */
-            aspectRatio: _previewAspect,
-            child: ColoredBox(
-              color: Colors.black,
-              /*
-               * ══════════════════════════════════════════════════════════
-               * ★★★ task-57 的核心修复：loading 判据改成**首帧真的出来了**
-               * ══════════════════════════════════════════════════════════
-               *
-               * # 改前的病（实测，用**用户正在跑的 build**）
-               *
-               * 每 4 秒量一次预览框：
-               * ```text
-               *   + 4s  纯黑  99.3%  颜色数      3   黑框   ← ★ 用户看到的
-               *   + 9s  纯黑  99.3%  颜色数      3   黑框
-               *   +15s  纯黑   0.0%  颜色数  57216   ★ 有画面
-               * ```
-               * ⇒ **15 秒纯黑、且没有任何提示** ⇒ 用户以为"坏了" ⇒
-               *   这就是他说「根本不能用」的直接来源。
-               *
-               * # 为什么旧的 spinner 不显示
-               *
-               * ```dart
-               * _previewCtrl == null ? 转圈 : Video(...)   // ← 旧写法
-               * ```
-               * `_previewCtrl` 在 `await p.open(...)` 之后立刻赋值，
-               * 而 **`open()` 返回 ≠ 流就绪**（`_previewSeek` 注释里早写了）
-               * ⇒ spinner 在**真正需要它的那 15 秒**里被切走。
-               *
-               * # 现在的判据
-               *
-               * `_firstFrame`（由 `VideoController.rect` 驱动，见 `_initPreview`）
-               * —— 与**库自己**"要不要画 Texture"用的是同一个值。
-               *
-               * # 而且加载态给的是**文字 + 转圈**，不只是转圈
-               *
-               * 15 秒的等待，转圈不够 —— 用户需要**明确知道**"在加载，
-               * 不是坏了"。⇒ 文案直说"正在加载预览"，并给出**出路**
-               * （可以先用下面的时间轴和微调，不必等）。
-               */
-              child: _previewError != null
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(Sp.x4),
-                        child: Text(
-                          // 如实报错 —— 不静默失败（用户会以为"预览坏了"）
-                          '预览不可用：$_previewError\n\n'
-                          '（不影响设置：可以直接用下面的时间轴和微调按钮）',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 12,
-                          ),
+    final curSec = _previewPos
+        .round()
+        .clamp(0, math.max(0, _total.toInt()))
+        .toInt();
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF0C0E13),
+        borderRadius: BorderRadius.circular(Radii.sm),
+        border: Border.all(
+          color: colors.border.withValues(alpha: 0.45),
+        ),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(Radii.sm),
+        child: Stack(
+          children: [
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: kPreviewMinH,
+                maxHeight: maxH,
+              ),
+              child: Center(
+                child: AspectRatio(
+                  aspectRatio: _previewAspect,
+                  child: ColoredBox(
+                    color: Colors.black,
+                    child: _previewError != null
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                Sp.x4,
+                                Sp.x3,
+                                Sp.x4,
+                                46,
+                              ),
+                              child: Text(
+                                '预览不可用：$_previewError\n'
+                                '（不影响设置：可直接拖动时间轴或点击微调）',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          )
+                        : _previewCtrl == null
+                            ? _loadingHint('正在启动预览…')
+                            : !_firstFrame
+                                ? _loadingHint('正在加载预览…')
+                                : Video(
+                                    controller: _previewCtrl!,
+                                    controls: NoVideoControls,
+                                    fill: Colors.black,
+                                  ),
+                  ),
+                ),
+              ),
+            ),
+            // 右上角等宽当前帧时间角标
+            Positioned(
+              top: Sp.x2,
+              right: Sp.x2,
+              child: IgnorePointer(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Sp.x2,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.64),
+                    borderRadius: Radii.rFull,
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.14),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _playingRange != null
+                            ? AppIcons.play_arrow_rounded
+                            : AppIcons.pause,
+                        size: 13,
+                        color: Colors.white70,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        _fmtSeconds(curSec),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: FontSizes.cap,
+                          fontFamily: 'monospace',
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                    )
-                  : _previewCtrl == null
-                      /*
-                       * ① 控制器都还没建好（播放器还在启动）——
-                       *    这个阶段很短，但也要有提示，不能是黑框。
-                       */
-                      ? _loadingHint('正在启动预览…')
-                      : !_firstFrame
-                          /*
-                           * ② ★★★ 这是**用户实际卡住的那 15 秒**
-                           *
-                           * 控制器已建好、但**首帧还没渲染出来**。
-                           * 改前这里直接画 `Video(...)` ⇒ 纯黑框。
-                           */
-                          ? _loadingHint('正在加载预览…')
-                          : Video(
-                              controller: _previewCtrl!,
-                              controls: NoVideoControls,
-                              fill: Colors.black,
-                            ),
+                    ],
+                  ),
+                ),
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -2999,145 +2926,160 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
   }
 
   Widget _rows(AppPalette colors, {bool sideBySide = false}) {
-    /*
-     * ══════════════════════════════════════════════════════════════════
-     * ★★★ 四行必须**一屏可见**（2026-09-24 用户截图：只看得到两行）
-     * ══════════════════════════════════════════════════════════════════
-     *
-     * 用户原话「进度条只显示片头设置的两个箭头没有显示片尾的」。
-     *
-     * # 真因不是时间轴画错，而是**行被挤到滚动区外面**
-     *
-     * 时间轴的绘制是对的（`drawArrow` 四个端点都画了，单测断言过）。
-     * 问题是高度预算：弹窗 `maxHeight 640`，而
-     * ```text
-     * header 40 + 预览 260 + 时间轴 64 + 四行 4*40=160
-     *        + 自动跳过 40 + 底栏 50 ≈ 614  （还没算各段间距 Sp.x4*3=48）
-     * ```
-     * 实测（探针 S1）：四行分别落在 y=517/557/597/637，
-     * 而滚动区底边只到约 y=600 —— **「片尾结束」整行在视口外**，
-     * 「片尾开始」也只剩一半。用户只看到「片头开始 / 片头结束」，
-     * 于是以为"只有片头的两个箭头"（片尾的箭头确实还没设，也没画）。
-     *
-     * # 修法：把每行压紧 + 去掉行间多余留白
-     *
-     * ```text
-     * 原来  每行 Padding(bottom: Sp.x2) + IconButton 默认 48 高  → 40/行
-     * 现在  IconButton 收紧到 32（visualDensity + constraints）
-     *       → 32/行，四行省下 32px，正好把第四行拉进视口
-     * ```
-     * ⚠️ 只压**垂直**方向，命中区仍 >= 32x32（桌面鼠标够用；
-     *    触摸端本来也不该用这么密的四行 —— 那是另一个问题）。
-     */
-    final rows = <Widget>[
-        AppDialogSection.title(
-          '片头',
-          note: _rangeSummary(_introStart, _introEnd),
-        ),
+    final introAccent = skipIntroColor(colors.brightness);
+    final outroAccent = skipOutroColor(colors.brightness);
+    final currentFrameSec = _previewPos.round();
+
+    Widget groupCard({
+      required String title,
+      required String note,
+      required Color accent,
+      required List<Widget> children,
+    }) =>
+        Container(
+          padding: const EdgeInsets.fromLTRB(Sp.x2, Sp.x2, Sp.x2, Sp.x1),
+          decoration: BoxDecoration(
+            color: colors.secondary.withValues(alpha: 0.28),
+            borderRadius: BorderRadius.circular(Radii.xs),
+            border: Border.all(
+              color: colors.border.withValues(alpha: 0.45),
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(bottom: Sp.x1),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: FontSizes.cap,
+                        fontWeight: FontWeight.w600,
+                        color: colors.foreground,
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      note,
+                      style: TextStyle(
+                        fontSize: FontSizes.cap,
+                        fontFamily: 'monospace',
+                        color: colors.mutedForeground,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              ...children,
+            ],
+          ),
+        );
+
+    final introCard = groupCard(
+      title: '片头区间',
+      note: _rangeSummary(_introStart, _introEnd),
+      accent: introAccent,
+      children: [
         _EdgeRow(
           label: '片头开始',
-          // ★ 配对色条：与时间轴上同组箭头**同色**（task㉝）
-          accent: skipIntroColor(colors.brightness),
+          accent: introAccent,
           value: _introStart,
           total: _total,
           colors: colors,
-          /*
-           * ★ 每个点都有**自己的上下界** —— 见 `_boundFor` 的说明。
-           *
-           * 「片头开始」只能落在 `[0, 片头结束-1]`：
-           * 超过片头结束就不再是"片头"了（区间会倒过来）。
-           */
           bound: _boundFor(SkipEdge.introStart),
           onChanged: (v) => _applyEdge(v, SkipEdge.introStart),
-          // ★★★ 2026-10-06（task-13 ⑥）：读数文本也能点（见 _tapEdge）
           onTapValue: () => _tapEdge(SkipEdge.introStart),
           onEdit: () => _editEdge(SkipEdge.introStart),
+          onCaptureCurrent: () =>
+              _applyEdge(currentFrameSec, SkipEdge.introStart),
           previewTip: '预览「片头开始」这一帧',
-          /*
-           * ══════════════════════════════════════════════════════════
-           * ★★★ task-66：四个按钮**统一**改成"显示这一帧"
-           * ══════════════════════════════════════════════════════════
-           *
-           * Owner 原话（逐字）：
-           * ```text
-           * > 点击片头片尾那四个按钮可以显示出对应的停止的那一帧的画面，
-           * > 方便确认自己没有截取错
-           * ```
-           *
-           * ⚠️ 改前是**混用**的：片头结束 / 片尾开始 用 `_previewRange`
-           *    （区间循环），另两个用 `_previewSeek`（纯 seek）——
-           *    于是"点四个按钮"得到**两种完全不同的行为**，
-           *    而 Owner 要的是四个都"显示对应帧"。
-           *
-           * ⇒ 现在四个一律 `_previewFrame`（seek + 暂停），
-           *   "整段"另给**独立按钮**（见下面 `_rangePreviewRow`）。
-           */
           onPreview: (v) => _previewFrame(v),
         ),
         _EdgeRow(
           label: '片头结束',
-          // ★ 配对色条：与时间轴上同组箭头**同色**（task㉝）
-          accent: skipIntroColor(colors.brightness),
+          accent: introAccent,
           value: _introEnd,
           total: _total,
           colors: colors,
           bound: _boundFor(SkipEdge.introEnd),
           onChanged: (v) => _applyEdge(v, SkipEdge.introEnd),
-          // ★★★ 2026-10-06（task-13 ⑥）：读数文本也能点（见 _tapEdge）
           onTapValue: () => _tapEdge(SkipEdge.introEnd),
           onEdit: () => _editEdge(SkipEdge.introEnd),
+          onCaptureCurrent: () =>
+              _applyEdge(currentFrameSec, SkipEdge.introEnd),
           previewTip: '预览「片头结束」这一帧',
           onPreview: (v) => _previewFrame(v),
         ),
-        AppDialogSection.title(
-          '片尾',
-          note: _rangeSummary(_outroStart, _outroEnd),
-        ),
+      ],
+    );
+
+    final outroCard = groupCard(
+      title: '片尾区间',
+      note: _rangeSummary(_outroStart, _outroEnd),
+      accent: outroAccent,
+      children: [
         _EdgeRow(
           label: '片尾开始',
-          // ★ 配对色条：与时间轴上同组箭头**同色**（task㉝）
-          accent: skipOutroColor(colors.brightness),
+          accent: outroAccent,
           value: _outroStart,
           total: _total,
           colors: colors,
           bound: _boundFor(SkipEdge.outroStart),
           onChanged: (v) => _applyEdge(v, SkipEdge.outroStart),
-          // ★★★ 2026-10-06（task-13 ⑥）：读数文本也能点（见 _tapEdge）
           onTapValue: () => _tapEdge(SkipEdge.outroStart),
           onEdit: () => _editEdge(SkipEdge.outroStart),
+          onCaptureCurrent: () =>
+              _applyEdge(currentFrameSec, SkipEdge.outroStart),
           previewTip: '预览「片尾开始」这一帧',
           onPreview: (v) => _previewFrame(v),
         ),
         _EdgeRow(
           label: '片尾结束',
-          // ★ 配对色条：与时间轴上同组箭头**同色**（task㉝）
-          accent: skipOutroColor(colors.brightness),
+          accent: outroAccent,
           value: _outroEnd,
           total: _total,
           colors: colors,
           bound: _boundFor(SkipEdge.outroEnd),
           onChanged: (v) => _applyEdge(v, SkipEdge.outroEnd),
-          // ★★★ 2026-10-06（task-13 ⑥）：读数文本也能点（见 _tapEdge）
           onTapValue: () => _tapEdge(SkipEdge.outroEnd),
           onEdit: () => _editEdge(SkipEdge.outroEnd),
+          onCaptureCurrent: () =>
+              _applyEdge(currentFrameSec, SkipEdge.outroEnd),
           previewTip: '预览「片尾结束」这一帧',
           onPreview: (v) => _previewFrame(v),
         ),
-    ];
-    // A short desktop window has room for the two ranges beside each other.
-    // Keep each range's heading and original controls together, without
-    // shrinking their hit areas or putting the fourth control below the fold.
+      ],
+    );
+
     if (sideBySide) {
       return Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(child: Column(children: rows.take(3).toList())),
-          const SizedBox(width: Sp.x4),
-          Expanded(child: Column(children: rows.skip(3).toList())),
+          Expanded(child: introCard),
+          const SizedBox(width: Sp.x2),
+          Expanded(child: outroCard),
         ],
       );
     }
-    return Column(children: rows);
+    return Column(
+      children: [
+        introCard,
+        const SizedBox(height: Sp.x2),
+        outroCard,
+      ],
+    );
   }
 
   /// 「整段」预览两个按钮（片头整段 / 片尾整段）
@@ -3238,12 +3180,17 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
               onPressed: ok ? () => _toggleRange(which, lo, hi) : null,
               icon: Icon(
                 playing ? AppIcons.pause : AppIcons.play_arrow_rounded,
-                size: 17,
+                size: 16,
                 color: ok ? accent : null,
               ),
               label: Text(
                 playing ? '暂停' : '$label整段',
-                style: const TextStyle(fontSize: FontSizes.sm),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: FontSizes.sm,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
               style: ui.OutlinedButton.styleFrom(
                 minimumSize: const Size(0, kRowH),
@@ -3255,13 +3202,10 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
                  *   ⚠️ 用 `withValues(alpha:)` 而不是 `withOpacity` ——
                  *      后者在新版 Flutter 已弃用（本仓统一用前者）。
                  */
-                backgroundColor:
-                    playing ? accent.withValues(alpha: 0.14) : null,
+                backgroundColor: playing ? accent.withValues(alpha: 0.14) : null,
                 side: BorderSide(
                   color: ok
-                      ? (playing
-                          ? accent
-                          : accent.withValues(alpha: 0.45))
+                      ? (playing ? accent : accent.withValues(alpha: 0.45))
                       : colors.border,
                 ),
               ),
@@ -3314,16 +3258,27 @@ class _SkipMarkerDialogState extends State<SkipMarkerDialog> {
   ///   改前是手写 Row（开关在左、文字在右、只有开关能点）⇒
   ///   换成 `SwitchListTile`（文字在左、整行可点、带涟漪与读屏语义）。
   Widget _autoSkipRow(AppPalette colors) {
-    return ui.SwitchListTile(
-      contentPadding: EdgeInsets.zero,
-      dense: true,
-      value: _autoSkip,
-      onChanged: (v) => setState(() => _autoSkip = v),
-      title: Text(
-        '自动跳过（关掉则只在到达时提示，需手动点）',
-        style: TextStyle(
-          fontSize: FontSizes.sm,
-          color: colors.mutedForeground),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: Sp.x3),
+      decoration: BoxDecoration(
+        color: colors.secondary.withValues(alpha: 0.24),
+        borderRadius: BorderRadius.circular(Radii.xs),
+        border: Border.all(
+          color: colors.border.withValues(alpha: 0.4),
+        ),
+      ),
+      child: ui.SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        dense: true,
+        value: _autoSkip,
+        onChanged: (v) => setState(() => _autoSkip = v),
+        title: Text(
+          '自动跳过（关掉则只在到达时提示，需手动点）',
+          style: TextStyle(
+            fontSize: FontSizes.sm,
+            color: colors.mutedForeground,
+          ),
+        ),
       ),
     );
   }
@@ -3488,6 +3443,7 @@ class _EdgeRow extends StatelessWidget {
     this.accent,
     this.onTapValue,
     this.onEdit,
+    this.onCaptureCurrent,
     this.previewTip,
   });
 
@@ -3514,6 +3470,7 @@ class _EdgeRow extends StatelessWidget {
   ///    单测宿主不传这个参数，旧断言不受影响。
   final VoidCallback? onTapValue;
   final VoidCallback? onEdit;
+  final VoidCallback? onCaptureCurrent;
 
   /// 预览按钮的 tooltip（null ⇒ 沿用旧的「预览这一点」）
   final String? previewTip;
@@ -3659,10 +3616,28 @@ class _EdgeRow extends StatelessWidget {
           18 + Sp.x2 + Sp.x1 * 2 + 2 +
               _textWidthOf(context, '预览', const TextStyle(fontSize: FontSizes.sm)),
         );
+        const coarseBtnW = 30.0;
         final buttonCost = (onEdit != null ? stepSize : 0.0) +
             stepSize * 2 + Sp.x2 + (v != null ? stepSize : 0.0);
         final compact = box.maxWidth < 300 ||
             labelNeed + valueNeed + buttonCost + fullPreviewWidth > box.maxWidth;
+        final showCoarseSteps = !compact &&
+            labelNeed +
+                    valueNeed +
+                    buttonCost +
+                    fullPreviewWidth +
+                    coarseBtnW * 2 +
+                    4 <=
+                box.maxWidth;
+        final showCaptureBtn = onCaptureCurrent != null &&
+            box.maxWidth >=
+                labelNeed +
+                    valueNeed +
+                    buttonCost +
+                    (compact ? stepSize : fullPreviewWidth) +
+                    (showCoarseSteps ? coarseBtnW * 2 + 4 : 0) +
+                    stepSize +
+                    4;
 
         /*
          * ══════════════════════════════════════════════════════════════
@@ -3764,12 +3739,14 @@ class _EdgeRow extends StatelessWidget {
         final previewWidth = compact ? stepSize : fullPreviewWidth;
         final fixedCore =
             (onEdit != null ? stepSize : 0.0) +
+            (showCoarseSteps ? coarseBtnW * 2 + 4 : 0.0) +
             stepSize * 2 // − / +
             +
             Sp.x2 // 与预览之间的间距
             +
             previewWidth // 与实际按钮和缩放后的文字使用同一宽度
             +
+            (showCaptureBtn ? stepSize : 0.0) +
             (v != null ? stepSize : 0.0); // 清除按钮（只有设过值才有）
 
         final lMax = compact ? compactLabelMax : labelMax;
@@ -3964,7 +3941,7 @@ class _EdgeRow extends StatelessWidget {
                 //
                 // hintW 已包含提示左侧 Padding，不能重复扣掉。
                 SizedBox(
-                  width: hintW,
+                  width: math.max(hintW - 0.0, 0.0),
                   child: Padding(
                     padding: const EdgeInsets.only(left: Sp.x1),
                     child: Text(
@@ -3976,6 +3953,17 @@ class _EdgeRow extends StatelessWidget {
                   ),
                 ),
             // ── 微调 ──
+            if (showCoarseSteps)
+              _DeltaChipBtn(
+                label: '-5s',
+                colors: colors,
+                width: coarseBtnW,
+                height: stepSize,
+                enabled: bound == null || (v ?? 0) > bound!.$1,
+                tooltip: '减 5 秒',
+                onTap: () => onChanged((v ?? 0) - 5),
+              ),
+            if (showCoarseSteps) const SizedBox(width: 2),
             _StepBtn(
               icon: AppIcons.remove,
               colors: colors,
@@ -3997,7 +3985,35 @@ class _EdgeRow extends StatelessWidget {
               },
               enabled: bound == null || (v ?? 0) < bound!.$2,
             ),
+            if (showCoarseSteps) const SizedBox(width: 2),
+            if (showCoarseSteps)
+              _DeltaChipBtn(
+                label: '+5s',
+                colors: colors,
+                width: coarseBtnW,
+                height: stepSize,
+                enabled: bound == null || (v ?? 0) < bound!.$2,
+                tooltip: '加 5 秒',
+                onTap: () => onChanged((v ?? 0) + 5),
+              ),
             const SizedBox(width: Sp.x2),
+            if (showCaptureBtn)
+              SizedBox(
+                width: stepSize,
+                height: stepSize,
+                child: ui.IconButton(
+                  onPressed: onCaptureCurrent,
+                  icon: const Icon(AppIcons.schedule, size: 16),
+                  tooltip: '取当前帧',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  style: ui.IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    minimumSize: Size(stepSize, stepSize),
+                    padding: EdgeInsets.zero,
+                  ),
+                ),
+              ),
             // ── 预览这一处（窄宽度下只留图标，省下 ~44px）──
             //
             // ⚠️ 两种形态都套 `SizedBox` 钉死宽度 —— 理由同 `_StepBtn`：
@@ -4166,6 +4182,53 @@ class _StepBtn extends StatelessWidget {
               : '已到边界（开始不能超过结束）',
         ),
       );
+}
+
+class _DeltaChipBtn extends StatelessWidget {
+  const _DeltaChipBtn({
+    required this.label,
+    required this.colors,
+    required this.width,
+    required this.height,
+    required this.enabled,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final String label;
+  final AppPalette colors;
+  final double width;
+  final double height;
+  final bool enabled;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: width,
+    height: height,
+    child: ui.Tooltip(
+      message: enabled ? tooltip : '已到边界（开始不能超过结束）',
+      child: ui.TextButton(
+        onPressed: enabled ? onTap : null,
+        style: ui.TextButton.styleFrom(
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          minimumSize: Size(width, height),
+          padding: EdgeInsets.zero,
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          softWrap: false,
+          style: TextStyle(
+            fontSize: 11,
+            fontFamily: 'monospace',
+            color: enabled ? colors.mutedForeground : colors.border,
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 String _rangeSummary(int? start, int? end) => start == null && end == null

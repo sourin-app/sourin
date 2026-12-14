@@ -1413,7 +1413,7 @@ class PlayerBottomBar extends StatelessWidget {
   Widget _body(BuildContext context) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     return Container(
-      padding: EdgeInsets.fromLTRB(Sp.x4, Sp.x6, Sp.x4, Sp.x4 + bottomInset),
+      padding: EdgeInsets.fromLTRB(Sp.x4, Sp.x4, Sp.x4, Sp.x3 + bottomInset),
       decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.bottomCenter,
@@ -1993,18 +1993,28 @@ class _BarIconButton extends StatelessWidget {
   final bool big;
 
   @override
-  Widget build(BuildContext context) => ui.IconButton(
-    onPressed: enabled ? onTap : null,
-    tooltip: tooltip,
-    visualDensity: VisualDensity.compact,
-    icon: Icon(
-      icon,
-      size: big ? 30 : 20,
-      color: !enabled
-          ? Colors.white24
-          : (active ? const Color(0xFF32C7FF) : Colors.white),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final dim = big ? 36.0 : 32.0;
+    return ui.IconButton(
+      onPressed: enabled ? onTap : null,
+      tooltip: tooltip,
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: BoxConstraints.tightFor(width: dim, height: dim),
+      style: ui.IconButton.styleFrom(
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        minimumSize: Size(dim, dim),
+        padding: EdgeInsets.zero,
+      ),
+      icon: Icon(
+        icon,
+        size: big ? 22 : 18,
+        color: !enabled
+            ? Colors.white24
+            : (active ? const Color(0xFF32C7FF) : Colors.white),
+      ),
+    );
+  }
 }
 
 /// 带下划文字的入口（选集 / 清晰度 / 弹幕 / 更多）
@@ -2058,16 +2068,16 @@ class _PopoverButtonState extends State<_PopoverButton> {
     ) = widget;
     final color = active ? const Color(0xFF32C7FF) : Colors.white;
     final child = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: Sp.x1, vertical: Sp.x1),
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 18, color: color),
+          Icon(icon, size: 16, color: color),
           if (label != null) ...[
             const SizedBox(width: Sp.x1),
             Text(
               label,
-              style: TextStyle(color: color, fontSize: FontSizes.sm),
+              style: TextStyle(color: color, fontSize: 12.5),
             ),
           ],
         ],
@@ -2078,7 +2088,9 @@ class _PopoverButtonState extends State<_PopoverButton> {
       onPressed: onTap ?? () => controller.toggle(id),
       style: ui.TextButton.styleFrom(
         visualDensity: VisualDensity.compact,
-        padding: const EdgeInsets.symmetric(horizontal: Sp.x1),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        minimumSize: const Size(0, 32),
+        padding: const EdgeInsets.symmetric(horizontal: 6),
       ),
       child: child,
     );
@@ -2303,7 +2315,7 @@ class _VolumeControl extends StatelessWidget {
       ),
       if (!compact)
         SizedBox(
-          width: 72,
+          width: 80,
           child: ui.Slider(
             trackHeight: 6,
             value: muted ? 0 : volume,

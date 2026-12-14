@@ -211,10 +211,13 @@ void main() {
       expect(srect.bottom, lessThanOrEqualTo(size.height + 0.51),
           reason: '滑块下边界 ${srect.bottom} 超出视口 ${size.height}');
 
-      // 静音按钮同理（图标随静音态变化 ⇒ 两种都找）
-      final mute = find.byIcon(AppIcons.volume_off_outlined);
-      final muteOn = find.byIcon(AppIcons.volume_up_outlined);
-      final muteBtn = mute.evaluate().isNotEmpty ? mute : muteOn;
+      // 静音按钮同理（图标随静音与音量三态变化）
+      final mute = find.byIcon(AppIcons.volume_off);
+      final muteLow = find.byIcon(AppIcons.volume_down);
+      final muteHigh = find.byIcon(AppIcons.volume_up);
+      final muteBtn = mute.evaluate().isNotEmpty
+          ? mute
+          : (muteLow.evaluate().isNotEmpty ? muteLow : muteHigh);
       expect(muteBtn, findsOneWidget, reason: '$tag 找不到静音按钮');
       expect(muteBtn.first.hitTestable(), findsOneWidget,
           reason: '★ $tag 下静音按钮不可命中');

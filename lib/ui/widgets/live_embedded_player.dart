@@ -3346,25 +3346,25 @@ class _EmbedBar extends StatelessWidget {
              * ```
              */
         _RoundBtn(
-          icon: muted
-              ? AppIcons.volume_off_outlined
-              : AppIcons.volume_up_outlined,
+          icon: muted || volume == 0
+              ? AppIcons.volume_off
+              : (volume < 50 ? AppIcons.volume_down : AppIcons.volume_up),
           tooltip: muted ? '取消静音' : '静音',
           onTap: () => unawaited(onMute()),
         ),
-        Flexible(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 120),
-            child: Material(
-              type: MaterialType.transparency,
-              child: ui.Slider(
-                key: const ValueKey('live-volume-slider'),
-                value: volume.clamp(0, 100).toDouble(),
-                min: 0,
-                max: 100,
-                label: '${volume.round()}%',
-                onChanged: onVolumeChanged,
-              ),
+        const SizedBox(width: Sp.x1),
+        SizedBox(
+          width: 80,
+          child: Material(
+            type: MaterialType.transparency,
+            child: ui.Slider(
+              key: const ValueKey('live-volume-slider'),
+              trackHeight: 6,
+              value: volume.clamp(0, 100).toDouble(),
+              min: 0,
+              max: 100,
+              label: '${volume.round()}%',
+              onChanged: onVolumeChanged,
             ),
           ),
         ),
@@ -3563,9 +3563,12 @@ class _RoundBtn extends StatelessWidget {
       borderRadius: BorderRadius.circular(999),
       child: AppInkWell(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(6),
-          child: Icon(icon, color: Colors.white, size: 20),
+        child: SizedBox(
+          width: 32,
+          height: 32,
+          child: Center(
+            child: Icon(icon, color: Colors.white, size: 18),
+          ),
         ),
       ),
     ),

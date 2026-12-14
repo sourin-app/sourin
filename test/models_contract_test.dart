@@ -402,6 +402,7 @@ void main() {
      * 取和发是两条独立能力：很多插件能取不能发。
      */
     'danmaku_send',
+    'catalog_only',
   };
 
   group('② Capabilities ↔ Rust Capabilities', () {
@@ -500,6 +501,7 @@ void main() {
         'login_needs_username': ((c) => c.loginNeedsUsername, true),
         // ★ task-38 新增：默认 false（老插件的 JSON 里没有这个键）
         'can_auto_login': ((c) => c.canAutoLogin, false),
+        'catalog_only': ((c) => c.catalogOnly, false),
       };
 
       // 覆盖面自检：14 个布尔 + login_hint（字符串，单独测） = 15
@@ -547,10 +549,11 @@ void main() {
        *
        * 这条留着只做**自检**：确认这份期望常量本身没写重复/漏项。
        */
-      expect(_rustCapKeys.length, 16,
-          reason: 'Rust 的 `Capabilities` 就是 16 个字段（model.rs）—— '
+      expect(_rustCapKeys.length, 17,
+          reason: 'Rust 的 `Capabilities` 就是 17 个字段（model.rs）—— '
               '★ 2026-09-25 task-38 加了 `can_auto_login`（第 15 个）；'
-              '★ 2026-10-16 Owner 第 2 条加了 `danmaku_send`（第 16 个）');
+              '★ 2026-10-16 Owner 第 2 条加了 `danmaku_send`（第 16 个）；'
+              '★ 新增 `catalog_only`（第 17 个）');
       expect(_rustCapKeys, hasLength(_rustCapKeys.toSet().length),
           reason: '期望常量里不该有重复项');
     });
@@ -577,6 +580,7 @@ void main() {
         'login_hint': '从浏览器复制 Cookie 粘进来',
         'login_needs_username': true,
         'login_qr_supported': true,
+        'catalog_only': true,
       };
 
       final c = Capabilities.fromJson(allTrue);
@@ -598,6 +602,7 @@ void main() {
       expect(c.loginHint, '从浏览器复制 Cookie 粘进来');
       expect(c.loginNeedsUsername, isTrue);
       expect(c.loginQrSupported, isTrue);
+      expect(c.catalogOnly, isTrue, reason: 'catalogOnly 读错了（键 catalog_only）');
 
       // ── 反向：全 false ──
       final f = Capabilities.fromJson({
@@ -618,6 +623,7 @@ void main() {
         ('loginSupported', f.loginSupported),
         ('loginNeedsUsername', f.loginNeedsUsername),
         ('loginQrSupported', f.loginQrSupported),
+        ('catalogOnly', f.catalogOnly),
       ]) {
         expect(v, isFalse, reason: '$name 在后端发 false 时不该是 true');
       }

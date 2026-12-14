@@ -397,6 +397,7 @@ class PlaybackDiskCache {
     Map<String, String> headers = const {},
     bool isLive = false,
     bool drmProtected = false,
+    String streamOrigin = 'source',
     int? episodeOrder,
     bool recordResumeIdentity = true,
     void Function(int)? onNetworkTimeout,
@@ -439,6 +440,8 @@ class PlaybackDiskCache {
         'drm': drmProtected,
         'title': title,
         'episode_title': episodeTitle,
+        if (streamOrigin == 'parser' || streamOrigin == 'plugin')
+          'stream_origin': streamOrigin,
       }).timeout(registrationBudget);
       final registered = result['url'];
       if (result['cache_enabled'] == true &&

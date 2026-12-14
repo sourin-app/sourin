@@ -174,6 +174,7 @@ import 'widgets/motion_prefs.dart';
 import 'widgets/overlay_motion.dart';
 import 'widgets/player_settings_sheet.dart';
 import 'widgets/provider_login_panel.dart';
+import 'settings/pan_settings_page.dart' show showSiteAccountLoginDialog;
 import 'widgets/pan_qr_login_dialog.dart' show panKindOfProvider, showPanQrLoginDialog;
 import 'widgets/provider_name.dart';
 import 'widgets/source_pan_badge.dart';
@@ -717,6 +718,132 @@ class _CachePlaybackOwner {
 }
 
 /// 播放页
+/// 将视频宽高或流候选清晰度标签格式化为顶栏展示文案（如 `4K` / `1080P` / `720P`）。
+String? formatVideoResolutionLabel({
+  int? width,
+  int? height,
+  String? fallbackQuality,
+}) {
+  final w = width ?? 0;
+  final h = height ?? 0;
+  if (h >= 2160 || w >= 3840) return '4K';
+  if (h >= 1440 || w >= 2560) return '2K';
+  if (h >= 1080 || w >= 1920) return '1080P';
+  if (h >= 720 || w >= 1280) return '720P';
+  if (h >= 480 || w >= 854) return '480P';
+  if (h > 0) return '${h}P';
+  final q = fallbackQuality?.trim();
+  return (q != null && q.isNotEmpty) ? q : null;
+}
+
+/// 将字节/秒格式化为顶栏加载速度文案（如 `2.4 MB/s` / `480 KB/s`）。
+String? formatLoadSpeedLabel(double? bytesPerSecond) {
+  if (bytesPerSecond == null || !bytesPerSecond.isFinite || bytesPerSecond <= 0) {
+    return null;
+  }
+  if (bytesPerSecond >= 1024 * 1024) {
+    return '${(bytesPerSecond / (1024 * 1024)).toStringAsFixed(1)} MB/s';
+  }
+  if (bytesPerSecond >= 1024) {
+    return '${(bytesPerSecond / 1024).round()} KB/s';
+  }
+  return '${bytesPerSecond.round()} B/s';
+}
+
+/// 合并尝试上下文与流显示名，避免线路名与候选流名重复拼接（如 `NBY · NBY`）。
+String mergeAttemptContextLabel({
+  required String baseContext,
+  required String displayName,
+  String? selectedFlag,
+}) {
+  final base = baseContext.trim();
+  final display = displayName.trim();
+  final flag = selectedFlag?.trim() ?? '';
+  final redundant =
+      display.isEmpty ||
+      display == flag ||
+      base == display ||
+      base.endsWith(' · $display');
+  return [base, if (!redundant) display].where((s) => s.isNotEmpty).join(' · ');
+}
+
+class _PlayableSourceSnapshot {
+  const _PlayableSourceSnapshot({
+    required this.provider,
+    required this.contentId,
+    required this.title,
+    required this.episodeId,
+    required this.sourceCode,
+    required this.episodeIndex,
+    required this.position,
+    required this.episodes,
+  });
+
+  final String provider;
+  final String contentId;
+  final String title;
+  final String? episodeId;
+  final String? sourceCode;
+  final int episodeIndex;
+  final Duration position;
+  final List<Episode> episodes;
+}
+
+class _PlaybackAttemptTarget {
+  const _PlaybackAttemptTarget({
+    required this.provider,
+    required this.contentId,
+    this.sourceCode,
+    this.episodeId,
+    this.lineKnown = true,
+  });
+
+  final String provider;
+  final String contentId;
+  final String? sourceCode;
+  final String? episodeId;
+  final bool lineKnown;
+}
+
+@visibleForTesting
+bool canRevertToLastPlayableSource({
+  required bool isLive,
+  required String? lastProvider,
+  required String? lastContentId,
+  String? lastSourceCode,
+  String? lastEpisodeId,
+  required String currentProvider,
+  required String currentContentId,
+  String? currentSourceCode,
+  String? currentEpisodeId,
+  String? attemptProvider,
+  String? attemptContentId,
+  String? attemptSourceCode,
+  String? attemptEpisodeId,
+  bool hasAttemptTarget = false,
+  bool attemptLineKnown = true,
+}) {
+  if (isLive || lastProvider == null || lastContentId == null) return false;
+  final targetProvider = hasAttemptTarget
+      ? (attemptProvider ?? currentProvider)
+      : currentProvider;
+  final targetContentId = hasAttemptTarget
+      ? (attemptContentId ?? currentContentId)
+      : currentContentId;
+  if (lastProvider != targetProvider || lastContentId != targetContentId) {
+    return true;
+  }
+  if (hasAttemptTarget && !attemptLineKnown) {
+    return false;
+  }
+  final targetSourceCode =
+      hasAttemptTarget ? attemptSourceCode : currentSourceCode;
+  final targetEpisodeId =
+      hasAttemptTarget ? attemptEpisodeId : currentEpisodeId;
+  return lastSourceCode != targetSourceCode ||
+      lastEpisodeId != targetEpisodeId;
+}
+
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
     super.key,
@@ -1026,6 +1153,7 @@ class _PlayerPageState extends State<PlayerPage>
         LivePlaybackTarget {
   late final Player _player;
   late final VideoController _controller;
+  bool _playerInitialized = false;
 
   // ═══════════════════════════════════════════════════════════════════
   //  ★★★ 第 16 项（2026-10-25）：内嵌 / 全屏**快捷键一致** —— 契约实现
@@ -1260,6 +1388,7 @@ class _PlayerPageState extends State<PlayerPage>
           _errorKind = null;
           _errorLoginKind = null;
           _startFailureElapsed = null;
+          _startFailureProxyDiagnostic = null;
         }
       });
       _attemptView.value++;
@@ -2646,10 +2775,17 @@ class _PlayerPageState extends State<PlayerPage>
       cur, line, currentLineIndex: cur == null ? 0 : oldLine.indexOf(cur),
     );
     final position = _pendingSeek ?? _position;
+    _stopPlaybackBeforeSwitch();
     _rewatchToken++;
     _seekToken++;
     _cancelNextCountdown();
     _cancelRewatchPrompt();
+    _markAttemptTarget(
+      provider: _provider,
+      contentId: _contentId,
+      sourceCode: flag,
+      episodeId: target?.id,
+    );
     setState(() {
       _selectedFlag = flag;
       _sourceCode = flag;
@@ -2826,6 +2962,10 @@ class _PlayerPageState extends State<PlayerPage>
   /// ⚠️ 换源（`_switchSource`）会改 `_provider` —— 那时必须**重新取**
   ///    名字，否则顶栏会一直显示旧站名（详见 `_switchSource` 里的调用）。
   String? _providerName;
+  _PlayableSourceSnapshot? _lastPlayableSource;
+  _PlaybackAttemptTarget? _attemptTarget;
+  bool _stoppedForSwitch = false;
+  double? _cacheSpeedBytesPerSec;
 
   /// ★★★ 现场反馈批次（任务2 Dart，2026-10-30）：聚合源备注
   ///
@@ -4265,6 +4405,8 @@ class _PlayerPageState extends State<PlayerPage>
   ///
   /// 喂给 `PlaybackErrorText.classify(..., elapsed: …)` —— 见 [PlaybackFailureKind.timeout]。
   Duration? _startFailureElapsed;
+  StreamProxyFailure? _startFailureProxyDiagnostic;
+  int _proxyDiagnosticToken = 0;
 
   /// 从"发起 open"到此刻的耗时（没起播过 ⇒ `null`，**不**编一个 0）
   Duration? _elapsedSinceLoadStart() {
@@ -4755,6 +4897,7 @@ class _PlayerPageState extends State<PlayerPage>
         bufferSize: 32 * 1024 * 1024,
       ),
     );
+    _playerInitialized = true;
     _controller = VideoController(_player);
 
     /*
@@ -6627,6 +6770,8 @@ class _PlayerPageState extends State<PlayerPage>
     // ★ T9 连带修复：登录类别与错误同生命周期（不清会残留到下一次错误）
     _errorLoginKind = null;
     _playbackFailure = null;
+    _startFailureProxyDiagnostic = null;
+    _proxyDiagnosticToken++;
     _loading = loading;
   }
 
@@ -6663,6 +6808,25 @@ class _PlayerPageState extends State<PlayerPage>
     // false can mean either rejected or already playing. Repeated accepted
     // frames must still be able to clear an earlier recoverable error.
     if (!_attempt.hasFrame) return;
+    _stoppedForSwitch = false;
+    if (!_isLive) {
+      _lastPlayableSource = _PlayableSourceSnapshot(
+        provider: _provider,
+        contentId: _contentId,
+        title: _liveTitle,
+        episodeId: currentEpisodeId,
+        sourceCode: _sourceCode,
+        episodeIndex: _epIndex,
+        position: _position,
+        episodes: List<Episode>.of(_episodes),
+      );
+      _markAttemptTarget(
+        provider: _provider,
+        contentId: _contentId,
+        sourceCode: _sourceCode,
+        episodeId: currentEpisodeId,
+      );
+    }
     _nativeOpenFailure = null;
     /*
      * 只有"已经是正常播放中"这一种情况才早退（避免每帧都重建）。
@@ -6692,9 +6856,58 @@ class _PlayerPageState extends State<PlayerPage>
       _neutralizeErrorState(loading: false);
       // ★ 缺陷⑧：出画面了 ⇒ 上一次起播失败的耗时不再代表当前状态
       _startFailureElapsed = null;
+      _startFailureProxyDiagnostic = null;
       // ★ Owner 缺陷④：画面真的出帧 ⇒ 输出层是活的，看门狗判决作废
       _videoOutputDead = false;
     });
+  }
+
+  String? _loopbackDiagnosticUriForError(String error) {
+    final match = RegExp(
+      r'http://(?:127\.0\.0\.1|localhost|\[::1\]):\d+/(?:s|p)/[^\s<>")\]]+',
+      caseSensitive: false,
+    ).firstMatch(error);
+    final fromError = match?.group(0)?.replaceFirst(RegExp(r'[.,;:!?]+$'), '');
+    if (fromError != null && fromError.isNotEmpty) return fromError;
+    final openUri = _nativeOpenUri;
+    if (openUri != null &&
+        RegExp(
+          r'^http://(?:127\.0\.0\.1|localhost|\[::1\]):\d+/(?:s|p)/',
+          caseSensitive: false,
+        ).hasMatch(openUri)) {
+      return openUri;
+    }
+    return null;
+  }
+
+  void _enrichLoopbackOpenFailure(int attemptToken, String error) {
+    final probeUri = _loopbackDiagnosticUriForError(error);
+    if (probeUri == null) return;
+    final requestId = ++_proxyDiagnosticToken;
+    unawaited(
+      SourinApi.streamProxyLastFailure(probeUri).then<void>((diagnostic) {
+        if (!mounted ||
+            _playClosed ||
+            AppPlayer.lifecycle.isClosing ||
+            requestId != _proxyDiagnosticToken ||
+            attemptToken != _attempt.token ||
+            _sawFirstFrame ||
+            _error == null ||
+            diagnostic == null) {
+          return;
+        }
+        AppLog.write(
+          'PLAY',
+          '起播代理上游诊断：origin=${diagnostic.origin} stage=${diagnostic.stage}'
+              ' status=${diagnostic.status ?? "-"}'
+              ' transport=${diagnostic.transport ?? "-"}'
+              ' crossHost=${diagnostic.redirectedCrossHost}',
+        );
+        setState(() {
+          _startFailureProxyDiagnostic = diagnostic;
+        });
+      }),
+    );
   }
 
   /// ★★★ 缺陷⑧（2026-10-25）：`stream.error` 的**唯一**处理点
@@ -6884,8 +7097,12 @@ class _PlayerPageState extends State<PlayerPage>
         _error = e;
         _loading = false;
         _startFailureElapsed = elapsed;
+        _startFailureProxyDiagnostic = null;
       }
     });
+    if (!had) {
+      _enrichLoopbackOpenFailure(_attempt.token, e);
+    }
     return had;
   }
 
@@ -6927,6 +7144,7 @@ class _PlayerPageState extends State<PlayerPage>
   void _onPositionTick(Duration p) {
     if (!mounted || _playClosed || AppPlayer.lifecycle.isClosing ||
         _earlyEndAttempt == _attempt.token) return;
+    if (_stoppedForSwitch && _nativeOpenAttempt != _attempt.token) return;
     // Before the replacement reaches native open, the clock still belongs to
     // the previous file. It cannot supply a history position for the new one.
     if (_nativeOpenAttempt != _attempt.token &&
@@ -7212,6 +7430,12 @@ class _PlayerPageState extends State<PlayerPage>
     // Cancel the previous resume waiter before resolving a replacement stream.
     ++_seekToken;
     final generation = _beginPlayResolve();
+    _markAttemptTarget(
+      provider: _provider,
+      contentId: _contentId,
+      sourceCode: _sourceCode,
+      episodeId: currentEpisodeId,
+    );
     _attemptRetry = _load;
     final attemptToken = _attempt.token;
     /*
@@ -7281,6 +7505,7 @@ class _PlayerPageState extends State<PlayerPage>
       _sawFirstFrame = false;
       // ★ 缺陷⑧：上一轮的失败耗时也作废（否则重试会把旧耗时带进归因）
       _startFailureElapsed = null;
+      _startFailureProxyDiagnostic = null;
     });
 
     try {
@@ -8046,10 +8271,11 @@ class _PlayerPageState extends State<PlayerPage>
     }
     final attemptToken = _beginAttempt(
       PlaybackAttemptPhase.connecting,
-      contextLabel: [
-        _attemptContext,
-        st.displayName,
-      ].where((s) => s.isNotEmpty).join(' · '),
+      contextLabel: mergeAttemptContextLabel(
+        baseContext: _attemptContext,
+        displayName: st.displayName,
+        selectedFlag: _selectedFlag,
+      ),
     );
     // Resolving -> connecting is a legal token handoff for this same tuple.
     if (cacheOwner != null) {
@@ -8100,6 +8326,7 @@ class _PlayerPageState extends State<PlayerPage>
       _sawFirstFrame = false;
       // ★ 缺陷⑧：本次起播的失败耗时重新计
       _startFailureElapsed = null;
+      _startFailureProxyDiagnostic = null;
       _networkTimeoutSeconds = kPlaybackNetworkTimeoutSeconds;
       // ★ T9-P1：分段④的时间锚点跟着新一轮起播重置
       _openDoneAtMs = null;
@@ -8204,6 +8431,7 @@ class _PlayerPageState extends State<PlayerPage>
             headers: st.httpHeaders,
             isLive: _isLive,
             drmProtected: st.drmProtected,
+            streamOrigin: st.streamOrigin,
             onNetworkTimeout: (seconds) {
               if (isCurrentOpen()) _networkTimeoutSeconds = seconds;
             },
@@ -8323,6 +8551,7 @@ class _PlayerPageState extends State<PlayerPage>
               : const <String, String>{},
         );
         final play = !_isLive || (widget.initialLivePlayback?.playing ?? true);
+        _stoppedForSwitch = false;
         _nativeOpenAttempt = attemptToken;
         _nativeOpenCompleted = false;
         final scheme = Uri.tryParse(media.uri)?.scheme;
@@ -8340,6 +8569,7 @@ class _PlayerPageState extends State<PlayerPage>
       if (!isCurrentOpen()) {
         return;
       }
+      _stoppedForSwitch = false;
       _nativeOpenCompleted = _nativeOpenAttempt == attemptToken;
       if (_nativeOpenCompleted) _cacheTupleCancelled = false;
       if (cacheOwner != null && _nativeOpenCompleted) _releaseCacheOwner(cacheOwner, opened: true);
@@ -8641,7 +8871,9 @@ class _PlayerPageState extends State<PlayerPage>
           _loading = false;
           // ★ 缺陷⑧：`open()` 抛异常同样要带耗时（归因才分得清"等太久"与"真打不开"）
           _startFailureElapsed = _elapsedSinceLoadStart();
+          _startFailureProxyDiagnostic = null;
         });
+        _enrichLoopbackOpenFailure(_attempt.token, e.toString());
       }
     } finally {
       if (cacheOwner != null) _releaseCacheOwner(cacheOwner);
@@ -13501,6 +13733,12 @@ class _PlayerPageState extends State<PlayerPage>
   Future<void> _applySwitch(SwitchPick p) async {
     // Invalidate the old waiter before detail lookup or record migration.
     ++_seekToken;
+    _stopPlaybackBeforeSwitch();
+    _markAttemptTarget(
+      provider: p.provider,
+      contentId: p.id,
+      lineKnown: false,
+    );
     final generation = _beginPlayResolve();
     _attemptRetry = () => _applySwitch(p);
     _attemptPhase(PlaybackAttemptPhase.details);
@@ -13876,6 +14114,7 @@ class _PlayerPageState extends State<PlayerPage>
         : 0;
 
     _clearInitialCachedIdentity();
+    _stopPlaybackBeforeSwitch();
     setState(() {
       _provider = req.provider;
       _contentId = req.id;
@@ -13942,6 +14181,12 @@ class _PlayerPageState extends State<PlayerPage>
      *     所以这里直接调 resolveStream 拿新流并播放，不重建整个页面"）。
      */
     final epId = currentEpisodeId;
+    _markAttemptTarget(
+      provider: _provider,
+      contentId: _contentId,
+      sourceCode: _sourceCode,
+      episodeId: epId,
+    );
 
     /*
      * ★★★ 2026-09-26 第二轮：换会话后通知"当前集变了"
@@ -14402,6 +14647,7 @@ class _PlayerPageState extends State<PlayerPage>
 
     _cancelNextCountdown();
     _clearInitialCachedIdentity();
+    _stopPlaybackBeforeSwitch();
     setState(() {
       _epIndex = i;
       _selectedFlag = ep.flag;
@@ -15020,6 +15266,12 @@ class _PlayerPageState extends State<PlayerPage>
         _current != null &&
         _cacheOnlyCandidates[_current!] != null;
     final generation = _beginPlayResolve();
+    _markAttemptTarget(
+      provider: _provider,
+      contentId: _contentId,
+      sourceCode: _sourceCode,
+      episodeId: currentEpisodeId,
+    );
     _attemptRetry = _reload;
     final attemptToken = _attempt.token;
     setState(() {
@@ -15454,6 +15706,13 @@ class _PlayerPageState extends State<PlayerPage>
   }) async {
     if (!mounted || _playClosed) return;
     _clearInitialCachedIdentity();
+    _stopPlaybackBeforeSwitch();
+    _markAttemptTarget(
+      provider: provider,
+      contentId: contentId,
+      sourceCode: sourceCode,
+      episodeId: episodeId,
+    );
     final generation = _beginPlayResolve();
     _attemptRetry = () => _resolveAndPlay(
       provider,
@@ -18545,11 +18804,25 @@ class _PlayerPageState extends State<PlayerPage>
      *   走不到这条分支。
      * ```
      */
-    final panKind = _errorLoginKind;
-    if (panKind != null && panKind.isNotEmpty) {
+    final loginKind = _errorLoginKind;
+    if (loginKind != null && loginKind.isNotEmpty) {
       if (!mounted) return;
-      debugPrint('[PLAYER] 按 loginKind 直弹网盘登录：$panKind');
-      final ok = await showPanQrLoginDialog(context, kind: panKind);
+      if (loginKind.startsWith('site:')) {
+        final siteKind = loginKind.substring(5).trim();
+        if (siteKind.isNotEmpty) {
+          debugPrint('[PLAYER] 按 loginKind 直弹站点源登录：$siteKind');
+          final ok = await showSiteAccountLoginDialog(
+            context,
+            siteKind: siteKind,
+          );
+          if (!mounted || !ok) return;
+          debugPrint('[PLAYER] 站点源登录成功，自动重试播放');
+          await _load();
+          return;
+        }
+      }
+      debugPrint('[PLAYER] 按 loginKind 直弹网盘登录：$loginKind');
+      final ok = await showPanQrLoginDialog(context, kind: loginKind);
       if (!mounted || !ok) return;
       debugPrint('[PLAYER] 网盘登录成功，自动重试播放');
       await _load();
@@ -18805,6 +19078,121 @@ class _PlayerPageState extends State<PlayerPage>
     _bufferPoller = PlayerBufferPoller(
       read: _readMpvDouble,
       onChanged: _onBufferRangeObservation,
+      onSpeedChanged: _onCacheSpeedObservation,
+    );
+  }
+
+  void _onCacheSpeedObservation(double? bytesPerSecond) {
+    if (!mounted || _playClosed) return;
+    if (_cacheSpeedBytesPerSec == bytesPerSecond) return;
+    setState(() => _cacheSpeedBytesPerSec = bytesPerSecond);
+  }
+
+  void _markAttemptTarget({
+    required String provider,
+    required String contentId,
+    String? sourceCode,
+    String? episodeId,
+    bool lineKnown = true,
+  }) {
+    _attemptTarget = _PlaybackAttemptTarget(
+      provider: provider,
+      contentId: contentId,
+      sourceCode: sourceCode,
+      episodeId: episodeId,
+      lineKnown: lineKnown,
+    );
+  }
+
+  void _refreshLastPlayablePosition() {
+    final prev = _lastPlayableSource;
+    if (_isLive || prev == null || !_sawFirstFrame) return;
+    if (prev.provider == _provider &&
+        prev.contentId == _contentId &&
+        prev.sourceCode == _sourceCode &&
+        prev.episodeId == currentEpisodeId &&
+        _position > prev.position) {
+      _lastPlayableSource = _PlayableSourceSnapshot(
+        provider: prev.provider,
+        contentId: prev.contentId,
+        title: prev.title,
+        episodeId: prev.episodeId,
+        sourceCode: prev.sourceCode,
+        episodeIndex: prev.episodeIndex,
+        position: _position,
+        episodes: prev.episodes,
+      );
+    }
+  }
+
+  void _stopPlaybackBeforeSwitch() {
+    if (_playClosed) return;
+    _refreshLastPlayablePosition();
+    _stoppedForSwitch = true;
+    _playing = false;
+    _sawFirstFrame = false;
+    _cacheSpeedBytesPerSec = null;
+    if (_playerInitialized) {
+      unawaited(_player.stop().catchError((Object _) {}));
+    }
+  }
+
+  bool get _canRevertToLastPlayableSource {
+    final prev = _lastPlayableSource;
+    final target = _attemptTarget;
+    return canRevertToLastPlayableSource(
+      isLive: _isLive,
+      lastProvider: prev?.provider,
+      lastContentId: prev?.contentId,
+      lastSourceCode: prev?.sourceCode,
+      lastEpisodeId: prev?.episodeId,
+      currentProvider: _provider,
+      currentContentId: _contentId,
+      currentSourceCode: _sourceCode,
+      currentEpisodeId: currentEpisodeId,
+      attemptProvider: target?.provider,
+      attemptContentId: target?.contentId,
+      attemptSourceCode: target?.sourceCode,
+      attemptEpisodeId: target?.episodeId,
+      hasAttemptTarget: target != null,
+      attemptLineKnown: target?.lineKnown ?? true,
+    );
+  }
+
+  Future<void> _revertToLastPlayableSource() async {
+    final prev = _lastPlayableSource;
+    if (prev == null) {
+      await _exitPlayer();
+      return;
+    }
+    if (prev.provider == _provider && prev.contentId == _contentId) {
+      setState(() {
+        if (prev.episodes.isNotEmpty) {
+          _episodes = List<Episode>.of(prev.episodes);
+          _epIndex = prev.episodeIndex.clamp(0, _episodes.length - 1);
+        }
+        _sourceCode = prev.sourceCode;
+        _selectedFlag = prev.sourceCode;
+        _syncSelectedFlag();
+        _pendingSeek = prev.position > const Duration(seconds: 3)
+            ? prev.position
+            : null;
+      });
+      _reportEpisodeChanged();
+      await _resolveAndPlay(
+        prev.provider,
+        prev.contentId,
+        prev.episodeId,
+        prev.sourceCode,
+      );
+      return;
+    }
+    await switchSource(
+      provider: prev.provider,
+      id: prev.contentId,
+      title: prev.title,
+      resumeFrom: prev.position,
+      episodeIndex: prev.episodeIndex + 1,
     );
   }
 
@@ -19774,7 +20162,11 @@ class _PlayerPageState extends State<PlayerPage>
                         contextLabel: _attempt.contextLabel,
                         onSource: _openSwitchSource,
                         onRetry: _retryCurrentAttempt,
-                        onBack: () => unawaited(_exitPlayer()),
+                        onBack: () => unawaited(
+                          _canRevertToLastPlayableSource
+                              ? _revertToLastPlayableSource()
+                              : _exitPlayer(),
+                        ),
                         onLines: _flagsOf(_episodes).length > 1
                             ? () {
                                 _collapseControlsForSheet();
@@ -19837,6 +20229,8 @@ class _PlayerPageState extends State<PlayerPage>
                            */
                                 elapsed: _startFailureElapsed,
                                 networkTimeoutSeconds: _networkTimeoutSeconds,
+                                proxyFailure: _startFailureProxyDiagnostic,
+                                streamOrigin: _current?.streamOrigin,
                               ),
                       ),
 
@@ -19910,6 +20304,12 @@ class _PlayerPageState extends State<PlayerPage>
                         // ★ task-32 接线契约（逐字）：state 必须传进 providerName；
                         //   聚合源的复合串在写入点算（见 _refreshAggregateTitleInPlace）
                         providerName: _providerName,
+                        resolutionLabel: formatVideoResolutionLabel(
+                          width: _playerInitialized ? _player.state.width : null,
+                          height: _playerInitialized ? _player.state.height : null,
+                          fallbackQuality: _current?.quality,
+                        ),
+                        speedLabel: formatLoadSpeedLabel(_cacheSpeedBytesPerSec),
                         // ★ 标题跟随（Owner 解锁授权）：顶栏剧名剥掉直播频道型源
                         //   内嵌的集数后缀（集名由下面 episodeTitle 独立渲染）；
                         //   普通源零变化。写库路径仍读 _liveTitle（t61 契约不动）。
@@ -23872,6 +24272,8 @@ String debugPlayerFailureAttributionForProbe() {
     hadCandidates: s._streams.isNotEmpty,
     elapsed: s._startFailureElapsed,
     networkTimeoutSeconds: s._networkTimeoutSeconds,
+    proxyFailure: s._startFailureProxyDiagnostic,
+    streamOrigin: s._current?.streamOrigin,
   );
   return 'kind=${f.kind.name} elapsedMs=${s._startFailureElapsed?.inMilliseconds ?? "-"}';
 }
@@ -24457,6 +24859,7 @@ Future<bool> debugPlayerStartResumeWaitForProbe(Duration target) async {
   s._beginAttempt(PlaybackAttemptPhase.firstFrame);
   s._duration = Duration.zero;
   s._realDuration = Duration.zero;
+  s._stoppedForSwitch = false;
   s._nativeOpenAttempt = s._attempt.token;
   s._nativeOpenCompleted = true;
   s._nativeDuration = Duration.zero;
@@ -25246,6 +25649,8 @@ class _TopBar extends StatelessWidget {
     required this.onBack,
     this.onHints,
     this.providerName,
+    this.resolutionLabel,
+    this.speedLabel,
     this.visible = true,
     this.fade,
     this.backArrowKey,
@@ -25269,6 +25674,8 @@ class _TopBar extends StatelessWidget {
   ///
   /// 见 `_PlayerPageState._providerName` 的长注释（含原版对照结论）。
   final String? providerName;
+  final String? resolutionLabel;
+  final String? speedLabel;
 
   /// 常驻悬浮返回键的回调；null = 不画这一枚
   ///
@@ -25478,6 +25885,50 @@ class _TopBar extends StatelessWidget {
                *    会把 `Expanded` 的标题挤成 "…"（交付要求：
                *    窄窗口下不许挤压/换行/截断 —— 让**站名自己**省略号）。
                */
+                    if (resolutionLabel != null && resolutionLabel!.isNotEmpty) ...[
+                      const SizedBox(width: Sp.x2),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Sp.x2,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.55),
+                          borderRadius: Radii.rFull,
+                        ),
+                        child: Text(
+                          resolutionLabel!,
+                          maxLines: 1,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: FontSizes.cap,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (speedLabel != null && speedLabel!.isNotEmpty) ...[
+                      const SizedBox(width: Sp.x2),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Sp.x2,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.55),
+                          borderRadius: Radii.rFull,
+                        ),
+                        child: Text(
+                          speedLabel!,
+                          maxLines: 1,
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: FontSizes.cap,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
                     if (providerName != null && providerName!.isNotEmpty) ...[
                       const SizedBox(width: Sp.x2),
                       ConstrainedBox(

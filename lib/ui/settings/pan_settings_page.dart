@@ -53,9 +53,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../widgets/miuix_controls.dart' as ui;
 import '../widgets/settings_dropdown.dart';
+import '../widgets/settings_sub_page.dart';
 
+import '../../core/external_url.dart';
 import '../../core/ffi.dart'
     show SourinCore, SourinCoreException, userErrorText;
+import '../../core/provider_display.dart' show formatProviderDisplayName;
 import '../../core/sourin_api.dart';
 import '../../design/icons/app_icons.dart';
 import '../../design/widgets/app_glass_dialog.dart';
@@ -66,34 +69,25 @@ import '../widgets/pan_share_dialog.dart' show PanShareListingSection;
 import '../widgets/pan_qr_login_dialog.dart';
 import '../widgets/pan_login_session.dart';
 import '../widgets/pan_web_login.dart';
+import '../widgets/provider_login_panel.dart' show showProviderLoginDialog;
 
-/// 打开网盘账号配置页（设置页入口一行调用它；接线点在 settings_page.dart，由 Lead 统一接）
+/// 打开账号中心独立页（供配置工具入口及二级页跳转调用）
 Future<void> showPanSettingsPage(BuildContext context) {
-  return showAppDialog<void>(
-    context: context,
-    builder: (_) => const PanSettingsPage(),
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute<void>(builder: (_) => const PanSettingsPage()),
   );
 }
 
-/// 网盘账号配置页
+/// 账号中心独立二级页
 class PanSettingsPage extends StatelessWidget {
   const PanSettingsPage({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return AppGlassDialog(
-      title: '网盘账号',
-      maxWidth: 560,
-      actions: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          AppTextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('关闭'),
-          ),
-        ],
-      ),
-      content: const SizedBox(width: 500, child: PanSettingsBody()),
+    return const SettingsSubPage(
+      title: '账号中心',
+      subtitle: '统一管理网盘账号与站点源登录态，同类与关联源自动复用',
+      scrollBody: PanSettingsBody(),
     );
   }
 }
@@ -142,6 +136,41 @@ String panAccountTierText(PanAccountTier tier, String kindName) {
   }
 }
 
+const Map<String, String> _panOfficialSiteUrls = <String, String>{
+  'quark': 'https://pan.quark.cn/',
+  'uc': 'https://drive.uc.cn/',
+  'baidu': 'https://pan.baidu.com/',
+  'aliyun': 'https://www.alipan.com/',
+  '123': 'https://www.123pan.com/',
+  '115': 'https://115.com/',
+  'tianyi': 'https://cloud.189.cn/',
+  'guangya': 'https://guangyapan.com/',
+  'xunlei': 'https://pan.xunlei.com/',
+};
+
+const Map<String, String> _siteOfficialUrls = <String, String>{
+  'juying': 'https://www.jying.top/',
+  'wn4k': 'https://wn4k.com/',
+  'renren': 'https://www.rrdynb.com/',
+  'bili_ys': 'https://www.bilibili.com/',
+};
+
+/// 返回网盘官方网址；未登记的盘种返回空串。
+String panOfficialSiteUrl(String kind) =>
+    _panOfficialSiteUrls[kind.trim().toLowerCase()] ?? '';
+
+/// 返回内置站点源官方网址；未登记的站点返回空串。
+String siteOfficialUrl(String kind) =>
+    _siteOfficialUrls[kind.trim().toLowerCase()] ?? '';
+
+String _resolveOfficialUrl(String explicitUrl, String fallbackUrl) {
+  final explicit = parseExternalHttpUrl(explicitUrl);
+  if (explicit != null) return explicit.toString();
+  final fallback = parseExternalHttpUrl(fallbackUrl);
+  if (fallback != null) return fallback.toString();
+  return '';
+}
+
 /// 一个网盘的登录状态（来自 `pan_auth_status`，字段与钥匙串链路一一对应）
 class PanAccountStatus {
   const PanAccountStatus({
@@ -151,6 +180,7 @@ class PanAccountStatus {
     required this.expired,
     required this.keyringAvailable,
     this.account = '',
+    this.siteUrl = '',
   });
 
   /// 机器可读盘种（`pan/<kind.code()>` 的 kind，如 `quark`）
@@ -167,6 +197,12 @@ class PanAccountStatus {
   /// 钥匙串不可用 ⇒ 登录功能整体不可用，必须如实说
   final bool keyringAvailable;
 
+  /// 后端可选下发的官网地址；缺失时回落到内置官网映射。
+  final String siteUrl;
+
+  String get effectiveSiteUrl =>
+      _resolveOfficialUrl(siteUrl, panOfficialSiteUrl(kind));
+
   PanAccountTier get tier =>
       panAccountTierOf(loggedIn: loggedIn, expired: expired);
 
@@ -180,7 +216,176 @@ class PanAccountStatus {
     expired: j['expired'] == true,
     keyringAvailable: j['keyringAvailable'] != false,
     account: '${j['account'] ?? ''}',
+    siteUrl: '${j['siteUrl'] ?? ''}',
   );
+}
+
+/// 一个内置站点源的登录状态（来自 `pan_auth_status.siteAccounts`）
+class SiteAccountStatus {
+  const SiteAccountStatus({
+    required this.kind,
+    required this.kindName,
+    required this.cspClass,
+    required this.authMode,
+    required this.loggedIn,
+    required this.expired,
+    required this.keyringAvailable,
+    this.account = '',
+    this.reuseScope = '',
+    this.matchedProviders = const <String>[],
+    this.matchedNames = const <String>[],
+    this.siteUrl = '',
+  });
+
+  final String kind;
+  final String kindName;
+  final String cspClass;
+  final String authMode;
+  final bool loggedIn;
+  final bool expired;
+  final String account;
+  final bool keyringAvailable;
+  final String reuseScope;
+  final List<String> matchedProviders;
+  final List<String> matchedNames;
+  final String siteUrl;
+
+  String get effectiveSiteUrl =>
+      _resolveOfficialUrl(siteUrl, siteOfficialUrl(kind));
+
+  PanAccountTier get tier =>
+      panAccountTierOf(loggedIn: loggedIn, expired: expired);
+
+  bool get hasCredential => loggedIn || expired;
+
+  bool get supportsPasswordLogin =>
+      authMode == 'password_or_token' || authMode == 'password_or_cookie';
+
+  String get secretLabel =>
+      authMode == 'password_or_token' ? 'Token' : 'Cookie';
+
+  factory SiteAccountStatus.fromJson(Map<String, dynamic> j) =>
+      SiteAccountStatus(
+        kind: '${j['kind'] ?? ''}',
+        kindName: (j['kindName'] as String?) ?? '站点源',
+        cspClass: '${j['cspClass'] ?? ''}',
+        authMode: '${j['authMode'] ?? 'cookie'}',
+        loggedIn: j['loggedIn'] == true,
+        expired: j['expired'] == true,
+        keyringAvailable: j['keyringAvailable'] != false,
+        account: '${j['account'] ?? ''}',
+        reuseScope: '${j['reuseScope'] ?? ''}',
+        matchedProviders: <String>[
+          if (j['matchedProviders'] is List)
+            for (final item in j['matchedProviders'] as List) '$item',
+        ],
+        matchedNames: <String>[
+          if (j['matchedNames'] is List)
+            for (final item in j['matchedNames'] as List) '$item',
+        ],
+        siteUrl: '${j['siteUrl'] ?? ''}',
+      );
+}
+
+/// 内置站点源预设描述符（供播放页等外部入口按 kind 直接拉起登录弹窗）
+SiteAccountStatus siteAccountPresetOf(String kind) {
+  final normalized = kind.trim().toLowerCase();
+  return switch (normalized) {
+    'juying' => const SiteAccountStatus(
+      kind: 'juying',
+      kindName: '聚影资源',
+      cspClass: 'Juying',
+      authMode: 'password_or_token',
+      loggedIn: false,
+      expired: false,
+      keyringAvailable: true,
+      reuseScope: '所有聚影站点源共享此登录态',
+      siteUrl: 'https://www.jying.top/',
+    ),
+    'wn4k' => const SiteAccountStatus(
+      kind: 'wn4k',
+      kindName: '蜗牛 4K',
+      cspClass: 'Wn4k',
+      authMode: 'password_or_cookie',
+      loggedIn: false,
+      expired: false,
+      keyringAvailable: true,
+      reuseScope: '所有蜗牛 4K 站点源共享此登录态',
+      siteUrl: 'https://wn4k.com/',
+    ),
+    'renren' => const SiteAccountStatus(
+      kind: 'renren',
+      kindName: '人人影视',
+      cspClass: 'RenRen',
+      authMode: 'cookie',
+      loggedIn: false,
+      expired: false,
+      keyringAvailable: true,
+      reuseScope: '所有人人影视站点源共享此登录态',
+      siteUrl: 'https://www.rrdynb.com/',
+    ),
+    'bili_ys' => const SiteAccountStatus(
+      kind: 'bili_ys',
+      kindName: '哔哩影视',
+      cspClass: 'BiliYS',
+      authMode: 'cookie',
+      loggedIn: false,
+      expired: false,
+      keyringAvailable: true,
+      reuseScope: '所有哔哩影视站点源共享此登录态',
+      siteUrl: 'https://www.bilibili.com/',
+    ),
+    _ => SiteAccountStatus(
+      kind: normalized,
+      kindName: normalized.isEmpty ? '站点源' : normalized,
+      cspClass: '',
+      authMode: 'cookie',
+      loggedIn: false,
+      expired: false,
+      keyringAvailable: true,
+      reuseScope: '同类站点源共享此登录态',
+    ),
+  };
+}
+
+/// 需要登录管理的插件源条目（来自 `pan_auth_status.providerAccounts`）
+class LoginProviderAccount {
+  const LoginProviderAccount({
+    required this.id,
+    required this.name,
+    required this.kind,
+    required this.loginRequired,
+    required this.loginSupported,
+    required this.loginNeedsUsername,
+    required this.loginQrSupported,
+    required this.enabled,
+    this.siteUrl = '',
+  });
+
+  final String id;
+  final String name;
+  final String kind;
+  final bool loginRequired;
+  final bool loginSupported;
+  final bool loginNeedsUsername;
+  final bool loginQrSupported;
+  final bool enabled;
+  final String siteUrl;
+
+  String get effectiveSiteUrl => _resolveOfficialUrl(siteUrl, '');
+
+  factory LoginProviderAccount.fromJson(Map<String, dynamic> j) =>
+      LoginProviderAccount(
+        id: '${j['id'] ?? ''}',
+        name: '${j['name'] ?? ''}',
+        kind: '${j['kind'] ?? ''}',
+        loginRequired: j['loginRequired'] == true,
+        loginSupported: j['loginSupported'] == true,
+        loginNeedsUsername: j['loginNeedsUsername'] == true,
+        loginQrSupported: j['loginQrSupported'] == true,
+        enabled: j['enabled'] != false,
+        siteUrl: '${j['siteUrl'] ?? ''}',
+      );
 }
 
 /// 分层判定：这个异常是不是"**命令根本没接线**"（而不是"接线了但这次失败"）
@@ -252,8 +457,52 @@ Future<PanPasswordLoginResult> Function(
 )?
 debugPasswordLogin;
 
+/// 站点源登录状态查询替身（生产恒 null）
+@visibleForTesting
+Future<List<SiteAccountStatus>> Function()? debugSiteAccountStatusFetcher;
+
+/// 站点源账号密码登录替身（生产恒 null）
+@visibleForTesting
+Future<Map<String, dynamic>> Function(
+  String kind,
+  String account,
+  String password,
+)?
+debugSiteAccountLoginCaller;
+
+/// 站点源 Token/Cookie 保存替身（生产恒 null）
+@visibleForTesting
+Future<Map<String, dynamic>> Function(
+  String kind,
+  String account,
+  String secret,
+)?
+debugSiteAccountSaveCaller;
+
+/// 站点源登出替身（生产恒 null）
+@visibleForTesting
+Future<void> Function(String kind)? debugSiteAccountLogoutCaller;
+
+/// 插件源登录管理列表替身（生产恒 null）
+@visibleForTesting
+Future<List<LoginProviderAccount>> Function()? debugLoginProvidersFetcher;
+
 /// 123 云盘的 kind 码（`PanKind::Pan123.code()`）—— 表单只挂在这一行上
 const String pan123KindCode = '123';
+
+/// 打开站点源登录弹窗；登录或保存凭据成功返回 true。
+Future<bool> showSiteAccountLoginDialog(
+  BuildContext context, {
+  SiteAccountStatus? site,
+  String? siteKind,
+}) async {
+  final target = site ?? siteAccountPresetOf(siteKind ?? '');
+  return await showAppDialog<bool>(
+        context: context,
+        builder: (_) => _SiteAccountLoginDialog(site: target),
+      ) ??
+      false;
+}
 
 // ═══════════════════════════════════════════════════════════════════════
 //  页面本体
@@ -272,6 +521,9 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
   bool _statusLoading = true;
   String _statusError = '';
   List<PanAccountStatus> _accounts = const <PanAccountStatus>[];
+  List<SiteAccountStatus> _siteAccounts = const <SiteAccountStatus>[];
+  List<LoginProviderAccount> _providerAccounts =
+      const <LoginProviderAccount>[];
 
   /*
    * ★★★ 2026-10-27（R2-#3，Owner 当场实测「点击获取二维码 报错」）：
@@ -375,6 +627,10 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
   /// 成功文案（空 = 还没成功过）
   String _pwdOkText = '';
 
+  String _linkError = '';
+  final GlobalKey _pan123FormAnchorKey = GlobalKey();
+  final FocusNode _pwdAccountFocus = FocusNode();
+
   @override
   void initState() {
     super.initState();
@@ -388,6 +644,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
     _pwdAccount.dispose();
     _pwdPassword.dispose();
     _baiduToken.dispose();
+    _pwdAccountFocus.dispose();
     super.dispose();
   }
 
@@ -432,9 +689,21 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
     try {
       final f = debugPanCredentialStatusFetcher;
       final List<PanAccountStatus> accounts;
+      List<SiteAccountStatus> siteAccounts = const <SiteAccountStatus>[];
+      List<LoginProviderAccount> providerAccounts =
+          const <LoginProviderAccount>[];
       bool? baiduConfigured;
       if (f != null) {
         accounts = await f().timeout(panLoginRequestTimeout);
+        final siteFetcher = debugSiteAccountStatusFetcher;
+        if (siteFetcher != null) {
+          siteAccounts = await siteFetcher().timeout(panLoginRequestTimeout);
+        }
+        final providerFetcher = debugLoginProvidersFetcher;
+        if (providerFetcher != null) {
+          providerAccounts =
+              await providerFetcher().timeout(panLoginRequestTimeout);
+        }
       } else {
         final request = SourinCore.callAsync('pan_auth_status', const {});
         final r = await request.timeout(panLoginRequestTimeout);
@@ -446,10 +715,38 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
               if (e is Map)
                 PanAccountStatus.fromJson(e.cast<String, dynamic>()),
         ];
+        final siteFetcher = debugSiteAccountStatusFetcher;
+        if (siteFetcher != null) {
+          siteAccounts = await siteFetcher().timeout(panLoginRequestTimeout);
+        } else {
+          final rawSites = (r is Map ? r['siteAccounts'] : null) as List?;
+          siteAccounts = <SiteAccountStatus>[
+            if (rawSites != null)
+              for (final e in rawSites)
+                if (e is Map)
+                  SiteAccountStatus.fromJson(e.cast<String, dynamic>()),
+          ];
+        }
+        final providerFetcher = debugLoginProvidersFetcher;
+        if (providerFetcher != null) {
+          providerAccounts =
+              await providerFetcher().timeout(panLoginRequestTimeout);
+        } else {
+          final rawProviders =
+              (r is Map ? r['providerAccounts'] : null) as List?;
+          providerAccounts = <LoginProviderAccount>[
+            if (rawProviders != null)
+              for (final e in rawProviders)
+                if (e is Map)
+                  LoginProviderAccount.fromJson(e.cast<String, dynamic>()),
+          ];
+        }
       }
       if (!mounted) return;
       setState(() {
         _accounts = accounts;
+        _siteAccounts = siteAccounts;
+        _providerAccounts = providerAccounts;
         _statusLoading = false;
         if (!_baiduBusy && baiduConfigured != null) _baiduConfigured = baiduConfigured;
       });
@@ -459,6 +756,8 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
         // 读不到就如实说：错误态 + 空列表。
         // 绝不在这里塞"看起来登录了"的假数据（t1050 ③ 反假绿钉死这条）。
         _accounts = const <PanAccountStatus>[];
+        _siteAccounts = const <SiteAccountStatus>[];
+        _providerAccounts = const <LoginProviderAccount>[];
         _statusError = panLoginErrorText(e, fallback: '没有读到网盘登录状态，请重新检测');
         // ★ R2-#3：`pan_auth_status` 都没接线 ⇒ 整条扫码登录链路不可用（实测同一条读数）
         if (panCommandMissing(e)) _qrBackendAvailable = false;
@@ -476,6 +775,42 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
         await f(kind);
       } else {
         await SourinCore.callAsync('pan_logout', {'kind': kind});
+      }
+      await _loadStatuses();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _statusError = userErrorText(e, fallback: '登出没有完成，请稍后重试'));
+    }
+  }
+
+  Future<void> _openSiteAccountLogin(SiteAccountStatus site) async {
+    if (_loginBusy || !site.keyringAvailable) return;
+    final ok = await showSiteAccountLoginDialog(context, site: site);
+    if (ok && mounted) await _loadStatuses();
+  }
+
+  Future<void> _openProviderAccountLogin(
+    LoginProviderAccount provider,
+    String displayName,
+  ) async {
+    if (_loginBusy) return;
+    final ok = await showProviderLoginDialog(
+      context,
+      providerId: provider.id,
+      providerName: displayName,
+    );
+    if (ok && mounted) await _loadStatuses();
+  }
+
+  Future<void> _logoutSiteAccount(String kind) async {
+    if (_loginBusy) return;
+    setState(() => _statusError = '');
+    try {
+      final caller = debugSiteAccountLogoutCaller;
+      if (caller != null) {
+        await caller(kind);
+      } else {
+        await SourinCore.callAsync('site_account_logout', {'kind': kind});
       }
       await _loadStatuses();
     } catch (e) {
@@ -677,108 +1012,831 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
     }
   }
 
+  Future<void> _openAccountSite(String rawUrl) async {
+    if (_linkError.isNotEmpty) setState(() => _linkError = '');
+    final ok = await openExternalUrl(rawUrl);
+    if (!mounted || ok) return;
+    setState(() => _linkError = '无法打开网址（$rawUrl），请检查系统默认浏览器设置');
+  }
+
+  void _focusPan123Form() {
+    final targetContext = _pan123FormAnchorKey.currentContext;
+    if (targetContext != null) {
+      unawaited(
+        Scrollable.ensureVisible(
+          targetContext,
+          duration: Motion.base,
+          curve: Motion.easeOut,
+          alignment: 0.15,
+        ),
+      );
+    }
+    _pwdAccountFocus.requestFocus();
+  }
+
+  static const double _baseCardHeight = 208;
+  static final BorderRadius _cardRadius = BorderRadius.circular(Radii.xs);
+
+  static double _resolvedCardHeight(BuildContext context) {
+    final scale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.35);
+    return _baseCardHeight * scale;
+  }
+
+  static const EdgeInsets _compactButtonPadding = EdgeInsets.symmetric(
+    horizontal: Sp.x3,
+    vertical: 7,
+  );
+  static const Size _compactButtonMinSize = Size(58, 34);
+  static const TextStyle _compactButtonTextStyle = TextStyle(
+    fontSize: 13,
+    fontWeight: FontWeights.semibold,
+  );
+
+  Widget _compactActionButton({
+    Key? key,
+    required VoidCallback? onPressed,
+    Color? foregroundColor,
+    required Widget child,
+  }) => AppTextButton(
+    key: key,
+    onPressed: onPressed,
+    foregroundColor: foregroundColor,
+    padding: _compactButtonPadding,
+    minimumSize: _compactButtonMinSize,
+    textStyle: _compactButtonTextStyle,
+    child: child,
+  );
+
+  static Color _actionLinkColor(ColorScheme colors) =>
+      colors.brightness == Brightness.dark
+          ? const Color(0xFF7FB3FF)
+          : colors.primary;
+
+  static Color _activeAccent(ColorScheme colors) =>
+      colors.brightness == Brightness.dark
+          ? const Color(0xFF34D399)
+          : const Color(0xFF0E7C5B);
+
+  static Color _expiredAccent(ColorScheme colors) =>
+      colors.brightness == Brightness.dark
+          ? const Color(0xFFFBBF24)
+          : const Color(0xFFB45309);
+
+  static _BrandMark _panBrandMark(String kind) => switch (kind.toLowerCase()) {
+    'quark' => const _BrandMark('夸', Color(0xFF4F6EF7)),
+    'uc' => const _BrandMark('UC', Color(0xFFEA580C)),
+    'baidu' => const _BrandMark('百', Color(0xFF2563EB)),
+    'aliyun' => const _BrandMark('阿', Color(0xFF6366F1)),
+    '123' => const _BrandMark('123', Color(0xFF0284C7)),
+    '115' => const _BrandMark('115', Color(0xFF1D4ED8)),
+    'tianyi' => const _BrandMark('翼', Color(0xFFE11D48)),
+    'guangya' => const _BrandMark('鸭', Color(0xFFD97706)),
+    'xunlei' => const _BrandMark('雷', Color(0xFF0369A1)),
+    _ => const _BrandMark('盘', Color(0xFF0D9488)),
+  };
+
+  static _BrandMark _siteBrandMark(String kind) => switch (kind.toLowerCase()) {
+    'juying' => const _BrandMark('聚', Color(0xFF0D9488)),
+    'wn4k' => const _BrandMark('蜗', Color(0xFFD97706)),
+    'renren' => const _BrandMark('人', Color(0xFFE11D48)),
+    'bili_ys' => const _BrandMark('B', Color(0xFFDB2777)),
+    _ => const _BrandMark('站', Color(0xFF2563EB)),
+  };
+
+  static _BrandMark _providerBrandMark(String displayName) {
+    final trimmed = displayName.trim();
+    final label = trimmed.isEmpty ? '源' : trimmed.substring(0, 1).toUpperCase();
+    return _BrandMark(label, const Color(0xFF059669));
+  }
+
+  BoxDecoration _surfacePanelDecoration(
+    ColorScheme colors, {
+    Color? borderColor,
+  }) {
+    final dark = colors.brightness == Brightness.dark;
+    return BoxDecoration(
+      color: colors.surface,
+      borderRadius: _cardRadius,
+      border: Border.all(
+        color:
+            borderColor ??
+            colors.outlineVariant.withValues(alpha: dark ? 0.65 : 0.85),
+      ),
+      boxShadow: dark
+          ? null
+          : const <BoxShadow>[
+              BoxShadow(
+                color: Color(0x0A101828),
+                blurRadius: 8,
+                offset: Offset(0, 2),
+              ),
+            ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return SingleChildScrollView(
-      child: DefaultTextStyle.merge(
-        textAlign: TextAlign.left,
-        child: Column(
-          key: const ValueKey<String>('pan-settings-body'),
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            // ── ① 登录状态 ──
-            Text(
-              '登录状态',
-              key: const ValueKey<String>('pan-status-title'),
-              style: TextStyle(
-                fontSize: FontSizes.sm,
-                fontWeight: FontWeight.w600,
-                color: colors.onSurface,
-              ),
-            ),
-            const SizedBox(height: Sp.x1),
-            Text(
-              '这里显示应用读取到的账号状态；远端会话是否有效由实际请求确认',
-              style: TextStyle(
-                fontSize: FontSizes.cap,
-                color: colors.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: Sp.x2),
-            if (_webLoginAvailable == false) ...<Widget>[
-              Text(
-                '本机没有可用的 WebView2 运行时，「网页登录」不可用；'
-                '请安装 Microsoft Edge WebView2 Runtime'
-                '（https://go.microsoft.com/fwlink/p/?LinkId=2124703）'
-                '后重启应用再试。',
-                key: const ValueKey<String>('pan-weblogin-unavailable'),
-                style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
-              ),
-              const SizedBox(height: Sp.x2),
-            ],
-            _statusSection(colors),
-            if (_webError.isNotEmpty)
-              Text(
-                _webError,
-                key: const ValueKey('pan-web-login-start-error'),
-                style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
-              ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: AppTextButton(
-                key: const ValueKey('pan-status-recheck'),
-                onPressed: _statusLoading ? null : _loadStatuses,
-                child: const Text('重新检测'),
-              ),
-            ),
-            const SizedBox(height: Sp.x4),
+    final cardHeight = _resolvedCardHeight(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxWidth = constraints.hasBoundedWidth
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        final hasPan123 = _accounts.any((a) => a.kind == pan123KindCode);
+        final hasBaiduOpen = _accounts.any(
+          (a) => a.kind == 'baidu' && a.keyringAvailable,
+        );
+        return SingleChildScrollView(
+          child: DefaultTextStyle.merge(
+            textAlign: TextAlign.left,
+            child: Column(
+              key: const ValueKey<String>('pan-settings-body'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                _overviewBar(colors, maxWidth),
+                if (_linkError.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: Sp.x2),
+                  _inlineNoticeBanner(
+                    colors,
+                    key: const ValueKey<String>('account-link-error'),
+                    message: _linkError,
+                    isError: true,
+                    onDismiss: () => setState(() => _linkError = ''),
+                  ),
+                ],
+                const SizedBox(height: Sp.x3),
 
-            // ── ② 扫码登录 ──
-            Text(
-              '扫码登录',
-              key: const ValueKey<String>('pan-qr-title'),
-              style: TextStyle(
-                fontSize: FontSizes.sm,
-                fontWeight: FontWeight.w600,
-                color: colors.onSurface,
-              ),
-            ),
-            const SizedBox(height: Sp.x2),
-            _qrSection(colors),
-            const SizedBox(height: Sp.x4),
+                // ── ① 网盘账号 ──
+                _sectionHeader(
+                  colors,
+                  icon: AppIcons.cloud_outlined,
+                  title: '网盘账号',
+                  badgeKey: const ValueKey<String>('pan-status-title'),
+                  badgeText: '登录状态',
+                  countText: _accounts.isEmpty ? null : '${_accounts.length} 项',
+                  subtitle:
+                      '网盘登录态在个人盘与各网盘分享源之间自动复用；这里显示应用读取到的账号状态，远端会话是否有效由实际请求确认',
+                ),
+                const SizedBox(height: Sp.x3),
+                if (_webLoginAvailable == false) ...<Widget>[
+                  _inlineNoticeBanner(
+                    colors,
+                    key: const ValueKey<String>('pan-weblogin-unavailable'),
+                    message:
+                        '本机没有可用的 WebView2 运行时，「网页登录」不可用；'
+                    '请安装 Microsoft Edge WebView2 Runtime'
+                    '（https://go.microsoft.com/fwlink/p/?LinkId=2124703）'
+                    '后重启应用再试。',
+                    isError: true,
+                  ),
+                  const SizedBox(height: Sp.x3),
+                ],
+                _statusSection(colors, maxWidth, cardHeight),
+                if (_webError.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: Sp.x2),
+                  _inlineNoticeBanner(
+                    colors,
+                    key: const ValueKey('pan-web-login-start-error'),
+                    message: _webError,
+                    isError: true,
+                  ),
+                ],
+                if (!_statusLoading &&
+                    _statusError.isEmpty &&
+                    (hasPan123 || hasBaiduOpen)) ...<Widget>[
+                  const SizedBox(height: Sp.x3),
+                  _credentialFormsSection(
+                    colors,
+                    maxWidth,
+                    showPan123: hasPan123,
+                    showBaiduOpen: hasBaiduOpen,
+                  ),
+                ],
+                const SizedBox(height: Sp.x5),
 
-            // ── ③ 分享文件浏览 ──
-            Text(
-              '分享文件浏览',
-              key: const ValueKey<String>('pan-share-title'),
-              style: TextStyle(
-                fontSize: FontSizes.sm,
-                fontWeight: FontWeight.w600,
-                color: colors.onSurface,
-              ),
+                // ── ② 站点源账号 ──
+                _siteAccountsSection(colors, maxWidth, cardHeight),
+                const SizedBox(height: Sp.x5),
+
+                // ── ③ 扫码登录 & ④ 分享文件浏览 ──
+                _toolsSection(colors, maxWidth),
+                SizedBox(height: Sp.bottomBarInset),
+              ],
             ),
-            const SizedBox(height: Sp.x1),
-            Text(
-              '粘贴别人分享的网盘链接，可以查看里面的文件；本版本还不能用它播放',
-              style: TextStyle(
-                fontSize: FontSizes.cap,
-                color: colors.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: Sp.x2),
-            _shareSection(colors),
-          ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _overviewBar(ColorScheme colors, double maxWidth) {
+    final dark = colors.brightness == Brightness.dark;
+    final panActive = _accounts
+        .where((a) => a.tier == PanAccountTier.loggedInNoDirectLink)
+        .length;
+    final siteActive = _siteAccounts
+        .where((s) => s.tier == PanAccountTier.loggedInNoDirectLink)
+        .length;
+    final expiredCount =
+        _accounts.where((a) => a.tier == PanAccountTier.expired).length +
+        _siteAccounts.where((s) => s.tier == PanAccountTier.expired).length;
+
+    final metrics = Wrap(
+      spacing: Sp.x2,
+      runSpacing: Sp.x2,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        _metricChip(
+          colors,
+          icon: AppIcons.cloud_outlined,
+          label: '网盘有效凭据',
+          value: _statusLoading ? '检测中' : '$panActive / ${_accounts.length}',
+          accent: panActive > 0 ? _activeAccent(colors) : null,
+        ),
+        _metricChip(
+          colors,
+          icon: AppIcons.travel_explore_outlined,
+          label: '站点有效凭据',
+          value: _statusLoading
+              ? '检测中'
+              : '$siteActive / ${_siteAccounts.length}',
+          accent: siteActive > 0 ? _activeAccent(colors) : null,
+        ),
+        if (_providerAccounts.isNotEmpty)
+          _metricChip(
+            colors,
+            icon: AppIcons.extension_outlined,
+            label: '插件登录源',
+            value: '${_providerAccounts.length}',
+          ),
+        if (expiredCount > 0)
+          _metricChip(
+            colors,
+            icon: AppIcons.warning_amber_outlined,
+            label: '需刷新凭据',
+            value: '$expiredCount',
+            accent: _expiredAccent(colors),
+          ),
+      ],
+    );
+
+    final recheckButton = _compactActionButton(
+      key: const ValueKey('pan-status-recheck'),
+      onPressed: _statusLoading ? null : _loadStatuses,
+      foregroundColor: _actionLinkColor(colors),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(
+            AppIcons.refresh,
+            size: 15,
+            color: _statusLoading
+                ? colors.onSurfaceVariant
+                : _actionLinkColor(colors),
+          ),
+          const SizedBox(width: Sp.x1),
+          const Text('重新检测'),
+        ],
+      ),
+    );
+
+    return Container(
+      key: const ValueKey<String>('account-center-overview'),
+      padding: const EdgeInsets.symmetric(horizontal: Sp.x3, vertical: Sp.x2),
+      decoration: BoxDecoration(
+        color: dark
+            ? colors.surfaceContainerHighest.withValues(alpha: 0.42)
+            : colors.surface,
+        borderRadius: _cardRadius,
+        border: Border.all(
+          color: colors.outlineVariant.withValues(alpha: dark ? 0.55 : 0.8),
         ),
       ),
+      child: maxWidth >= 600
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                Expanded(child: metrics),
+                const SizedBox(width: Sp.x3),
+                recheckButton,
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                metrics,
+                const SizedBox(height: Sp.x2),
+                Align(alignment: Alignment.centerRight, child: recheckButton),
+              ],
+            ),
+    );
+  }
+
+  Widget _metricChip(
+    ColorScheme colors, {
+    required IconData icon,
+    required String label,
+    required String value,
+    Color? accent,
+  }) {
+    final dark = colors.brightness == Brightness.dark;
+    final tint = accent ?? colors.onSurfaceVariant;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: Sp.x2 + 2, vertical: 5),
+      decoration: BoxDecoration(
+        color: (accent ?? colors.onSurface).withValues(
+          alpha: accent != null ? (dark ? 0.14 : 0.09) : (dark ? 0.06 : 0.045),
+        ),
+        borderRadius: BorderRadius.circular(Radii.xs),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(icon, size: 14, color: tint),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              fontWeight: FontWeights.semibold,
+              color: accent ?? colors.onSurface,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sectionHeader(
+    ColorScheme colors, {
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    Key? badgeKey,
+    String? badgeText,
+    String? countText,
+  }) {
+    final dark = colors.brightness == Brightness.dark;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Wrap(
+          spacing: Sp.x2,
+          runSpacing: Sp.x1,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            Icon(icon, size: 18, color: _actionLinkColor(colors)),
+            Text(
+              title,
+              style: TextStyle(
+                fontSize: FontSizes.base,
+                fontWeight: FontWeights.semibold,
+                color: colors.onSurface,
+              ),
+            ),
+            if (badgeText != null)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Sp.x2,
+                  vertical: 2,
+                ),
+                decoration: BoxDecoration(
+                  color: colors.onSurface.withValues(alpha: dark ? 0.08 : 0.06),
+                  borderRadius: Radii.rFull,
+                ),
+                child: Text(
+                  badgeText,
+                  key: badgeKey,
+                  style: TextStyle(
+                    fontSize: FontSizes.cap,
+                    fontWeight: FontWeights.semibold,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            if (countText != null)
+              Text(
+                countText,
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: Sp.x1),
+        Text(
+          subtitle,
+          style: TextStyle(
+            fontSize: FontSizes.cap,
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _inlineNoticeBanner(
+    ColorScheme colors, {
+    Key? key,
+    required String message,
+    required bool isError,
+    VoidCallback? onDismiss,
+  }) {
+    final tone = isError ? colors.error : _actionLinkColor(colors);
+    final dark = colors.brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: Sp.x3, vertical: Sp.x2),
+      decoration: BoxDecoration(
+        color: tone.withValues(alpha: dark ? 0.14 : 0.08),
+        borderRadius: _cardRadius,
+        border: Border.all(color: tone.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(
+              isError ? AppIcons.error_outline : AppIcons.info_outline,
+              size: 16,
+              color: tone,
+            ),
+          ),
+          const SizedBox(width: Sp.x2),
+          Expanded(
+            child: Text(
+              message,
+              key: key,
+              style: TextStyle(fontSize: FontSizes.cap, color: tone),
+            ),
+          ),
+          if (onDismiss != null)
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: onDismiss,
+                child: Padding(
+                  padding: const EdgeInsets.only(left: Sp.x2),
+                  child: Icon(AppIcons.close, size: 15, color: tone),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _credentialFormsSection(
+    ColorScheme colors,
+    double maxWidth, {
+    required bool showPan123,
+    required bool showBaiduOpen,
+  }) {
+    final pan123Panel = showPan123
+        ? Container(
+            key: _pan123FormAnchorKey,
+            padding: const EdgeInsets.all(Sp.x4),
+            decoration: _surfacePanelDecoration(colors),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                _panelHeaderWithSite(
+                  colors,
+                  brand: _panBrandMark(pan123KindCode),
+                  title: '123 云盘账号密码登录',
+                  subtitle: '123 云盘暂不提供扫码协议，直接输入账号与密码保存凭据',
+                  siteUrl: panOfficialSiteUrl(pan123KindCode),
+                  urlKey: const ValueKey<String>('pan-123-form-url'),
+                ),
+                _passwordLoginForm(colors),
+              ],
+            ),
+          )
+        : null;
+
+    final baiduPanel = showBaiduOpen
+        ? Container(
+            padding: const EdgeInsets.all(Sp.x4),
+            decoration: _surfacePanelDecoration(colors),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                _panelHeaderWithSite(
+                  colors,
+                  brand: _panBrandMark('baidu'),
+                  title: '百度开放平台授权',
+                  subtitle: '用于补充百度网盘接口取流授权，令牌仅保存在系统钥匙串中',
+                  siteUrl: panOfficialSiteUrl('baidu'),
+                  urlKey: const ValueKey<String>('pan-baidu-form-url'),
+                ),
+                _baiduOpenPlatformForm(colors),
+              ],
+            ),
+          )
+        : null;
+
+    final Widget content;
+    if (pan123Panel != null && baiduPanel != null && maxWidth >= 760) {
+      content = IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Expanded(child: pan123Panel),
+            const SizedBox(width: Sp.x4),
+            Expanded(child: baiduPanel),
+          ],
+        ),
+      );
+    } else {
+      content = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (pan123Panel != null) pan123Panel,
+          if (pan123Panel != null && baiduPanel != null)
+            const SizedBox(height: Sp.x3),
+          if (baiduPanel != null) baiduPanel,
+        ],
+      );
+    }
+
+    return Column(
+      key: const ValueKey<String>('pan-credential-forms-section'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        content,
+      ],
+    );
+  }
+
+  Widget _panelHeaderWithSite(
+    ColorScheme colors, {
+    required _BrandMark brand,
+    required String title,
+    required String subtitle,
+    required String siteUrl,
+    required Key urlKey,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _BrandTile(brand: brand, size: 34),
+        const SizedBox(width: Sp.x3),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Wrap(
+                spacing: Sp.x2,
+                runSpacing: 2,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: FontSizes.sm,
+                      fontWeight: FontWeights.semibold,
+                      color: colors.onSurface,
+                    ),
+                  ),
+                  if (siteUrl.isNotEmpty)
+                    _AccountWebsiteLink(
+                      key: urlKey,
+                      url: siteUrl,
+                      color: _actionLinkColor(colors),
+                      onTap: () => unawaited(_openAccountSite(siteUrl)),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _baiduOpenPlatformForm(ColorScheme colors) {
+    return Padding(
+      padding: const EdgeInsets.only(top: Sp.x3),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (_baiduConfigured == true) ...<Widget>[
+            Row(
+              children: <Widget>[
+                Icon(
+                  AppIcons.check_circle,
+                  size: 14,
+                  color: _activeAccent(colors),
+                ),
+                const SizedBox(width: Sp.x1),
+                Text(
+                  '已保存百度开放平台授权',
+                  style: TextStyle(
+                    fontSize: FontSizes.cap,
+                    fontWeight: FontWeights.semibold,
+                    color: _activeAccent(colors),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: Sp.x2),
+          ],
+          Material(
+            type: MaterialType.transparency,
+            child: ui.TextField(
+              key: const ValueKey('pan-baidu-open-token'),
+              controller: _baiduToken,
+              enabled: !_baiduBusy,
+              obscureText: true,
+              keyboardType: TextInputType.visiblePassword,
+              decoration: const InputDecoration(
+                labelText: '百度开放平台授权令牌',
+                isDense: true,
+              ),
+              onSubmitted: (_) => _saveBaiduAuthorization(),
+            ),
+          ),
+          const SizedBox(height: Sp.x2),
+          Wrap(
+            spacing: Sp.x1,
+            runSpacing: Sp.x1,
+            children: <Widget>[
+              AppTextButton(
+                key: const ValueKey('pan-baidu-open-save'),
+                onPressed: _baiduBusy ? null : _saveBaiduAuthorization,
+                foregroundColor: _actionLinkColor(colors),
+                child: Text(_baiduBusy ? '正在处理…' : '校验并保存'),
+              ),
+              if (_baiduConfigured == true)
+                AppTextButton(
+                  key: const ValueKey('pan-baidu-open-clear'),
+                  onPressed: _baiduBusy
+                      ? null
+                      : () => unawaited(_baiduAuthorization('clear')),
+                  foregroundColor: colors.error,
+                  child: const Text('移除授权'),
+                ),
+            ],
+          ),
+          if (_baiduError.isNotEmpty) ...<Widget>[
+            const SizedBox(height: Sp.x1),
+            Text(
+              _baiduError,
+              style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _toolsSection(ColorScheme colors, double maxWidth) {
+    final qrBlock = Container(
+      key: const ValueKey<String>('pan-tools-qr-panel'),
+      padding: const EdgeInsets.all(Sp.x4),
+      decoration: _surfacePanelDecoration(colors),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(AppIcons.login, size: 16, color: _actionLinkColor(colors)),
+              const SizedBox(width: Sp.x2),
+              Text(
+                '扫码登录',
+                key: const ValueKey<String>('pan-qr-title'),
+                style: TextStyle(
+                  fontSize: FontSizes.sm,
+                  fontWeight: FontWeights.semibold,
+                  color: colors.onSurface,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: Sp.x1),
+          Text(
+            '选择网盘后拉起独立二维码窗口完成扫码或设备码确认',
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: Sp.x3),
+          _qrSection(colors),
+        ],
+      ),
+    );
+    final shareBlock = Container(
+      key: const ValueKey<String>('pan-tools-share-panel'),
+      padding: const EdgeInsets.all(Sp.x4),
+      decoration: _surfacePanelDecoration(colors),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(
+                AppIcons.folder_open_outlined,
+                size: 16,
+                color: _actionLinkColor(colors),
+              ),
+              const SizedBox(width: Sp.x2),
+              Text(
+                '分享文件浏览',
+                key: const ValueKey<String>('pan-share-title'),
+                style: TextStyle(
+                  fontSize: FontSizes.sm,
+                  fontWeight: FontWeights.semibold,
+                  color: colors.onSurface,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: Sp.x1),
+          Text(
+            '粘贴别人分享的网盘链接，可以查看里面的文件；本版本还不能用它播放',
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: Sp.x3),
+          _shareSection(colors),
+        ],
+      ),
+    );
+    final Widget panels;
+    if (maxWidth >= 760) {
+      panels = IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Expanded(child: qrBlock),
+            const SizedBox(width: Sp.x4),
+            Expanded(child: shareBlock),
+          ],
+        ),
+      );
+    } else {
+      panels = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          qrBlock,
+          const SizedBox(height: Sp.x4),
+          shareBlock,
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        _sectionHeader(
+          colors,
+          icon: AppIcons.tune,
+          title: '登录与分享工具',
+          subtitle: '快速拉起扫码流程或识别外部网盘分享链接',
+        ),
+        const SizedBox(height: Sp.x3),
+        panels,
+      ],
     );
   }
 
   // ───────────────────────────────────────────────────────────────
   //  ① 登录状态区
   // ───────────────────────────────────────────────────────────────
-  Widget _statusSection(ColorScheme colors) {
+  Widget _statusSection(ColorScheme colors, double maxWidth, double cardHeight) {
     if (_statusLoading) {
       return Text(
         '正在读取登录状态…',
@@ -790,10 +1848,11 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
       );
     }
     if (_statusError.isNotEmpty) {
-      return Text(
-        _statusError,
+      return _inlineNoticeBanner(
+        colors,
         key: const ValueKey<String>('pan-status-error'),
-        style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
+        message: _statusError,
+        isError: true,
       );
     }
     if (_accounts.isEmpty) {
@@ -806,200 +1865,499 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
         ),
       );
     }
-    return Column(
+    return _UniformCardGrid(
       key: const ValueKey<String>('pan-status-accounts'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
+      maxWidth: maxWidth,
+      cardHeight: cardHeight,
+      spacing: Sp.x3,
+      runSpacing: Sp.x3,
       children: <Widget>[
-        for (final a in _accounts)
-          Padding(
-            padding: const EdgeInsets.only(bottom: Sp.x2),
-            child: _accountRow(colors, a),
-          ),
+        for (final a in _accounts) _accountRow(colors, a),
       ],
     );
   }
 
   Widget _accountRow(ColorScheme colors, PanAccountStatus a) {
-    final ok = a.tier == PanAccountTier.loggedInNoDirectLink;
-    final accent = ok ? colors.primary : colors.onSurfaceVariant;
-    return Container(
+    final tier = a.tier;
+    final ok = tier == PanAccountTier.loggedInNoDirectLink;
+    final expired = tier == PanAccountTier.expired;
+    final statusAccent = !a.keyringAvailable
+        ? colors.error
+        : ok
+        ? _activeAccent(colors)
+        : expired
+        ? _expiredAccent(colors)
+        : colors.onSurfaceVariant;
+    final statusLabel = !a.keyringAvailable
+        ? '钥匙串不可用'
+        : ok
+        ? '已生效'
+        : expired
+        ? '已过期'
+        : '未登录';
+    final siteUrl = a.effectiveSiteUrl;
+    final retiredReason = PanWebLoginSpec.panWebLoginRetired(a.kind)
+        ? PanWebLoginSpec.panWebLoginUnsupportedReason(a.kind)
+        : null;
+    final linkColor = _actionLinkColor(colors);
+
+    final leadingActions = <Widget>[
+      if (_qrKinds.contains(a.kind))
+        _compactActionButton(
+          key: ValueKey('pan-account-qrlogin-${a.kind}'),
+          foregroundColor: linkColor,
+          onPressed:
+              _loginBusy || !a.keyringAvailable || _qrBackendAvailable == false
+              ? null
+              : () {
+                  unawaited(_startQrLogin(kind: a.kind));
+                },
+          child: Text(
+            a.kind == 'guangya' || a.kind == 'xunlei' ? '设备码登录' : '扫码登录',
+          ),
+        ),
+      if (PanWebLoginSpec.of(a.kind) != null)
+        _compactActionButton(
+          key: ValueKey('pan-account-weblogin-${a.kind}'),
+          foregroundColor: linkColor,
+          onPressed:
+              _loginBusy || _webLoginAvailable == false || !a.keyringAvailable
+              ? null
+              : () => unawaited(_webLogin(a.kind)),
+          child: const Text('网页登录'),
+        ),
+      if (a.kind == pan123KindCode)
+        _compactActionButton(
+          key: const ValueKey('pan-account-pwdjump-123'),
+          foregroundColor: linkColor,
+          onPressed: _pwdBusy || !a.keyringAvailable ? null : _focusPan123Form,
+          child: const Text('前往密码登录'),
+        ),
+    ];
+    final trailingAction = a.hasCredential
+        ? _compactActionButton(
+            key: ValueKey('pan-account-logout-${a.kind}'),
+            foregroundColor: colors.error,
+            onPressed: _loginBusy ? null : () => _logout(a.kind),
+            child: const Text('登出'),
+          )
+        : null;
+
+    return _AccountCardFrame(
       key: ValueKey<String>('pan-account-${a.kind}'),
-      padding: const EdgeInsets.all(Sp.x2),
-      decoration: BoxDecoration(
-        color: colors.surfaceContainerHighest.withValues(alpha: 0.35),
-        borderRadius: Radii.rMd,
-        border: Border.all(color: colors.outlineVariant),
+      decoration: _surfacePanelDecoration(
+        colors,
+        borderColor: ok
+            ? _activeAccent(colors).withValues(alpha: 0.45)
+            : expired
+            ? _expiredAccent(colors).withValues(alpha: 0.45)
+            : null,
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      header: _AccountCardHeader(
+        brand: _panBrandMark(a.kind),
+        title: a.kindName,
+        statusLabel: statusLabel,
+        statusColor: statusAccent,
+        siteUrl: siteUrl,
+        urlKey: ValueKey<String>('pan-account-url-${a.kind}'),
+        linkColor: linkColor,
+        fallbackSubtitle: '网盘账号',
+        onOpenUrl: siteUrl.isEmpty
+            ? null
+            : () => unawaited(_openAccountSite(siteUrl)),
+      ),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          _ellipsisLine(
+            panAccountTierText(a.tier, a.kindName),
+            textKey: ValueKey<String>('pan-account-tier-${a.kind}'),
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              color: ok || expired ? statusAccent : colors.onSurface,
+              height: 1.35,
+            ),
+            maxLines: 2,
+          ),
+          if (a.account.isNotEmpty) ...<Widget>[
+            const SizedBox(height: Sp.x1),
+            _ellipsisLine(
+              '账号：${a.account}',
+              textKey: ValueKey<String>('pan-account-name-${a.kind}'),
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.onSurfaceVariant,
+                height: 1.3,
+              ),
+            ),
+          ],
+          if (!a.keyringAvailable) ...<Widget>[
+            const SizedBox(height: Sp.x1),
+            _ellipsisLine(
+              '本机没有可用的系统钥匙串，登录状态存不住',
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.error,
+                height: 1.3,
+              ),
+            ),
+          ],
+          if (a.kind == 'tianyi') ...<Widget>[
+            const SizedBox(height: Sp.x1),
+            _ellipsisLine(
+              '天翼登录协议尚未完成，当前没有可用的登录方式',
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.onSurfaceVariant,
+                height: 1.3,
+              ),
+              maxLines: 2,
+            ),
+          ],
+          if (retiredReason != null) ...<Widget>[
+            const SizedBox(height: Sp.x1),
+            _ellipsisLine(
+              retiredReason,
+              textKey: ValueKey<String>('pan-account-weblogin-retired-${a.kind}'),
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.error,
+                height: 1.3,
+              ),
+              maxLines: 2,
+            ),
+          ],
+          if (a.kind == pan123KindCode &&
+              a.keyringAvailable &&
+              a.account.isEmpty) ...<Widget>[
+            const SizedBox(height: Sp.x1),
+            _ellipsisLine(
+              '请在下方账号密码登录区填写凭据',
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.onSurfaceVariant,
+                height: 1.3,
+              ),
+            ),
+          ],
+          if (a.kind == 'baidu' &&
+              _baiduConfigured == true &&
+              a.keyringAvailable) ...<Widget>[
+            const SizedBox(height: Sp.x1),
+            _ellipsisLine(
+              '已配置开放平台令牌',
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: _activeAccent(colors),
+                height: 1.3,
+              ),
+            ),
+          ],
+        ],
+      ),
+      footer: _CardActionFooter(
+        dividerColor: colors.outlineVariant.withValues(alpha: 0.45),
+        leading: leadingActions,
+        trailing: trailingAction,
+        emptyHint: a.kind == 'tianyi' ? '暂不支持登录' : null,
+        emptyHintColor: colors.onSurfaceVariant,
+      ),
+    );
+  }
+
+  Widget _ellipsisLine(
+    String text, {
+    Key? textKey,
+    required TextStyle style,
+    int maxLines = 1,
+  }) {
+    return ui.Tooltip(
+      message: text,
+      child: Text(
+        text,
+        key: textKey,
+        maxLines: maxLines,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      ),
+    );
+  }
+
+  // ───────────────────────────────────────────────────────────────
+  //  ② 站点源账号区（内置站点源 + 需登录的插件源）
+  // ───────────────────────────────────────────────────────────────
+  Widget _siteAccountsSection(
+    ColorScheme colors,
+    double maxWidth,
+    double cardHeight,
+  ) {
+    final totalCount = _siteAccounts.length + _providerAccounts.length;
+    return Column(
+      key: const ValueKey<String>('site-accounts-section'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        _sectionHeader(
+          colors,
+          icon: AppIcons.travel_explore_outlined,
+          title: '站点源账号',
+          countText: totalCount == 0 ? null : '$totalCount 项',
+          subtitle: '内置站点源与插件源登录态集中管理，同类或关联源自动复用',
+        ),
+        const SizedBox(height: Sp.x3),
+        if (_statusLoading)
+          Text(
+            '正在读取站点源账号状态…',
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              color: colors.onSurfaceVariant,
+            ),
+          )
+        else if (_statusError.isNotEmpty)
+          Text(
+            '暂未读取到站点源登录状态',
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              color: colors.onSurfaceVariant,
+            ),
+          )
+        else if (_siteAccounts.isEmpty && _providerAccounts.isEmpty)
+          Text(
+            '当前没有需要单独登录的站点源',
+            key: const ValueKey<String>('site-accounts-empty'),
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              color: colors.onSurfaceVariant,
+            ),
+          )
+        else
+          _UniformCardGrid(
+            key: const ValueKey<String>('site-accounts-grid'),
+            maxWidth: maxWidth,
+            cardHeight: cardHeight,
+            spacing: Sp.x3,
+            runSpacing: Sp.x3,
             children: <Widget>[
-              Icon(
-                ok ? AppIcons.check_circle : AppIcons.error_outline,
-                size: 16,
-                color: accent,
-              ),
-              const SizedBox(width: Sp.x1),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      a.kindName,
-                      style: TextStyle(
-                        fontSize: FontSizes.cap,
-                        fontWeight: FontWeight.w600,
-                        color: colors.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    // ★ 分档逐字文案（照 reason_text 语义）—— 这是这行的重点
-                    Text(
-                      panAccountTierText(a.tier, a.kindName),
-                      key: ValueKey<String>('pan-account-tier-${a.kind}'),
-                      style: TextStyle(fontSize: FontSizes.cap, color: accent),
-                    ),
-                    if (a.account.isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 2),
-                      Text(
-                        '账号：${a.account}',
-                        key: ValueKey<String>('pan-account-name-${a.kind}'),
-                        style: TextStyle(
-                          fontSize: FontSizes.cap,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                    if (!a.keyringAvailable) ...<Widget>[
-                      const SizedBox(height: 2),
-                      Text(
-                        '本机没有可用的系统钥匙串，登录状态存不住',
-                        style: TextStyle(
-                          fontSize: FontSizes.cap,
-                          color: colors.error,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+              for (final s in _siteAccounts)
+                _siteAccountCard(colors, s),
+              for (final p in _providerAccounts)
+                _providerAccountCard(colors, p),
             ],
+          ),
+      ],
+    );
+  }
+
+  Widget _siteAccountCard(ColorScheme colors, SiteAccountStatus s) {
+    final tier = s.tier;
+    final ok = tier == PanAccountTier.loggedInNoDirectLink;
+    final expired = tier == PanAccountTier.expired;
+    final statusAccent = !s.keyringAvailable
+        ? colors.error
+        : ok
+        ? _activeAccent(colors)
+        : expired
+        ? _expiredAccent(colors)
+        : colors.onSurfaceVariant;
+    final statusLabel = !s.keyringAvailable
+        ? '钥匙串不可用'
+        : ok
+        ? '已生效'
+        : expired
+        ? '已过期'
+        : '未登录';
+    final siteUrl = s.effectiveSiteUrl;
+    final linkColor = _actionLinkColor(colors);
+
+    return _AccountCardFrame(
+      key: ValueKey<String>('site-account-${s.kind}'),
+      decoration: _surfacePanelDecoration(
+        colors,
+        borderColor: ok
+            ? _activeAccent(colors).withValues(alpha: 0.45)
+            : expired
+            ? _expiredAccent(colors).withValues(alpha: 0.45)
+            : null,
+      ),
+      header: _AccountCardHeader(
+        brand: _siteBrandMark(s.kind),
+        title: s.kindName,
+        statusLabel: statusLabel,
+        statusColor: statusAccent,
+        siteUrl: siteUrl,
+        urlKey: ValueKey<String>('site-account-url-${s.kind}'),
+        linkColor: linkColor,
+        fallbackSubtitle: '内置站点源',
+        onOpenUrl: siteUrl.isEmpty
+            ? null
+            : () => unawaited(_openAccountSite(siteUrl)),
+      ),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _ellipsisLine(
+            panAccountTierText(s.tier, s.kindName),
+            textKey: ValueKey<String>('site-account-tier-${s.kind}'),
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              color: ok || expired ? statusAccent : colors.onSurface,
+              height: 1.35,
+            ),
+            maxLines: 2,
+          ),
+          if (s.account.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 3),
+            _ellipsisLine(
+              '账号：${s.account}',
+              textKey: ValueKey<String>('site-account-name-${s.kind}'),
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.onSurfaceVariant,
+                height: 1.3,
+              ),
+            ),
+          ],
+          if (s.reuseScope.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 3),
+            _ellipsisLine(
+              s.reuseScope,
+              maxLines: 2,
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.onSurfaceVariant,
+                height: 1.3,
+              ),
+            ),
+          ],
+          if (s.matchedNames.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 3),
+            _ellipsisLine(
+              '关联源（${s.matchedNames.length}）：${_formatMatchedSiteNames(s).join('、')}',
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.onSurfaceVariant,
+                height: 1.3,
+              ),
+            ),
+          ],
+          if (!s.keyringAvailable) ...<Widget>[
+            const SizedBox(height: 3),
+            _ellipsisLine(
+              '本机没有可用的系统钥匙串，登录状态存不住',
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.error,
+                height: 1.3,
+              ),
+            ),
+          ],
+        ],
+      ),
+      footer: _CardActionFooter(
+        dividerColor: colors.outlineVariant.withValues(alpha: 0.45),
+        leading: <Widget>[
+          _compactActionButton(
+            key: ValueKey<String>('site-account-login-${s.kind}'),
+            foregroundColor: linkColor,
+            onPressed: _loginBusy || !s.keyringAvailable
+                ? null
+                : () => unawaited(_openSiteAccountLogin(s)),
+            child: Text(s.supportsPasswordLogin ? '账号登录' : '凭据登录'),
+          ),
+        ],
+        trailing: s.hasCredential
+            ? _compactActionButton(
+                key: ValueKey<String>('site-account-logout-${s.kind}'),
+                foregroundColor: colors.error,
+                onPressed: _loginBusy
+                    ? null
+                    : () => unawaited(_logoutSiteAccount(s.kind)),
+                child: const Text('登出'),
+              )
+            : null,
+      ),
+    );
+  }
+
+  List<String> _formatMatchedSiteNames(SiteAccountStatus s) {
+    return <String>[
+      for (var i = 0; i < s.matchedNames.length; i++)
+        formatProviderDisplayName(
+          s.matchedNames[i],
+          providerId: i < s.matchedProviders.length
+              ? s.matchedProviders[i]
+              : null,
+          includeRemark: true,
+        ),
+    ];
+  }
+
+  Widget _providerAccountCard(ColorScheme colors, LoginProviderAccount p) {
+    final displayName = formatProviderDisplayName(p.name, providerId: p.id);
+    final badge = p.loginRequired ? '插件源 · 需登录' : '插件源';
+    final siteUrl = p.effectiveSiteUrl;
+    final linkColor = _actionLinkColor(colors);
+    final loginCapability = p.loginQrSupported && p.loginNeedsUsername
+        ? '支持扫码与账号登录'
+        : p.loginQrSupported
+        ? '支持扫码登录'
+        : p.loginNeedsUsername
+        ? '支持账号密码登录'
+        : '支持凭据登录';
+    return _AccountCardFrame(
+      key: ValueKey<String>('provider-account-${p.id}'),
+      decoration: _surfacePanelDecoration(colors),
+      header: _AccountCardHeader(
+        brand: _providerBrandMark(displayName),
+        title: displayName,
+        statusLabel: p.loginRequired ? '需登录' : '可选登录',
+        statusColor: p.loginRequired
+            ? _expiredAccent(colors)
+            : colors.onSurfaceVariant,
+        siteUrl: siteUrl,
+        urlKey: ValueKey<String>('provider-account-url-${p.id}'),
+        linkColor: linkColor,
+        fallbackSubtitle: p.enabled ? '本地插件源' : '插件源（未启用）',
+        onOpenUrl: siteUrl.isEmpty
+            ? null
+            : () => unawaited(_openAccountSite(siteUrl)),
+      ),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _ellipsisLine(
+            badge,
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              color: colors.onSurface,
+              height: 1.35,
+            ),
           ),
           const SizedBox(height: Sp.x1),
-          Wrap(
-            spacing: Sp.x1,
-            runSpacing: Sp.x1,
-            children: [
-              if (_qrKinds.contains(a.kind))
-                AppTextButton(
-                  key: ValueKey('pan-account-qrlogin-${a.kind}'),
-                  onPressed:
-                      _loginBusy ||
-                          !a.keyringAvailable ||
-                          _qrBackendAvailable == false
-                      ? null
-                      : () {
-                          unawaited(_startQrLogin(kind: a.kind));
-                        },
-                  child: Text(
-                    a.kind == 'guangya' || a.kind == 'xunlei'
-                        ? '设备码登录'
-                        : '扫码登录',
-                  ),
-                ),
-              if (PanWebLoginSpec.of(a.kind) != null)
-                AppTextButton(
-                  key: ValueKey('pan-account-weblogin-${a.kind}'),
-                  onPressed:
-                      _loginBusy ||
-                          _webLoginAvailable == false ||
-                          !a.keyringAvailable
-                      ? null
-                      : () => unawaited(_webLogin(a.kind)),
-                  child: const Text('网页登录'),
-                ),
-              if (a.hasCredential)
-                AppTextButton(
-                  key: ValueKey('pan-account-logout-${a.kind}'),
-                  onPressed: _loginBusy ? null : () => _logout(a.kind),
-                  child: const Text('登出'),
-                ),
-            ],
+          _ellipsisLine(
+            loginCapability,
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              color: colors.onSurfaceVariant,
+              height: 1.3,
+            ),
           ),
-          if (a.kind == 'tianyi') const Text('天翼登录协议尚未完成，当前没有可用的登录方式'),
-          /*
-           * ★★ 被撤掉网页登录的盘（当前只有 115）：**不许只剩"未登录"**
-           * ```text
-           * 撤功能 ≠ 让用户面对一句"需要先登录"然后不知道该干嘛 —— 那是假入口。
-           * 这里把 PanWebLoginSpec.panWebLoginUnsupportedReason 的原句显示出来：
-           * 它说清了**为什么没有网页登录** + **该用哪条路（扫码）**，可行动。
-           * 真源在 pan_web_login.dart 那一处（一处写、处处用，不复制文案）——
-           * 与上面 _webLoginKinds 那份名单**必须同真源**，改一处就够。
-           * 放在 Row 下面而不是塞进 Row：这句是长文本，挤在按钮行里会溢出。
-           * ```
-           */
-          if (PanWebLoginSpec.panWebLoginRetired(a.kind)) ...<Widget>[
-            const SizedBox(height: Sp.x1),
-            Text(
-              PanWebLoginSpec.panWebLoginUnsupportedReason(a.kind)!,
-              key: ValueKey<String>('pan-account-weblogin-retired-${a.kind}'),
-              style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
-            ),
-          ],
-          /*
-           * ★★★ 123 这一行**展开成账号密码表单**（其余 8 家这一行保持原样）。
-           * ```text
-           * 为什么只有 123：全 dex 里 `login.123pan.com` 下只有 `api/user/sign_in`，
-           * 且全池 qrcode 命中 22 条**没有一条属于 123**
-           * （`.probe/pan-login-evidence-remaining.md` §5.3）
-           * ⇒ 它不是"扫码没做"，是**没有扫码这条路**；给它画二维码只会扫不动。
-           * 反过来，其余 8 家**没有**密码表单（它们的密码登录协议不存在/未取证）
-           * ⇒ 若哪天真接了第二家，这里按 kind 加分支即可，不是写死成"123 专属页"。
-           * ```
-           */
-          if (a.kind == pan123KindCode) _passwordLoginForm(colors),
-          if (a.kind == 'baidu' && a.keyringAvailable) ...[
-            const SizedBox(height: Sp.x2),
-            if (_baiduConfigured == true) const Text('已保存百度开放平台授权'),
-            Material(
-              type: MaterialType.transparency,
-              child: ui.TextField(
-                key: const ValueKey('pan-baidu-open-token'),
-                controller: _baiduToken,
-                enabled: !_baiduBusy,
-                obscureText: true,
-                keyboardType: TextInputType.visiblePassword,
-                decoration: const InputDecoration(
-                  labelText: '百度开放平台授权令牌',
-                  isDense: true,
-                ),
-                onSubmitted: (_) => _saveBaiduAuthorization(),
-              ),
-            ),
-            Wrap(
-              spacing: Sp.x1,
-              children: [
-                AppTextButton(
-                  key: const ValueKey('pan-baidu-open-save'),
-                  onPressed: _baiduBusy ? null : _saveBaiduAuthorization,
-                  child: Text(_baiduBusy ? '正在处理…' : '校验并保存'),
-                ),
-                if (_baiduConfigured == true)
-                  AppTextButton(
-                    key: const ValueKey('pan-baidu-open-clear'),
-                    onPressed: _baiduBusy ? null : () => unawaited(_baiduAuthorization('clear')),
-                    child: const Text('移除授权'),
-                  ),
-              ],
-            ),
-            if (_baiduError.isNotEmpty)
-              Text(_baiduError, style: TextStyle(color: colors.error)),
-          ],
+        ],
+      ),
+      footer: _CardActionFooter(
+        dividerColor: colors.outlineVariant.withValues(alpha: 0.45),
+        leading: <Widget>[
+          _compactActionButton(
+            key: ValueKey<String>('provider-account-login-${p.id}'),
+            foregroundColor: linkColor,
+            onPressed: _loginBusy
+                ? null
+                : () => unawaited(_openProviderAccountLogin(p, displayName)),
+            child: const Text('登录管理'),
+          ),
         ],
       ),
     );
@@ -1010,7 +2368,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
   // ───────────────────────────────────────────────────────────────
   Widget _passwordLoginForm(ColorScheme colors) {
     return Padding(
-      padding: const EdgeInsets.only(top: Sp.x2),
+      padding: const EdgeInsets.only(top: Sp.x3),
       child: Column(
         key: const ValueKey<String>('pan-password-123-form'),
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1022,6 +2380,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
             child: ui.TextField(
               key: const ValueKey<String>('pan-password-123-account'),
               controller: _pwdAccount,
+              focusNode: _pwdAccountFocus,
               enabled: !_pwdBusy,
               decoration: const InputDecoration(
                 labelText: '123 账号（手机号或邮箱）',
@@ -1029,7 +2388,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
               ),
             ),
           ),
-          const SizedBox(height: Sp.x1),
+          const SizedBox(height: Sp.x2),
           Material(
             type: MaterialType.transparency,
             child: ui.TextField(
@@ -1051,6 +2410,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
               AppTextButton(
                 key: const ValueKey<String>('pan-password-123-submit'),
                 onPressed: _pwdBusy ? null : _passwordLogin,
+                foregroundColor: _actionLinkColor(colors),
                 child: Text(_pwdBusy ? '正在登录…' : '登录'),
               ),
             ],
@@ -1106,7 +2466,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
         padding: const EdgeInsets.all(Sp.x3),
         decoration: BoxDecoration(
           color: colors.surfaceContainerHighest.withValues(alpha: 0.35),
-          borderRadius: Radii.rLg,
+          borderRadius: _cardRadius,
           border: Border.all(color: colors.outlineVariant),
         ),
         child: Text(
@@ -1154,6 +2514,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
             AppTextButton(
               key: const ValueKey<String>('pan-qr-start'),
               onPressed: _loginBusy ? null : _startQrLogin,
+              foregroundColor: _actionLinkColor(colors),
               child: Text(_loginBusy ? '登录进行中…' : '获取登录二维码'),
             ),
           ],
@@ -1205,12 +2566,14 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
             AppTextButton(
               key: const ValueKey<String>('pan-share-identify'),
               onPressed: _identifyBusy ? null : _identify,
+              foregroundColor: _actionLinkColor(colors),
               child: Text(_identifyBusy ? '识别中…' : '识别'),
             ),
             if (s != null && s.recognized)
               AppTextButton(
                 key: const ValueKey<String>('pan-share-list'),
                 onPressed: _listBusy ? null : _listFiles,
+                foregroundColor: _actionLinkColor(colors),
                 child: Text(_listBusy ? '正在列出文件…' : '列出分享里的文件'),
               ),
           ],
@@ -1245,7 +2608,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
       padding: const EdgeInsets.all(Sp.x2),
       decoration: BoxDecoration(
         color: colors.surfaceContainerHighest.withValues(alpha: 0.35),
-        borderRadius: Radii.rMd,
+        borderRadius: _cardRadius,
         border: Border.all(color: accent.withValues(alpha: 0.5)),
       ),
       child: Column(
@@ -1291,5 +2654,670 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
         ],
       ),
     );
+  }
+}
+
+class _BrandMark {
+  const _BrandMark(this.glyph, this.color);
+
+  final String glyph;
+  final Color color;
+}
+
+class _BrandTile extends StatelessWidget {
+  const _BrandTile({required this.brand, this.size = 36});
+
+  final _BrandMark brand;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final foreground = dark
+        ? Color.lerp(brand.color, const Color(0xFFFFFFFF), 0.32)!
+        : brand.color;
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: brand.color.withValues(alpha: dark ? 0.2 : 0.12),
+        borderRadius: BorderRadius.circular(Radii.xs),
+        border: Border.all(
+          color: brand.color.withValues(alpha: dark ? 0.38 : 0.24),
+        ),
+      ),
+      child: Text(
+        brand.glyph,
+        maxLines: 1,
+        softWrap: false,
+        style: TextStyle(
+          fontSize: brand.glyph.length >= 3 ? 11 : 13,
+          fontWeight: FontWeights.semibold,
+          color: foreground,
+        ),
+      ),
+    );
+  }
+}
+
+class _UniformCardGrid extends StatelessWidget {
+  const _UniformCardGrid({
+    super.key,
+    required this.maxWidth,
+    required this.cardHeight,
+    required this.spacing,
+    required this.runSpacing,
+    required this.children,
+  });
+
+  final double maxWidth;
+  final double cardHeight;
+  final double spacing;
+  final double runSpacing;
+  final List<Widget> children;
+
+  static int columnsForWidth(double width) {
+    if (width >= 960) return 3;
+    if (width >= 620) return 2;
+    return 1;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cols = columnsForWidth(maxWidth);
+    final rows = <Widget>[];
+    for (var start = 0; start < children.length; start += cols) {
+      if (rows.isNotEmpty) rows.add(SizedBox(height: runSpacing));
+      final rowChildren = <Widget>[];
+      for (var col = 0; col < cols; col++) {
+        if (col > 0) rowChildren.add(SizedBox(width: spacing));
+        final idx = start + col;
+        if (idx < children.length) {
+          rowChildren.add(
+            Expanded(
+              child: SizedBox(height: cardHeight, child: children[idx]),
+            ),
+          );
+        } else {
+          rowChildren.add(const Expanded(child: SizedBox.shrink()));
+        }
+      }
+      rows.add(
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: rowChildren,
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: rows,
+    );
+  }
+}
+
+class _AccountCardFrame extends StatelessWidget {
+  const _AccountCardFrame({
+    super.key,
+    required this.decoration,
+    required this.header,
+    required this.body,
+    required this.footer,
+  });
+
+  final BoxDecoration decoration;
+  final Widget header;
+  final Widget body;
+  final Widget footer;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(Sp.x4, Sp.x3, Sp.x4, Sp.x3),
+      decoration: decoration,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          header,
+          const SizedBox(height: Sp.x2),
+          Expanded(
+            child: ClipRect(
+              child: Align(alignment: Alignment.topLeft, child: body),
+            ),
+          ),
+          footer,
+        ],
+      ),
+    );
+  }
+}
+
+class _AccountCardHeader extends StatelessWidget {
+  const _AccountCardHeader({
+    required this.brand,
+    required this.title,
+    required this.statusLabel,
+    required this.statusColor,
+    required this.siteUrl,
+    required this.urlKey,
+    required this.linkColor,
+    required this.fallbackSubtitle,
+    required this.onOpenUrl,
+  });
+
+  final _BrandMark brand;
+  final String title;
+  final String statusLabel;
+  final Color statusColor;
+  final String siteUrl;
+  final Key urlKey;
+  final Color linkColor;
+  final String fallbackSubtitle;
+  final VoidCallback? onOpenUrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _BrandTile(brand: brand),
+        const SizedBox(width: Sp.x3),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: FontSizes.sm,
+                        fontWeight: FontWeights.semibold,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: Sp.x2),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Sp.x2,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: statusColor.withValues(alpha: dark ? 0.16 : 0.1),
+                      borderRadius: Radii.rFull,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: statusColor,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          statusLabel,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeights.semibold,
+                            color: statusColor,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              if (siteUrl.isNotEmpty && onOpenUrl != null)
+                _AccountWebsiteLink(
+                  key: urlKey,
+                  url: siteUrl,
+                  color: linkColor,
+                  onTap: onOpenUrl!,
+                )
+              else
+                Text(
+                  fallbackSubtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: FontSizes.cap,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _AccountWebsiteLink extends StatefulWidget {
+  const _AccountWebsiteLink({
+    super.key,
+    required this.url,
+    required this.color,
+    required this.onTap,
+  });
+
+  final String url;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  State<_AccountWebsiteLink> createState() => _AccountWebsiteLinkState();
+}
+
+class _AccountWebsiteLinkState extends State<_AccountWebsiteLink> {
+  bool _hovered = false;
+
+  String get _displayHost {
+    final uri = parseExternalHttpUrl(widget.url);
+    if (uri == null) return widget.url;
+    final path = uri.path;
+    if (path.isNotEmpty && path != '/') return '${uri.host}$path';
+    return uri.host;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ui.Tooltip(
+      message: '在浏览器中打开 ${widget.url}',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+            decoration: BoxDecoration(
+              color: _hovered
+                  ? widget.color.withValues(alpha: 0.1)
+                  : const Color(0x00000000),
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Flexible(
+                  child: Text(
+                    _displayHost,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: FontSizes.cap,
+                      color: widget.color,
+                      decoration: _hovered
+                          ? TextDecoration.underline
+                          : TextDecoration.none,
+                      decorationColor: widget.color,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(AppIcons.open_in_new, size: 12, color: widget.color),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CardActionFooter extends StatelessWidget {
+  const _CardActionFooter({
+    required this.dividerColor,
+    required this.leading,
+    this.trailing,
+    this.emptyHint,
+    this.emptyHintColor,
+  });
+
+  final Color dividerColor;
+  final List<Widget> leading;
+  final Widget? trailing;
+  final String? emptyHint;
+  final Color? emptyHintColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasActions = leading.isNotEmpty || trailing != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Container(height: 1, color: dividerColor),
+        const SizedBox(height: Sp.x2),
+        SizedBox(
+          height: 36,
+          child: !hasActions
+              ? Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    emptyHint ?? '',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: FontSizes.cap,
+                      color: emptyHintColor,
+                    ),
+                  ),
+                )
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: <Widget>[
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            for (var i = 0; i < leading.length; i++) ...<Widget>[
+                              if (i > 0) const SizedBox(width: Sp.x1),
+                              leading[i],
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (trailing != null) ...<Widget>[
+                      const SizedBox(width: Sp.x1),
+                      trailing!,
+                    ],
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 站点源登录弹窗（私有：通过顶层函数 `showSiteAccountLoginDialog` 暴露）
+class _SiteAccountLoginDialog extends StatefulWidget {
+  const _SiteAccountLoginDialog({required this.site});
+
+  final SiteAccountStatus site;
+
+  @override
+  State<_SiteAccountLoginDialog> createState() =>
+      _SiteAccountLoginDialogState();
+}
+
+class _SiteAccountLoginDialogState extends State<_SiteAccountLoginDialog> {
+  late bool _usePasswordMode;
+  final TextEditingController _account = TextEditingController();
+  final TextEditingController _password = TextEditingController();
+  final TextEditingController _secret = TextEditingController();
+  bool _busy = false;
+  String _error = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _usePasswordMode = widget.site.supportsPasswordLogin;
+    if (widget.site.account.isNotEmpty) {
+      _account.text = widget.site.account;
+    }
+  }
+
+  @override
+  void dispose() {
+    _account.dispose();
+    _password.dispose();
+    _secret.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_busy) return;
+    final account = _account.text.trim();
+    if (_usePasswordMode) {
+      final password = _password.text;
+      if (account.isEmpty) {
+        setState(() => _error = '请输入${widget.site.kindName}账号');
+        return;
+      }
+      if (password.isEmpty) {
+        setState(() => _error = '请输入密码');
+        return;
+      }
+      setState(() {
+        _busy = true;
+        _error = '';
+      });
+      try {
+        final caller = debugSiteAccountLoginCaller;
+        if (caller != null) {
+          await caller(widget.site.kind, _account.text, password);
+        } else {
+          await SourinCore.callAsync('site_account_login', {
+            'kind': widget.site.kind,
+            'account': _account.text,
+            'password': password,
+          }).timeout(panLoginRequestTimeout);
+        }
+        if (!mounted) return;
+        _password.clear();
+        Navigator.of(context).pop(true);
+      } catch (e) {
+        if (!mounted) return;
+        setState(() => _error = userErrorText(e, fallback: '登录未完成，请稍后重试'));
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+      return;
+    }
+
+    final secret = _secret.text.trim();
+    if (secret.isEmpty) {
+      setState(() => _error = '请输入 ${widget.site.secretLabel}');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = '';
+    });
+    try {
+      final caller = debugSiteAccountSaveCaller;
+      if (caller != null) {
+        await caller(widget.site.kind, account, secret);
+      } else {
+        await SourinCore.callAsync('site_account_save', {
+          'kind': widget.site.kind,
+          'account': account,
+          'secret': secret,
+        }).timeout(panLoginRequestTimeout);
+      }
+      if (!mounted) return;
+      _secret.clear();
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = userErrorText(e, fallback: '凭据保存未完成，请稍后重试'));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final linkColor = colors.brightness == Brightness.dark
+        ? const Color(0xFF7FB3FF)
+        : colors.primary;
+    final site = widget.site;
+    final siteUrl = site.effectiveSiteUrl;
+    return AppGlassDialog(
+      title: '登录 ${site.kindName}',
+      maxWidth: 460,
+      actions: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: <Widget>[
+          AppTextButton(
+            key: const ValueKey<String>('site-login-cancel'),
+            onPressed: _busy ? null : () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          const SizedBox(width: Sp.x1),
+          AppTextButton(
+            key: const ValueKey<String>('site-login-submit'),
+            onPressed: _busy ? null : _submit,
+            foregroundColor: linkColor,
+            child: Text(
+              _busy
+                  ? '正在提交…'
+                  : (_usePasswordMode ? '登录' : '保存凭据'),
+            ),
+          ),
+        ],
+      ),
+      content: DefaultTextStyle.merge(
+        textAlign: TextAlign.left,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (site.reuseScope.isNotEmpty) ...<Widget>[
+              Text(
+                site.reuseScope,
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: Sp.x2),
+            ],
+            if (siteUrl.isNotEmpty) ...<Widget>[
+              Row(
+                children: <Widget>[
+                  Text(
+                    '站点网址：',
+                    style: TextStyle(
+                      fontSize: FontSizes.cap,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                  Expanded(
+                    child: _AccountWebsiteLink(
+                      key: ValueKey<String>('site-login-url-${site.kind}'),
+                      url: siteUrl,
+                      color: linkColor,
+                      onTap: () => unawaited(_openSiteUrl(siteUrl)),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: Sp.x2),
+            ],
+            if (site.supportsPasswordLogin) ...<Widget>[
+              Wrap(
+                spacing: Sp.x2,
+                runSpacing: Sp.x1,
+                children: <Widget>[
+                  ui.ChoiceChip(
+                    key: const ValueKey<String>('site-login-mode-password'),
+                    label: const Text('账号密码登录'),
+                    selected: _usePasswordMode,
+                    onSelected: _busy
+                        ? null
+                        : (_) => setState(() {
+                              _usePasswordMode = true;
+                              _error = '';
+                            }),
+                  ),
+                  ui.ChoiceChip(
+                    key: const ValueKey<String>('site-login-mode-secret'),
+                    label: Text('${site.secretLabel} 保存'),
+                    selected: !_usePasswordMode,
+                    onSelected: _busy
+                        ? null
+                        : (_) => setState(() {
+                              _usePasswordMode = false;
+                              _error = '';
+                            }),
+                  ),
+                ],
+              ),
+              const SizedBox(height: Sp.x3),
+            ],
+            Material(
+              type: MaterialType.transparency,
+              child: ui.TextField(
+                key: const ValueKey<String>('site-login-account'),
+                controller: _account,
+                enabled: !_busy,
+                decoration: InputDecoration(
+                  labelText: _usePasswordMode ? '账号' : '账号备注（可选）',
+                  isDense: true,
+                ),
+              ),
+            ),
+            const SizedBox(height: Sp.x2),
+            if (_usePasswordMode)
+              Material(
+                type: MaterialType.transparency,
+                child: ui.TextField(
+                  key: const ValueKey<String>('site-login-password'),
+                  controller: _password,
+                  enabled: !_busy,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: '密码',
+                    isDense: true,
+                  ),
+                  onSubmitted: (_) => _submit(),
+                ),
+              )
+            else
+              Material(
+                type: MaterialType.transparency,
+                child: ui.TextField(
+                  key: const ValueKey<String>('site-login-secret'),
+                  controller: _secret,
+                  enabled: !_busy,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: site.secretLabel,
+                    isDense: true,
+                  ),
+                  onSubmitted: (_) => _submit(),
+                ),
+              ),
+            if (_error.isNotEmpty) ...<Widget>[
+              const SizedBox(height: Sp.x2),
+              Text(
+                _error,
+                key: const ValueKey<String>('site-login-error'),
+                style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openSiteUrl(String url) async {
+    final ok = await openExternalUrl(url);
+    if (!mounted || ok) return;
+    setState(() => _error = '无法打开网址（$url），请检查系统默认浏览器设置');
   }
 }

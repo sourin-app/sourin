@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 
 import '../../core/ffi.dart' show userErrorText;
+import '../../core/provider_display.dart';
 import '../../core/source_discovery.dart';
 import '../app_scaffold.dart';
 import '../tokens.dart';
@@ -268,7 +269,7 @@ class _SourceDiscoveryPageState extends State<SourceDiscoveryPage> {
         if (data?.candidates.isEmpty ?? true) const Text('尚无候选。设置全局代理后开始发现。'),
         for (final c in data?.candidates ?? <DiscoveredSource>[])
           SettingsBlock(
-            title: c.name,
+            title: chineseSourceNameFor(c.name, providerId: c.api),
             trailing: c.opensPanAccounts ? const PanAccountsToolButton()
                 : c.opensPushLink ? const PushLinkToolButton() : ui.FilledButton(
               onPressed: !_busy && c.canEnable

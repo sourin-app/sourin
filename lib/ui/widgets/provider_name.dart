@@ -38,6 +38,7 @@
 // ```
 import 'package:flutter/foundation.dart';
 
+import '../../core/provider_display.dart';
 import '../../core/sourin_api.dart';
 
 /// 进程内缓存：源 id → 显示名
@@ -52,7 +53,10 @@ Future<Map<String, String>?> _ensure() async {
   if (cached != null) return cached;
   try {
     final list = await SourinApi.listProviders();
-    final m = {for (final p in list) p.id: p.name};
+    final m = {
+      for (final p in list)
+        p.id: chineseSourceNameFor(p.name, providerId: p.id),
+    };
     _cache = m;
     return m;
   } catch (e) {
@@ -68,9 +72,15 @@ Future<Map<String, String>?> _ensure() async {
 Future<String> providerDisplayName(String id) async {
   if (id.isEmpty) return id;
   final m = await _ensure();
-  if (m == null) return id;
+  if (m == null) {
+    return formatProviderDisplayName(id, providerId: id, includeRemark: true);
+  }
   final n = m[id];
-  return (n == null || n.isEmpty) ? id : n;
+  return formatProviderDisplayName(
+    (n == null || n.isEmpty) ? id : n,
+    providerId: id,
+    includeRemark: true,
+  );
 }
 
 /// 预热缓存 —— 页面可在 `initState` 里调，让名字早一帧就绪

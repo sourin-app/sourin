@@ -8,6 +8,7 @@ class PlayerBufferPoller {
   PlayerBufferPoller({
     required this.read,
     required this.onChanged,
+    this.onSpeedChanged,
     this.interval = const Duration(milliseconds: 500),
   });
 
@@ -15,6 +16,7 @@ class PlayerBufferPoller {
   final Future<double?> Function(String key) read;
   final void Function(Duration? end, double? statePercent, double? span)
   onChanged;
+  final void Function(double? bytesPerSecond)? onSpeedChanged;
   final Duration interval;
 
   Timer? _timer;
@@ -22,12 +24,14 @@ class PlayerBufferPoller {
   int _generation = 0;
   bool _hasSample = false;
   (int?, double?, double?)? _last;
+  double? _lastSpeed;
 
   bool get running => _timer != null;
 
   void start() {
     if (running) return;
     _hasSample = false;
+    _lastSpeed = null;
     _timer = Timer.periodic(interval, (_) => unawaited(_tick()));
   }
 
@@ -59,6 +63,15 @@ class PlayerBufferPoller {
       if (!_current(generation)) return;
       final span = _seconds(await read('demuxer-cache-duration'));
       if (!_current(generation)) return;
+      if (onSpeedChanged != null) {
+        final rawSpeed = _finite(await read('cache-speed'));
+        if (!_current(generation)) return;
+        final speed = (rawSpeed != null && rawSpeed >= 0) ? rawSpeed : null;
+        if (speed != _lastSpeed) {
+          _lastSpeed = speed;
+          onSpeedChanged!(speed);
+        }
+      }
       final ms = end == null ? null : (end * 1000).round();
       final sample = (ms, percent, span);
       if (_hasSample && sample == _last) return;

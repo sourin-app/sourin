@@ -219,6 +219,7 @@ class Capabilities {
     this.loginNeedsUsername = true,
     this.loginQrSupported = false,
     this.canAutoLogin = false,
+    this.catalogOnly = false,
   });
 
   /// 支持点播（有详情页 + 剧集列表）
@@ -322,6 +323,9 @@ class Capabilities {
   ///    所以 Rust 侧是 `#[serde(default)]`，这里也必须 `?? false`。
   final bool canAutoLogin;
 
+  /// 仅提供推荐/榜单目录、不提供详情与直接播放
+  final bool catalogOnly;
+
   /// 设置页是否显示登录入口
   ///
   /// Rust 注释：过滤条件是 `login_required || login_supported`。
@@ -355,6 +359,7 @@ class Capabilities {
                 true,
         loginQrSupported: j['login_qr_supported'] as bool? ?? false,
         canAutoLogin: j['can_auto_login'] as bool? ?? false,
+        catalogOnly: j['catalog_only'] == true || j['catalogOnly'] == true,
       );
 }
 
@@ -950,6 +955,7 @@ class StreamCandidate {
     this.needsHostResolve = false,
     this.siteId,
     this.streamFlags = const StreamFlags(),
+    this.streamOrigin = 'source',
     this.playlistTotalMs,
     this.playlistDiscontinuous = false,
   });
@@ -1056,6 +1062,9 @@ class StreamCandidate {
   /// 不是插件能选的能力位（曾拟过 `needsHostDecode`，已砍掉）。
   final StreamFlags streamFlags;
 
+  /// Upstream origin of the media URL (`source`, `parser`, or `plugin`).
+  final String streamOrigin;
+
   /// ★ task-9（2026-10-30）：HLS 清单事实——**权威整集时长**（毫秒）
   ///
   /// 来源 = Rust 侧 resolve 时读清单（hls_facts）算出的 EXTINF 求和；
@@ -1126,6 +1135,7 @@ class StreamCandidate {
     bool? needsHostResolve,
     String? siteId,
     StreamFlags? streamFlags,
+    String? streamOrigin,
     int? playlistTotalMs,
     bool? playlistDiscontinuous,
   }) =>
@@ -1142,6 +1152,7 @@ class StreamCandidate {
         needsHostResolve: needsHostResolve ?? this.needsHostResolve,
         siteId: siteId ?? this.siteId,
         streamFlags: streamFlags ?? this.streamFlags,
+        streamOrigin: streamOrigin ?? this.streamOrigin,
         playlistTotalMs: playlistTotalMs ?? this.playlistTotalMs,
         playlistDiscontinuous: playlistDiscontinuous ?? this.playlistDiscontinuous,
       );
@@ -1169,6 +1180,7 @@ class StreamCandidate {
               ? (j['stream_flags'] as Map).cast<String, dynamic>()
               : const <String, dynamic>{},
         ),
+        streamOrigin: j['stream_origin'] as String? ?? 'source',
         // ★ task-9：serde camelCase（与 quality/label 同风格）。缺键（旧 DLL）
         //   安全降级 null/false —— 与 persisted/solo 的旧核心兼容口径同一套。
         playlistTotalMs: (j['playlistTotalMs'] as num?)?.toInt(),

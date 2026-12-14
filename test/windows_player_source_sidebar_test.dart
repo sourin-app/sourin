@@ -259,7 +259,12 @@ void main() {
       '1',
       reason: 'Set RUN_NATIVE_PLAYER_TESTS=1 and run the native-media tag explicitly.',
     );
-    final native = File('build/windows/x64/libmpv/libmpv-2.dll');
+    final override = Platform.environment['SOURIN_TEST_LIBMPV']?.trim();
+    final native = File(
+      (override != null && override.isNotEmpty)
+          ? override
+          : 'build/windows/x64/libmpv/libmpv-2.dll',
+    );
     expect(
       native.existsSync(),
       isTrue,
@@ -1230,6 +1235,95 @@ void main() {
       await _finishMounted[tester]!();
     });
   }
+
+  testWidgets(
+    'switching from playable source to unplayable source stops playback and Back reverts to last playable source',
+    (tester) async {
+      await _mount(tester);
+      expect(debugPlayerMarkFirstFrameForProbe(), isTrue);
+      expect(
+        debugPlayerSetPositionOnlyForProbe(const Duration(seconds: 42)),
+        isTrue,
+      );
+      expect(debugPlayerAttemptSnapshotForProbe()?.sawFirstFrame, isTrue);
+
+      _resolve = () async => throw SourinCoreException('需要登录夸克网盘', 'unauthorized');
+      await _Operation(_switch('pan-unauth', 'work-unauth')).finish(tester);
+      await tester.pump();
+
+      // Old playback stopped and error overlay shows Back without switching away from PlayerPage.
+      expect(debugPlayerAttemptSnapshotForProbe()?.sawFirstFrame, isFalse);
+      expect(debugPlayerErrorForProbe(), contains('需要登录夸克网盘'));
+      expect(find.widgetWithText(ui.OutlinedButton, '返回'), findsOneWidget);
+
+      // Tapping Back reverts to the previous playable source instead of exiting PlayerPage.
+      _resolve = () async => [
+        {'url': 'https://media.fixture.invalid/reverted-original.mp4', 'kind': 'mp4'},
+      ];
+      await tester.tap(find.widgetWithText(ui.OutlinedButton, '返回'));
+      await _waitFor(tester, () => _openCalls.length == 1, 'revert to last playable source');
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.byType(PlayerPage), findsOneWidget);
+      expect(debugPlayerSessionKeyForProbe(), '$_provider:$_contentId');
+      expect(_resolveCalls.last.provider, _provider);
+      expect(_resolveCalls.last.id, _contentId);
+      expect(_openCalls.single.uri, 'https://media.fixture.invalid/reverted-original.mp4');
+      expect(debugPlayerPendingSeekForProbe(), const Duration(seconds: 42));
+      expect(debugPlayerErrorForProbe(), isNull);
+      await _finishMounted[tester]!();
+    },
+  );
+
+  testWidgets(
+    'switching from playable line to unplayable line stops playback and Back reverts to playable line',
+    (tester) async {
+      const multiLineEpisodes = [
+        Episode(id: 'ep-line-a-1', title: '第1集', index: 0, flag: 'line-a'),
+        Episode(id: 'ep-line-b-1', title: '第1集', index: 0, flag: 'line-b'),
+      ];
+      await _mount(tester, episodes: multiLineEpisodes);
+      expect(debugPlayerMarkFirstFrameForProbe(), isTrue);
+      expect(
+        debugPlayerSetPositionOnlyForProbe(const Duration(seconds: 25)),
+        isTrue,
+      );
+      expect(debugPlayerAttemptSnapshotForProbe()?.sawFirstFrame, isTrue);
+
+      _resolve = () async => <Object>[];
+      final detail = tester.widget<DetailPage>(find.byType(DetailPage));
+      detail.onPickLine!('line-b');
+      await _waitFor(
+        tester,
+        () => debugPlayerErrorForProbe() == '这一集没有可播放的地址',
+        'line-b resolve failure',
+      );
+      await tester.pump();
+
+      expect(debugPlayerAttemptSnapshotForProbe()?.sawFirstFrame, isFalse);
+      expect(
+        tester.widget<DetailPage>(find.byType(DetailPage)).currentEpisodeId,
+        'ep-line-b-1',
+      );
+
+      _resolve = () async => [
+        {'url': 'https://media.fixture.invalid/reverted-line-a.mp4', 'kind': 'mp4'},
+      ];
+      await tester.tap(find.widgetWithText(ui.OutlinedButton, '返回'));
+      await _waitFor(tester, () => _openCalls.length == 1, 'revert to line-a');
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.byType(PlayerPage), findsOneWidget);
+      expect(
+        tester.widget<DetailPage>(find.byType(DetailPage)).currentEpisodeId,
+        'ep-line-a-1',
+      );
+      expect(_openCalls.single.uri, 'https://media.fixture.invalid/reverted-line-a.mp4');
+      expect(debugPlayerPendingSeekForProbe(), const Duration(seconds: 25));
+      expect(debugPlayerErrorForProbe(), isNull);
+      await _finishMounted[tester]!();
+    },
+  );
 }
 
 Future<bool> _switch(String provider, String id) =>

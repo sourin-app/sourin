@@ -238,4 +238,31 @@ void main() {
       });
     },
   );
+
+  test('onSpeedChanged publishes cache-speed updates and clears on invalid', () {
+    fakeAsync((clock) {
+      double? speed = 1536 * 1024;
+      final speeds = <double?>[];
+      final poller = PlayerBufferPoller(
+        read: (key) async => switch (key) {
+          'demuxer-cache-time' => 20,
+          'cache-buffering-state' => 100,
+          'demuxer-cache-duration' => 10,
+          'cache-speed' => speed,
+          _ => null,
+        },
+        onChanged: (_, __, ___) {},
+        onSpeedChanged: speeds.add,
+      )..start();
+      clock.elapse(_interval);
+      expect(speeds, [1536 * 1024]);
+      speed = -10;
+      clock.elapse(_interval);
+      expect(speeds, [1536 * 1024, null]);
+      speed = 512 * 1024;
+      clock.elapse(_interval);
+      expect(speeds, [1536 * 1024, null, 512 * 1024]);
+      poller.clear();
+    });
+  });
 }

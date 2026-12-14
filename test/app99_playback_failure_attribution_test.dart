@@ -7,20 +7,20 @@ void main() {
     (
       '获取播放地址失败，解析器 1：业务 HTTP 503',
       'network',
-      PlaybackFailureKind.network,
-      PlaybackFailureOwner.remote,
+      PlaybackFailureKind.parserFailure,
+      PlaybackFailureOwner.parser,
     ),
     (
       '获取播放地址失败，解析器 3：媒体请求返回 HTTP 404',
       'network',
-      PlaybackFailureKind.source,
-      PlaybackFailureOwner.plugin,
+      PlaybackFailureKind.parserFailure,
+      PlaybackFailureOwner.parser,
     ),
     (
       '播放链接解析失败：解析器 2 未返回媒体地址。请切换线路',
       'parse',
-      PlaybackFailureKind.source,
-      PlaybackFailureOwner.plugin,
+      PlaybackFailureKind.parserFailure,
+      PlaybackFailureOwner.parser,
     ),
   ]) {
     test('App99 playback attributes $message', () {

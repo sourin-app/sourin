@@ -437,6 +437,8 @@ class SourinApi {
         jmap(await SourinCore.callAsync('source_catalog_get', const {})),
       );
 
+  static Future<SourceCatalog> getSourceCatalog() => sourceCatalogGet();
+
   static Future<ProviderManifest> importLiveSource(
     String url, {
     String? name,
@@ -795,6 +797,38 @@ class SourinApi {
     return m.map((k, v) => MapEntry(k, v == true));
   }
 
+  @visibleForTesting
+  static Future<List<SourceAvailabilityResult>> Function({
+    List<String>? ids,
+    required bool includeHidden,
+    int? timeoutMs,
+  })?
+  debugCheckSourcesAvailability;
+
+  static Future<List<SourceAvailabilityResult>> checkSourcesAvailability({
+    List<String>? ids,
+    bool includeHidden = false,
+    int? timeoutMs,
+  }) async {
+    final hook = debugCheckSourcesAvailability;
+    if (hook != null) {
+      return hook(ids: ids, includeHidden: includeHidden, timeoutMs: timeoutMs);
+    }
+    final args = <String, dynamic>{
+      if (ids != null) 'ids': ids,
+      'includeHidden': includeHidden,
+      if (timeoutMs != null) 'timeoutMs': timeoutMs,
+    };
+    final raw = await SourinCore.callAsync('check_sources_availability', args);
+    final listRaw = raw is List
+        ? raw
+        : (raw is Map ? (raw['results'] ?? raw['items']) : null);
+    return jlist<SourceAvailabilityResult>(
+      listRaw,
+      SourceAvailabilityResult.fromJson,
+    );
+  }
+
   /// ★★★ 2026-10-18（第 66 轮 N10 取证）：运行期开关并行预取
   ///
   /// # 为什么需要它
@@ -909,6 +943,41 @@ class SourinApi {
   /// ⚠️ 页面销毁时必须调用，否则预取会一直处于让路状态。
   static Future<void> endYieldForSeek() async {
     await SourinCore.callAsync('end_yield_for_seek');
+  }
+
+  @visibleForTesting
+  static Future<StreamProxyFailure?> Function(String url)?
+      debugStreamProxyFailureFetcher;
+
+  /// Queries the local stream proxy for the latest redacted upstream failure
+  /// recorded for [url]. Returns null when [url] is not a local proxy stream
+  /// URL or no upstream failure was recorded.
+  static Future<StreamProxyFailure?> streamProxyLastFailure(String url) async {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || uri.scheme != 'http') return null;
+    final host = uri.host.toLowerCase();
+    if (host != '127.0.0.1' && host != 'localhost' && host != '::1') {
+      return null;
+    }
+    if (!uri.path.startsWith('/s/') && !uri.path.startsWith('/p/')) {
+      return null;
+    }
+    final override = debugStreamProxyFailureFetcher;
+    if (override != null) {
+      try {
+        return await override(url);
+      } catch (_) {
+        return null;
+      }
+    }
+    try {
+      final raw = await SourinCore.callAsync('stream_proxy_last_failure', {
+        'url': url,
+      });
+      return StreamProxyFailure.fromJson(raw);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 当前是否处于让路窗口内 —— ⚠️ **仅实验/门禁用**
@@ -5314,6 +5383,12 @@ enum PlaybackFailureKind {
   /// 源解析失败：插件没返回可播地址 / 返回的地址本身不可用
   source,
 
+  /// 第三方或远端解析器未能返回有效播放流，或返回的清单/分片上游失效
+  parserFailure,
+
+  /// 经本地流代理实证的源站直链/分片失效（如上游 HTTP 404/403）
+  remoteMediaFailure,
+
   /// 内置代理没起来，或代理起来了但转发失败
   proxy,
 
@@ -5400,6 +5475,8 @@ class PlaybackFailure {
     PlaybackFailureKind.configurationChanged => '内容源配置已更新',
     PlaybackFailureKind.missingEpisode => '这条线路没有当前集',
     PlaybackFailureKind.source => '这个源没有返回可播放地址',
+    PlaybackFailureKind.parserFailure => '解析器未能返回有效播放流',
+    PlaybackFailureKind.remoteMediaFailure => '源站视频流不可用',
     /*
      * ★★★ 2026-10-18（第 66 轮 R2，Owner 真机反馈）
      *
@@ -5451,6 +5528,8 @@ class PlaybackFailure {
     PlaybackFailureKind.configurationChanged => '点「重试」，使用当前配置重新获取播放地址。',
     PlaybackFailureKind.missingEpisode => '换一条线路，或从这条线路选择其他集。',
     PlaybackFailureKind.source => '换一个源，或者换一集再试。',
+    PlaybackFailureKind.parserFailure => '换一条线路，或者切换其他来源再试。',
+    PlaybackFailureKind.remoteMediaFailure => '换一条线路，或者切换其他来源再试。',
     /*
      * ★ 2026-10-18（R2 同批）：原文是「点『重试』。如果一直这样，重启客户端。」
      * 代理活着时重启客户端**没有用**（见 headline 那段实测日志），
@@ -5516,6 +5595,9 @@ enum PlaybackFailureOwner {
   /// 插件侧（源解析失败 / 插件返回空列表 / 插件抛错）
   plugin,
 
+  /// 第三方或远端解析器（解析接口失败，或解析器返回的地址/分片失效）
+  parser,
+
   /// 播放器本体（本机解码 / 权限之外的格式/封装问题）
   player,
 
@@ -5540,6 +5622,7 @@ extension PlaybackFailureOwnerText on PlaybackFailureOwner {
     PlaybackFailureOwner.account => '网盘账号',
     PlaybackFailureOwner.cloud => '网盘取流',
     PlaybackFailureOwner.plugin => '插件侧问题',
+    PlaybackFailureOwner.parser => '解析器问题',
     PlaybackFailureOwner.player => '播放器问题',
     PlaybackFailureOwner.service => '播放服务/网络问题',
     PlaybackFailureOwner.remote => '源站问题',
@@ -5567,6 +5650,9 @@ PlaybackFailureOwner ownerOf(PlaybackFailureKind kind) => switch (kind) {
   // 返回的地址本身不可用 ⇒ 就是插件那一侧的事。
   PlaybackFailureKind.source => PlaybackFailureOwner.plugin,
 
+  // ── 解析器侧 ─────────────────────────────────────────────
+  PlaybackFailureKind.parserFailure => PlaybackFailureOwner.parser,
+
   // ── 我们自己的服务层与网络 ───────────────────────────────
   // proxy  = 环回地址被拒 / 转发失败（**内置代理**，是我们的组件）
   // timeout= 环回地址 + 等太久（同样发生在**内置代理**这一段）
@@ -5589,6 +5675,7 @@ PlaybackFailureOwner ownerOf(PlaybackFailureKind kind) => switch (kind) {
   // ── 源站网络侧 ──────────────────────────────────────────
   PlaybackFailureKind.network => PlaybackFailureOwner.remote,
   PlaybackFailureKind.alistAccessDenied => PlaybackFailureOwner.remote,
+  PlaybackFailureKind.remoteMediaFailure => PlaybackFailureOwner.remote,
 
   // ── 网盘分享内容已不存在（N-23018）──────────────────────
   // 文件没了是**网盘/分享侧的内容现实**——插件只是如实转述（它取流没错），
@@ -5609,6 +5696,48 @@ PlaybackFailureOwner ownerOf(PlaybackFailureKind kind) => switch (kind) {
 /// `PlaybackFailure` 上的归属快捷方式（UI 只读这一维）
 extension PlaybackFailureOwnerView on PlaybackFailure {
   PlaybackFailureOwner get owner => ownerOf(kind);
+}
+
+/// Redacted upstream failure snapshot captured by the local stream proxy.
+class StreamProxyFailure {
+  const StreamProxyFailure({
+    this.status,
+    required this.stage,
+    this.redirectedCrossHost = false,
+    required this.origin,
+    this.transport,
+    this.recordedMs,
+  });
+
+  final int? status;
+  final String stage;
+  final bool redirectedCrossHost;
+  final String origin;
+  final String? transport;
+  final int? recordedMs;
+
+  static StreamProxyFailure? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final stage = raw['stage'];
+    final origin = raw['origin'];
+    if (stage is! String || stage.isEmpty) return null;
+    if (origin is! String || origin.isEmpty) return null;
+    final statusRaw = raw['status'];
+    final status = statusRaw is num ? statusRaw.toInt() : null;
+    final transportRaw = raw['transport'];
+    final transport =
+        transportRaw is String && transportRaw.isNotEmpty ? transportRaw : null;
+    final recordedRaw = raw['recorded_ms'];
+    final recordedMs = recordedRaw is num ? recordedRaw.toInt() : null;
+    return StreamProxyFailure(
+      status: status,
+      stage: stage,
+      redirectedCrossHost: raw['redirected_cross_host'] == true,
+      origin: origin,
+      transport: transport,
+      recordedMs: recordedMs,
+    );
+  }
 }
 
 /// 播放失败文案的净化与归因（**纯函数**，无副作用、可单测）
@@ -5951,6 +6080,170 @@ class PlaybackErrorText {
   /// [elapsed] = 从**发起起播**到这条错误到达的耗时（`null` = 调用方没计时）。
   /// 只有 mpv 那条「Failed to open」链路会传它 —— 原文里**没有耗时**，
   /// 想区分"等不及"与"真打不开"只能靠播放器自己计时（见 `PlaybackFailureKind.timeout`）。
+  static PlaybackFailure? _classifyProxyFailure(StreamProxyFailure failure) {
+    final status = failure.status;
+    final isSegment = failure.stage == 'segment';
+    final isManifest = failure.stage == 'manifest';
+    if (failure.origin == 'parser') {
+      if (status == 404 || status == 410) {
+        final detail = isSegment
+            ? (failure.redirectedCrossHost
+                ? '解析器返回的跳转分片不存在（HTTP $status）'
+                : '解析器返回的视频分片不存在（HTTP $status）')
+            : (isManifest
+                ? '解析器返回的播放列表不存在（HTTP $status）'
+                : '解析器返回的播放地址不存在（HTTP $status）');
+        return PlaybackFailure(
+          kind: PlaybackFailureKind.parserFailure,
+          detail: detail,
+        );
+      }
+      if (status == 401 || status == 403) {
+        final detail = isSegment
+            ? '解析器返回的视频分片拒绝访问（HTTP $status）'
+            : '解析器返回的播放地址拒绝访问（HTTP $status）';
+        return PlaybackFailure(
+          kind: PlaybackFailureKind.parserFailure,
+          detail: detail,
+        );
+      }
+      if (status != null && (status == 429 || (status >= 500 && status <= 599))) {
+        final detail = isSegment
+            ? '解析器返回的分片服务异常（HTTP $status）'
+            : '解析器服务异常（HTTP $status）';
+        return PlaybackFailure(
+          kind: PlaybackFailureKind.parserFailure,
+          detail: detail,
+        );
+      }
+      if (status != null) {
+        return PlaybackFailure(
+          kind: PlaybackFailureKind.parserFailure,
+          detail: '解析器返回的播放流异常（HTTP $status）',
+        );
+      }
+      if (failure.transport == 'timeout') {
+        return const PlaybackFailure(
+          kind: PlaybackFailureKind.parserFailure,
+          detail: '请求解析器返回的播放流超时',
+        );
+      }
+      if (failure.transport == 'read') {
+        return const PlaybackFailure(
+          kind: PlaybackFailureKind.parserFailure,
+          detail: '读取解析器返回的播放列表失败',
+        );
+      }
+      if (failure.transport != null) {
+        return const PlaybackFailure(
+          kind: PlaybackFailureKind.parserFailure,
+          detail: '无法连接解析器返回的播放地址',
+        );
+      }
+      return null;
+    }
+
+    if (failure.origin == 'plugin') {
+      if (status != null) {
+        final detail = isSegment
+            ? '插件返回的播放分片不可用（HTTP $status）'
+            : (isManifest
+                ? '插件返回的播放列表不可用（HTTP $status）'
+                : '插件返回的播放地址不可用（HTTP $status）');
+        return PlaybackFailure(
+          kind: PlaybackFailureKind.source,
+          detail: detail,
+        );
+      }
+      if (failure.transport == 'timeout') {
+        return const PlaybackFailure(
+          kind: PlaybackFailureKind.source,
+          detail: '请求插件返回的播放流超时',
+        );
+      }
+      if (failure.transport == 'read') {
+        return const PlaybackFailure(
+          kind: PlaybackFailureKind.source,
+          detail: '读取插件返回的播放列表失败',
+        );
+      }
+      if (failure.transport != null) {
+        return const PlaybackFailure(
+          kind: PlaybackFailureKind.source,
+          detail: '无法连接插件返回的播放地址',
+        );
+      }
+      return null;
+    }
+
+    if (status == 404 || status == 410) {
+      final detail = isSegment
+          ? (failure.redirectedCrossHost
+              ? '源站跳转后的视频分片不存在（HTTP $status）'
+              : '源站视频分片不存在（HTTP $status）')
+          : (isManifest
+              ? '源站播放列表不存在（HTTP $status）'
+              : '源站媒体地址不存在（HTTP $status）');
+      return PlaybackFailure(
+        kind: PlaybackFailureKind.remoteMediaFailure,
+        detail: detail,
+      );
+    }
+    if (status == 401 || status == 403) {
+      final detail = isSegment
+          ? '源站拒绝访问视频分片（HTTP $status）'
+          : '源站拒绝访问播放地址（HTTP $status）';
+      return PlaybackFailure(
+        kind: PlaybackFailureKind.remoteMediaFailure,
+        detail: detail,
+        canRetry: false,
+      );
+    }
+    if (status != null && (status == 429 || (status >= 500 && status <= 599))) {
+      final detail = status == 429
+          ? '源站限制了请求频率（HTTP 429）'
+          : (isSegment
+              ? '源站视频分片服务异常（HTTP $status）'
+              : '源站服务器异常（HTTP $status）');
+      return PlaybackFailure(
+        kind: PlaybackFailureKind.network,
+        detail: detail,
+      );
+    }
+    if (status != null) {
+      return PlaybackFailure(
+        kind: PlaybackFailureKind.remoteMediaFailure,
+        detail: '源站媒体返回异常（HTTP $status）',
+      );
+    }
+    if (failure.transport == 'timeout') {
+      return const PlaybackFailure(
+        kind: PlaybackFailureKind.timeout,
+        detail: '等待源站媒体响应超时',
+      );
+    }
+    if (failure.transport == 'read') {
+      return const PlaybackFailure(
+        kind: PlaybackFailureKind.remoteMediaFailure,
+        detail: '读取源站播放列表失败',
+      );
+    }
+    if (failure.transport != null) {
+      return const PlaybackFailure(
+        kind: PlaybackFailureKind.unknown,
+        detail: '无法连接源站媒体地址',
+      );
+    }
+    return null;
+  }
+
+  static bool _isParserStageError(String lower, String text) {
+    return text.contains('解析器') ||
+        text.contains('解析接口') ||
+        text.contains('播放地址解析') ||
+        text.contains('播放解析');
+  }
+
   static PlaybackFailure classify(
     Object? error, {
     String? kindHint,
@@ -5958,6 +6251,8 @@ class PlaybackErrorText {
     bool hadCandidates = false,
     Duration? elapsed,
     int networkTimeoutSeconds = kPlaybackNetworkTimeoutSeconds,
+    StreamProxyFailure? proxyFailure,
+    String? streamOrigin,
   }) {
     final raw = error == null ? '' : error.toString();
     /*
@@ -6084,6 +6379,49 @@ class PlaybackErrorText {
       );
     }
 
+    final loopbackFailed =
+        lower.contains('127.0.0.1') ||
+        lower.contains('localhost') ||
+        lower.contains('[::1]');
+
+    final connectionRefused =
+        lower.contains('connection refused') || lower.contains('连接被拒绝');
+    final timeoutWindow = Duration(seconds: networkTimeoutSeconds);
+    final withinTimeoutWindow =
+        elapsed != null &&
+        elapsed >= timeoutWindow - kPlaybackTimeoutWindowSlack &&
+        elapsed <= timeoutWindow + kPlaybackTimeoutWindowSlack;
+
+    if (proxyFailure != null && !connectionRefused) {
+      final diagnosed = _classifyProxyFailure(proxyFailure);
+      if (diagnosed != null) return diagnosed;
+    }
+
+    if (_isParserStageError(lower, text) &&
+        !lower.contains('会员') &&
+        !lower.contains('vip') &&
+        !lower.contains('权限') &&
+        !lower.contains('需要登录')) {
+      return PlaybackFailure(
+        kind: PlaybackFailureKind.parserFailure,
+        detail: display,
+      );
+    }
+
+    if (streamOrigin == 'parser' &&
+        lower.contains('failed to open') &&
+        !connectionRefused) {
+      final parserDetail = !loopbackFailed
+          ? display
+          : (withinTimeoutWindow
+                ? '请求解析器返回的播放流超时'
+                : '解析器返回的播放地址无法打开');
+      return PlaybackFailure(
+        kind: PlaybackFailureKind.parserFailure,
+        detail: parserDetail,
+      );
+    }
+
     /*
      * ── ⓪ 先按 **HTTP 状态码** 归因（轨道 H · 2026-10-18 新增）─────────
      *
@@ -6175,10 +6513,6 @@ class PlaybackErrorText {
      *    归成 proxy 本身没错，错的是**「没起来」这个措辞** ——
      *    代理是起来的，只是那一条流打不开。措辞见 `_headline`。
      */
-    final loopbackFailed =
-        lower.contains('127.0.0.1') ||
-        lower.contains('localhost') ||
-        lower.contains('[::1]');
     /*
      * ★★★ 2026-10-25（缺陷⑧第三层）：**先判"等不及"，再判"打不开"**
      *
@@ -6197,11 +6531,6 @@ class PlaybackErrorText {
      * ⚠️ 禁止把下面的表达式改成字面量：门禁 `zz_t1024_player_failure_attribution_test`
      *    会**真的改常量**再跑一次，窗口不跟着走就红。
      */
-    final timeoutWindow = Duration(seconds: networkTimeoutSeconds);
-    final withinTimeoutWindow =
-        elapsed != null &&
-        elapsed >= timeoutWindow - kPlaybackTimeoutWindowSlack &&
-        elapsed <= timeoutWindow + kPlaybackTimeoutWindowSlack;
     if (withinTimeoutWindow &&
         loopbackFailed &&
         lower.contains('failed to open')) {
@@ -6935,4 +7264,85 @@ class SourceCatalog {
     origins: jlist(j['origins'], SourceOrigin.fromJson),
     groups: jlist(j['groups'], SourceOriginGroup.fromJson),
   );
+}
+
+enum SourceAvailabilityStatus {
+  available('可用'),
+  unavailable('不可用'),
+  loginRequired('需登录'),
+  catalogOnly('仅推荐目录'),
+  demoReadonly('示例只读');
+
+  const SourceAvailabilityStatus(this.label);
+
+  final String label;
+}
+
+SourceAvailabilityStatus sourceAvailabilityStatusOf(String raw) {
+  switch (raw.trim().toLowerCase().replaceAll('-', '_')) {
+    case 'available':
+      return SourceAvailabilityStatus.available;
+    case 'login_required':
+    case 'loginrequired':
+      return SourceAvailabilityStatus.loginRequired;
+    case 'catalog_only':
+    case 'catalogonly':
+      return SourceAvailabilityStatus.catalogOnly;
+    case 'demo_readonly':
+    case 'demoreadonly':
+      return SourceAvailabilityStatus.demoReadonly;
+    case 'unavailable':
+    default:
+      return SourceAvailabilityStatus.unavailable;
+  }
+}
+
+class SourceAvailabilityResult {
+  const SourceAvailabilityResult({
+    required this.id,
+    this.name = '',
+    required this.status,
+    this.reachable = false,
+    this.latencyMs,
+    this.reason,
+    this.enabled = true,
+    this.catalogOnly = false,
+  });
+
+  final String id;
+  final String name;
+  final SourceAvailabilityStatus status;
+  final bool reachable;
+  final int? latencyMs;
+  final String? reason;
+  final bool enabled;
+  final bool catalogOnly;
+
+  factory SourceAvailabilityResult.fromJson(Map<String, dynamic> j) {
+    final rawStatus = j['status'] is String ? j['status'] as String : '';
+    final status = rawStatus.trim().isNotEmpty
+        ? sourceAvailabilityStatusOf(rawStatus)
+        : (j['reachable'] == true
+              ? SourceAvailabilityStatus.available
+              : SourceAvailabilityStatus.unavailable);
+    final latencyRaw = j['latencyMs'] ?? j['latency_ms'];
+    final rawReason = (j['reason'] as String?)?.trim();
+    final hasCatalogOnly =
+        j.containsKey('catalogOnly') || j.containsKey('catalog_only');
+    final catalogOnly = hasCatalogOnly
+        ? (j['catalogOnly'] == true || j['catalog_only'] == true)
+        : status == SourceAvailabilityStatus.catalogOnly;
+    return SourceAvailabilityResult(
+      id: '${j['id'] ?? ''}',
+      name: '${j['name'] ?? ''}',
+      status: status,
+      reachable: j['reachable'] is bool
+          ? j['reachable'] as bool
+          : status == SourceAvailabilityStatus.available,
+      latencyMs: latencyRaw is num ? latencyRaw.toInt() : null,
+      reason: (rawReason == null || rawReason.isEmpty) ? null : rawReason,
+      enabled: j['enabled'] as bool? ?? true,
+      catalogOnly: catalogOnly,
+    );
+  }
 }

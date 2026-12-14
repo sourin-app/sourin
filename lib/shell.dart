@@ -114,6 +114,8 @@ import 'core/home_failure_retry.dart';
  * （本项目已因"两套 Material"吃过一次命名冲突的苦）。
  */
 import 'core/models.dart' show Episode, MediaItem, followRemainingByKey;
+import 'core/douban_autoplay_resolver.dart' show DoubanAutoPlayMatch;
+import 'core/home_mode.dart';
 import 'ui/browse_page.dart';
 import 'ui/spatial_nav.dart';
 import 'ui/app_theme.dart';
@@ -121,6 +123,7 @@ import 'ui/theme/theme_pack.dart';
 import 'ui/tokens.dart';
 import 'ui/widgets/app_toast.dart';
 import 'ui/widgets/douban_direct_play_page.dart';
+import 'ui/widgets/home_source_picker_dialog.dart';
 import 'ui/widgets/window_frame.dart';
 // ★ task-17：手机端系统栏（状态栏/导航栏）刷成内容区同色
 import 'ui/system_ui.dart';
@@ -697,6 +700,7 @@ Future<void> main() async {
      * ⚠️ 顺序不能反：必须**先** `UiPrefs.load(dir)`，再 `syncFromPrefs()`。
      */
     PageTransitionStyleStore.syncFromPrefs();
+    HomeModeStore.syncFromPrefs();
 
     /*
      * ★★★ m13655 (B)：还原上次记住的窗口几何（Owner 原话，2026-10-04）
@@ -5138,6 +5142,8 @@ class _ShellPageState extends State<ShellPage>
           isTv: Device.isTv,
           onOpenDetail: _openDetail,
           onDirectPlayCatalogItem: _openCatalogDirectPlay,
+          onDirectPlayItem: _openDirectAutoPlay,
+          onPickSourceAndPlay: _openCinemaSourcePickerAndPlay,
           onOpenProgressDetail: _openProgressDetail,
           onOpenLive: _openLiveChannel,
           onBrowse: _openBrowse,
@@ -6021,6 +6027,50 @@ class _ShellPageState extends State<ShellPage>
     });
   }
 
+  Widget _buildResolvedPlayer(DoubanAutoPlayMatch match) => PlayerPage(
+    provider: match.provider,
+    id: match.mediaId,
+    title: match.title,
+    cover: match.cover,
+    episodeId: match.episodeId,
+    episodeTitle: match.episodeTitle,
+    sourceCode: match.sourceCode,
+    episodes: match.episodes,
+    episodeIndex: match.episodeIndex,
+    isTv: Device.isTv,
+    isTouchOnly: Device.isTouchOnly,
+  );
+
+  void _pushResolvedPlayer(DoubanAutoPlayMatch match) {
+    _playerOpen = true;
+    final gen = ++_playerOpenGen;
+    Navigator.of(context)
+        .push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => _buildResolvedPlayer(match),
+          ),
+        )
+        .whenComplete(() {
+          if (gen == _playerOpenGen) _playerOpen = false;
+        });
+  }
+
+  Future<void> _openCinemaSourcePickerAndPlay(
+    MediaItem item, {
+    String? preferProvider,
+    String? preferProviderName,
+  }) async {
+    debugPrint('[NAV] 影院模式选源播放: ${item.id} (${item.title})');
+    final match = await showHomeSourcePickerDialog(
+      context,
+      item: item,
+      preferProvider: preferProvider,
+      preferProviderName: preferProviderName,
+    );
+    if (!mounted || match == null) return;
+    _pushResolvedPlayer(match);
+  }
+
   void _openCatalogDirectPlay(MediaItem item) {
     debugPrint('[NAV] 豆瓣直达自动寻源播放: ${item.id} (${item.title})');
     _playerOpen = true;
@@ -6036,19 +6086,33 @@ class _ShellPageState extends State<ShellPage>
             if (playerGen == _playerOpenGen) _playerOpen = false;
           });
         },
-        playerBuilder: (match) => PlayerPage(
-          provider: match.provider,
-          id: match.mediaId,
-          title: match.title,
-          cover: match.cover,
-          episodeId: match.episodeId,
-          episodeTitle: match.episodeTitle,
-          sourceCode: match.sourceCode,
-          episodes: match.episodes,
-          episodeIndex: match.episodeIndex,
-          isTv: Device.isTv,
-          isTouchOnly: Device.isTouchOnly,
-        ),
+        playerBuilder: _buildResolvedPlayer,
+      ),
+    );
+
+    Navigator.of(context).push(route).whenComplete(() {
+      if (gen == _playerOpenGen) _playerOpen = false;
+    });
+  }
+
+  void _openDirectAutoPlay(MediaItem item, {String? providerName}) {
+    debugPrint('[NAV] 模式二直达自动寻源播放: ${item.id} (${item.title})');
+    _playerOpen = true;
+    final gen = ++_playerOpenGen;
+
+    final route = MaterialPageRoute<void>(
+      builder: (_) => DoubanDirectPlayPage(
+        item: item,
+        preferCurrentSource: true,
+        currentProviderName: providerName,
+        onPlayerRoutePushed: (playerPopped) {
+          final playerGen = ++_playerOpenGen;
+          _playerOpen = true;
+          playerPopped.whenComplete(() {
+            if (playerGen == _playerOpenGen) _playerOpen = false;
+          });
+        },
+        playerBuilder: _buildResolvedPlayer,
       ),
     );
 

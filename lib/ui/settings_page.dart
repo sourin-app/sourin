@@ -233,6 +233,7 @@ import '../core/source_origin_display.dart';
 import 'widgets/plugin_edit_dialog.dart';
 // ★ 第 06 项：源个性化覆盖层编辑器
 import 'widgets/override_editor_dialog.dart';
+import 'widgets/settings_home_mode_panel.dart';
 import 'widgets/plugin_speedtest.dart';
 import 'widgets/settings_kit.dart';
 // ★ task-55：动画效果选择项（`PageTransitionStyle` / `PageTransitionStyleStore`）
@@ -3109,6 +3110,8 @@ class SettingsPageState extends State<SettingsPage> {
              *    （片头片尾 / 直播源配置 / JS 插件 / 云存储 / 主题 / 关于）
              */
             const SettingsGroupLabel(text: '外观'),
+            const SettingsHomeModePanel(),
+            const SizedBox(height: Sp.x4),
             const SettingsMotionPanel(),
 
             /*

@@ -229,11 +229,19 @@ class DoubanAutoPlayResolver {
 
   static (String, String) _splitMediaKey(String rawId, String fallbackProvider) {
     final trimmed = rawId.trim();
+    final fallback = fallbackProvider.trim();
     final idx = trimmed.indexOf(':');
     if (idx <= 0 || idx + 1 >= trimmed.length) {
-      return (fallbackProvider.trim(), trimmed);
+      return (fallback, trimmed);
     }
-    return (trimmed.substring(0, idx).trim(), trimmed.substring(idx + 1).trim());
+    final prefix = trimmed.substring(0, idx).trim();
+    final rest = trimmed.substring(idx + 1).trim();
+    if (fallback.isNotEmpty &&
+        rest.startsWith('//') &&
+        (prefix == 'http' || prefix == 'https')) {
+      return (fallback, trimmed);
+    }
+    return (prefix, rest);
   }
 
   static String _availabilityKeyFor(String provider, String rawItemId) {
@@ -281,6 +289,8 @@ class DoubanAutoPlayResolver {
     MediaItem catalogItem, {
     void Function(DoubanAutoPlayProgress progress)? onProgress,
     bool Function()? isCancelled,
+    bool preferCurrentSource = false,
+    String? preferProviderName,
   }) async {
     final targetTitle = catalogItem.title.trim();
     if (targetTitle.isEmpty) {
@@ -305,6 +315,8 @@ class DoubanAutoPlayResolver {
     final candidatesByKey = <String, _RankedCandidate>{};
     final probedKeys = <String>{};
     final triedAttempts = <DoubanAutoPlayAttempt>[];
+    var preferredFallbackIssued = false;
+    String? probedPreferredProvider;
 
     final readyCompleter = Completer<void>();
     Completer<void>? arrivalWaiter;
@@ -325,12 +337,132 @@ class DoubanAutoPlayResolver {
 
     bool cancelled() => stopSearch || (isCancelled?.call() ?? false);
 
-    onProgress?.call(
-      DoubanAutoPlayProgress(
-        stage: DoubanAutoPlayStage.searching,
-        message: '正在从已启用源寻找《$targetTitle》可播放线路…',
-      ),
-    );
+    if (preferCurrentSource) {
+      final (prefProvider, prefMediaId) = _splitMediaKey(
+        catalogItem.id,
+        catalogItem.provider ?? '',
+      );
+      final prefAvailKey = _availabilityKeyFor(prefProvider, catalogItem.id);
+      if (prefProvider.isNotEmpty &&
+          prefMediaId.isNotEmpty &&
+          !_isExcludedProvider(prefProvider) &&
+          !_isExcludedProvider(prefAvailKey)) {
+        final explicitName = preferProviderName?.trim();
+        final providerName = formatProviderDisplayName(
+          (explicitName != null && explicitName.isNotEmpty)
+              ? explicitName
+              : prefProvider,
+          providerId: prefAvailKey,
+        );
+        final prefKey = '$prefProvider|$prefMediaId';
+        final prefCandidate = _RankedCandidate(
+          key: prefKey,
+          provider: prefProvider,
+          availabilityKey: prefAvailKey,
+          providerName: providerName,
+          mediaId: prefMediaId,
+          title: targetTitle,
+          cover: catalogItem.cover,
+          similarity: 1.0,
+          arrivalOrder: -1,
+        );
+
+        probedKeys.add(prefKey);
+        candidatesByKey[prefKey] = prefCandidate;
+        probedPreferredProvider = prefProvider;
+        searchedSources = 1;
+
+        onProgress?.call(
+          DoubanAutoPlayProgress(
+            stage: DoubanAutoPlayStage.probing,
+            message: '正在连接「$providerName」直接起播…',
+            searchedSources: 1,
+            candidateCount: 1,
+            triedCount: 0,
+            currentProviderName: providerName,
+          ),
+        );
+
+        if (cancelled()) {
+          stopSearch = true;
+          return const DoubanAutoPlayResult(
+            failureReason: '已取消自动寻源',
+            searchedSources: 1,
+            matchedCandidates: 1,
+          );
+        }
+
+        final prefOutcome = await _probeCandidate(
+          prefCandidate,
+          fallbackCover: catalogItem.cover,
+          runDetail: runDetail,
+          runEpisodes: runEpisodes,
+          runResolve: runResolve,
+          isCancelled: cancelled,
+        );
+
+        if (cancelled()) {
+          stopSearch = true;
+          return DoubanAutoPlayResult(
+            failureReason: '已取消自动寻源',
+            searchedSources: searchedSources,
+            matchedCandidates: candidatesByKey.length,
+            triedAttempts: List<DoubanAutoPlayAttempt>.unmodifiable(triedAttempts),
+          );
+        }
+
+        if (prefOutcome.match != null) {
+          final resolved = prefOutcome.match!;
+          onProgress?.call(
+            DoubanAutoPlayProgress(
+              stage: DoubanAutoPlayStage.resolved,
+              message: '已定位可播放源「${resolved.providerName}」，正在进入播放…',
+              searchedSources: 1,
+              candidateCount: 1,
+              triedCount: 1,
+              currentProviderName: resolved.providerName,
+            ),
+          );
+          return DoubanAutoPlayResult(
+            match: resolved,
+            searchedSources: 1,
+            matchedCandidates: 1,
+          );
+        }
+
+        final reason = prefOutcome.failureReason ?? '线路不可用';
+        triedAttempts.add(
+          DoubanAutoPlayAttempt(
+            provider: prefCandidate.provider,
+            providerName: prefCandidate.providerName,
+            mediaId: prefCandidate.mediaId,
+            title: prefCandidate.title,
+            similarity: prefCandidate.similarity,
+            reason: reason,
+          ),
+        );
+        preferredFallbackIssued = true;
+        onProgress?.call(
+          DoubanAutoPlayProgress(
+            stage: DoubanAutoPlayStage.searching,
+            message: '「$providerName」不可用（$reason），正在按可用性检测结果自动回退其他源…',
+            searchedSources: searchedSources,
+            candidateCount: candidatesByKey.length,
+            triedCount: triedAttempts.length,
+            currentProviderName: providerName,
+          ),
+        );
+      }
+    }
+
+    if (!preferredFallbackIssued) {
+      onProgress?.call(
+        DoubanAutoPlayProgress(
+          stage: DoubanAutoPlayStage.searching,
+          message: '正在从已启用源寻找《$targetTitle》可播放线路…',
+        ),
+      );
+    }
 
     final searchFuture = () async {
       try {
@@ -343,15 +475,21 @@ class DoubanAutoPlayResolver {
           if (_isExcludedProvider(ev.provider)) {
             return true;
           }
-          searchedSources++;
+          if (ev.provider != probedPreferredProvider) {
+            searchedSources++;
+          }
           if (ev.kind == SearchEventKind.hit && ev.items.isNotEmpty) {
             final rankedItems = rankItemsByTitleDesc(targetTitle, ev.items);
+            var addedAny = false;
             for (final item in rankedItems.take(3)) {
               final (provider, mediaId) = _splitMediaKey(item.id, ev.provider);
               if (mediaId.isEmpty || _isExcludedProvider(provider)) continue;
               final availKey = _availabilityKeyFor(provider, item.id);
               if (_isExcludedProvider(availKey)) continue;
               final key = '$provider|$mediaId';
+              // Skip already-probed candidates (such as a failed preferred source) so
+              // they neither re-probe nor end initialWaitWindow prematurely.
+              if (probedKeys.contains(key)) continue;
               final sim = titleSimilarity(targetTitle, item.title);
               final existing = candidatesByKey[key];
               if (existing != null && existing.similarity >= sim) continue;
@@ -371,11 +509,14 @@ class DoubanAutoPlayResolver {
                 arrivalOrder: arrivalCounter++,
               );
               candidatesByKey[key] = cand;
+              addedAny = true;
               if (_isFastHighConfidence(cand)) {
                 notifyReady();
               }
             }
-            notifyArrival();
+            if (addedAny) {
+              notifyArrival();
+            }
           }
           return !cancelled();
         });

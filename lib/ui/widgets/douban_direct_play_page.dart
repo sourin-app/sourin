@@ -17,12 +17,16 @@ class DoubanDirectPlayPage extends StatefulWidget {
     required this.playerBuilder,
     this.resolver = const DoubanAutoPlayResolver(),
     this.onPlayerRoutePushed,
+    this.preferCurrentSource = false,
+    this.currentProviderName,
   });
 
   final MediaItem item;
   final Widget Function(DoubanAutoPlayMatch match) playerBuilder;
   final DoubanAutoPlayResolver resolver;
   final void Function(Future<void> playerPopped)? onPlayerRoutePushed;
+  final bool preferCurrentSource;
+  final String? currentProviderName;
 
   @override
   State<DoubanDirectPlayPage> createState() => _DoubanDirectPlayPageState();
@@ -50,16 +54,35 @@ class _DoubanDirectPlayPageState extends State<DoubanDirectPlayPage> {
     return 'csp-douban';
   }
 
-  @override
-  void initState() {
-    super.initState();
+  DoubanAutoPlayProgress _initialProgress() {
     final title = widget.item.title.trim();
-    _progress = DoubanAutoPlayProgress(
+    if (widget.preferCurrentSource) {
+      return DoubanAutoPlayProgress(
+        stage: DoubanAutoPlayStage.probing,
+        message: title.isEmpty ? '正在连接当前源播放…' : '正在连接当前源播放《$title》…',
+      );
+    }
+    return DoubanAutoPlayProgress(
       stage: DoubanAutoPlayStage.searching,
       message: title.isEmpty
           ? '正在从已启用源寻找可播放线路…'
           : '正在从已启用源寻找《$title》可播放线路…',
     );
+  }
+
+  String get _manualSwitchProviderName {
+    final explicit = widget.currentProviderName?.trim();
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    return formatProviderDisplayName(
+      _catalogProviderId,
+      providerId: _catalogProviderId,
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _progress = _initialProgress();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !_cancelled) {
         unawaited(_startResolve());
@@ -85,20 +108,18 @@ class _DoubanDirectPlayPageState extends State<DoubanDirectPlayPage> {
   Future<void> _startResolve() async {
     final epoch = ++_runEpoch;
     _cancelled = false;
-    final title = widget.item.title.trim();
     if (mounted) {
       setState(() {
         _loading = true;
         _failureResult = null;
-        _progress = DoubanAutoPlayProgress(
-          stage: DoubanAutoPlayStage.searching,
-          message: '正在从已启用源寻找《$title》可播放线路…',
-        );
+        _progress = _initialProgress();
       });
     }
 
     final result = await widget.resolver.resolve(
       widget.item,
+      preferCurrentSource: widget.preferCurrentSource,
+      preferProviderName: widget.currentProviderName,
       isCancelled: () => _cancelled || !mounted || epoch != _runEpoch,
       onProgress: (p) {
         if (!mounted || _cancelled || epoch != _runEpoch) return;
@@ -130,7 +151,7 @@ class _DoubanDirectPlayPageState extends State<DoubanDirectPlayPage> {
       context,
       title: widget.item.title,
       currentProvider: _catalogProviderId,
-      currentProviderName: '豆瓣推荐',
+      currentProviderName: _manualSwitchProviderName,
     );
     if (!mounted || pick == null) return;
 

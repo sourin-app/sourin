@@ -237,6 +237,19 @@ class UiPrefs {
     }
   }
 
+  static const homeModeKey = 'dsh.homeMode';
+
+  static String get homeMode => _data[homeModeKey] ?? 'classic';
+
+  static void setHomeMode(String mode) {
+    final normalized = mode.trim();
+    if (normalized.isEmpty || normalized == 'classic') {
+      remove(homeModeKey);
+    } else {
+      set(homeModeKey, normalized);
+    }
+  }
+
   // ══════════════════════════════════════════════════════════════════
   //  ★★★ Owner 第 12 条：自定义直播源分组
   // ══════════════════════════════════════════════════════════════════

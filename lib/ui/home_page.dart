@@ -58,6 +58,8 @@ import 'widgets/miuix_controls.dart' as ui;
 import '../core/disk_cache.dart';
 import '../core/ffi.dart' show HealthLease, SourinCore, userErrorText;
 import '../core/home_failure_retry.dart';
+import '../core/home_mode.dart';
+import '../core/provider_display.dart';
 import '../core/json_utils.dart' show jmapOrNull, jmap, jlist;
 import '../core/snapshot_cover_codec.dart';
 import '../core/sourin_api.dart';
@@ -67,6 +69,8 @@ import '../core/ui_prefs.dart';
 import 'live_availability.dart';
 import 'browse_page.dart';
 import 'tokens.dart';
+import 'widgets/app_menu.dart';
+import 'widgets/home_cinema_view.dart';
 import 'widgets/fade_in_sliver.dart';
 import 'widgets/poster_card.dart';
 import 'widgets/press_feedback.dart';
@@ -1004,6 +1008,8 @@ class HomePage extends StatefulWidget {
     super.key,
     this.onOpenDetail,
     this.onDirectPlayCatalogItem,
+    this.onDirectPlayItem,
+    this.onPickSourceAndPlay,
     this.onOpenProgressDetail,
     this.onOpenLive,
     this.onBrowse,
@@ -1023,6 +1029,16 @@ class HomePage extends StatefulWidget {
 
   /// 点击仅推荐榜单源（如豆瓣推荐）卡片时跳过源详情，直接进入自动寻源播放
   final void Function(MediaItem item)? onDirectPlayCatalogItem;
+
+  /// 模式 2（直接播放）：点击普通源作品卡片时优先连接当前源起播，失败自动跨源回退
+  final void Function(MediaItem item, {String? providerName})? onDirectPlayItem;
+
+  /// 模式 1（影院大图）：点击焦点大图或海报卡片时弹出选源播放面板直达播放器
+  final void Function(
+    MediaItem item, {
+    String? preferProvider,
+    String? preferProviderName,
+  })? onPickSourceAndPlay;
 
   /// Opens the same detail route while retaining the clicked history episode.
   final void Function(String provider, String id, String episodeId)?
@@ -1149,6 +1165,7 @@ class HomePageState extends State<HomePage> {
   /// ```
   /// ⇒ 按源分表，语义上根本不可能串台。
   final Map<String, Set<String>> _loadedBy = <String, Set<String>>{};
+  final Set<String> _cinemaFavoriteIds = <String>{};
 
   bool _loading = true;
   String? _error;
@@ -1506,9 +1523,15 @@ class HomePageState extends State<HomePage> {
     WebHomeController.instance
       ..addListener(_onWebHomeChanged)
       ..ensureLoaded();
+    HomeModeStore.current.addListener(_onHomeModeChanged);
   }
 
   void _onWebHomeChanged() {
+    if (_disposed) return;
+    if (mounted) setState(() {});
+  }
+
+  void _onHomeModeChanged() {
     if (_disposed) return;
     if (mounted) setState(() {});
   }
@@ -1518,6 +1541,7 @@ class HomePageState extends State<HomePage> {
     // ★ task-11：先置 flag 再 super —— 异步回来的后台刷新会看它
     _disposed = true;
     WebHomeController.instance.removeListener(_onWebHomeChanged);
+    HomeModeStore.current.removeListener(_onHomeModeChanged);
     _scrollController.dispose();
     super.dispose();
   }
@@ -2454,7 +2478,151 @@ class HomePageState extends State<HomePage> {
       widget.onDirectPlayCatalogItem!(item);
       return;
     }
+    final mode = HomeModeStore.current.value;
+    if (mode == HomeLayoutMode.direct && widget.onDirectPlayItem != null) {
+      final providerName = manifest != null
+          ? formatProviderDisplayName(manifest.name, providerId: manifest.id)
+          : formatProviderDisplayName(
+              effectiveProvider,
+              providerId: effectiveProvider,
+            );
+      widget.onDirectPlayItem!(item, providerName: providerName);
+      return;
+    }
     widget.onOpenDetail?.call(provider, id);
+  }
+
+  void _openCinemaPickSource(MediaItem item) {
+    final (provider, id) = _splitKey(item.id);
+    final effectiveProvider = provider.isNotEmpty
+        ? provider
+        : (item.provider?.trim().isNotEmpty == true
+              ? item.provider!.trim()
+              : _currentSource);
+    if (item.note?.trim() == '目录' && provider.isNotEmpty && id.isNotEmpty) {
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => BrowsePage(
+            provider: provider,
+            categoryId: id,
+            title: item.title,
+            onOpenDetail: widget.onOpenDetail,
+            isTv: widget.isTv,
+            isDirectory: true,
+          ),
+        ),
+      );
+      return;
+    }
+    final manifest =
+        _enabled.where((p) => p.id == effectiveProvider).firstOrNull;
+    final isCatalog =
+        effectiveProvider.toLowerCase() == 'csp-douban' ||
+        (manifest != null && isCatalogOnlyProvider(manifest));
+    if (widget.onPickSourceAndPlay != null) {
+      final preferProvider = isCatalog ? null : effectiveProvider;
+      final preferProviderName = preferProvider == null
+          ? null
+          : (manifest != null
+                ? formatProviderDisplayName(
+                    manifest.name,
+                    providerId: manifest.id,
+                  )
+                : formatProviderDisplayName(
+                    preferProvider,
+                    providerId: preferProvider,
+                  ));
+      widget.onPickSourceAndPlay!(
+        item,
+        preferProvider: preferProvider,
+        preferProviderName: preferProviderName,
+      );
+      return;
+    }
+    if (isCatalog && widget.onDirectPlayCatalogItem != null) {
+      widget.onDirectPlayCatalogItem!(item);
+      return;
+    }
+    widget.onOpenDetail?.call(provider, id);
+  }
+
+  Future<void> _toggleCinemaFavorite(MediaItem item) async {
+    final (provider, rawId) = _splitKey(item.id);
+    final effectiveProvider = provider.isNotEmpty
+        ? provider
+        : (item.provider?.trim().isNotEmpty == true
+              ? item.provider!.trim()
+              : _currentSource);
+    final mediaId = rawId.trim().isNotEmpty ? rawId.trim() : item.id.trim();
+    if (effectiveProvider.isEmpty || mediaId.isEmpty) return;
+    final wasFav = _cinemaFavoriteIds.contains(item.id);
+    setState(() {
+      if (wasFav) {
+        _cinemaFavoriteIds.remove(item.id);
+      } else {
+        _cinemaFavoriteIds.add(item.id);
+      }
+    });
+    try {
+      await SourinApi.setFavorite(
+        effectiveProvider,
+        mediaId,
+        on: !wasFav,
+        title: item.title,
+        cover: item.cover,
+      );
+      unawaited(_shelfKey.currentState?.load() ?? Future<void>.value());
+    } catch (_) {
+      if (!mounted || _disposed) return;
+      setState(() {
+        if (wasFav) {
+          _cinemaFavoriteIds.add(item.id);
+        } else {
+          _cinemaFavoriteIds.remove(item.id);
+        }
+      });
+    }
+  }
+
+  Widget _buildHomeModeMenuButton(BuildContext context) {
+    final mode = HomeModeStore.current.value;
+    final colors = Theme.of(context).colorScheme;
+    return AppMenuButton<HomeLayoutMode>(
+      key: const ValueKey<String>('home-mode-switch-button'),
+      tooltip: '首页模式：${mode.label}',
+      icon: AppIcons.tune,
+      iconSize: 18,
+      items: [
+        for (final m in HomeLayoutMode.values)
+          AppMenuItem<HomeLayoutMode>(
+            value: m,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 18,
+                  child: m == mode
+                      ? Icon(AppIcons.check, size: 15, color: colors.primary)
+                      : null,
+                ),
+                const SizedBox(width: Sp.x1),
+                Text(
+                  m.label,
+                  style: TextStyle(
+                    fontSize: FontSizes.sm,
+                    fontWeight: m == mode
+                        ? FontWeights.semibold
+                        : FontWeights.regular,
+                    color: m == mode ? colors.primary : colors.onSurface,
+                    letterSpacing: 0,
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+      onSelected: HomeModeStore.set,
+    );
   }
 
   /// ★★ task-11 探针：当前**已经建到树上**的卡片元素数（用户真能看到的那些）
@@ -2544,6 +2712,72 @@ class HomePageState extends State<HomePage> {
       group.sections.any((section) =>
         _sectionErrors.containsKey('${group.provider}::${section.id}') &&
         _itemsOf(group.provider, section.id).isNotEmpty));
+
+    final homeMode = HomeModeStore.current.value;
+    if (homeMode == HomeLayoutMode.cinema) {
+      Widget? errorBanner;
+      if (!_loading && _error != null) {
+        errorBanner = _SourceFailureCard(
+          count: 0,
+          title: _providerListError
+              ? hasVisibleSections
+                    ? '正在显示上次内容，内容源列表读取失败'
+                    : '内容源列表读取失败'
+              : hasVisibleSections
+              ? '正在显示上次缓存，本次刷新失败'
+              : '${_enabled.where((source) => source.id == _currentSource).firstOrNull?.name ?? '当前源'} · 加载失败',
+          message: _error!,
+          retrying: _manualRefreshes.contains(_currentSource),
+          onRetry: _refreshCurrentSource,
+        );
+      } else if (!_loading && failures.isNotEmpty) {
+        errorBanner = _SourceFailureCard(
+          count: failures.length,
+          title: failedSectionsKeepContent ? '正在显示上次缓存，本次刷新失败' : null,
+          message: failures.first,
+          retrying: _retryingSources.contains(_currentSource),
+          onRetry: () => _retryFailedSections(_currentSource),
+        );
+      }
+      final showEmpty =
+          !_loading && !hasVisibleSections && _error == null && failures.isEmpty;
+      return HomeCinemaView(
+        enabledSources: _enabled,
+        currentSource: _currentSource,
+        groups: _groups,
+        itemsOf: _itemsOf,
+        isSectionLoading: (provider, sectionId) =>
+            !_sectionItems.containsKey('$provider::$sectionId') &&
+            !(_loadedBy[provider]?.contains(sectionId) ?? false),
+        onSelectSource: _switchSource,
+        onRefresh: _refreshCurrentSource,
+        onPickSourceAndPlay: _openCinemaPickSource,
+        discoveryNotice: SourceDiscoveryEntry(
+          noticeOnly: true,
+          onSourcesChanged: () =>
+              loadAll(force: true, reason: 'github-source-enabled'),
+        ),
+        myShelf: MyShelf(
+          key: _shelfKey,
+          compact: true,
+          isTv: widget.isTv,
+          onPlay: widget.onShelfPlay,
+          onOpenDetail: widget.onOpenDetail,
+          onOpenProgressDetail: widget.onOpenProgressDetail,
+          onSeeAll: widget.onSeeAllShelf,
+        ),
+        onBrowse: widget.onBrowse,
+        modeSwitchButton: _buildHomeModeMenuButton(context),
+        refreshing: _manualRefreshes.contains(_currentSource),
+        loading: _loading,
+        errorBanner: errorBanner,
+        emptyState: showEmpty ? _buildEmptyState() : null,
+        isTv: widget.isTv,
+        scrollController: _scrollController,
+        favoriteIds: _cinemaFavoriteIds,
+        onToggleFavorite: _toggleCinemaFavorite,
+      );
+    }
 
     /*
      * ══════════════════════════════════════════════════════════════════
@@ -2708,6 +2942,8 @@ class HomePageState extends State<HomePage> {
                       onRefresh: _currentSource.isEmpty
                           ? null
                           : _refreshCurrentSource,
+                      modeSwitchButton: _buildHomeModeMenuButton(context),
+                      homeMode: homeMode,
                     ),
                   ),
 
@@ -2873,11 +3109,15 @@ class _StickySourceBar extends SliverPersistentHeaderDelegate {
     required this.visibleCount,
     this.refreshing = false,
     this.onRefresh,
+    this.modeSwitchButton,
+    this.homeMode = HomeLayoutMode.classic,
   });
 
   final SourceBar child;
   final bool refreshing;
   final VoidCallback? onRefresh;
+  final Widget? modeSwitchButton;
+  final HomeLayoutMode homeMode;
 
   /// ★★★ 本次实际使用的 extent（见 [extentFor]）
   late final double _extentNow = extentFor(visibleCount);
@@ -3013,20 +3253,26 @@ class _StickySourceBar extends SliverPersistentHeaderDelegate {
     if (_extentNow == 0) return child;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
-      child: onRefresh == null
+      child: (onRefresh == null && modeSwitchButton == null)
           ? child
           : Row(
               children: [
                 Expanded(child: child),
-                const SizedBox(width: Sp.x2),
-                ui.IconButton(
-                  key: const ValueKey('home-refresh-current-source'),
-                  tooltip: '刷新当前源',
-                  onPressed: refreshing ? null : onRefresh,
-                  icon: refreshing
-                      ? const AppInlineSpinner()
-                      : const Icon(AppIcons.refresh),
-                ),
+                if (onRefresh != null) ...[
+                  const SizedBox(width: Sp.x2),
+                  ui.IconButton(
+                    key: const ValueKey('home-refresh-current-source'),
+                    tooltip: '刷新当前源',
+                    onPressed: refreshing ? null : onRefresh,
+                    icon: refreshing
+                        ? const AppInlineSpinner()
+                        : const Icon(AppIcons.refresh),
+                  ),
+                ],
+                if (modeSwitchButton != null) ...[
+                  const SizedBox(width: Sp.x1),
+                  modeSwitchButton!,
+                ],
               ],
             ),
     );
@@ -3040,6 +3286,8 @@ class _StickySourceBar extends SliverPersistentHeaderDelegate {
       old._extentNow != _extentNow ||
       refreshing != old.refreshing ||
       onRefresh != old.onRefresh ||
+      homeMode != old.homeMode ||
+      (modeSwitchButton == null) != (old.modeSwitchButton == null) ||
       !child.hasSameConfiguration(old.child);
 }
 

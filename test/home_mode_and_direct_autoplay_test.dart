@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' hide Page;
 
 import 'package:sourin_spike/core/douban_autoplay_resolver.dart';
+import 'package:sourin_spike/core/home_click_action.dart';
 import 'package:sourin_spike/core/home_mode.dart';
 import 'package:sourin_spike/core/source_origin_display.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
@@ -30,6 +31,7 @@ void main() {
   setUp(() {
     UiPrefs.debugResetForTest();
     HomeModeStore.resetForTest();
+    HomeClickActionStore.resetForTest();
     SourceOriginRegistry.debugReset();
     SourceAvailabilityStore.clear();
     DoubanAutoPlayResolver.debugResetRunners();
@@ -43,28 +45,33 @@ void main() {
     SourceAvailabilityStore.clear();
     UiPrefs.debugResetForTest();
     HomeModeStore.resetForTest();
+    HomeClickActionStore.resetForTest();
   });
 
-  group('1. UiPrefs.homeMode 与 HomeModeStore', () {
-    test('默认值、文案、切换持久化与默认值不落盘垃圾键', () {
+  group('1. UiPrefs.homeMode / homeClickAction 与 Store 持久化', () {
+    test('首页布局仅两档、兼容旧 direct 映射与默认不落盘垃圾键', () {
       expect(UiPrefs.homeMode, 'classic');
       expect(UiPrefs.get(UiPrefs.homeModeKey), isNull);
       expect(HomeModeStore.current.value, HomeLayoutMode.classic);
+      expect(HomeLayoutMode.values, const [
+        HomeLayoutMode.classic,
+        HomeLayoutMode.cinema,
+      ]);
 
-      expect(HomeLayoutMode.classic.label, '经典详情');
+      expect(HomeLayoutMode.classic.label, '经典');
       expect(HomeLayoutMode.classic.shortLabel, '经典');
       expect(HomeLayoutMode.cinema.label, '影院大图');
       expect(HomeLayoutMode.cinema.shortLabel, '影院');
-      expect(HomeLayoutMode.direct.label, '直接播放');
-      expect(HomeLayoutMode.direct.shortLabel, '直播');
 
-      expect(HomeLayoutMode.fromName('classic'), HomeLayoutMode.classic);
-      expect(HomeLayoutMode.fromName('cinema'), HomeLayoutMode.cinema);
-      expect(HomeLayoutMode.fromName('direct'), HomeLayoutMode.direct);
-      expect(HomeLayoutMode.fromName('  direct  '), HomeLayoutMode.direct);
-      expect(HomeLayoutMode.fromName(''), HomeLayoutMode.classic);
-      expect(HomeLayoutMode.fromName(null), HomeLayoutMode.classic);
-      expect(HomeLayoutMode.fromName('unknown_mode'), HomeLayoutMode.classic);
+      expect(HomeLayoutMode.parse('classic'), HomeLayoutMode.classic);
+      expect(HomeLayoutMode.parse('cinema'), HomeLayoutMode.cinema);
+      // 旧值 'direct' 平滑兼容映射为 classic
+      expect(HomeLayoutMode.parse('direct'), HomeLayoutMode.classic);
+      expect(HomeLayoutMode.parse('  direct  '), HomeLayoutMode.classic);
+      expect(HomeLayoutMode.fromName('direct'), HomeLayoutMode.classic);
+      expect(HomeLayoutMode.parse(''), HomeLayoutMode.classic);
+      expect(HomeLayoutMode.parse(null), HomeLayoutMode.classic);
+      expect(HomeLayoutMode.parse('unknown_mode'), HomeLayoutMode.classic);
 
       var notifications = 0;
       void listener() => notifications++;
@@ -81,23 +88,47 @@ void main() {
       HomeModeStore.set(HomeLayoutMode.cinema);
       expect(notifications, 1);
 
-      HomeModeStore.set(HomeLayoutMode.direct);
-      expect(HomeModeStore.current.value, HomeLayoutMode.direct);
-      expect(UiPrefs.homeMode, 'direct');
-      expect(notifications, 2);
-
       // 切回 classic 清除存储键，不留默认垃圾键
       HomeModeStore.set(HomeLayoutMode.classic);
       expect(HomeModeStore.current.value, HomeLayoutMode.classic);
       expect(UiPrefs.homeMode, 'classic');
       expect(UiPrefs.get(UiPrefs.homeModeKey), isNull);
-      expect(notifications, 3);
+      expect(notifications, 2);
 
       UiPrefs.setHomeMode('   ');
       expect(UiPrefs.get(UiPrefs.homeModeKey), isNull);
     });
 
-    test('syncFromPrefs 同步持久化值并对未知值容错回退 classic', () async {
+    test('HomeClickActionStore 持久化与默认值清理', () async {
+      expect(UiPrefs.homeClickAction, 'autoPlay');
+      expect(UiPrefs.get(UiPrefs.homeClickActionKey), isNull);
+      expect(HomeClickActionStore.current.value, HomeClickAction.autoPlay);
+
+      expect(HomeClickAction.parse('autoPlay'), HomeClickAction.autoPlay);
+      expect(HomeClickAction.parse('detail'), HomeClickAction.detail);
+      expect(HomeClickAction.parse('unknown'), HomeClickAction.autoPlay);
+
+      var notifications = 0;
+      void listener() => notifications++;
+      HomeClickActionStore.current.addListener(listener);
+      addTearDown(() => HomeClickActionStore.current.removeListener(listener));
+
+      HomeClickActionStore.set(HomeClickAction.detail);
+      expect(HomeClickActionStore.current.value, HomeClickAction.detail);
+      expect(UiPrefs.homeClickAction, 'detail');
+      expect(UiPrefs.get(UiPrefs.homeClickActionKey), 'detail');
+      expect(notifications, 1);
+
+      HomeClickActionStore.set(HomeClickAction.detail);
+      expect(notifications, 1);
+
+      HomeClickActionStore.set(HomeClickAction.autoPlay);
+      expect(HomeClickActionStore.current.value, HomeClickAction.autoPlay);
+      expect(UiPrefs.get(UiPrefs.homeClickActionKey), isNull);
+      expect(notifications, 2);
+    });
+
+    test('syncFromPrefs 同步持久化值并兼容旧 direct 配置', () async {
       final tempDir = Directory.systemTemp.createTempSync(
         'sourin_home_mode_test_',
       );
@@ -108,17 +139,27 @@ void main() {
       });
 
       await UiPrefs.load(tempDir.path);
-      HomeModeStore.set(HomeLayoutMode.direct);
+      HomeModeStore.set(HomeLayoutMode.cinema);
+      HomeClickActionStore.set(HomeClickAction.detail);
       await UiPrefs.flush();
 
       UiPrefs.debugResetForTest();
       HomeModeStore.resetForTest(HomeLayoutMode.classic);
-      expect(HomeModeStore.current.value, HomeLayoutMode.classic);
+      HomeClickActionStore.resetForTest(HomeClickAction.autoPlay);
 
       await UiPrefs.load(tempDir.path);
       HomeModeStore.syncFromPrefs();
-      expect(HomeModeStore.current.value, HomeLayoutMode.direct);
-      expect(UiPrefs.homeMode, 'direct');
+      HomeClickActionStore.syncFromPrefs();
+      expect(HomeModeStore.current.value, HomeLayoutMode.cinema);
+      expect(HomeClickActionStore.current.value, HomeClickAction.detail);
+
+      // 历史旧值 'direct' 映射到 classic + autoPlay
+      UiPrefs.set(UiPrefs.homeModeKey, 'direct');
+      UiPrefs.remove(UiPrefs.homeClickActionKey);
+      HomeModeStore.syncFromPrefs();
+      HomeClickActionStore.syncFromPrefs();
+      expect(HomeModeStore.current.value, HomeLayoutMode.classic);
+      expect(HomeClickActionStore.current.value, HomeClickAction.autoPlay);
 
       // 写入未知值时回退到 classic
       UiPrefs.set(UiPrefs.homeModeKey, 'corrupted-layout');
@@ -438,6 +479,118 @@ void main() {
       expect(probedProviders, isNot(contains('csp-douban')));
       expect(probedProviders, isNot(contains('custom-rank')));
     });
+
+    test('d) 命中本地观看历史时优先按历史源与历史剧集续播（支持精确 ID 与片名匹配）', () async {
+      var searchCalls = 0;
+      final resolvedReqEpIds = <String>[];
+
+      final resolver = DoubanAutoPlayResolver(
+        historyRunner: ({limit = 100}) async => const [
+          HistoryEntry(
+            key: 'csp-hist:777',
+            provider: 'csp-hist',
+            nativeId: '777',
+            title: '漫长的季节',
+            episodeTitle: '第6集',
+            position: 420,
+            duration: 3600,
+            watchedAt: 2000,
+          ),
+        ],
+        progressRunner: (provider, id) async => Progress(
+          key: '$provider:$id:ep-6',
+          provider: provider,
+          nativeId: id,
+          title: '漫长的季节',
+          episodeId: 'ep-6',
+          episodeTitle: '第6集',
+          position: 435,
+          duration: 3600,
+        ),
+        enabledProvidersRunner: () async => const <String>{'csp-hist'},
+        searchRunner: (_, _) async => searchCalls++,
+        detailRunner: (provider, id) async {
+          expect(provider, 'csp-hist');
+          expect(id, '777');
+          return MediaDetail(
+            id: '$provider:$id',
+            title: '漫长的季节',
+            episodes: const [
+              Episode(id: 'ep-1', title: '第1集', index: 1),
+              Episode(id: 'ep-6', title: '第6集', index: 6),
+              Episode(id: 'ep-7', title: '第7集', index: 7),
+            ],
+          );
+        },
+        resolveRunner: (provider, episodeId, {req}) async {
+          resolvedReqEpIds.add(episodeId);
+          return const [
+            StreamCandidate(url: 'https://cdn.example.com/season-ep6.m3u8'),
+          ];
+        },
+      );
+
+      // 从豆瓣目录卡片进入，凭片名命中历史源 csp-hist 第6集续播
+      final result = await resolver.resolve(
+        const MediaItem(
+          id: 'csp-douban:999',
+          provider: 'csp-douban',
+          title: '漫长的季节',
+        ),
+      );
+
+      expect(searchCalls, 0);
+      expect(result.isSuccess, isTrue);
+      expect(result.match!.fromHistory, isTrue);
+      expect(result.match!.provider, 'csp-hist');
+      expect(result.match!.mediaId, '777');
+      expect(result.match!.episodeId, 'ep-6');
+      expect(result.match!.episodeIndex, 1);
+      expect(result.match!.resumePosition, 435);
+      expect(result.match!.historyEntry?.key, 'csp-hist:777');
+      expect(resolvedReqEpIds, ['ep-6']);
+    });
+
+    test('e) 历史源已被禁用时跳过历史并正常走当前源或跨源回退', () async {
+      final resolver = DoubanAutoPlayResolver(
+        historyRunner: ({limit = 100}) async => const [
+          HistoryEntry(
+            key: 'csp-disabled:1',
+            provider: 'csp-disabled',
+            nativeId: '1',
+            title: '庆余年',
+            episodeTitle: '第3集',
+            watchedAt: 3000,
+          ),
+        ],
+        enabledProvidersRunner: () async => const <String>{'csp-alpha'},
+        searchRunner: (_, _) async {},
+        detailRunner: (provider, id) async {
+          expect(provider, 'csp-alpha');
+          return MediaDetail(
+            id: '$provider:$id',
+            title: '庆余年',
+            episodes: const [Episode(id: 'ep-1', title: '第1集', index: 1)],
+          );
+        },
+        resolveRunner: (_, _, {req}) async => const [
+          StreamCandidate(url: 'https://cdn.example.com/qyn.m3u8'),
+        ],
+      );
+
+      final result = await resolver.resolve(
+        const MediaItem(
+          id: 'csp-alpha:2',
+          provider: 'csp-alpha',
+          title: '庆余年',
+        ),
+        preferCurrentSource: true,
+      );
+
+      expect(result.isSuccess, isTrue);
+      expect(result.match!.fromHistory, isFalse);
+      expect(result.match!.provider, 'csp-alpha');
+    });
   });
 
   group('3. DoubanDirectPlayPage preferCurrentSource', () {
@@ -674,17 +827,23 @@ void main() {
   });
 
   group('4. SettingsHomeModePanel', () {
-    testWidgets('点击切换三种首页模式并实时更新 HomeModeStore 与 UiPrefs', (tester) async {
+    testWidgets('展示并切换两档首页布局与两档点击作品行为，实时更新 Store 与 UiPrefs', (
+      tester,
+    ) async {
       await tester.pumpWidget(
         _host(const SingleChildScrollView(child: SettingsHomeModePanel())),
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('首页模式'), findsOneWidget);
+      expect(find.text('首页与点击行为'), findsOneWidget);
+      expect(find.text('首页布局'), findsOneWidget);
+      expect(find.text('点击作品行为'), findsOneWidget);
       expect(find.text(HomeLayoutMode.classic.label), findsOneWidget);
       expect(find.text(HomeLayoutMode.cinema.label), findsOneWidget);
-      expect(find.text(HomeLayoutMode.direct.label), findsOneWidget);
       expect(find.text(HomeLayoutMode.classic.description), findsOneWidget);
+      expect(find.text(HomeClickAction.autoPlay.label), findsOneWidget);
+      expect(find.text(HomeClickAction.detail.label), findsOneWidget);
+      expect(find.text(HomeClickAction.autoPlay.description), findsOneWidget);
 
       final descText = tester.widget<Text>(
         find.byKey(const ValueKey<String>('settings-home-mode-description')),
@@ -702,6 +861,17 @@ void main() {
             .selected,
         isTrue,
       );
+      expect(
+        tester
+            .widget<SettingsGesturePill>(
+              find.widgetWithText(
+                SettingsGesturePill,
+                HomeClickAction.autoPlay.label,
+              ),
+            )
+            .selected,
+        isTrue,
+      );
 
       // 切换到影院大图
       await tester.tap(find.text(HomeLayoutMode.cinema.label));
@@ -709,48 +879,42 @@ void main() {
       expect(HomeModeStore.current.value, HomeLayoutMode.cinema);
       expect(UiPrefs.homeMode, 'cinema');
       expect(find.text(HomeLayoutMode.cinema.description), findsOneWidget);
-      expect(
-        tester
-            .widget<SettingsGesturePill>(
-              find.widgetWithText(
-                SettingsGesturePill,
-                HomeLayoutMode.cinema.label,
-              ),
-            )
-            .selected,
-        isTrue,
-      );
 
-      // 切换到直接播放
-      await tester.tap(find.text(HomeLayoutMode.direct.label));
+      // 切换点击作品行为为进入影视详情页
+      await tester.tap(find.text(HomeClickAction.detail.label));
       await tester.pumpAndSettle();
-      expect(HomeModeStore.current.value, HomeLayoutMode.direct);
-      expect(UiPrefs.homeMode, 'direct');
-      expect(find.text(HomeLayoutMode.direct.description), findsOneWidget);
+      expect(HomeClickActionStore.current.value, HomeClickAction.detail);
+      expect(UiPrefs.homeClickAction, 'detail');
+      expect(find.text(HomeClickAction.detail.description), findsOneWidget);
       expect(
         tester
             .widget<SettingsGesturePill>(
               find.widgetWithText(
                 SettingsGesturePill,
-                HomeLayoutMode.direct.label,
+                HomeClickAction.detail.label,
               ),
             )
             .selected,
         isTrue,
       );
 
-      // 切回经典详情
+      // 切回经典布局与直接进入播放页
       await tester.tap(find.text(HomeLayoutMode.classic.label));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(HomeClickAction.autoPlay.label));
       await tester.pumpAndSettle();
       expect(HomeModeStore.current.value, HomeLayoutMode.classic);
       expect(UiPrefs.homeMode, 'classic');
       expect(UiPrefs.get(UiPrefs.homeModeKey), isNull);
-      expect(find.text(HomeLayoutMode.classic.description), findsOneWidget);
+      expect(HomeClickActionStore.current.value, HomeClickAction.autoPlay);
+      expect(UiPrefs.get(UiPrefs.homeClickActionKey), isNull);
 
       // 外部修改 Store 时面板实时同步
       HomeModeStore.set(HomeLayoutMode.cinema);
+      HomeClickActionStore.set(HomeClickAction.detail);
       await tester.pumpAndSettle();
       expect(find.text(HomeLayoutMode.cinema.description), findsOneWidget);
+      expect(find.text(HomeClickAction.detail.description), findsOneWidget);
       // 冲刷 UiPrefs 300ms 延迟落盘定时器，避免遗留 pending timer
       await tester.pump(const Duration(milliseconds: 350));
       expect(tester.takeException(), isNull);

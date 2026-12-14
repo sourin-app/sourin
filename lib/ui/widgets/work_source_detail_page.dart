@@ -1,0 +1,1908 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as dart_ui;
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/douban_autoplay_resolver.dart';
+import '../../core/provider_display.dart';
+import '../../core/source_origin_display.dart';
+import '../../core/sourin_api.dart';
+import '../../core/title_match.dart';
+import '../../design/icons/app_icons.dart';
+import '../tokens.dart';
+import 'cover_image.dart';
+import 'miuix_controls.dart' as ui;
+import 'provider_name.dart';
+import 'source_origin_badge.dart';
+import 'source_pan_badge.dart';
+
+const String _kTvboxAggregateId = 'tvbox_agg';
+
+String? _aggregateChildOf(String id) {
+  final i = id.indexOf(':');
+  if (i < 0) return null;
+  final rest = id.substring(i + 1);
+  final j = rest.indexOf('::');
+  if (j <= 0) return null;
+  return rest.substring(0, j);
+}
+
+typedef WorkDetailSearchRunner = Future<void> Function(
+  String keyword,
+  bool Function(SearchStreamEvent ev) onEvent,
+);
+
+typedef WorkDetailFavoritesRunner = Future<List<Favorite>> Function();
+
+typedef WorkDetailSetFavoriteRunner = Future<Favorite> Function(
+  String provider,
+  String id, {
+  required bool on,
+  String? title,
+  String? cover,
+  String? kind,
+});
+
+typedef WorkDetailSetFollowingRunner = Future<Favorite?> Function(
+  String provider,
+  String id, {
+  required bool following,
+  String? title,
+  String? cover,
+  String? kind,
+});
+
+typedef WorkDetailProviderNameRunner = Future<String> Function(String id);
+
+class _DetailSourceCandidate {
+  const _DetailSourceCandidate({
+    required this.key,
+    required this.provider,
+    required this.availabilityKey,
+    required this.providerName,
+    required this.mediaId,
+    required this.rawItem,
+    required this.title,
+    required this.cover,
+    required this.note,
+    required this.year,
+    required this.similarity,
+    required this.arrivalOrder,
+    required this.isPreferred,
+  });
+
+  final String key;
+  final String provider;
+  final String availabilityKey;
+  final String providerName;
+  final String mediaId;
+  final MediaItem rawItem;
+  final String title;
+  final String? cover;
+  final String? note;
+  final String? year;
+  final double similarity;
+  final int arrivalOrder;
+  final bool isPreferred;
+
+  _DetailSourceCandidate copyWith({
+    String? providerName,
+    MediaItem? rawItem,
+    String? title,
+    String? cover,
+    String? note,
+    String? year,
+    double? similarity,
+  }) {
+    return _DetailSourceCandidate(
+      key: key,
+      provider: provider,
+      availabilityKey: availabilityKey,
+      providerName: providerName ?? this.providerName,
+      mediaId: mediaId,
+      rawItem: rawItem ?? this.rawItem,
+      title: title ?? this.title,
+      cover: cover ?? this.cover,
+      note: note ?? this.note,
+      year: year ?? this.year,
+      similarity: similarity ?? this.similarity,
+      arrivalOrder: arrivalOrder,
+      isPreferred: isPreferred,
+    );
+  }
+}
+
+class _LineOption {
+  const _LineOption({
+    required this.key,
+    required this.label,
+    this.sourceCode,
+    this.flag,
+    this.count = 0,
+  });
+
+  final String key;
+  final String label;
+  final String? sourceCode;
+  final String? flag;
+  final int count;
+}
+
+class WorkSourceDetailPage extends StatefulWidget {
+  const WorkSourceDetailPage({
+    super.key,
+    required this.item,
+    required this.onPlayEpisode,
+    this.preferProvider,
+    this.preferProviderName,
+    this.resolver = const DoubanAutoPlayResolver(),
+    this.searchRunner,
+    this.historyRunner,
+    this.progressRunner,
+    this.favoritesRunner,
+    this.setFavoriteRunner,
+    this.setFollowingRunner,
+    this.providerNameRunner,
+  });
+
+  @visibleForTesting
+  static WorkDetailSearchRunner? debugSearchRunner;
+
+  @visibleForTesting
+  static DoubanHistoryRunner? debugHistoryRunner;
+
+  @visibleForTesting
+  static DoubanProgressRunner? debugProgressRunner;
+
+  @visibleForTesting
+  static WorkDetailFavoritesRunner? debugFavoritesRunner;
+
+  @visibleForTesting
+  static WorkDetailSetFavoriteRunner? debugSetFavoriteRunner;
+
+  @visibleForTesting
+  static WorkDetailSetFollowingRunner? debugSetFollowingRunner;
+
+  @visibleForTesting
+  static WorkDetailProviderNameRunner? debugProviderNameRunner;
+
+  @visibleForTesting
+  static void debugResetRunners() {
+    debugSearchRunner = null;
+    debugHistoryRunner = null;
+    debugProgressRunner = null;
+    debugFavoritesRunner = null;
+    debugSetFavoriteRunner = null;
+    debugSetFollowingRunner = null;
+    debugProviderNameRunner = null;
+  }
+
+  final MediaItem item;
+  final void Function(DoubanAutoPlayMatch match) onPlayEpisode;
+  final String? preferProvider;
+  final String? preferProviderName;
+  final DoubanAutoPlayResolver resolver;
+  final WorkDetailSearchRunner? searchRunner;
+  final DoubanHistoryRunner? historyRunner;
+  final DoubanProgressRunner? progressRunner;
+  final WorkDetailFavoritesRunner? favoritesRunner;
+  final WorkDetailSetFavoriteRunner? setFavoriteRunner;
+  final WorkDetailSetFollowingRunner? setFollowingRunner;
+  final WorkDetailProviderNameRunner? providerNameRunner;
+
+  @override
+  State<WorkSourceDetailPage> createState() => _WorkSourceDetailPageState();
+}
+
+class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
+  final Map<String, _DetailSourceCandidate> _candidatesByKey =
+      <String, _DetailSourceCandidate>{};
+  final Map<String, MediaDetail> _detailCache = <String, MediaDetail>{};
+  final Map<String, List<Episode>> _episodesCache = <String, List<Episode>>{};
+  final Map<String, String> _resolvedProviderNames = <String, String>{};
+
+  bool _searching = true;
+  int _searchedSources = 0;
+  int _arrivalCounter = 0;
+  int _searchEpoch = 0;
+  int _detailEpoch = 0;
+  bool _disposed = false;
+
+  String? _selectedKey;
+  bool _loadingDetail = false;
+  String? _detailError;
+  MediaDetail? _selectedDetail;
+  List<_LineOption> _lines = const <_LineOption>[];
+  String? _selectedLineKey;
+  List<Episode> _episodes = const <Episode>[];
+
+  bool _synopsisExpanded = false;
+  bool _favorited = false;
+  bool _following = false;
+  bool _busyFavorite = false;
+  bool _busyFollowing = false;
+
+  HistoryEntry? _matchedHistory;
+  Progress? _matchedProgress;
+
+  static (String, String) _splitMediaKey(
+    String rawId,
+    String fallbackProvider,
+  ) {
+    final trimmed = rawId.trim();
+    final fallback = fallbackProvider.trim();
+    final idx = trimmed.indexOf(':');
+    if (idx <= 0 || idx + 1 >= trimmed.length) {
+      return (fallback, trimmed);
+    }
+    final prefix = trimmed.substring(0, idx).trim();
+    final rest = trimmed.substring(idx + 1).trim();
+    if (fallback.isNotEmpty &&
+        rest.startsWith('//') &&
+        (prefix == 'http' || prefix == 'https')) {
+      return (fallback, trimmed);
+    }
+    return (prefix, rest);
+  }
+
+  static String _availabilityKeyFor(String provider, String rawItemId) {
+    if (provider == _kTvboxAggregateId) {
+      final child = _aggregateChildOf(rawItemId);
+      if (child != null && child.isNotEmpty) return child;
+    }
+    return provider;
+  }
+
+  static bool _isExcludedProvider(String providerId) {
+    final normalized = providerId.trim().toLowerCase();
+    if (normalized.isEmpty) return true;
+    if (isDemoProvider(normalized)) return true;
+    if (normalized == 'csp-douban') return true;
+    final status = SourceAvailabilityStore.of(providerId)?.status;
+    return status == SourceAvailabilityStatus.catalogOnly ||
+        status == SourceAvailabilityStatus.demoReadonly;
+  }
+
+  static int _similarityTier(double score) {
+    if (score >= 0.85) return 3;
+    if (score >= 0.55) return 2;
+    if (score >= 0.30) return 1;
+    return 0;
+  }
+
+  static int _compareCandidates(
+    _DetailSourceCandidate a,
+    _DetailSourceCandidate b,
+  ) {
+    if (a.isPreferred != b.isPreferred) {
+      return a.isPreferred ? -1 : 1;
+    }
+    final tierCmp =
+        _similarityTier(b.similarity).compareTo(_similarityTier(a.similarity));
+    if (tierCmp != 0) return tierCmp;
+    final availCmp = SourceAvailabilityStore.comparePriority(
+      a.availabilityKey,
+      b.availabilityKey,
+    );
+    if (availCmp != 0) return availCmp;
+    final simCmp = b.similarity.compareTo(a.similarity);
+    if (simCmp != 0) return simCmp;
+    return a.arrivalOrder.compareTo(b.arrivalOrder);
+  }
+
+  List<_DetailSourceCandidate> get _sortedCandidates {
+    final list = _candidatesByKey.values.toList(growable: false)
+      ..sort(_compareCandidates);
+    return list;
+  }
+
+  _DetailSourceCandidate? get _selectedCandidate {
+    final key = _selectedKey;
+    if (key != null && _candidatesByKey.containsKey(key)) {
+      return _candidatesByKey[key];
+    }
+    final list = _sortedCandidates;
+    return list.isEmpty ? null : list.first;
+  }
+
+  (String, String) get _activeIdentity {
+    final selected = _selectedCandidate;
+    if (selected != null) {
+      return (selected.provider, selected.mediaId);
+    }
+    return _splitMediaKey(
+      widget.item.id,
+      widget.preferProvider ?? widget.item.provider ?? '',
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _seedPreferredCandidate();
+    unawaited(_loadHistoryAndLibrary());
+    unawaited(_startSearch());
+    final initial = _selectedCandidate;
+    if (initial != null) {
+      unawaited(_selectCandidate(initial, forceReload: true));
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _searchEpoch++;
+    _detailEpoch++;
+    super.dispose();
+  }
+
+  void _seedPreferredCandidate() {
+    final (provider, mediaId) = _splitMediaKey(
+      widget.item.id,
+      widget.preferProvider ?? widget.item.provider ?? '',
+    );
+    if (provider.isEmpty || mediaId.isEmpty) return;
+    final availKey = _availabilityKeyFor(provider, widget.item.id);
+    if (_isExcludedProvider(provider) || _isExcludedProvider(availKey)) return;
+
+    final explicitName = widget.preferProviderName?.trim();
+    final displayName = formatProviderDisplayName(
+      (explicitName != null && explicitName.isNotEmpty)
+          ? explicitName
+          : provider,
+      providerId: availKey,
+    );
+    final key = '$provider|$mediaId';
+    _candidatesByKey[key] = _DetailSourceCandidate(
+      key: key,
+      provider: provider,
+      availabilityKey: availKey,
+      providerName: displayName,
+      mediaId: mediaId,
+      rawItem: widget.item,
+      title: widget.item.title.trim(),
+      cover: widget.item.cover,
+      note: widget.item.note,
+      year: widget.item.year,
+      similarity: 1.0,
+      arrivalOrder: _arrivalCounter++,
+      isPreferred: true,
+    );
+    _selectedKey = key;
+    unawaited(_resolveProviderDisplayName(availKey));
+  }
+
+  Future<void> _resolveProviderDisplayName(String providerId) async {
+    if (providerId.isEmpty || _resolvedProviderNames.containsKey(providerId)) {
+      return;
+    }
+    final runner = widget.providerNameRunner ??
+        WorkSourceDetailPage.debugProviderNameRunner ??
+        providerDisplayName;
+    try {
+      final resolved = (await runner(providerId)).trim();
+      if (_disposed || !mounted || resolved.isEmpty) return;
+      setState(() {
+        _resolvedProviderNames[providerId] = resolved;
+      });
+    } catch (_) {
+      // Keep formatted fallback name.
+    }
+  }
+
+  String _displayNameFor(_DetailSourceCandidate candidate) {
+    final resolved = _resolvedProviderNames[candidate.availabilityKey];
+    if (resolved != null && resolved.isNotEmpty) return resolved;
+    return candidate.providerName;
+  }
+
+  Future<void> _loadHistoryAndLibrary() async {
+    final runHistory = widget.historyRunner ??
+        WorkSourceDetailPage.debugHistoryRunner ??
+        _defaultHistory;
+    final runProgress = widget.progressRunner ??
+        WorkSourceDetailPage.debugProgressRunner ??
+        _defaultProgress;
+    final runFavs = widget.favoritesRunner ??
+        WorkSourceDetailPage.debugFavoritesRunner ??
+        _defaultFavorites;
+
+    final targetTitle = widget.item.title.trim();
+    final (itemProvider, itemMediaId) = _splitMediaKey(
+      widget.item.id,
+      widget.preferProvider ?? widget.item.provider ?? '',
+    );
+
+    List<HistoryEntry> history = const <HistoryEntry>[];
+    List<Favorite> favorites = const <Favorite>[];
+    try {
+      history = await runHistory(limit: 100);
+    } catch (_) {
+      history = const <HistoryEntry>[];
+    }
+    try {
+      favorites = await runFavs();
+    } catch (_) {
+      favorites = const <Favorite>[];
+    }
+    if (_disposed || !mounted) return;
+
+    final sortedHistory = List<HistoryEntry>.of(history)
+      ..sort((a, b) => b.watchedAt.compareTo(a.watchedAt));
+    HistoryEntry? matchedHistory;
+    for (final h in sortedHistory) {
+      if (h.provider.trim() == itemProvider &&
+          h.nativeId.trim() == itemMediaId &&
+          itemProvider.isNotEmpty &&
+          itemMediaId.isNotEmpty) {
+        matchedHistory = h;
+        break;
+      }
+    }
+    if (matchedHistory == null && targetTitle.isNotEmpty) {
+      for (final h in sortedHistory) {
+        if (titleSimilarity(targetTitle, h.title) >= 0.90) {
+          matchedHistory = h;
+          break;
+        }
+      }
+    }
+
+    Progress? matchedProgress;
+    if (matchedHistory != null) {
+      try {
+        matchedProgress = await runProgress(
+          matchedHistory.provider,
+          matchedHistory.nativeId,
+        );
+      } catch (_) {
+        matchedProgress = null;
+      }
+    } else if (itemProvider.isNotEmpty &&
+        itemMediaId.isNotEmpty &&
+        !_isExcludedProvider(itemProvider)) {
+      try {
+        matchedProgress = await runProgress(itemProvider, itemMediaId);
+      } catch (_) {
+        matchedProgress = null;
+      }
+    }
+    if (_disposed || !mounted) return;
+
+    Favorite? matchedFav;
+    for (final fav in favorites) {
+      if (fav.deleted) continue;
+      if (itemProvider.isNotEmpty &&
+          itemMediaId.isNotEmpty &&
+          fav.provider == itemProvider &&
+          fav.nativeId == itemMediaId) {
+        matchedFav = fav;
+        break;
+      }
+      if (matchedHistory != null &&
+          fav.provider == matchedHistory.provider &&
+          fav.nativeId == matchedHistory.nativeId) {
+        matchedFav = fav;
+        break;
+      }
+      if (targetTitle.isNotEmpty &&
+          titleSimilarity(targetTitle, fav.title) >= 0.92) {
+        matchedFav ??= fav;
+      }
+    }
+
+    setState(() {
+      _matchedHistory = matchedHistory;
+      _matchedProgress = matchedProgress;
+      if (matchedFav != null) {
+        _favorited = matchedFav.favorited;
+        _following = matchedFav.following;
+      }
+    });
+  }
+
+  static Future<List<HistoryEntry>> _defaultHistory({int limit = 100}) async {
+    try {
+      return await SourinApi.listHistory(limit: limit);
+    } catch (_) {
+      return const <HistoryEntry>[];
+    }
+  }
+
+  static Future<Progress?> _defaultProgress(String provider, String id) async {
+    try {
+      return await SourinApi.getProgress(provider, id);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<List<Favorite>> _defaultFavorites() async {
+    try {
+      return await SourinApi.listFavorites();
+    } catch (_) {
+      return const <Favorite>[];
+    }
+  }
+
+  Future<void> _startSearch() async {
+    final keyword = widget.item.title.trim();
+    if (keyword.isEmpty) {
+      if (mounted) {
+        setState(() => _searching = false);
+      }
+      return;
+    }
+    final epoch = ++_searchEpoch;
+    if (mounted) {
+      setState(() {
+        _searching = true;
+        _searchedSources = 0;
+      });
+    }
+    final runSearch = widget.searchRunner ??
+        WorkSourceDetailPage.debugSearchRunner ??
+        widget.resolver.searchRunner ??
+        SourinApi.searchAllStream;
+
+    try {
+      await runSearch(keyword, (ev) {
+        if (_disposed || !mounted || epoch != _searchEpoch) return false;
+        if (ev.kind == SearchEventKind.done ||
+            ev.kind == SearchEventKind.error) {
+          return true;
+        }
+        if (_isExcludedProvider(ev.provider)) return true;
+
+        var changed = false;
+        _searchedSources++;
+        if (ev.kind == SearchEventKind.hit && ev.items.isNotEmpty) {
+          final ranked = rankItemsByTitleDesc(keyword, ev.items);
+          for (final hit in ranked.take(2)) {
+            final (provider, mediaId) = _splitMediaKey(hit.id, ev.provider);
+            if (provider.isEmpty || mediaId.isEmpty) continue;
+            if (_isExcludedProvider(provider)) continue;
+            final availKey = _availabilityKeyFor(provider, hit.id);
+            if (_isExcludedProvider(availKey)) continue;
+            final key = '$provider|$mediaId';
+            final sim = titleSimilarity(keyword, hit.title);
+            final rawName =
+                ev.providerName.trim().isNotEmpty ? ev.providerName : provider;
+            final displayName = formatProviderDisplayName(
+              rawName,
+              providerId: availKey,
+            );
+            final existing = _candidatesByKey[key];
+            if (existing != null) {
+              if (sim > existing.similarity) {
+                _candidatesByKey[key] = existing.copyWith(
+                  providerName: displayName,
+                  rawItem: hit,
+                  title: hit.title.trim().isNotEmpty ? hit.title : existing.title,
+                  cover: hit.cover ?? existing.cover,
+                  note: hit.note ?? existing.note,
+                  year: hit.year ?? existing.year,
+                  similarity: sim,
+                );
+                changed = true;
+              }
+              continue;
+            }
+            _candidatesByKey[key] = _DetailSourceCandidate(
+              key: key,
+              provider: provider,
+              availabilityKey: availKey,
+              providerName: displayName,
+              mediaId: mediaId,
+              rawItem: hit,
+              title: hit.title.trim().isNotEmpty ? hit.title : keyword,
+              cover: hit.cover ?? widget.item.cover,
+              note: hit.note,
+              year: hit.year ?? widget.item.year,
+              similarity: sim,
+              arrivalOrder: _arrivalCounter++,
+              isPreferred: false,
+            );
+            unawaited(_resolveProviderDisplayName(availKey));
+            changed = true;
+          }
+        }
+
+        if (mounted && epoch == _searchEpoch) {
+          final autoSelect = _selectedKey == null && _candidatesByKey.isNotEmpty;
+          setState(() {
+            if (autoSelect) {
+              _selectedKey = _sortedCandidates.first.key;
+            }
+          });
+          if (autoSelect) {
+            final first = _selectedCandidate;
+            if (first != null) {
+              unawaited(_selectCandidate(first, forceReload: true));
+            }
+          } else if (changed) {
+            setState(() {});
+          }
+        }
+        return !_disposed && mounted && epoch == _searchEpoch;
+      });
+    } catch (_) {
+      // Keep already collected candidates.
+    } finally {
+      if (!_disposed && mounted && epoch == _searchEpoch) {
+        setState(() => _searching = false);
+      }
+    }
+  }
+
+  Future<void> _selectCandidate(
+    _DetailSourceCandidate candidate, {
+    bool forceReload = false,
+  }) async {
+    if (!forceReload &&
+        _selectedKey == candidate.key &&
+        _selectedDetail != null &&
+        !_loadingDetail) {
+      return;
+    }
+    final epoch = ++_detailEpoch;
+    setState(() {
+      _selectedKey = candidate.key;
+      _loadingDetail = true;
+      _detailError = null;
+      _lines = const <_LineOption>[];
+      _selectedLineKey = null;
+      _episodes = const <Episode>[];
+    });
+
+    MediaDetail detail;
+    final cached = _detailCache[candidate.key];
+    if (cached != null) {
+      detail = cached;
+    } else {
+      try {
+        detail = await widget.resolver.fetchDetail(
+          candidate.provider,
+          candidate.mediaId,
+        );
+        _detailCache[candidate.key] = detail;
+      } catch (_) {
+        if (_disposed || !mounted || epoch != _detailEpoch) return;
+        setState(() {
+          _loadingDetail = false;
+          _detailError = '该播放源详情加载失败，请切换其他可用源';
+        });
+        return;
+      }
+    }
+
+    if (_disposed || !mounted || epoch != _detailEpoch) return;
+
+    final lines = _buildLines(detail);
+    final firstLine = lines.isEmpty ? null : lines.first;
+    setState(() {
+      _selectedDetail = detail;
+      _lines = lines;
+      _selectedLineKey = firstLine?.key;
+    });
+
+    await _loadLineEpisodes(
+      candidate: candidate,
+      detail: detail,
+      line: firstLine,
+      epoch: epoch,
+    );
+  }
+
+  List<_LineOption> _buildLines(MediaDetail detail) {
+    final sourceLines = <_LineOption>[];
+    for (final src in detail.sources) {
+      for (final flat in src.flattened) {
+        final code = flat.code.trim();
+        if (code.isEmpty) continue;
+        sourceLines.add(
+          _LineOption(
+            key: 'src:$code',
+            label: flat.label.trim().isEmpty ? code : flat.label.trim(),
+            sourceCode: code,
+            count: flat.count,
+          ),
+        );
+      }
+    }
+    if (sourceLines.isNotEmpty) return sourceLines;
+
+    final flags = <String>[];
+    final counts = <String, int>{};
+    for (final ep in detail.episodes) {
+      final flag = ep.flag?.trim();
+      if (flag == null || flag.isEmpty) continue;
+      if (!counts.containsKey(flag)) {
+        flags.add(flag);
+      }
+      counts[flag] = (counts[flag] ?? 0) + 1;
+    }
+    if (flags.isNotEmpty) {
+      return [
+        for (final flag in flags)
+          _LineOption(
+            key: 'flag:$flag',
+            label: flag,
+            flag: flag,
+            count: counts[flag] ?? 0,
+          ),
+      ];
+    }
+    return const <_LineOption>[];
+  }
+
+  Future<void> _loadLineEpisodes({
+    required _DetailSourceCandidate candidate,
+    required MediaDetail detail,
+    required _LineOption? line,
+    required int epoch,
+  }) async {
+    List<Episode> resolvedEpisodes;
+    if (line == null) {
+      resolvedEpisodes = detail.episodes
+          .where((e) => e.id.trim().isNotEmpty)
+          .toList(growable: false);
+    } else if (line.flag != null) {
+      resolvedEpisodes = detail.episodes
+          .where(
+            (e) =>
+                e.id.trim().isNotEmpty && e.flag?.trim() == line.flag!.trim(),
+          )
+          .toList(growable: false);
+    } else if (line.sourceCode != null) {
+      final code = line.sourceCode!;
+      final cacheKey = '${candidate.key}|$code';
+      final cachedEps = _episodesCache[cacheKey];
+      if (cachedEps != null) {
+        resolvedEpisodes = cachedEps;
+      } else {
+        final inlineMatched = detail.episodes
+            .where(
+              (e) =>
+                  e.id.trim().isNotEmpty &&
+                  (e.flag?.trim() == code || e.flag?.trim() == line.label),
+            )
+            .toList(growable: false);
+        if (inlineMatched.isNotEmpty) {
+          resolvedEpisodes = inlineMatched;
+          _episodesCache[cacheKey] = resolvedEpisodes;
+        } else if (detail.episodes.isNotEmpty && _lines.length == 1) {
+          resolvedEpisodes = detail.episodes
+              .where((e) => e.id.trim().isNotEmpty)
+              .toList(growable: false);
+          _episodesCache[cacheKey] = resolvedEpisodes;
+        } else {
+          try {
+            final fetched = await widget.resolver.fetchEpisodes(
+              candidate.provider,
+              candidate.mediaId,
+              code,
+            );
+            resolvedEpisodes = fetched
+                .where((e) => e.id.trim().isNotEmpty)
+                .toList(growable: false);
+            _episodesCache[cacheKey] = resolvedEpisodes;
+          } catch (_) {
+            resolvedEpisodes = const <Episode>[];
+          }
+        }
+      }
+    } else {
+      resolvedEpisodes = detail.episodes
+          .where((e) => e.id.trim().isNotEmpty)
+          .toList(growable: false);
+    }
+
+    if (_disposed || !mounted || epoch != _detailEpoch) return;
+    setState(() {
+      _episodes = resolvedEpisodes;
+      _loadingDetail = false;
+      _detailError = resolvedEpisodes.isEmpty ? '当前线路暂无可播剧集' : null;
+    });
+  }
+
+  Future<void> _selectLine(_LineOption line) async {
+    final candidate = _selectedCandidate;
+    final detail = _selectedDetail;
+    if (candidate == null || detail == null || _selectedLineKey == line.key) {
+      return;
+    }
+    final epoch = ++_detailEpoch;
+    setState(() {
+      _selectedLineKey = line.key;
+      _loadingDetail = true;
+      _detailError = null;
+    });
+    await _loadLineEpisodes(
+      candidate: candidate,
+      detail: detail,
+      line: line,
+      epoch: epoch,
+    );
+  }
+
+  _LineOption? get _selectedLine {
+    final key = _selectedLineKey;
+    if (key == null) return null;
+    for (final line in _lines) {
+      if (line.key == key) return line;
+    }
+    return _lines.isEmpty ? null : _lines.first;
+  }
+
+  int? get _watchedEpisodeIndex {
+    if (_episodes.isEmpty) return null;
+    final wantId = _matchedProgress?.episodeId?.trim() ?? '';
+    if (wantId.isNotEmpty) {
+      for (var i = 0; i < _episodes.length; i++) {
+        if (_episodes[i].id.trim() == wantId) return i;
+      }
+    }
+    final wantTitle =
+        (_matchedProgress?.episodeTitle ?? _matchedHistory?.episodeTitle ?? '')
+            .trim();
+    if (wantTitle.isNotEmpty) {
+      final normWant = wantTitle.replaceAll(RegExp(r'\s+'), '').toLowerCase();
+      for (var i = 0; i < _episodes.length; i++) {
+        final epTitle = _episodes[i].title.trim();
+        if (epTitle == wantTitle ||
+            epTitle.replaceAll(RegExp(r'\s+'), '').toLowerCase() == normWant) {
+          return i;
+        }
+      }
+    }
+    return null;
+  }
+
+  String get _primaryPlayLabel {
+    final epTitle =
+        (_matchedProgress?.episodeTitle ?? _matchedHistory?.episodeTitle ?? '')
+            .trim();
+    if (_matchedHistory != null || _matchedProgress != null) {
+      if (epTitle.isNotEmpty) return '继续观看 $epTitle';
+      final watchedIdx = _watchedEpisodeIndex;
+      if (watchedIdx != null && watchedIdx < _episodes.length) {
+        final t = _episodes[watchedIdx].title.trim();
+        if (t.isNotEmpty) return '继续观看 $t';
+      }
+      return '继续观看';
+    }
+    return '立即播放';
+  }
+
+  void _playAtIndex(int index) {
+    final candidate = _selectedCandidate;
+    if (candidate == null || _episodes.isEmpty) return;
+    final safeIdx = index.clamp(0, _episodes.length - 1);
+    final ep = _episodes[safeIdx];
+    final detail = _selectedDetail ??
+        MediaDetail(
+          id: '${candidate.provider}:${candidate.mediaId}',
+          title: candidate.title,
+          cover: candidate.cover ?? widget.item.cover,
+          episodes: _episodes,
+        );
+    final line = _selectedLine;
+    final sourceCode = line?.sourceCode ??
+        line?.flag ??
+        (ep.flag?.trim().isNotEmpty == true ? ep.flag!.trim() : null);
+    final isHistoryEp =
+        _watchedEpisodeIndex != null && _watchedEpisodeIndex == safeIdx;
+
+    widget.onPlayEpisode(
+      DoubanAutoPlayMatch(
+        provider: candidate.provider,
+        providerName: _displayNameFor(candidate),
+        mediaId: candidate.mediaId,
+        title: detail.title.trim().isNotEmpty
+            ? detail.title.trim()
+            : candidate.title,
+        cover: detail.cover ?? candidate.cover ?? widget.item.cover,
+        detail: detail,
+        episodeId: ep.id,
+        episodeTitle: ep.title,
+        sourceCode: sourceCode,
+        episodes: _episodes,
+        episodeIndex: safeIdx,
+        fromHistory: isHistoryEp,
+        historyEntry: isHistoryEp ? _matchedHistory : null,
+        resumePosition: isHistoryEp
+            ? (_matchedProgress?.position ?? _matchedHistory?.position ?? 0)
+            : 0,
+      ),
+    );
+  }
+
+  void _onPrimaryPlayTap() {
+    if (_episodes.isEmpty) return;
+    final idx = _watchedEpisodeIndex ?? 0;
+    _playAtIndex(idx);
+  }
+
+  Future<void> _toggleFavorite() async {
+    if (_busyFavorite) return;
+    final (provider, mediaId) = _activeIdentity;
+    if (provider.isEmpty || mediaId.isEmpty) return;
+    final next = !_favorited;
+    setState(() => _busyFavorite = true);
+    final runSetFav = widget.setFavoriteRunner ??
+        WorkSourceDetailPage.debugSetFavoriteRunner ??
+        SourinApi.setFavorite;
+    try {
+      final res = await runSetFav(
+        provider,
+        mediaId,
+        on: next,
+        title: _effectiveTitle,
+        cover: _effectiveCover,
+        kind: _selectedDetail?.kind,
+      );
+      if (!_disposed && mounted) {
+        setState(() {
+          _favorited = res.favorited;
+          _following = res.following;
+        });
+      }
+    } catch (_) {
+      // Keep previous state on failure.
+    } finally {
+      if (!_disposed && mounted) {
+        setState(() => _busyFavorite = false);
+      }
+    }
+  }
+
+  Future<void> _toggleFollowing() async {
+    if (_busyFollowing) return;
+    final (provider, mediaId) = _activeIdentity;
+    if (provider.isEmpty || mediaId.isEmpty) return;
+    final next = !_following;
+    setState(() => _busyFollowing = true);
+    final runSetFollowing = widget.setFollowingRunner ??
+        WorkSourceDetailPage.debugSetFollowingRunner ??
+        SourinApi.setFollowing;
+    try {
+      final res = await runSetFollowing(
+        provider,
+        mediaId,
+        following: next,
+        title: _effectiveTitle,
+        cover: _effectiveCover,
+        kind: _selectedDetail?.kind,
+      );
+      if (!_disposed && mounted) {
+        setState(() {
+          _following = res?.following ?? next;
+          if (res != null) {
+            _favorited = res.favorited;
+          }
+        });
+      }
+    } catch (_) {
+      // Keep previous state on failure.
+    } finally {
+      if (!_disposed && mounted) {
+        setState(() => _busyFollowing = false);
+      }
+    }
+  }
+
+  String get _effectiveTitle {
+    final detailTitle = _selectedDetail?.title.trim();
+    if (detailTitle != null && detailTitle.isNotEmpty) return detailTitle;
+    return widget.item.title.trim();
+  }
+
+  String? get _effectiveCover {
+    final detailCover = _selectedDetail?.cover?.trim();
+    if (detailCover != null && detailCover.isNotEmpty) return detailCover;
+    final itemCover = widget.item.cover?.trim();
+    if (itemCover != null && itemCover.isNotEmpty) return itemCover;
+    return _selectedCandidate?.cover;
+  }
+
+  List<String> get _metaTags {
+    final out = <String>[];
+    final seen = <String>{};
+    void addTag(String? value) {
+      final t = value?.trim() ?? '';
+      if (t.isEmpty || !seen.add(t)) return;
+      out.add(t);
+    }
+
+    final detail = _selectedDetail;
+    final rating = detail?.meta['rating']?.toString().trim() ??
+        detail?.meta['score']?.toString().trim();
+    if (rating != null && rating.isNotEmpty) {
+      addTag(rating.contains('分') ? rating : '$rating 分');
+    }
+    addTag(detail?.year ?? widget.item.year);
+    addTag(detail?.area);
+    addTag(detail?.kind ?? widget.item.category);
+    for (final badge in detail?.badges ?? widget.item.badges) {
+      addTag(badge);
+    }
+    return out.take(6).toList(growable: false);
+  }
+
+  String get _castSummary {
+    final detail = _selectedDetail;
+    if (detail == null) return '';
+    final parts = <String>[];
+    if (detail.directors.isNotEmpty) {
+      parts.add('导演：${detail.directors.take(3).join(' / ')}');
+    }
+    if (detail.actors.isNotEmpty) {
+      parts.add('主演：${detail.actors.take(6).join(' / ')}');
+    }
+    return parts.join('   ');
+  }
+
+  String get _synopsis => (_selectedDetail?.description ?? '').trim();
+
+  String _statusSubtitleFor(_DetailSourceCandidate candidate) {
+    final avail = SourceAvailabilityStore.of(candidate.availabilityKey);
+    if (avail != null) {
+      if (avail.status == SourceAvailabilityStatus.available) {
+        if (avail.latencyMs != null) return '${avail.latencyMs}ms';
+        return '可用';
+      }
+      if (avail.status == SourceAvailabilityStatus.loginRequired) {
+        return '需登录';
+      }
+      if (avail.status == SourceAvailabilityStatus.unavailable) {
+        return '暂不可用';
+      }
+    }
+    final note = candidate.note?.trim();
+    if (note != null && note.isNotEmpty) return note;
+    final cached = _detailCache[candidate.key];
+    if (cached != null && cached.episodes.isNotEmpty) {
+      return '${cached.episodes.length} 集';
+    }
+    return candidate.isPreferred ? '当前源' : '可切换';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+
+    return Scaffold(
+      backgroundColor: colors.surface,
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final isWide = width >= 820;
+          final horizontalPad = isWide ? Sp.x6 : Sp.x4;
+          return CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(
+                child: _buildHeaderSection(
+                  context,
+                  colors: colors,
+                  isDark: isDark,
+                  isWide: isWide,
+                  horizontalPad: horizontalPad,
+                ),
+              ),
+              SliverToBoxAdapter(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1200),
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        horizontalPad,
+                        Sp.x5,
+                        horizontalPad,
+                        Sp.x8,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _buildSourcesRow(context, colors: colors),
+                          const SizedBox(height: Sp.x5),
+                          _buildEpisodesSection(
+                            context,
+                            colors: colors,
+                            availableWidth:
+                                math.min(width, 1200) - horizontalPad * 2,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildHeaderSection(
+    BuildContext context, {
+    required ColorScheme colors,
+    required bool isDark,
+    required bool isWide,
+    required double horizontalPad,
+  }) {
+    final cover = _effectiveCover ?? '';
+    final posterWidth = isWide ? 168.0 : 112.0;
+    final posterHeight = posterWidth * 1.5;
+
+    return Stack(
+      children: [
+        if (cover.isNotEmpty)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: ClipRect(
+                child: Opacity(
+                  opacity: isDark ? 0.34 : 0.20,
+                  child: ImageFiltered(
+                    imageFilter: dart_ui.ImageFilter.blur(
+                      sigmaX: 26,
+                      sigmaY: 26,
+                    ),
+                    child: coverImage(
+                      context,
+                      url: cover,
+                      layoutWidth: 960,
+                      layoutHeight: 360,
+                      fit: BoxFit.cover,
+                      preferHighRes: true,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        Positioned.fill(
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    colors.surface.withValues(alpha: isDark ? 0.45 : 0.62),
+                    colors.surface.withValues(alpha: isDark ? 0.80 : 0.86),
+                    colors.surface,
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        SafeArea(
+          bottom: false,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1200),
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  horizontalPad,
+                  Sp.x2,
+                  horizontalPad,
+                  Sp.x5,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        ui.IconButton(
+                          key: const ValueKey<String>('work-detail-back'),
+                          tooltip: '返回',
+                          onPressed: () => Navigator.of(context).maybePop(),
+                          icon: Icon(
+                            AppIcons.arrow_back,
+                            color: colors.onSurface,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: Sp.x2),
+                        Expanded(
+                          child: Text(
+                            '影视详情',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: FontSizes.base,
+                              fontWeight: FontWeights.semibold,
+                              letterSpacing: 0,
+                              color: colors.onSurface,
+                            ),
+                          ),
+                        ),
+                        ui.IconButton(
+                          key: const ValueKey<String>('work-detail-refresh'),
+                          tooltip: '重新检索播放源',
+                          onPressed: _startSearch,
+                          icon: Icon(
+                            AppIcons.refresh,
+                            color: colors.onSurfaceVariant,
+                            size: 18,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: Sp.x4),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildPoster(
+                          context,
+                          url: cover,
+                          width: posterWidth,
+                          height: posterHeight,
+                          colors: colors,
+                        ),
+                        SizedBox(width: isWide ? Sp.x6 : Sp.x4),
+                        Expanded(
+                          child: _buildHeaderInfo(
+                            context,
+                            colors: colors,
+                            isWide: isWide,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPoster(
+    BuildContext context, {
+    required String url,
+    required double width,
+    required double height,
+    required ColorScheme colors,
+  }) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: url.isEmpty
+            ? ColoredBox(
+                color: colors.surfaceContainerHighest,
+                child: Icon(
+                  AppIcons.movie_outlined,
+                  size: 36,
+                  color: colors.onSurfaceVariant,
+                ),
+              )
+            : coverImage(
+                context,
+                url: url,
+                layoutWidth: width,
+                layoutHeight: height,
+                fit: BoxFit.cover,
+                preferHighRes: true,
+                errorBuilder: (_, _, _) => ColoredBox(
+                  color: colors.surfaceContainerHighest,
+                  child: Icon(
+                    AppIcons.movie_outlined,
+                    size: 36,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+      ),
+    );
+  }
+
+  Widget _buildHeaderInfo(
+    BuildContext context, {
+    required ColorScheme colors,
+    required bool isWide,
+  }) {
+    final tags = _metaTags;
+    final cast = _castSummary;
+    final synopsis = _synopsis;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          _effectiveTitle,
+          key: const ValueKey<String>('work-detail-title'),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: isWide ? FontSizes.xl : FontSizes.lg,
+            fontWeight: FontWeights.semibold,
+            height: 1.25,
+            letterSpacing: 0,
+            color: colors.onSurface,
+          ),
+        ),
+        if (tags.isNotEmpty) ...[
+          const SizedBox(height: Sp.x2),
+          Wrap(
+            spacing: Sp.x2,
+            runSpacing: Sp.x2,
+            children: [
+              for (final tag in tags)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Sp.x2,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.surfaceContainerHighest.withValues(alpha: 0.72),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    tag,
+                    style: TextStyle(
+                      fontSize: FontSizes.cap,
+                      letterSpacing: 0,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+        if (cast.isNotEmpty) ...[
+          const SizedBox(height: Sp.x3),
+          Text(
+            cast,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: FontSizes.sm,
+              height: 1.4,
+              letterSpacing: 0,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+        ],
+        if (synopsis.isNotEmpty) ...[
+          const SizedBox(height: Sp.x2),
+          Text(
+            synopsis,
+            key: const ValueKey<String>('work-detail-synopsis'),
+            maxLines: _synopsisExpanded ? null : 3,
+            overflow: _synopsisExpanded
+                ? TextOverflow.visible
+                : TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: FontSizes.sm,
+              height: 1.5,
+              letterSpacing: 0,
+              color: colors.onSurface.withValues(alpha: 0.86),
+            ),
+          ),
+          if (synopsis.length > 72) ...[
+            const SizedBox(height: 2),
+            GestureDetector(
+              key: const ValueKey<String>('work-detail-synopsis-toggle'),
+              onTap: () => setState(() => _synopsisExpanded = !_synopsisExpanded),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _synopsisExpanded ? '收起简介' : '展开简介',
+                    style: TextStyle(
+                      fontSize: FontSizes.cap,
+                      fontWeight: FontWeights.semibold,
+                      letterSpacing: 0,
+                      color: colors.primary,
+                    ),
+                  ),
+                  Icon(
+                    _synopsisExpanded
+                        ? AppIcons.expand_less
+                        : AppIcons.expand_more,
+                    size: 16,
+                    color: colors.primary,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+        const SizedBox(height: Sp.x4),
+        Wrap(
+          spacing: Sp.x2,
+          runSpacing: Sp.x2,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            ui.FilledButton(
+              key: const ValueKey<String>('work-detail-primary-play'),
+              onPressed: _episodes.isEmpty ? null : _onPrimaryPlayTap,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(AppIcons.play_arrow_rounded, size: 18),
+                  const SizedBox(width: 4),
+                  Text(_primaryPlayLabel),
+                ],
+              ),
+            ),
+            ui.OutlinedButton(
+              key: const ValueKey<String>('work-detail-favorite'),
+              onPressed: _busyFavorite ? null : _toggleFavorite,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    _favorited
+                        ? AppIcons.star_rounded
+                        : AppIcons.star_border_rounded,
+                    size: 17,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(_favorited ? '已收藏' : '收藏'),
+                ],
+              ),
+            ),
+            ui.OutlinedButton(
+              key: const ValueKey<String>('work-detail-following'),
+              onPressed: _busyFollowing ? null : _toggleFollowing,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    _following
+                        ? AppIcons.notifications_active
+                        : AppIcons.notifications_none,
+                    size: 17,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(_following ? '已追更' : '追更'),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSourcesRow(
+    BuildContext context, {
+    required ColorScheme colors,
+  }) {
+    final candidates = _sortedCandidates;
+    final selectedKey = _selectedCandidate?.key;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text(
+              '可用播放源',
+              style: TextStyle(
+                fontSize: FontSizes.base,
+                fontWeight: FontWeights.semibold,
+                letterSpacing: 0,
+                color: colors.onSurface,
+              ),
+            ),
+            const SizedBox(width: Sp.x2),
+            Text(
+              _searching
+                  ? '已找到 ${candidates.length} 个（检索中…）'
+                  : '共 ${candidates.length} 个可用源',
+              key: const ValueKey<String>('work-detail-sources-count'),
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                letterSpacing: 0,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            if (_searching) ...[
+              const SizedBox(width: Sp.x2),
+              SizedBox(
+                width: 14,
+                height: 14,
+                child: ui.CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: colors.primary,
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: Sp.x3),
+        if (candidates.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(
+              horizontal: Sp.x4,
+              vertical: Sp.x4,
+            ),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: colors.outlineVariant.withValues(alpha: 0.45),
+              ),
+            ),
+            child: Text(
+              _searching
+                  ? '正在从已启用内容源检索《$_effectiveTitle》…'
+                  : '暂未检索到可用播放源（已检索 $_searchedSources 个源）',
+              style: TextStyle(
+                fontSize: FontSizes.sm,
+                letterSpacing: 0,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          )
+        else
+          SizedBox(
+            height: 76,
+            child: ListView.separated(
+              key: const ValueKey<String>('work-detail-sources-list'),
+              scrollDirection: Axis.horizontal,
+              itemCount: candidates.length,
+              separatorBuilder: (_, _) => const SizedBox(width: Sp.x2),
+              itemBuilder: (context, index) {
+                final candidate = candidates[index];
+                final selected = candidate.key == selectedKey;
+                return _buildSourceChip(
+                  context,
+                  candidate: candidate,
+                  selected: selected,
+                  colors: colors,
+                );
+              },
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildSourceChip(
+    BuildContext context, {
+    required _DetailSourceCandidate candidate,
+    required bool selected,
+    required ColorScheme colors,
+  }) {
+    final displayName = _displayNameFor(candidate);
+    final panLabel = sourcePanLabel(providerId: candidate.availabilityKey);
+    final hasOrigin =
+        SourceOriginRegistry.primaryOriginOf(candidate.availabilityKey) != null;
+    final statusText = _statusSubtitleFor(candidate);
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: ValueKey<String>('work-detail-source-${candidate.provider}'),
+        borderRadius: BorderRadius.circular(8),
+        onTap: () => unawaited(_selectCandidate(candidate)),
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 138, maxWidth: 230),
+          padding: const EdgeInsets.symmetric(
+            horizontal: Sp.x3,
+            vertical: Sp.x2,
+          ),
+          decoration: BoxDecoration(
+            color: selected
+                ? colors.primaryContainer.withValues(alpha: 0.72)
+                : colors.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: selected
+                  ? colors.primary
+                  : colors.outlineVariant.withValues(alpha: 0.5),
+              width: selected ? 1.5 : 1,
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: FontSizes.sm,
+                        fontWeight: selected
+                            ? FontWeights.semibold
+                            : FontWeights.regular,
+                        letterSpacing: 0,
+                        color: selected
+                            ? colors.onPrimaryContainer
+                            : colors.onSurface,
+                      ),
+                    ),
+                  ),
+                  if (selected) ...[
+                    const SizedBox(width: 4),
+                    Icon(
+                      AppIcons.check_circle,
+                      size: 14,
+                      color: colors.primary,
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 5),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (hasOrigin) ...[
+                    SourceOriginBadge.forProvider(
+                      candidate.availabilityKey,
+                      compact: true,
+                      maxWidth: 72,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  if (panLabel != null) ...[
+                    SourcePanBadge(label: panLabel),
+                    const SizedBox(width: 4),
+                  ],
+                  Flexible(
+                    child: Text(
+                      statusText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: FontSizes.cap,
+                        letterSpacing: 0,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEpisodesSection(
+    BuildContext context, {
+    required ColorScheme colors,
+    required double availableWidth,
+  }) {
+    final showLines = _lines.length > 1;
+    final watchedIdx = _watchedEpisodeIndex;
+    final cols = math.max(2, math.min(8, (availableWidth / 128).floor()));
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text(
+              '选集',
+              style: TextStyle(
+                fontSize: FontSizes.base,
+                fontWeight: FontWeights.semibold,
+                letterSpacing: 0,
+                color: colors.onSurface,
+              ),
+            ),
+            if (_episodes.isNotEmpty) ...[
+              const SizedBox(width: Sp.x2),
+              Text(
+                '共 ${_episodes.length} 集',
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  letterSpacing: 0,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ],
+        ),
+        if (showLines) ...[
+          const SizedBox(height: Sp.x3),
+          SingleChildScrollView(
+            key: const ValueKey<String>('work-detail-lines-bar'),
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final line in _lines)
+                  Padding(
+                    padding: const EdgeInsets.only(right: Sp.x2),
+                    child: _buildLinePill(
+                      line: line,
+                      selected: line.key == _selectedLineKey,
+                      colors: colors,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: Sp.x3),
+        if (_loadingDetail)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: Sp.x6),
+            child: Center(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: ui.CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: colors.primary,
+                    ),
+                  ),
+                  const SizedBox(width: Sp.x2),
+                  Text(
+                    '正在加载剧集列表…',
+                    style: TextStyle(
+                      fontSize: FontSizes.sm,
+                      letterSpacing: 0,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else if (_detailError != null)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(Sp.x4),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: colors.outlineVariant.withValues(alpha: 0.45),
+              ),
+            ),
+            child: Text(
+              _detailError!,
+              style: TextStyle(
+                fontSize: FontSizes.sm,
+                letterSpacing: 0,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          )
+        else if (_episodes.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(Sp.x4),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              _searching ? '正在等待可用播放源返回剧集…' : '暂无可播放剧集',
+              style: TextStyle(
+                fontSize: FontSizes.sm,
+                letterSpacing: 0,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          )
+        else
+          GridView.builder(
+            key: const ValueKey<String>('work-detail-episodes-grid'),
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: _episodes.length,
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: cols,
+              mainAxisSpacing: Sp.x2,
+              crossAxisSpacing: Sp.x2,
+              mainAxisExtent: 42,
+            ),
+            itemBuilder: (context, index) {
+              final ep = _episodes[index];
+              final isWatched = watchedIdx == index;
+              return Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  key: ValueKey<String>('work-detail-ep-${ep.id}'),
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: () => _playAtIndex(index),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: Sp.x2),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: isWatched
+                          ? colors.primaryContainer.withValues(alpha: 0.80)
+                          : colors.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: isWatched
+                            ? colors.primary
+                            : colors.outlineVariant.withValues(alpha: 0.45),
+                        width: isWatched ? 1.5 : 1,
+                      ),
+                    ),
+                    child: Text(
+                      ep.title.trim().isEmpty
+                          ? '第 ${index + 1} 集'
+                          : ep.title.trim(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: FontSizes.sm,
+                        fontWeight: isWatched
+                            ? FontWeights.semibold
+                            : FontWeights.regular,
+                        letterSpacing: 0,
+                        color: isWatched
+                            ? colors.onPrimaryContainer
+                            : colors.onSurface,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+      ],
+    );
+  }
+
+  Widget _buildLinePill({
+    required _LineOption line,
+    required bool selected,
+    required ColorScheme colors,
+  }) {
+    final label = line.count > 0 ? '${line.label} (${line.count})' : line.label;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: ValueKey<String>('work-detail-line-${line.key}'),
+        borderRadius: BorderRadius.circular(999),
+        onTap: () => unawaited(_selectLine(line)),
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Sp.x3,
+            vertical: 6,
+          ),
+          decoration: BoxDecoration(
+            color: selected
+                ? colors.primary
+                : colors.surfaceContainerHighest.withValues(alpha: 0.65),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              fontWeight: selected ? FontWeights.semibold : FontWeights.regular,
+              letterSpacing: 0,
+              color: selected ? colors.onPrimary : colors.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

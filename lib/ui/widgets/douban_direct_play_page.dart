@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as dart_ui;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -7,6 +8,7 @@ import '../../core/provider_display.dart';
 import '../../core/sourin_api.dart';
 import '../../design/icons/app_icons.dart';
 import '../tokens.dart';
+import 'cover_image.dart';
 import 'miuix_controls.dart' as ui;
 import 'source_switch_dialog.dart';
 
@@ -245,156 +247,240 @@ class _DoubanDirectPlayPageState extends State<DoubanDirectPlayPage> {
   @override
   Widget build(BuildContext context) {
     final title = widget.item.title.trim();
+    final cover = widget.item.cover?.trim() ?? '';
     final failure = _failureResult;
     final attempts = failure?.triedAttempts ?? const <DoubanAutoPlayAttempt>[];
 
     return Scaffold(
       backgroundColor: _bgColor,
-      body: SafeArea(
-        child: Stack(
-          children: [
-            Positioned(
-              top: Sp.x3,
-              left: Sp.x3,
-              child: ui.IconButton(
-                key: const ValueKey<String>('douban-direct-play-back'),
-                tooltip: '返回',
-                onPressed: _cancelAndPop,
-                icon: const Icon(
-                  AppIcons.arrow_back,
-                  color: _fgPrimary,
-                  size: 20,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          const ColoredBox(color: _bgColor),
+          if (cover.isNotEmpty)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Opacity(
+                  opacity: 0.24,
+                  child: ImageFiltered(
+                    imageFilter: dart_ui.ImageFilter.blur(
+                      sigmaX: 28,
+                      sigmaY: 28,
+                    ),
+                    child: coverImage(
+                      context,
+                      url: cover,
+                      layoutWidth: 720,
+                      layoutHeight: 405,
+                      fit: BoxFit.cover,
+                      preferHighRes: true,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    ),
+                  ),
                 ),
               ),
             ),
-            Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 480),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: Sp.x6),
-                  child: _loading
-                      ? Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const SizedBox(
-                              width: 28,
-                              height: 28,
-                              child: ui.CircularProgressIndicator(
-                                color: _fgPrimary,
-                                strokeWidth: 2.5,
-                              ),
-                            ),
-                            const SizedBox(height: Sp.x5),
-                            Text(
-                              title.isEmpty ? '正在自动寻源' : title,
-                              textAlign: TextAlign.center,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: _fgPrimary,
-                                fontSize: FontSizes.lg,
-                                fontWeight: FontWeights.semibold,
-                                letterSpacing: 0,
-                              ),
-                            ),
-                            const SizedBox(height: Sp.x2),
-                            Text(
-                              _progress.message,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: _fgSecondary,
-                                fontSize: FontSizes.sm,
-                                letterSpacing: 0,
-                              ),
-                            ),
-                            if (_progress.searchedSources > 0 ||
-                                _progress.triedCount > 0) ...[
-                              const SizedBox(height: Sp.x2),
-                              Text(
-                                '已搜索 ${_progress.searchedSources} 个源 · 已尝试 ${_progress.triedCount} 个源',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  color: _fgSecondary.withValues(alpha: 0.78),
-                                  fontSize: FontSizes.cap,
-                                  letterSpacing: 0,
-                                ),
-                              ),
-                            ],
-                          ],
-                        )
-                      : Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              AppIcons.error_outline,
-                              color: Color(0xFFFFB74D),
-                              size: 36,
-                            ),
-                            const SizedBox(height: Sp.x4),
-                            Text(
-                              title.isEmpty ? '自动寻源失败' : '《$title》未找到可播放线路',
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: _fgPrimary,
-                                fontSize: FontSizes.lg,
-                                fontWeight: FontWeights.semibold,
-                                letterSpacing: 0,
-                              ),
-                            ),
-                            const SizedBox(height: Sp.x2),
-                            Text(
-                              failure?.failureReason ?? '暂无可用线路，可重新寻源或手动选择来源',
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: _fgSecondary,
-                                fontSize: FontSizes.sm,
-                                letterSpacing: 0,
-                              ),
-                            ),
-                            if (attempts.isNotEmpty) ...[
-                              const SizedBox(height: Sp.x3),
-                              for (final attempt in attempts.take(3))
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 2),
-                                  child: Text(
-                                    '${attempt.providerName}：${attempt.reason}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: _fgSecondary.withValues(alpha: 0.72),
-                                      fontSize: FontSizes.cap,
+          Positioned.fill(
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      _bgColor.withValues(alpha: 0.72),
+                      _bgColor.withValues(alpha: 0.56),
+                      _bgColor.withValues(alpha: 0.92),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    Sp.x3,
+                    Sp.x2,
+                    Sp.x4,
+                    Sp.x2,
+                  ),
+                  child: Row(
+                    children: [
+                      ui.IconButton(
+                        key: const ValueKey<String>('douban-direct-play-back'),
+                        tooltip: '返回',
+                        onPressed: _cancelAndPop,
+                        icon: const Icon(
+                          AppIcons.arrow_back,
+                          color: _fgPrimary,
+                          size: 20,
+                        ),
+                      ),
+                      const SizedBox(width: Sp.x2),
+                      Expanded(
+                        child: Text(
+                          title.isEmpty ? '正在进入播放' : title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: _fgPrimary,
+                            fontSize: FontSizes.base,
+                            fontWeight: FontWeights.semibold,
+                            letterSpacing: 0,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 480),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: Sp.x6),
+                        child: _loading
+                            ? Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const SizedBox(
+                                    width: 30,
+                                    height: 30,
+                                    child: ui.CircularProgressIndicator(
+                                      color: _fgPrimary,
+                                      strokeWidth: 2.5,
+                                    ),
+                                  ),
+                                  const SizedBox(height: Sp.x5),
+                                  Text(
+                                    _progress.message,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: _fgPrimary,
+                                      fontSize: FontSizes.sm,
+                                      fontWeight: FontWeights.semibold,
                                       letterSpacing: 0,
                                     ),
                                   ),
-                                ),
-                            ],
-                            const SizedBox(height: Sp.x6),
-                            Wrap(
-                              spacing: Sp.x3,
-                              runSpacing: Sp.x2,
-                              alignment: WrapAlignment.center,
-                              children: [
-                                ui.FilledButton(
-                                  onPressed: _startResolve,
-                                  child: const Text('重新寻源'),
-                                ),
-                                ui.OutlinedButton(
-                                  onPressed: _openManualSwitch,
-                                  child: const Text('手动选源'),
-                                ),
-                                ui.TextButton(
-                                  onPressed: _cancelAndPop,
-                                  child: const Text('返回'),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
+                                  if (_progress.searchedSources > 0 ||
+                                      _progress.triedCount > 0) ...[
+                                    const SizedBox(height: Sp.x2),
+                                    Text(
+                                      '已搜索 ${_progress.searchedSources} 个源 · 已尝试 ${_progress.triedCount} 个源',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: _fgSecondary.withValues(
+                                          alpha: 0.82,
+                                        ),
+                                        fontSize: FontSizes.cap,
+                                        letterSpacing: 0,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              )
+                            : Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    AppIcons.error_outline,
+                                    color: Color(0xFFFFB74D),
+                                    size: 36,
+                                  ),
+                                  const SizedBox(height: Sp.x4),
+                                  Text(
+                                    title.isEmpty
+                                        ? '自动寻源失败'
+                                        : '《$title》未找到可播放线路',
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: _fgPrimary,
+                                      fontSize: FontSizes.lg,
+                                      fontWeight: FontWeights.semibold,
+                                      letterSpacing: 0,
+                                    ),
+                                  ),
+                                  const SizedBox(height: Sp.x2),
+                                  Text(
+                                    failure?.failureReason ??
+                                        '暂无可用线路，可重新寻源或手动选择来源',
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: _fgSecondary,
+                                      fontSize: FontSizes.sm,
+                                      letterSpacing: 0,
+                                    ),
+                                  ),
+                                  if (attempts.isNotEmpty) ...[
+                                    const SizedBox(height: Sp.x3),
+                                    for (final attempt in attempts.take(3))
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          bottom: 2,
+                                        ),
+                                        child: Text(
+                                          '${attempt.providerName}：${attempt.reason}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: _fgSecondary.withValues(
+                                              alpha: 0.76,
+                                            ),
+                                            fontSize: FontSizes.cap,
+                                            letterSpacing: 0,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                  const SizedBox(height: Sp.x6),
+                                  Wrap(
+                                    spacing: Sp.x3,
+                                    runSpacing: Sp.x2,
+                                    alignment: WrapAlignment.center,
+                                    children: [
+                                      ui.FilledButton(
+                                        onPressed: _startResolve,
+                                        child: const Text('重新寻源'),
+                                      ),
+                                      ui.OutlinedButton(
+                                        onPressed: _openManualSwitch,
+                                        child: const Text('手动选源'),
+                                      ),
+                                      ui.TextButton(
+                                        onPressed: _cancelAndPop,
+                                        child: const Text('返回'),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+                if (_loading)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      Sp.x5,
+                      Sp.x2,
+                      Sp.x5,
+                      Sp.x4,
+                    ),
+                    child: Container(
+                      height: 3,
+                      decoration: BoxDecoration(
+                        color: _fgPrimary.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

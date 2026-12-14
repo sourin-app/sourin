@@ -2,12 +2,21 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
-import '../ui/home_page.dart' show kTvboxAggregateId;
-import '../ui/search_page.dart' show aggregateChildOf;
 import 'provider_display.dart';
 import 'source_origin_display.dart';
 import 'sourin_api.dart';
 import 'title_match.dart';
+
+const String _kTvboxAggregateId = 'tvbox_agg';
+
+String? _aggregateChildOf(String id) {
+  final i = id.indexOf(':');
+  if (i < 0) return null;
+  final rest = id.substring(i + 1);
+  final j = rest.indexOf('::');
+  if (j <= 0) return null;
+  return rest.substring(0, j);
+}
 
 typedef DoubanSearchRunner = Future<void> Function(
   String keyword,
@@ -30,6 +39,15 @@ typedef DoubanResolveRunner = Future<List<StreamCandidate>> Function(
   String episodeId, {
   PlayRequest? req,
 });
+
+typedef DoubanHistoryRunner = Future<List<HistoryEntry>> Function({int limit});
+
+typedef DoubanProgressRunner = Future<Progress?> Function(
+  String provider,
+  String id,
+);
+
+typedef DoubanEnabledProvidersRunner = Future<Set<String>?> Function();
 
 enum DoubanAutoPlayStage {
   searching,
@@ -89,6 +107,9 @@ class DoubanAutoPlayMatch {
     this.episodeIndex = 0,
     this.streamCount = 1,
     this.triedAttempts = const <DoubanAutoPlayAttempt>[],
+    this.fromHistory = false,
+    this.historyEntry,
+    this.resumePosition = 0,
   });
 
   final String provider;
@@ -104,6 +125,9 @@ class DoubanAutoPlayMatch {
   final int episodeIndex;
   final int streamCount;
   final List<DoubanAutoPlayAttempt> triedAttempts;
+  final bool fromHistory;
+  final HistoryEntry? historyEntry;
+  final int resumePosition;
 }
 
 class DoubanAutoPlayResult {
@@ -154,6 +178,9 @@ class DoubanAutoPlayResolver {
     this.detailRunner,
     this.episodesRunner,
     this.resolveRunner,
+    this.historyRunner,
+    this.progressRunner,
+    this.enabledProvidersRunner,
     this.initialWaitWindow = const Duration(milliseconds: 1200),
     this.probeTimeout = const Duration(seconds: 8),
     this.maxSearchWait = const Duration(seconds: 12),
@@ -174,22 +201,154 @@ class DoubanAutoPlayResolver {
   static DoubanResolveRunner? debugResolveRunner;
 
   @visibleForTesting
+  static DoubanHistoryRunner? debugHistoryRunner;
+
+  @visibleForTesting
+  static DoubanProgressRunner? debugProgressRunner;
+
+  @visibleForTesting
+  static DoubanEnabledProvidersRunner? debugEnabledProvidersRunner;
+
+  @visibleForTesting
   static void debugResetRunners() {
     debugSearchRunner = null;
     debugDetailRunner = null;
     debugEpisodesRunner = null;
     debugResolveRunner = null;
+    debugHistoryRunner = null;
+    debugProgressRunner = null;
+    debugEnabledProvidersRunner = null;
   }
 
   final DoubanSearchRunner? searchRunner;
   final DoubanDetailRunner? detailRunner;
   final DoubanEpisodesRunner? episodesRunner;
   final DoubanResolveRunner? resolveRunner;
+  final DoubanHistoryRunner? historyRunner;
+  final DoubanProgressRunner? progressRunner;
+  final DoubanEnabledProvidersRunner? enabledProvidersRunner;
   final Duration initialWaitWindow;
   final Duration probeTimeout;
   final Duration maxSearchWait;
   final int maxProbeAttempts;
   final Set<String> catalogOnlyProviderIds;
+
+  static Future<List<HistoryEntry>> _defaultHistoryRunner({
+    int limit = 100,
+  }) async {
+    try {
+      return await SourinApi.listHistory(limit: limit);
+    } catch (_) {
+      return const <HistoryEntry>[];
+    }
+  }
+
+  static Future<Progress?> _defaultProgressRunner(
+    String provider,
+    String id,
+  ) async {
+    try {
+      return await SourinApi.getProgress(provider, id);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<Set<String>?> _defaultEnabledProvidersRunner() async {
+    try {
+      final providers = await SourinApi.listProviders();
+      return <String>{
+        for (final p in providers)
+          if (p.enabled) p.id,
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String _normEpisodeTitle(String raw) =>
+      raw.replaceAll(RegExp(r'\s+'), '').trim().toLowerCase();
+
+  static int _findEpisodeIndex(
+    List<Episode> episodes, {
+    String? targetEpisodeId,
+    String? targetEpisodeTitle,
+  }) {
+    if (episodes.isEmpty) return 0;
+    final wantId = targetEpisodeId?.trim() ?? '';
+    if (wantId.isNotEmpty) {
+      for (var i = 0; i < episodes.length; i++) {
+        if (episodes[i].id.trim() == wantId) return i;
+      }
+    }
+    final wantTitle = targetEpisodeTitle?.trim() ?? '';
+    if (wantTitle.isNotEmpty) {
+      for (var i = 0; i < episodes.length; i++) {
+        if (episodes[i].title.trim() == wantTitle) return i;
+      }
+      final normWant = _normEpisodeTitle(wantTitle);
+      if (normWant.isNotEmpty) {
+        for (var i = 0; i < episodes.length; i++) {
+          if (_normEpisodeTitle(episodes[i].title) == normWant) return i;
+        }
+      }
+    }
+    return 0;
+  }
+
+  HistoryEntry? _matchHistoryEntry(
+    List<HistoryEntry> history, {
+    required String targetTitle,
+    required String itemProvider,
+    required String itemMediaId,
+    required Set<String>? enabledProviders,
+  }) {
+    if (history.isEmpty) return null;
+    final sorted = List<HistoryEntry>.of(history)
+      ..sort((a, b) => b.watchedAt.compareTo(a.watchedAt));
+
+    bool isEligible(HistoryEntry entry) {
+      final provider = entry.provider.trim();
+      final nativeId = entry.nativeId.trim();
+      if (provider.isEmpty || nativeId.isEmpty) return false;
+      if (_isExcludedProvider(provider)) return false;
+      final availKey = _availabilityKeyFor(provider, '$provider:$nativeId');
+      if (_isExcludedProvider(availKey)) return false;
+      if (enabledProviders != null &&
+          !enabledProviders.contains(provider) &&
+          !enabledProviders.contains(availKey)) {
+        return false;
+      }
+      return true;
+    }
+
+    if (itemProvider.isNotEmpty &&
+        itemMediaId.isNotEmpty &&
+        !_isExcludedProvider(itemProvider)) {
+      for (final entry in sorted) {
+        if (!isEligible(entry)) continue;
+        if (entry.provider.trim() == itemProvider &&
+            entry.nativeId.trim() == itemMediaId) {
+          return entry;
+        }
+      }
+    }
+
+    HistoryEntry? bestByTitle;
+    var bestSim = 0.0;
+    for (final entry in sorted) {
+      if (!isEligible(entry)) continue;
+      final sim = titleSimilarity(targetTitle, entry.title);
+      if (sim < 0.90) continue;
+      if (bestByTitle == null ||
+          sim > bestSim + 0.01 ||
+          (sim >= bestSim - 0.01 && entry.watchedAt > bestByTitle.watchedAt)) {
+        bestByTitle = entry;
+        bestSim = sim;
+      }
+    }
+    return bestByTitle;
+  }
 
   Future<MediaDetail> fetchDetail(String provider, String id) {
     final runner = detailRunner ?? debugDetailRunner ?? SourinApi.getDetail;
@@ -245,8 +404,8 @@ class DoubanAutoPlayResolver {
   }
 
   static String _availabilityKeyFor(String provider, String rawItemId) {
-    if (provider == kTvboxAggregateId) {
-      final child = aggregateChildOf(rawItemId);
+    if (provider == _kTvboxAggregateId) {
+      final child = _aggregateChildOf(rawItemId);
       if (child != null && child.isNotEmpty) {
         return child;
       }
@@ -291,6 +450,7 @@ class DoubanAutoPlayResolver {
     bool Function()? isCancelled,
     bool preferCurrentSource = false,
     String? preferProviderName,
+    bool checkHistory = true,
   }) async {
     final targetTitle = catalogItem.title.trim();
     if (targetTitle.isEmpty) {
@@ -306,6 +466,13 @@ class DoubanAutoPlayResolver {
         episodesRunner ?? debugEpisodesRunner ?? SourinApi.getEpisodes;
     final runResolve =
         resolveRunner ?? debugResolveRunner ?? SourinApi.resolveStream;
+    final runHistory =
+        historyRunner ?? debugHistoryRunner ?? _defaultHistoryRunner;
+    final runProgress =
+        progressRunner ?? debugProgressRunner ?? _defaultProgressRunner;
+    final runEnabledProviders = enabledProvidersRunner ??
+        debugEnabledProvidersRunner ??
+        _defaultEnabledProvidersRunner;
 
     var stopSearch = false;
     var searchDone = false;
@@ -337,14 +504,166 @@ class DoubanAutoPlayResolver {
 
     bool cancelled() => stopSearch || (isCancelled?.call() ?? false);
 
+    final (itemProvider, itemMediaId) = _splitMediaKey(
+      catalogItem.id,
+      catalogItem.provider ?? '',
+    );
+
+    if (checkHistory) {
+      List<HistoryEntry> historyList;
+      try {
+        historyList = await runHistory(limit: 100);
+      } catch (_) {
+        historyList = const <HistoryEntry>[];
+      }
+      if (!cancelled() && historyList.isNotEmpty) {
+        Set<String>? enabledProviders;
+        try {
+          enabledProviders = await runEnabledProviders();
+        } catch (_) {
+          enabledProviders = null;
+        }
+        final matchedHistory = _matchHistoryEntry(
+          historyList,
+          targetTitle: targetTitle,
+          itemProvider: itemProvider,
+          itemMediaId: itemMediaId,
+          enabledProviders: enabledProviders,
+        );
+        if (matchedHistory != null && !cancelled()) {
+          final histProvider = matchedHistory.provider.trim();
+          final histMediaId = matchedHistory.nativeId.trim();
+          final histAvailKey = _availabilityKeyFor(
+            histProvider,
+            '$histProvider:$histMediaId',
+          );
+          final histProviderName = formatProviderDisplayName(
+            histProvider,
+            providerId: histAvailKey,
+          );
+          final histKey = '$histProvider|$histMediaId';
+          final histCandidate = _RankedCandidate(
+            key: histKey,
+            provider: histProvider,
+            availabilityKey: histAvailKey,
+            providerName: histProviderName,
+            mediaId: histMediaId,
+            title: matchedHistory.title.trim().isNotEmpty
+                ? matchedHistory.title.trim()
+                : targetTitle,
+            cover: matchedHistory.cover ?? catalogItem.cover,
+            similarity: 1.0,
+            arrivalOrder: -2,
+          );
+
+          probedKeys.add(histKey);
+          candidatesByKey[histKey] = histCandidate;
+          probedPreferredProvider = histProvider;
+          searchedSources++;
+
+          onProgress?.call(
+            DoubanAutoPlayProgress(
+              stage: DoubanAutoPlayStage.probing,
+              message: '正在从观看历史恢复「$histProviderName」续播…',
+              searchedSources: searchedSources,
+              candidateCount: candidatesByKey.length,
+              triedCount: triedAttempts.length,
+              currentProviderName: histProviderName,
+            ),
+          );
+
+          Progress? progress;
+          try {
+            progress = await runProgress(histProvider, histMediaId);
+          } catch (_) {
+            progress = null;
+          }
+
+          if (!cancelled()) {
+            final histOutcome = await _probeCandidate(
+              histCandidate,
+              fallbackCover: catalogItem.cover,
+              runDetail: runDetail,
+              runEpisodes: runEpisodes,
+              runResolve: runResolve,
+              isCancelled: cancelled,
+              targetEpisodeId: progress?.episodeId,
+              targetEpisodeTitle:
+                  progress?.episodeTitle ?? matchedHistory.episodeTitle,
+              fromHistory: true,
+              historyEntry: matchedHistory,
+              resumePosition: progress?.position ?? matchedHistory.position,
+            );
+
+            if (cancelled()) {
+              stopSearch = true;
+              return DoubanAutoPlayResult(
+                failureReason: '已取消自动寻源',
+                searchedSources: searchedSources,
+                matchedCandidates: candidatesByKey.length,
+                triedAttempts: List<DoubanAutoPlayAttempt>.unmodifiable(
+                  triedAttempts,
+                ),
+              );
+            }
+
+            if (histOutcome.match != null) {
+              final resolved = histOutcome.match!;
+              onProgress?.call(
+                DoubanAutoPlayProgress(
+                  stage: DoubanAutoPlayStage.resolved,
+                  message: '已定位上次观看源「${resolved.providerName}」，正在续播…',
+                  searchedSources: searchedSources,
+                  candidateCount: candidatesByKey.length,
+                  triedCount: triedAttempts.length + 1,
+                  currentProviderName: resolved.providerName,
+                ),
+              );
+              return DoubanAutoPlayResult(
+                match: resolved,
+                searchedSources: searchedSources,
+                matchedCandidates: candidatesByKey.length,
+                triedAttempts: List<DoubanAutoPlayAttempt>.unmodifiable(
+                  triedAttempts,
+                ),
+              );
+            }
+
+            final reason = histOutcome.failureReason ?? '历史源不可用';
+            triedAttempts.add(
+              DoubanAutoPlayAttempt(
+                provider: histCandidate.provider,
+                providerName: histCandidate.providerName,
+                mediaId: histCandidate.mediaId,
+                title: histCandidate.title,
+                similarity: histCandidate.similarity,
+                reason: reason,
+              ),
+            );
+            preferredFallbackIssued = true;
+            onProgress?.call(
+              DoubanAutoPlayProgress(
+                stage: DoubanAutoPlayStage.searching,
+                message: '历史源「$histProviderName」暂不可用（$reason），正在尝试其他可用源…',
+                searchedSources: searchedSources,
+                candidateCount: candidatesByKey.length,
+                triedCount: triedAttempts.length,
+                currentProviderName: histProviderName,
+              ),
+            );
+          }
+        }
+      }
+    }
+
     if (preferCurrentSource) {
-      final (prefProvider, prefMediaId) = _splitMediaKey(
-        catalogItem.id,
-        catalogItem.provider ?? '',
-      );
+      final prefProvider = itemProvider;
+      final prefMediaId = itemMediaId;
       final prefAvailKey = _availabilityKeyFor(prefProvider, catalogItem.id);
+      final prefKey = '$prefProvider|$prefMediaId';
       if (prefProvider.isNotEmpty &&
           prefMediaId.isNotEmpty &&
+          !probedKeys.contains(prefKey) &&
           !_isExcludedProvider(prefProvider) &&
           !_isExcludedProvider(prefAvailKey)) {
         final explicitName = preferProviderName?.trim();
@@ -354,7 +673,6 @@ class DoubanAutoPlayResolver {
               : prefProvider,
           providerId: prefAvailKey,
         );
-        final prefKey = '$prefProvider|$prefMediaId';
         final prefCandidate = _RankedCandidate(
           key: prefKey,
           provider: prefProvider,
@@ -370,25 +688,26 @@ class DoubanAutoPlayResolver {
         probedKeys.add(prefKey);
         candidatesByKey[prefKey] = prefCandidate;
         probedPreferredProvider = prefProvider;
-        searchedSources = 1;
+        searchedSources++;
 
         onProgress?.call(
           DoubanAutoPlayProgress(
             stage: DoubanAutoPlayStage.probing,
             message: '正在连接「$providerName」直接起播…',
-            searchedSources: 1,
-            candidateCount: 1,
-            triedCount: 0,
+            searchedSources: searchedSources,
+            candidateCount: candidatesByKey.length,
+            triedCount: triedAttempts.length,
             currentProviderName: providerName,
           ),
         );
 
         if (cancelled()) {
           stopSearch = true;
-          return const DoubanAutoPlayResult(
+          return DoubanAutoPlayResult(
             failureReason: '已取消自动寻源',
-            searchedSources: 1,
-            matchedCandidates: 1,
+            searchedSources: searchedSources,
+            matchedCandidates: candidatesByKey.length,
+            triedAttempts: List<DoubanAutoPlayAttempt>.unmodifiable(triedAttempts),
           );
         }
 
@@ -417,16 +736,17 @@ class DoubanAutoPlayResolver {
             DoubanAutoPlayProgress(
               stage: DoubanAutoPlayStage.resolved,
               message: '已定位可播放源「${resolved.providerName}」，正在进入播放…',
-              searchedSources: 1,
-              candidateCount: 1,
-              triedCount: 1,
+              searchedSources: searchedSources,
+              candidateCount: candidatesByKey.length,
+              triedCount: triedAttempts.length + 1,
               currentProviderName: resolved.providerName,
             ),
           );
           return DoubanAutoPlayResult(
             match: resolved,
-            searchedSources: 1,
-            matchedCandidates: 1,
+            searchedSources: searchedSources,
+            matchedCandidates: candidatesByKey.length,
+            triedAttempts: List<DoubanAutoPlayAttempt>.unmodifiable(triedAttempts),
           );
         }
 
@@ -678,6 +998,11 @@ class DoubanAutoPlayResolver {
     required DoubanEpisodesRunner runEpisodes,
     required DoubanResolveRunner runResolve,
     required bool Function() isCancelled,
+    String? targetEpisodeId,
+    String? targetEpisodeTitle,
+    bool fromHistory = false,
+    HistoryEntry? historyEntry,
+    int resumePosition = 0,
   }) async {
     MediaDetail detail;
     try {
@@ -722,20 +1047,25 @@ class DoubanAutoPlayResolver {
     }
     if (isCancelled()) return (match: null, failureReason: '已取消');
 
-    final firstEpisode = episodes.first;
-    sourceCode ??= _firstSourceCode(detail, firstEpisode);
+    final targetIndex = _findEpisodeIndex(
+      episodes,
+      targetEpisodeId: targetEpisodeId,
+      targetEpisodeTitle: targetEpisodeTitle,
+    );
+    final targetEpisode = episodes[targetIndex];
+    sourceCode ??= _firstSourceCode(detail, targetEpisode);
 
     List<StreamCandidate> streams;
     try {
       streams = await runResolve(
         candidate.provider,
-        firstEpisode.id,
+        targetEpisode.id,
         req: PlayRequest(
           sourceCode: sourceCode,
-          episodeId: firstEpisode.id,
-          flag: firstEpisode.flag,
-          episodeTitle: firstEpisode.title,
-          episodeOrder: firstEpisode.index,
+          episodeId: targetEpisode.id,
+          flag: targetEpisode.flag,
+          episodeTitle: targetEpisode.title,
+          episodeOrder: targetEpisode.index,
         ),
       ).timeout(probeTimeout);
     } on TimeoutException {
@@ -761,12 +1091,15 @@ class DoubanAutoPlayResolver {
         title: resolvedTitle,
         cover: detail.cover ?? candidate.cover ?? fallbackCover,
         detail: detail,
-        episodeId: firstEpisode.id,
-        episodeTitle: firstEpisode.title,
+        episodeId: targetEpisode.id,
+        episodeTitle: targetEpisode.title,
         sourceCode: sourceCode,
         episodes: episodes,
-        episodeIndex: 0,
+        episodeIndex: targetIndex,
         streamCount: playable.length,
+        fromHistory: fromHistory,
+        historyEntry: historyEntry,
+        resumePosition: resumePosition,
       ),
       failureReason: null,
     );

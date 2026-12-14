@@ -250,6 +250,19 @@ class UiPrefs {
     }
   }
 
+  static const homeClickActionKey = 'dsh.homeClickAction';
+
+  static String get homeClickAction => _data[homeClickActionKey] ?? 'autoPlay';
+
+  static void setHomeClickAction(String action) {
+    final normalized = action.trim();
+    if (normalized.isEmpty || normalized == 'autoPlay') {
+      remove(homeClickActionKey);
+    } else {
+      set(homeClickActionKey, normalized);
+    }
+  }
+
   // ══════════════════════════════════════════════════════════════════
   //  ★★★ Owner 第 12 条：自定义直播源分组
   // ══════════════════════════════════════════════════════════════════

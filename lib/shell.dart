@@ -115,6 +115,7 @@ import 'core/home_failure_retry.dart';
  */
 import 'core/models.dart' show Episode, MediaItem, followRemainingByKey;
 import 'core/douban_autoplay_resolver.dart' show DoubanAutoPlayMatch;
+import 'core/home_click_action.dart';
 import 'core/home_mode.dart';
 import 'ui/browse_page.dart';
 import 'ui/spatial_nav.dart';
@@ -124,6 +125,7 @@ import 'ui/tokens.dart';
 import 'ui/widgets/app_toast.dart';
 import 'ui/widgets/douban_direct_play_page.dart';
 import 'ui/widgets/home_source_picker_dialog.dart';
+import 'ui/widgets/work_source_detail_page.dart';
 import 'ui/widgets/window_frame.dart';
 // ★ task-17：手机端系统栏（状态栏/导航栏）刷成内容区同色
 import 'ui/system_ui.dart';
@@ -701,6 +703,7 @@ Future<void> main() async {
      */
     PageTransitionStyleStore.syncFromPrefs();
     HomeModeStore.syncFromPrefs();
+    HomeClickActionStore.syncFromPrefs();
 
     /*
      * ★★★ m13655 (B)：还原上次记住的窗口几何（Owner 原话，2026-10-04）
@@ -5144,6 +5147,8 @@ class _ShellPageState extends State<ShellPage>
           onDirectPlayCatalogItem: _openCatalogDirectPlay,
           onDirectPlayItem: _openDirectAutoPlay,
           onPickSourceAndPlay: _openCinemaSourcePickerAndPlay,
+          onWorkTap: _openHomeWork,
+          fetchHeroBackdrop: SourinApi.doubanBackdrop,
           onOpenProgressDetail: _openProgressDetail,
           onOpenLive: _openLiveChannel,
           onBrowse: _openBrowse,
@@ -6027,7 +6032,7 @@ class _ShellPageState extends State<ShellPage>
     });
   }
 
-  Widget _buildResolvedPlayer(DoubanAutoPlayMatch match) => PlayerPage(
+  Widget _buildResolvedPlayer(DoubanAutoPlayMatch match) => MediaPage(
     provider: match.provider,
     id: match.mediaId,
     title: match.title,
@@ -6053,6 +6058,53 @@ class _ShellPageState extends State<ShellPage>
         .whenComplete(() {
           if (gen == _playerOpenGen) _playerOpen = false;
         });
+  }
+
+  void _openHomeWork(
+    MediaItem item, {
+    String? preferProvider,
+    String? preferProviderName,
+  }) {
+    final action = HomeClickActionStore.current.value;
+    if (action == HomeClickAction.detail) {
+      debugPrint('[NAV] 首页打开单页影视详情: ${item.id} (${item.title})');
+      Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => WorkSourceDetailPage(
+            item: item,
+            preferProvider: preferProvider,
+            preferProviderName: preferProviderName,
+            onPlayEpisode: _pushResolvedPlayer,
+          ),
+        ),
+      );
+      return;
+    }
+    debugPrint(
+      '[NAV] 首页直达播放页(自动寻源/历史续播): ${item.id} (${item.title}) '
+      'prefer=${preferProvider ?? "auto"}',
+    );
+    _playerOpen = true;
+    final gen = ++_playerOpenGen;
+    final route = MaterialPageRoute<void>(
+      builder: (_) => DoubanDirectPlayPage(
+        item: item,
+        preferCurrentSource:
+            preferProvider != null && preferProvider.trim().isNotEmpty,
+        currentProviderName: preferProviderName,
+        onPlayerRoutePushed: (playerPopped) {
+          final playerGen = ++_playerOpenGen;
+          _playerOpen = true;
+          playerPopped.whenComplete(() {
+            if (playerGen == _playerOpenGen) _playerOpen = false;
+          });
+        },
+        playerBuilder: _buildResolvedPlayer,
+      ),
+    );
+    Navigator.of(context).push(route).whenComplete(() {
+      if (gen == _playerOpenGen) _playerOpen = false;
+    });
   }
 
   Future<void> _openCinemaSourcePickerAndPlay(

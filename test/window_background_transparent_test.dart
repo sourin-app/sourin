@@ -115,7 +115,7 @@ void main() {
             '`A==0 && R==0 && G==0 && B==0` 四个**同时**为 0 才算透明。'
             '实际推的是 ARGB($a, $r, $g, $b)',
       );
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
     testWidgets('backdrop 换成任何颜色，推给 DWM 的仍然是全 0', (tester) async {
       // # 为什么这条断言"不同 backdrop 推同样值"
@@ -177,6 +177,6 @@ void main() {
           reason: '不管 backdrop 传什么，推给 DWM 的必须是全 0（透明）',
         );
       }
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
   });
 }

@@ -115,7 +115,7 @@ void main() {
       // ③ ClipRRect 的圆角半径与常量一致
       final clip = tester.widget<ClipRRect>(find.byType(ClipRRect).first);
       expect(clip.borderRadius, BorderRadius.circular(kWindowCornerRadius));
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
     testWidgets('深色主题的 backdrop 必须**不是**浅色（兜底成浅色就抓这里）',
         (tester) async {
@@ -168,7 +168,7 @@ void main() {
           reason: '$b: 非全屏时圆角外与内容区必须都是 floorColor（同源），实际只有 $found 处',
         );
       }
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
     testWidgets('非桌面平台不裁圆角（避免 Android 露出黑边）', (tester) async {
       // 本测试跑在 Windows 上，所以 Platform.isWindows 为 true，
@@ -189,7 +189,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(ClipRRect), findsWidgets);
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
     // ═══════════════════════════════════════════════════════════════════
     // ★★★ 全屏态：**故意不同源**（用户报「全屏四角白底」的修复）
@@ -240,7 +240,7 @@ void main() {
           findsWidgets,
           reason: '全屏只是不画框，内容必须原样保留',
         );
-      });
+      }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
       testWidgets('非全屏时仍然画（两态必须可区分 —— 否则上面的断言没有意义）',
           (tester) async {
@@ -268,7 +268,7 @@ void main() {
               '而不是组件整体坏了',
         );
         expect(find.byType(ClipRRect), findsWidgets);
-      });
+      }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
     });
   });
 }

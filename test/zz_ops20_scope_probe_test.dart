@@ -102,5 +102,5 @@ void main() {
       reason: 'B 支若吃到框架兜底样式，说明「包住整支」会改到路由的观感 —— '
           '那就要把 DefaultTextStyle 缩到标题栏那一层。',
     );
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }

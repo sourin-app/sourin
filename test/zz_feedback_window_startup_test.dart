@@ -211,7 +211,10 @@ void main() {
           final before = methods
               .where((call) => call.method == 'maximize')
               .length;
-          await tester.sendKeyEvent(key);
+          await tester.sendKeyEvent(
+            key,
+            platform: key == LogicalKeyboardKey.select ? 'android' : 'windows',
+          );
           await tester.pumpAndSettle();
           expect(
             methods.where((call) => call.method == 'maximize').length,
@@ -274,6 +277,7 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         expect(tester.takeException(), isNull);
       },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
     );
   }
 }

@@ -29,23 +29,9 @@ class MainFlutterWindow: NSWindow {
     self.setContentSize(NSSize(width: 1280, height: 800))
     self.contentMinSize = NSSize(width: 900, height: 600)
     self.center()
-
-    /*
-     * ★ 标题栏样式：产品在 Windows 上是**自绘**标题栏
-     *   （`titleBarStyle: TitleBarStyle.hidden`，见 `lib/shell.dart`）。
-     *
-     * macOS 这里**保持系统标题栏**（`titlebarAppearsTransparent = false`）：
-     * ```text
-     * ① macOS 的红黄绿交通灯按钮是系统级约定，自绘会显得很怪；
-     * ② 自绘标题栏那条 40px 的栏在 macOS 上会与系统标题栏**重叠**；
-     * ③ 产品代码里 `kIsDesktop` 判断包含 macOS，
-     *    `_CustomTitleBar` 会照画 —— 所以这里把系统标题栏留着，
-     *    让用户至少有一个能拖动/关闭的入口。
-     * ```
-     * ⚠️ 这是**如实记录的平台差异**，不是「忘了做」。
-     *    要做成完全一致需要给 macOS 单独写一套 titleBarStyle 分支，
-     *    那是后续工作。
-     */
+    // macOS keeps the native NSWindow title bar and window controls; Flutter
+    // skips _CustomTitleBar and custom rounded-corner clipping on macOS.
+    self.title = "源影"
     self.titlebarAppearsTransparent = false
     self.titleVisibility = .visible
 

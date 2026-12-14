@@ -332,25 +332,120 @@ class _ToastCard extends StatefulWidget {
 class _ToastCardState extends State<_ToastCard> {
   bool _focused = false;
 
+  static const double _cornerRadius = 14;
+
+  Color? _resolveSemanticAccent(Color? raw, bool dark) {
+    if (raw == null) return null;
+    if (raw == _okAccent) {
+      return dark ? const Color(0xFF34D399) : const Color(0xFF16A34A);
+    }
+    if (raw == _errAccent) {
+      return dark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
+    }
+    return raw;
+  }
+
+  Color _resolveActionColor(Color? raw, Color fallback, bool dark) {
+    if (raw == null) return fallback;
+    if (raw == _okAccent) return const Color(0xFF15803D);
+    if (raw == _errAccent) return const Color(0xFFDC2626);
+    return dark ? raw : raw;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final colors = miuix.MiuixSnackbarDefaults.snackbarColors(context);
+    final miuixTheme = miuix.MiuixTheme.of(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final rawAccent = widget.style?.accent;
+    final accent = _resolveSemanticAccent(rawAccent, dark);
+    final baseSurface = dark
+        ? const Color(0xF224262C)
+        : const Color(0xFAFFFFFF);
+    final containerColor = accent == null
+        ? baseSurface
+        : Color.alphaBlend(
+            accent.withValues(alpha: dark ? 0.09 : 0.05),
+            baseSurface,
+          );
+    final contentColor = dark
+        ? const Color(0xFFF3F4F6)
+        : const Color(0xFF1A1C20);
+    final dismissColor = dark
+        ? const Color(0x8AFFFFFF)
+        : const Color(0xFF8C929C);
+    final borderColor = accent == null
+        ? (dark ? const Color(0x1FFFFFFF) : const Color(0x14000000))
+        : accent.withValues(alpha: dark ? 0.34 : 0.24);
+    final shadows = dark
+        ? const <BoxShadow>[
+            BoxShadow(
+              color: Color(0x4D000000),
+              blurRadius: 24,
+              offset: Offset(0, 10),
+              spreadRadius: -4,
+            ),
+            BoxShadow(
+              color: Color(0x26000000),
+              blurRadius: 6,
+              offset: Offset(0, 2),
+            ),
+          ]
+        : const <BoxShadow>[
+            BoxShadow(
+              color: Color(0x14000000),
+              blurRadius: 20,
+              offset: Offset(0, 8),
+              spreadRadius: -2,
+            ),
+            BoxShadow(
+              color: Color(0x0A000000),
+              blurRadius: 4,
+              offset: Offset(0, 2),
+            ),
+          ];
+    final hasIcon = widget.style?.icon != null;
+    final iconTint = accent ?? miuixTheme.colors.primary;
+    final leadingBadge = !hasIcon
+        ? null
+        : Container(
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              color: iconTint.withValues(alpha: dark ? 0.18 : 0.12),
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: Icon(widget.style!.icon, size: 16, color: iconTint),
+          );
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
       duration: MotionPrefs.duration(context, Motion.fast),
       curve: Motion.easeOut,
       builder: (context, value, child) => Opacity(
-        opacity: value * widget.fade,
-        child: Transform.translate(
-          offset: Offset(0, Sp.x2 * (1 - value)),
-          child: child,
+        opacity: value.clamp(0.0, 1.0),
+        alwaysIncludeSemantics: true,
+        child: AnimatedOpacity(
+          opacity: widget.fade.clamp(0.0, 1.0),
+          alwaysIncludeSemantics: true,
+          duration: MotionPrefs.duration(
+            context,
+            const Duration(milliseconds: 120),
+          ),
+          curve: Curves.easeOut,
+          child: Transform.translate(
+            offset: Offset(0, 10 * (1 - value)),
+            child: Transform.scale(
+              scale: 0.97 + 0.03 * value,
+              child: child,
+            ),
+          ),
         ),
       ),
       child: Padding(
-        padding: const EdgeInsets.only(top: Sp.x2, left: Sp.x3, right: Sp.x3),
+        padding: const EdgeInsets.only(top: Sp.x2, left: Sp.x4, right: Sp.x4),
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
+            constraints: const BoxConstraints(maxWidth: 480),
             child: FocusableActionDetector(
               onShowFocusHighlight: (focused) {
                 if (_focused != focused) setState(() => _focused = focused);
@@ -373,12 +468,10 @@ class _ToastCardState extends State<_ToastCard> {
               child: DecoratedBox(
                 position: DecorationPosition.foreground,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(
-                    miuix.MiuixSnackbarDefaults.cornerRadius,
-                  ),
+                  borderRadius: BorderRadius.circular(_cornerRadius),
                   border: _focused
                       ? Border.all(
-                          color: miuix.MiuixTheme.of(context).colors.primary,
+                          color: miuixTheme.colors.primary,
                           width: 2,
                         )
                       : null,
@@ -390,26 +483,44 @@ class _ToastCardState extends State<_ToastCard> {
                   onTap: widget.onClose,
                   child: IntrinsicWidth(
                     child: miuix.MiuixSnackbar(
-                      leading: widget.style?.icon == null
-                          ? null
-                          : Icon(
-                              widget.style!.icon,
-                              size: Sp.x5,
-                              color:
-                                  widget.style?.accent ?? colors.contentColor,
-                            ),
+                      cornerRadius: _cornerRadius,
+                      minHeight: 42,
+                      outerPadding: EdgeInsets.zero,
+                      insideMargin: EdgeInsets.fromLTRB(
+                        hasIcon ? 11 : 15,
+                        9,
+                        11,
+                        9,
+                      ),
+                      borderSide: BorderSide(color: borderColor, width: 1),
+                      shadows: shadows,
+                      messageStyle: TextStyle(
+                        fontSize: 13.5,
+                        height: 1.35,
+                        fontWeight: FontWeights.regular,
+                        color: contentColor,
+                      ),
+                      actionTextStyle: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeights.semibold,
+                      ),
+                      dismissIconSize: 16,
+                      leading: leadingBadge,
                       data: _ToastData(
                         widget.message,
                         widget.style,
                         widget.onClose,
                       ),
                       colors: miuix.MiuixSnackbarColors(
-                        containerColor: colors.containerColor,
-                        contentColor: colors.contentColor,
-                        actionContentColor: colors.actionContentColor,
-                        dismissActionContentColor: colors.contentColor,
-                        actionContainerColor:
-                            widget.style?.accent ?? colors.actionContainerColor,
+                        containerColor: containerColor,
+                        contentColor: contentColor,
+                        actionContentColor: Colors.white,
+                        dismissActionContentColor: dismissColor,
+                        actionContainerColor: _resolveActionColor(
+                          rawAccent,
+                          miuixTheme.colors.primary,
+                          dark,
+                        ),
                       ),
                     ),
                   ),
@@ -440,11 +551,18 @@ class _ToastData implements miuix.MiuixSnackbarData {
   Future<void> performAction() async => style?.onAction?.call();
 }
 
-AppToastStyle okToastStyle() =>
-    AppToastStyle(icon: AppIcons.check_circle_outline);
+const Color _okAccent = Color(0xFF16A34A);
+const Color _errAccent = Color(0xFFDC2626);
 
-AppToastStyle errToastStyle() =>
-    AppToastStyle(icon: AppIcons.error_outline, accent: Colors.redAccent);
+AppToastStyle okToastStyle() => AppToastStyle(
+  icon: AppIcons.check_circle_outline,
+  accent: _okAccent,
+);
+
+AppToastStyle errToastStyle() => AppToastStyle(
+  icon: AppIcons.error_outline,
+  accent: _errAccent,
+);
 
 /// Esc 关掉最上面那条（TV 遥控器上比鼠标 hover 更靠谱）
 ///

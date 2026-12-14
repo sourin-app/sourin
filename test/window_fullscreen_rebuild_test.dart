@@ -85,7 +85,7 @@ void main() {
         greaterThan(0),
         reason: '首帧必须建立并 build 一次',
       );
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
     testWidgets('★★★ 决定性：只改**窗口尺寸** ⇒ 必须再次 build（锁住依赖注册）',
         (tester) async {
@@ -112,7 +112,7 @@ void main() {
             '修法是 `build()` 里那次 `MediaQuery.maybeSizeOf(context)` 读取，'
             '⚠️ 它看起来冗余（`View.of` 已能拿尺寸）但**不能删**。',
       );
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
     testWidgets('★ 反向：尺寸变回去也必须再次 build', (tester) async {
       await pump(tester, kB);
@@ -127,7 +127,7 @@ void main() {
         greaterThan(before),
         reason: '退出全屏（尺寸变小）同样必须重新求值，否则内容会被永久裁掉',
       );
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
     testWidgets('★ 尺寸**没变**时不该反复 build（防"每次都重建"的过度修复）',
         (tester) async {
@@ -142,7 +142,7 @@ void main() {
         before,
         reason: '尺寸没变时不该重复 build（否则是过度重建，白耗性能）',
       );
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
     testWidgets('窗口态：有 ClipRRect + backdrop（圆角观感不能退化）',
         (tester) async {
@@ -155,6 +155,6 @@ void main() {
         isTrue,
         reason: '窗口态必须画 backdrop（圆角外的垫色）',
       );
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
   });
 }

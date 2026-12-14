@@ -191,7 +191,7 @@ void main() {
         isNot(_kFallbackTextColor),
         reason: '兜底字色是半透明红 0xD0FF0000',
       );
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
     testWidgets('★ 机制：标题栏那一支**自己**钉死了默认文字样式（不是只治一个 Text）',
         (t) async {
@@ -232,7 +232,7 @@ void main() {
         isNot(TextDecorationStyle.double),
         reason: '★ 环境默认下划线样式若还是 double，说明这一支还在继承 _errorTextStyle',
       );
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
   });
 
   group('OPS-20 ② 反向验证：本门禁**不是**空断言', () {

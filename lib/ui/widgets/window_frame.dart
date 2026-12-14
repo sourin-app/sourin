@@ -97,10 +97,22 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/widgets.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../core/window_bounds.dart';
+
+/// Only Windows renders the borderless custom window frame; macOS uses its
+/// native NSWindow title bar, corner radius, and window shadow.
+bool usesCustomWindowFrameForPlatform({TargetPlatform? platformOverride}) {
+  final override = platformOverride ?? debugDefaultTargetPlatformOverride;
+  if (override != null) {
+    return override == TargetPlatform.windows;
+  }
+  return Platform.isWindows;
+}
 
 /// 窗口圆角半径
 ///
@@ -414,6 +426,7 @@ class _WindowFrameState extends State<WindowFrame> with WindowListener {
   /// ⚠️ `setState` 只在**值真的变了**时才调 —— 否则会与 build 形成回环
   ///    （每次 build 都 setState ⇒ 无限重建）。
   Future<void> _refreshFilled() async {
+    if (!usesCustomWindowFrameForPlatform()) return;
     try {
       final maximized = await windowManager.isMaximized();
       final full = await windowManager.isFullScreen();
@@ -537,7 +550,7 @@ class _WindowFrameState extends State<WindowFrame> with WindowListener {
   ///    每次重建都发一次 MethodChannel 是浪费。
   /// ⚠️ 失败不抛：插件不可用（极端情况）不该让窗口画不出来。
   void _syncWindowBackground() {
-    if (!Platform.isWindows && !Platform.isMacOS) return;
+    if (!usesCustomWindowFrameForPlatform()) return;
     /*
      * ★★★ 推【透明】—— 消除「假圆角方块」（2026-09-25）
      *
@@ -589,7 +602,7 @@ class _WindowFrameState extends State<WindowFrame> with WindowListener {
      * ```
      * 原版也是这么分平台的（`base.css` 的"各平台差异"表）。
      */
-    if (!Platform.isWindows && !Platform.isMacOS) return widget.child;
+    if (!usesCustomWindowFrameForPlatform()) return widget.child;
 
     /*
      * ★★★ 全屏时**不画 backdrop、不裁圆角**（2026-09-25）

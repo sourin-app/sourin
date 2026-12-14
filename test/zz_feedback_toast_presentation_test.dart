@@ -53,6 +53,45 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'refined Miuix toast keeps theme-matched elevated surface, border, and semantic colors in ${brightness.name}',
+      (tester) async {
+        final context = await host(tester, brightness: brightness);
+        showAppToast(context, '已保存设置', style: okToastStyle());
+        showAppToast(context, '连接超时', style: errToastStyle());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 180));
+
+        final snackbars = tester
+            .widgetList<miuix.MiuixSnackbar>(find.byType(miuix.MiuixSnackbar))
+            .toList();
+        expect(snackbars, hasLength(2));
+
+        final okBar = snackbars[0];
+        final errBar = snackbars[1];
+        final isDark = brightness == Brightness.dark;
+
+        expect(okBar.outerPadding, EdgeInsets.zero);
+        expect(okBar.borderSide.width, 1);
+        expect(okBar.shadows, isNotNull);
+        expect(okBar.shadows!.length, greaterThanOrEqualTo(2));
+        expect(
+          okBar.colors!.containerColor.computeLuminance(),
+          isDark ? lessThan(0.15) : greaterThan(0.85),
+        );
+        expect(
+          okBar.colors!.contentColor.computeLuminance(),
+          isDark ? greaterThan(0.75) : lessThan(0.15),
+        );
+        expect(
+          okBar.colors!.containerColor,
+          isNot(equals(errBar.colors!.containerColor)),
+        );
+        expect(okBar.borderSide.color, isNot(equals(errBar.borderSide.color)));
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
 
   testWidgets(

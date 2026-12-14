@@ -454,6 +454,13 @@ class MiuixSnackbar extends StatelessWidget {
     this.cornerRadius = MiuixSnackbarDefaults.cornerRadius,
     this.colors,
     this.insideMargin = MiuixSnackbarDefaults.insideMargin,
+    this.outerPadding = MiuixSnackbarDefaults.outerPadding,
+    this.minHeight = 48,
+    this.borderSide = BorderSide.none,
+    this.shadows,
+    this.messageStyle,
+    this.actionTextStyle = const TextStyle(fontSize: 15),
+    this.dismissIconSize = 20,
     this.leading,
     this.blurSigma = 0.0,
     this.blurBackgroundAlpha = 0.55,
@@ -470,6 +477,27 @@ class MiuixSnackbar extends StatelessWidget {
 
   /// 卡片内部边距。
   final EdgeInsetsGeometry insideMargin;
+
+  /// 卡片外部边距。
+  final EdgeInsetsGeometry outerPadding;
+
+  /// 卡片最小高度。
+  final double minHeight;
+
+  /// 卡片外轮廓描边。
+  final BorderSide borderSide;
+
+  /// 自定义卡片阴影；为空时使用默认单层投影。
+  final List<BoxShadow>? shadows;
+
+  /// 自定义消息文本样式；为空时使用主题 `body2`。
+  final TextStyle? messageStyle;
+
+  /// 操作按钮文字样式。
+  final TextStyle actionTextStyle;
+
+  /// 关闭按钮图标尺寸。
+  final double dismissIconSize;
 
   /// Optional semantic icon/content before the message; null preserves layout.
   final Widget? leading;
@@ -499,7 +527,17 @@ class MiuixSnackbar extends StatelessWidget {
     final shape = MiuixSquircleBorder(
       cornerRadius: cornerRadius,
       enabled: cornerRadius > 0,
+      side: borderSide,
     );
+    final effectiveShadows =
+        shadows ??
+        const <BoxShadow>[
+          BoxShadow(
+            color: Color(0x1A000000),
+            blurRadius: 10,
+            offset: Offset.zero,
+          ),
+        ];
     final useBlur = blurSigma > 0;
     // 模糊模式下背景色降为半透明，让模糊背景内容透过来。
     final containerColor = useBlur
@@ -510,13 +548,7 @@ class MiuixSnackbar extends StatelessWidget {
       decoration: ShapeDecoration(
         color: containerColor,
         shape: shape,
-        shadows: const <BoxShadow>[
-          BoxShadow(
-            color: Color(0x1A000000),
-            blurRadius: 10,
-            offset: Offset.zero,
-          ),
-        ],
+        shadows: useBlur ? const <BoxShadow>[] : effectiveShadows,
       ),
       child: MiuixContentColor(
         color: effectiveColors.contentColor,
@@ -525,7 +557,7 @@ class MiuixSnackbar extends StatelessWidget {
         child: Material(
           type: MaterialType.transparency,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 48),
+            constraints: BoxConstraints(minHeight: minHeight),
             child: Padding(
               padding: insideMargin,
               child: Row(
@@ -533,14 +565,16 @@ class MiuixSnackbar extends StatelessWidget {
                 children: <Widget>[
                   if (leading != null)
                     Padding(
-                      padding: const EdgeInsetsDirectional.only(end: 12),
+                      padding: const EdgeInsetsDirectional.only(end: 10),
                       child: leading,
                     ),
                   Expanded(
                     child: MiuixText(
                       visuals.message,
                       color: effectiveColors.contentColor,
-                      style: MiuixTheme.of(context).textStyles.body2,
+                      style:
+                          messageStyle ??
+                          MiuixTheme.of(context).textStyles.body2,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -556,7 +590,7 @@ class MiuixSnackbar extends StatelessWidget {
                         minHeight: 26,
                         colors: actionColors,
                         insideMargin: MiuixSnackbarDefaults.actionInsideMargin,
-                        textStyle: const TextStyle(fontSize: 15),
+                        textStyle: actionTextStyle,
                       ),
                     ),
                   if (visuals.withDismissAction)
@@ -568,11 +602,14 @@ class MiuixSnackbar extends StatelessWidget {
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
                           onTap: () => unawaited(data.dismiss()),
-                          child: MiuixIcon(
-                            vector: MiuixIcons.basic.close,
-                            size: 20,
-                            tint: effectiveColors.dismissActionContentColor,
-                            contentDescription: 'Dismiss',
+                          child: Padding(
+                            padding: const EdgeInsets.all(2),
+                            child: MiuixIcon(
+                              vector: MiuixIcons.basic.close,
+                              size: dismissIconSize,
+                              tint: effectiveColors.dismissActionContentColor,
+                              contentDescription: 'Dismiss',
+                            ),
                           ),
                         ),
                       ),
@@ -592,13 +629,7 @@ class MiuixSnackbar extends StatelessWidget {
         decoration: ShapeDecoration(
           color: const Color(0x00000000),
           shape: shape,
-          shadows: const <BoxShadow>[
-            BoxShadow(
-              color: Color(0x1A000000),
-              blurRadius: 10,
-              offset: Offset.zero,
-            ),
-          ],
+          shadows: effectiveShadows,
         ),
         child: ClipPath(
           clipper: _SquircleClipper(shape),
@@ -614,7 +645,7 @@ class MiuixSnackbar extends StatelessWidget {
       container: true,
       liveRegion: true,
       child: Padding(
-        padding: MiuixSnackbarDefaults.outerPadding,
+        padding: outerPadding,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () {},

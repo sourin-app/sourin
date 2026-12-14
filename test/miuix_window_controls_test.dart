@@ -111,6 +111,7 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
       },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
     );
   }
 }

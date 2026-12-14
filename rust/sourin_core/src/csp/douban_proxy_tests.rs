@@ -124,9 +124,9 @@ async fn douban_keeps_content_headers_across_proxy_changes_and_never_falls_back(
     custom(&store, &rejected.url);
     assert!(site.get_json(&format!("{}/items", direct.url)).await.unwrap_err().contains("502"));
     // The real fixed HTTPS home endpoint is refused by the local proxy. Its
-    // optional prefetch must still leave the original eight static categories.
+    // optional prefetch must still leave the static categories intact.
     let home = site.home("").await.unwrap();
-    assert_eq!(home.categories.len(), 8);
+    assert_eq!(home.categories.len(), CATS.len());
     assert!(home.items.is_empty());
     assert!(direct.hits.lock().unwrap().is_empty());
     assert_eq!(rejected.hits.lock().unwrap().len(), 2);

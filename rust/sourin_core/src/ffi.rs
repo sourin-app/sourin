@@ -1190,6 +1190,15 @@ async fn dispatch_inner(req: &str) -> String {
         "get_home" => with_state_async(move |st| async move {
             crate::home::get_home(st).await
         }).await,
+        "douban_backdrop" => {
+            let id = match a.str("id") {
+                Ok(s) => s.to_string(),
+                Err(e) => return err_json(&e, "other"),
+            };
+            with_state_async(move |st| async move {
+                crate::commands::douban_backdrop(st, &id).await
+            }).await
+        }
         "get_provider_home" => {
             let provider = match a.str("provider") {
                 Ok(s) => s.to_string(),

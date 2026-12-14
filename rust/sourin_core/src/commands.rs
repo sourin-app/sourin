@@ -1023,6 +1023,19 @@ pub async fn get_timeshift(
         .map_err(|e| e.message)
 }
 
+/// 获取豆瓣条目横版剧照 URL（复用全局代理策略与进程级 60 分钟缓存）
+pub async fn douban_backdrop(
+    state: &AppState,
+    subject_id: &str,
+) -> Result<serde_json::Value, String> {
+    use crate::csp::CspSite;
+
+    let site = crate::csp::douban::Douban::new();
+    site.set_http_context(state.proxy.clone(), "csp-douban");
+    let url = site.fetch_backdrop_url(subject_id).await?;
+    Ok(serde_json::json!({ "url": url }))
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 //  测试
 // ═══════════════════════════════════════════════════════════════════════

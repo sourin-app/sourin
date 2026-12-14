@@ -1170,6 +1170,16 @@ class SourinApi {
     return Page.fromJson(jmap(r) ?? {}, MediaItem.fromJson);
   }
 
+  /// 获取豆瓣条目原生横版剧照 URL（无合适横图时返回 null）
+  static Future<String?> doubanBackdrop(String subjectId) async {
+    final id = subjectId.trim();
+    if (id.isEmpty) return null;
+    final r = await SourinCore.callAsync('douban_backdrop', {'id': id});
+    final u = jmap(r)?['url'];
+    if (u is String && u.trim().isNotEmpty) return u.trim();
+    return null;
+  }
+
   /// 作品详情（含剧集列表）
   static Future<MediaDetail> getDetail(String provider, String id) =>
       SourceHealthStore.instance.track(

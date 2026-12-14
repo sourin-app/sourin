@@ -94,181 +94,269 @@
 
 use async_trait::async_trait;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 use super::{CspCategory, CspDetail, CspHome, CspItem, CspList, CspPlay, CspSite};
 
-/// DEX `<init>` 里写死的 apikey
-pub const APIKEY: &str = "0ac44ae016490db2204ce0a042db2916";
+/// 内容接口 UA（桌面 Chrome）
+pub const MSG_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
+(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-/// 内容接口的 UA（逐字来自 DEX `a()`，**不是**浏览器那种通用 UA）
-pub const MSG_UA: &str = "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 \
-(KHTML, like Gecko) Chrome/53.0.2785.143 Safari/537.36 MicroMessenger/7.0.9.501 \
-NetType/WIFI MiniProgramEnv/Windows WindowsWechat";
+/// 内容接口 Referer
+pub const MSG_REFERER: &str = "https://m.douban.com/";
 
-/// 内容接口的 Referer（逐字来自 DEX `a()`）
-pub const MSG_REFERER: &str =
-    "https://servicewechat.com/wx2f9b06c1de1ccfca/84/page-frame.html";
+/// 内容接口 Host
+pub const MSG_HOST: &str = "m.douban.com";
 
-/// 内容接口 host（DEX `a()` 的 `Host` 头）
-pub const MSG_HOST: &str = "frodo.douban.com";
+/// 封面请求头常量
+pub const COVER_REFERER: &str = "https://m.douban.com/";
+pub const COVER_UA: &str = MSG_UA;
 
-/// 封面上要带的 `Referer`（DEX 把 `@Referer=https://api.douban.com/` 拼在 URL 尾部）
-///
-/// ★ 暴露成常量是为了让"契约缺口 ③"能被测试钉住：本仓没能力位，但**值不能丢**。
-pub const COVER_REFERER: &str = "https://api.douban.com/";
-/// 封面上要带的 UA（DEX 里拼在 `@User-Agent=` 后面）
-pub const COVER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-(KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
+const API: &str = "https://m.douban.com/rexxar/api/v2";
 
-const API: &str = "https://frodo.douban.com/rexxar/api/v2";
+const LIST_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const LIST_CACHE_MAX_ENTRIES: usize = 256;
+const BACKDROP_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
+const BACKDROP_CACHE_MAX_ENTRIES: usize = 512;
 
 // ═══════════════════════════════════════════════════════════════════════
-//  分类表（DEX homeContent 两个数组按位对应，逐字）
+//  分类表与旧 ID 兼容映射
 // ═══════════════════════════════════════════════════════════════════════
 
-/// `(key, 显示名, 请求种类)` —— 请求种类决定打哪个端点、条目在哪个数组里
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    /// `/movie/hot_gaia` → `items[]`
-    HotGaia,
-    /// `/movie/recommend` → `items[]`
-    MovieRec,
-    /// `/tv/recommend` → `items[]`
-    TvRec,
-    /// `/subject_collection/{v}/items` → `subject_collection_items[]`
-    Collection,
-}
-
-/// 八个分类，顺序即 DEX 里的数组顺序（菜单顺序）
-pub const CATS: &[(&str, &str, Kind)] = &[
-    ("hot_gaia", "热门电影", Kind::HotGaia),
-    ("tv_hot", "热播剧集", Kind::Collection),
-    ("anime_hot", "热门动漫", Kind::TvRec),
-    ("show_hot", "热播综艺", Kind::Collection),
-    ("movie", "电影筛选", Kind::MovieRec),
-    ("tv", "电视筛选", Kind::TvRec),
-    ("rank_list_movie", "电影榜单", Kind::Collection),
-    ("rank_list_tv", "电视剧榜单", Kind::Collection),
+/// 默认分类（均为 m.douban.com 实测稳定 HTTP 200 的 subject_collection 集合）
+pub const CATS: &[(&str, &str)] = &[
+    ("movie_hot", "热播电影"),
+    ("tv_hot", "热播剧集"),
+    ("show_hot", "热播综艺"),
+    ("tv_animation", "热门动漫"),
+    ("movie_top250", "豆瓣高分"),
+    ("tv_chinese_best_weekly", "华语口碑"),
+    ("tv_global_best_weekly", "全球口碑"),
 ];
 
-/// 豆瓣默认值（DEX 里各 `process*` 的默认参数，逐字）
-///
-/// ```text
-/// movie/hot_gaia  ⇒ sort=recommend, area=全部
-/// movie|tv recommend、anime_hot ⇒ sort=T, tags=<分类相关>
-/// subject_collection ⇒ 榜单值随分类而变（见 collection_value）
-/// ```
-pub const DEFAULT_SORT_HOT: &str = "recommend";
-pub const DEFAULT_AREA: &str = "全部";
-pub const DEFAULT_SORT_REC: &str = "T";
+/// 旧分类 ID 到新 subject_collection ID 的兼容映射
+pub fn legacy_collection_id(tid: &str) -> Option<&'static str> {
+    match tid {
+        "hot_gaia" => Some("movie_hot_gaia"),
+        "anime_hot" => Some("tv_animation"),
+        "movie" => Some("movie_hot"),
+        "tv" => Some("tv_hot"),
+        "rank_list_movie" => Some("movie_top250"),
+        "rank_list_tv" => Some("tv_chinese_best_weekly"),
+        _ => None,
+    }
+}
 
-/// 榜单/合集类分类的**取值**（`rank_list_movie` / `rank_list_tv` 用 `q` 的 `榜单` 值）
-///
-/// # 为什么不写死第一个榜单值
-/// ```text
-/// DEX 里 `rank_list_movie` 的取值来自 `q`（筛选器 `榜单` 的 `value`），
-/// 配置里默认是 `movie_real_time_hotest`；换筛选值就是另一个榜。
-/// ⇒ 这里只在**没有 q** 时用 DEX 的默认值（实测 `movie_real_time_hotest` 200 + 10 条）。
-/// ```
-pub const DEFAULT_RANK: &str = "movie_real_time_hotest";
-
-/// **电视剧榜单**的默认取值（★ 与 [`DEFAULT_RANK`] **不同**，DEX 里是另一项）
-///
-/// 实测该值可用：`/subject_collection/tv_real_time_hotest/items` ⇒ 200 + 真数据。
-/// 若错用电影的榜单值 ⇒ 两个榜单会给出**同一份**电影数据（真网读数抓到过）。
-pub const DEFAULT_RANK_TV: &str = "tv_real_time_hotest";
-
-/// `anime_hot` 的固定 tags（DEX 里是硬编码的 `动画`）
-pub const ANIME_TAGS: &str = "动画";
-
-/// ★★ **合集类分类的默认取值是"按分类各自给"的** —— 两处都是门禁/真网读数逼出来的
-///
-/// # 依据（DEX homeContent 里那份筛选器 JSON 的 `value` 第一项）
-/// ```text
-/// tv_hot          ⇒ {n:"综合", v:"tv_hot"}                （默认就是自己的 key）
-/// show_hot        ⇒ {n:"综合", v:"show_hot"}
-/// rank_list_movie ⇒ {n:"实时热门电影", v:"movie_real_time_hotest"}
-/// rank_list_tv    ⇒ {n:"实时热门电视", v:"tv_real_time_hotest"}   ← ★ 与电影**不同**
-/// ```
-/// # 两次都栽在同一个形态上（值得留档）
-/// ```text
-/// 第一版：一律用 movie_real_time_hotest
-///   ⇒ ①「热播剧集」会拉到「实时热门电影」（点剧集出电影）
-///   ⇒ ② 真网读数直接把 ② 打出来：两个榜单**首条完全相同**（都是「生日快乐」）
-///      [LIVE] list(rank_list_movie / 电影榜单): 10 条 首=生日快乐
-///      [LIVE] list(  rank_list_tv / 电视剧榜单): 10 条 首=生日快乐   ← 同一份数据
-/// ★ 这类错的特点是"**有数据、不报错、只是错**" —— 只能靠"按分类比对预期"抓，
-///   不能靠"请求成功没成功"抓。判据见 `collection_defaults_per_category`。
-/// ```
-/// 注入：让 `collection_value` 恒返回 `DEFAULT_RANK` ⇒ 该门禁红。
 pub fn collection_value(tid: &str, tag: &str) -> String {
     let t = tag.trim();
     if !t.is_empty() {
         return t.to_string();
     }
-    match tid {
-        "tv_hot" | "show_hot" => tid.to_string(),
-        "rank_list_tv" => DEFAULT_RANK_TV.to_string(),
-        _ => DEFAULT_RANK.to_string(),
+    if let Some(mapped) = legacy_collection_id(tid) {
+        return mapped.to_string();
+    }
+    tid.to_string()
+}
+
+/// 构造分类分页请求 `(url, 条目所在键)`
+pub fn request_of(tid: &str, page: u32, tag: &str) -> Option<(String, &'static str)> {
+    let known = CATS.iter().any(|(k, _)| *k == tid) || legacy_collection_id(tid).is_some();
+    if !known {
+        return None;
+    }
+    let start = page.saturating_sub(1) * 20;
+    let v = collection_value(tid, tag);
+    let url = format!(
+        "{API}/subject_collection/{}/items?start={start}&count=20",
+        urlencoding::encode(&v)
+    );
+    Some((url, "subject_collection_items"))
+}
+
+/// 首页预取 URL（与首分类保持一致以复用进程级缓存）
+pub fn home_prefetch_url() -> String {
+    format!("{API}/subject_collection/movie_hot/items?start=0&count=20")
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  进程级 TTL 内存缓存与同键并发请求合并
+// ═══════════════════════════════════════════════════════════════════════
+
+struct CacheEntry<T> {
+    value: T,
+    inserted_at: Instant,
+    expires_at: Instant,
+}
+
+struct CacheState<T> {
+    entries: HashMap<String, CacheEntry<T>>,
+    inflight: HashMap<String, watch::Receiver<Option<Result<T, String>>>>,
+}
+
+struct TtlInflightCache<T> {
+    ttl: Duration,
+    max_entries: usize,
+    state: Mutex<CacheState<T>>,
+}
+
+struct InflightGuard<'a, T: Clone> {
+    cache: &'a TtlInflightCache<T>,
+    key: String,
+    tx: Option<watch::Sender<Option<Result<T, String>>>>,
+}
+
+impl<'a, T: Clone> InflightGuard<'a, T> {
+    fn finish(mut self, result: Result<T, String>) -> Result<T, String> {
+        let now = Instant::now();
+        if let Ok(mut guard) = self.cache.state.lock() {
+            guard.inflight.remove(&self.key);
+            if let Ok(ref value) = result {
+                guard.entries.retain(|_, e| e.expires_at > now);
+                if !guard.entries.contains_key(&self.key)
+                    && guard.entries.len() >= self.cache.max_entries
+                {
+                    if let Some(evict_key) = guard
+                        .entries
+                        .iter()
+                        .min_by_key(|(_, e)| (e.inserted_at, e.expires_at))
+                        .map(|(k, _)| k.clone())
+                    {
+                        guard.entries.remove(&evict_key);
+                    }
+                }
+                guard.entries.insert(
+                    self.key.clone(),
+                    CacheEntry {
+                        value: value.clone(),
+                        inserted_at: now,
+                        expires_at: now + self.cache.ttl,
+                    },
+                );
+            }
+        }
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(result.clone()));
+        }
+        result
     }
 }
 
-/// 一个分类怎么打（返回 `(url, 条目所在键)`）
-///
-/// ★ `tag` 是分类侧可覆盖的值（如榜单值 / 筛选 tags）—— 来自 ext 的 `q`
-pub fn request_of(tid: &str, page: u32, tag: &str) -> Option<(String, &'static str)> {
-    let start = page.saturating_sub(1) * 20;
-    let cat = CATS.iter().find(|(k, _, _)| *k == tid)?;
-    let url = match cat.2 {
-        Kind::HotGaia => {
-            let area = if tag.trim().is_empty() { DEFAULT_AREA } else { tag.trim() };
-            format!(
-                "{API}/movie/hot_gaia?apikey={APIKEY}&sort={DEFAULT_SORT_HOT}\
-                 &area={}&start={start}&count=20",
-                urlencoding::encode(area)
-            )
+impl<T: Clone> Drop for InflightGuard<'_, T> {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            if let Ok(mut guard) = self.cache.state.lock() {
+                guard.inflight.remove(&self.key);
+            }
+            let _ = tx.send(Some(Err("豆瓣请求已取消".to_string())));
         }
-        Kind::MovieRec => format!(
-            "{API}/movie/recommend?apikey={APIKEY}&sort={DEFAULT_SORT_REC}\
-             &tags={}&start={start}&count=20",
-            urlencoding::encode(tag.trim())
-        ),
-        Kind::TvRec => {
-            // `anime_hot` 固定 tags=动画（DEX 硬编码）；`tv` 走 `q` 给的 tags（可空）
-            let tags = if tid == "anime_hot" {
-                ANIME_TAGS.to_string()
-            } else {
-                tag.trim().to_string()
-            };
-            format!(
-                "{API}/tv/recommend?apikey={APIKEY}&sort={DEFAULT_SORT_REC}\
-                 &tags={}&start={start}&count=20",
-                urlencoding::encode(&tags)
-            )
-        }
-        Kind::Collection => {
-            let v = collection_value(tid, tag);
-            format!(
-                "{API}/subject_collection/{}/items?apikey={APIKEY}&start={start}&count=20",
-                urlencoding::encode(&v)
-            )
-        }
-    };
-    let key = match cat.2 {
-        Kind::Collection => "subject_collection_items",
-        _ => "items",
-    };
-    Some((url, key))
+    }
 }
 
-/// 首页预取的合集（DEX homeContent 的末尾：`subject_real_time_hotest`）
-pub fn home_prefetch_url() -> String {
-    format!("{API}/subject_collection/subject_real_time_hotest/items?apikey={APIKEY}")
+impl<T: Clone + Send + Sync + 'static> TtlInflightCache<T> {
+    fn new(ttl: Duration, max_entries: usize) -> Self {
+        Self {
+            ttl,
+            max_entries: max_entries.max(1),
+            state: Mutex::new(CacheState {
+                entries: HashMap::new(),
+                inflight: HashMap::new(),
+            }),
+        }
+    }
+
+    async fn get_or_fetch<F, Fut>(&self, key: String, fetcher: F) -> Result<T, String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, String>>,
+    {
+        let mut existing_rx = None;
+        let mut leader_tx = None;
+        {
+            let mut guard = self.state.lock().map_err(|_| "豆瓣缓存锁异常".to_string())?;
+            let now = Instant::now();
+            if let Some(entry) = guard.entries.get(&key) {
+                if entry.expires_at > now {
+                    return Ok(entry.value.clone());
+                }
+                guard.entries.remove(&key);
+            }
+            if let Some(rx) = guard.inflight.get(&key) {
+                existing_rx = Some(rx.clone());
+            } else {
+                let (tx, rx) = watch::channel(None);
+                guard.inflight.insert(key.clone(), rx);
+                leader_tx = Some(tx);
+            }
+        }
+
+        if let Some(mut rx) = existing_rx {
+            let ready = rx
+                .wait_for(|v| v.is_some())
+                .await
+                .map_err(|_| "等待豆瓣并发请求失败".to_string())?;
+            return ready
+                .clone()
+                .ok_or_else(|| "豆瓣并发请求返回空结果".to_string())?;
+        }
+
+        let guard = InflightGuard {
+            cache: self,
+            key,
+            tx: leader_tx,
+        };
+        let res = fetcher().await;
+        guard.finish(res)
+    }
+
+    #[cfg(test)]
+    fn clear(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.entries.clear();
+            guard.inflight.clear();
+        }
+    }
+}
+
+fn list_cache() -> &'static TtlInflightCache<Value> {
+    static CACHE: OnceLock<TtlInflightCache<Value>> = OnceLock::new();
+    CACHE.get_or_init(|| TtlInflightCache::new(LIST_CACHE_TTL, LIST_CACHE_MAX_ENTRIES))
+}
+
+fn backdrop_cache() -> &'static TtlInflightCache<Option<String>> {
+    static CACHE: OnceLock<TtlInflightCache<Option<String>>> = OnceLock::new();
+    CACHE.get_or_init(|| TtlInflightCache::new(BACKDROP_CACHE_TTL, BACKDROP_CACHE_MAX_ENTRIES))
+}
+
+#[cfg(test)]
+pub fn clear_cache() {
+    list_cache().clear();
+    backdrop_cache().clear();
 }
 
 // ═══════════════════════════════════════════════════════════════════════
 //  解析（纯函数，全部可离线测）
 // ═══════════════════════════════════════════════════════════════════════
+
+/// 将豆瓣图床缩略图路径提升为 `raw` 高清原图，保留纯裸 URL
+pub fn upgrade_douban_image_url(url: &str) -> String {
+    let u = url.trim();
+    if u.is_empty() {
+        return String::new();
+    }
+    if !u.contains("doubanio.com/") {
+        return u.to_string();
+    }
+    for ratio in ["/s_ratio_poster/", "/m_ratio_poster/", "/l_ratio_poster/"] {
+        if u.contains(ratio) {
+            return u.replacen(ratio, "/raw/", 1);
+        }
+    }
+    u.to_string()
+}
 
 /// 从条目里取 id（**数字或字符串都认**；实测 `id` 两种形态都出现过）
 pub fn id_of(o: &Value) -> Option<String> {
@@ -285,29 +373,27 @@ pub fn id_of(o: &Value) -> Option<String> {
     }
 }
 
-/// 从条目里取封面（**三种形态**：`pic.normal` / `cover_url` / `images[0]`）
-///
-/// ★ 返回**裸 URL**：DEX 会在尾部拼 `@Referer=…@User-Agent=…`（TVBox 约定），
-///   但本仓的地址不带这种语法 ⇒ 见文件头「已知缺口 ③」。
+/// 从条目里取封面，兼容 `cover.url` / `pic.large` / `pic.normal` / `cover_url` / `images[0]` / `photos[0]`，
+/// 并将豆瓣图床缩略图路径提升为 `raw` 原图（返回纯裸 URL，不带 `@Referer=...`）。
 pub fn cover_of(o: &Value) -> Option<String> {
-    if let Some(u) = o.get("pic").and_then(|p| p.get("normal")).and_then(|x| x.as_str()) {
-        if !u.trim().is_empty() {
-            return Some(u.trim().to_string());
-        }
-    }
-    if let Some(u) = o.get("cover_url").and_then(|x| x.as_str()) {
-        if !u.trim().is_empty() {
-            return Some(u.trim().to_string());
-        }
-    }
-    if let Some(a) = o.get("images").and_then(|x| x.as_array()) {
-        if let Some(u) = a.iter().find_map(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
-            return Some(u.trim().to_string());
-        }
-    }
-    if let Some(a) = o.get("photos").and_then(|x| x.as_array()) {
-        if let Some(u) = a.iter().find_map(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
-            return Some(u.trim().to_string());
+    let candidates = [
+        o.get("cover").and_then(|c| c.get("url")).and_then(|x| x.as_str()),
+        o.get("pic").and_then(|p| p.get("large")).and_then(|x| x.as_str()),
+        o.get("pic").and_then(|p| p.get("normal")).and_then(|x| x.as_str()),
+        o.get("cover_url").and_then(|x| x.as_str()),
+        o.get("images")
+            .and_then(|x| x.as_array())
+            .and_then(|a| a.first())
+            .and_then(|x| x.as_str()),
+        o.get("photos")
+            .and_then(|x| x.as_array())
+            .and_then(|a| a.first())
+            .and_then(|x| x.as_str()),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() {
+            return Some(upgrade_douban_image_url(trimmed));
         }
     }
     None
@@ -386,6 +472,46 @@ pub fn items_of(v: &Value, key: &str, what: &str) -> Result<Vec<CspItem>, String
     Ok(out)
 }
 
+fn read_dim(v: &Value) -> Option<(u64, u64)> {
+    let w = v.get("width").and_then(|x| x.as_u64())?;
+    let h = v.get("height").and_then(|x| x.as_u64())?;
+    Some((w, h))
+}
+
+/// 从豆瓣剧照列表 JSON 中挑选符合原生横版比例的剧照 URL（优先 `raw`，其次 `large`）
+pub fn pick_backdrop_url(v: &Value) -> Option<String> {
+    let photos = v.get("photos").and_then(|x| x.as_array())?;
+    for photo in photos {
+        let image = photo.get("image");
+        let fallback_dim = image
+            .and_then(|img| {
+                img.get("raw")
+                    .and_then(read_dim)
+                    .or_else(|| img.get("large").and_then(read_dim))
+                    .or_else(|| img.get("normal").and_then(read_dim))
+            })
+            .or_else(|| read_dim(photo));
+        for variant in ["raw", "large"] {
+            let Some(node) = image.and_then(|img| img.get(variant)) else {
+                continue;
+            };
+            let Some(url) = node.get("url").and_then(|x| x.as_str()).map(str::trim) else {
+                continue;
+            };
+            if url.is_empty() {
+                continue;
+            }
+            let Some((w, h)) = read_dim(node).or(fallback_dim) else {
+                continue;
+            };
+            if w >= 640 && h >= 320 && w.saturating_mul(5) >= h.saturating_mul(7) {
+                return Some(upgrade_douban_image_url(url));
+            }
+        }
+    }
+    None
+}
+
 /// 从 ext 的 `q` 里取一个键的裸值（如 `榜单` / `tags` / `area`）
 ///
 /// ⚠️ 刻意只做**裸键值**扫描：ext 可能是字符串也可能是对象，本仓契约是"原样文本"。
@@ -442,10 +568,10 @@ pub fn cats_of_homepage(home_page: &str) -> Vec<CspCategory> {
         .filter(|s| !s.is_empty())
         .collect();
     CATS.iter()
-        .filter(|(k, _, _)| wanted.is_empty() || wanted.contains(k))
-        .map(|(k, n, _)| CspCategory {
-            id: k.to_string(),
-            name: n.to_string(),
+        .filter(|(k, _)| wanted.is_empty() || wanted.contains(k))
+        .map(|(k, n)| CspCategory {
+            id: (*k).to_string(),
+            name: (*n).to_string(),
         })
         .collect()
 }
@@ -470,8 +596,7 @@ impl Douban {
         Self { client }
     }
 
-    /// DEX `a()` 那组内容头（**缺了就是 400**，实测）
-    async fn get_json(&self, url: &str) -> Result<Value, String> {
+    async fn get_raw(&self, url: &str) -> Result<(reqwest::StatusCode, String), String> {
         let resp = self
             .client
             .client()?
@@ -490,12 +615,15 @@ impl Douban {
         } else {
             resp.text().await.map_err(|e| format!("读取豆瓣响应失败（{url}）：{e}"))?
         };
+        Ok((status, body))
+    }
+
+    /// 底层无缓存 JSON 请求（供代理测试与缓存回源使用）
+    async fn get_json(&self, url: &str) -> Result<Value, String> {
+        let (status, body) = self.get_raw(url).await?;
         if !status.is_success() {
             let head = body.chars().take(80).collect::<String>();
-            return Err(format!(
-                "豆瓣返回 HTTP {status}（{url}）：{head} —— \
-                 实测缺 Referer/UA 会 400，故这一组头是必需的"
-            ));
+            return Err(format!("豆瓣返回 HTTP {status}（{url}）：{head}"));
         }
         serde_json::from_str(&body).map_err(|e| {
             format!(
@@ -503,6 +631,73 @@ impl Douban {
                 body.chars().take(100).collect::<String>()
             )
         })
+    }
+
+    /// 带进程级 30 分钟 TTL 缓存与并发请求合并的 JSON 请求（发现代理模式自动绕过缓存）
+    async fn get_json_cached(&self, url: &str) -> Result<Value, String> {
+        if self.client.is_discovery()? {
+            return self.get_json(url).await;
+        }
+        list_cache()
+            .get_or_fetch(url.to_string(), || self.get_json(url))
+            .await
+    }
+
+    /// 获取豆瓣条目的原生横版剧照 URL（优先 `raw`，其次 `large`），带 60 分钟缓存与并发合并
+    pub async fn fetch_backdrop_url(&self, subject_id: &str) -> Result<Option<String>, String> {
+        self.fetch_backdrop_url_with_base(API, subject_id).await
+    }
+
+    async fn fetch_backdrop_url_with_base(
+        &self,
+        base: &str,
+        subject_id: &str,
+    ) -> Result<Option<String>, String> {
+        let id = subject_id.trim();
+        if id.is_empty() {
+            return Ok(None);
+        }
+        let base = base.trim_end_matches('/');
+        let key = format!("{base}::backdrop::{id}");
+        if self.client.is_discovery()? {
+            return self.fetch_backdrop_uncached(base, id).await;
+        }
+        backdrop_cache()
+            .get_or_fetch(key, || self.fetch_backdrop_uncached(base, id))
+            .await
+    }
+
+    async fn fetch_backdrop_uncached(&self, base: &str, id: &str) -> Result<Option<String>, String> {
+        let encoded = urlencoding::encode(id);
+        let movie_url = format!("{base}/movie/{encoded}/photos?type=S&start=0&count=15&items_only=1");
+        let (status, body) = self.get_raw(&movie_url).await?;
+        if status.is_success() {
+            if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                if v.get("photos").and_then(|x| x.as_array()).is_some() {
+                    return Ok(pick_backdrop_url(&v));
+                }
+            }
+        } else if !matches!(status.as_u16(), 301 | 302 | 307 | 308 | 404) {
+            let head = body.chars().take(80).collect::<String>();
+            return Err(format!("豆瓣剧照返回 HTTP {status}（{movie_url}）：{head}"));
+        }
+
+        let tv_url = format!("{base}/tv/{encoded}/photos?type=S&start=0&count=15&items_only=1");
+        let (tv_status, tv_body) = self.get_raw(&tv_url).await?;
+        if tv_status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !tv_status.is_success() {
+            let head = tv_body.chars().take(80).collect::<String>();
+            return Err(format!("豆瓣剧集剧照返回 HTTP {tv_status}（{tv_url}）：{head}"));
+        }
+        let v: Value = serde_json::from_str(&tv_body).map_err(|e| {
+            format!(
+                "豆瓣剧集剧照响应不是合法 JSON（{tv_url}）：{e}；前 100 字：{}",
+                tv_body.chars().take(100).collect::<String>()
+            )
+        })?;
+        Ok(pick_backdrop_url(&v))
     }
 
     /// `/peizhi.json` 取 `homePage`（裁剪用）；取不到 ⇒ 空串（= 不裁剪）
@@ -541,8 +736,7 @@ impl CspSite for Douban {
 
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
         let categories = cats_of_homepage(&Self::home_page_of(ext));
-        // 首页预取（DEX 末段：subject_real_time_hotest/items → subject_collection_items）
-        let items = match self.get_json(&home_prefetch_url()).await {
+        let items = match self.get_json_cached(&home_prefetch_url()).await {
             Ok(v) => items_of(&v, "subject_collection_items", "首页预取")
                 .map(|l| l.into_iter().take(20).collect())
                 .unwrap_or_default(),
@@ -559,11 +753,11 @@ impl CspSite for Douban {
             .unwrap_or_default();
         let (url, key) = request_of(tid, page, &tag).ok_or_else(|| {
             format!(
-                "未知分类 {tid:?}（本类只有这 8 个：{:?}）",
-                CATS.iter().map(|(k, _, _)| *k).collect::<Vec<_>>()
+                "未知分类 {tid:?}（默认分类：{:?}）",
+                CATS.iter().map(|(k, _)| *k).collect::<Vec<_>>()
             )
         })?;
-        let v = self.get_json(&url).await?;
+        let v = self.get_json_cached(&url).await?;
         let items = items_of(&v, key, &format!("分类 {tid} 第 {page} 页"))?;
         Ok(CspList {
             items,
@@ -626,110 +820,79 @@ mod proxy_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::csp::http_context::test_support::serve;
+    use axum::response::IntoResponse;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     #[test]
-    /// ★★ 八分类**按位对应**（DEX 两个数组的顺序），且三种请求形态不能混
-    ///
-    /// # 防的是什么
-    /// ```text
-    /// 两串 key 与 name 在 DEX 里是**两个相邻的数组字面量**，错位一格就会把
-    /// "热门动漫"挂到 `tv_hot` 上 —— 现象是"点热门动漫出来剧集"（静默、很难查）。
-    /// ```
-    /// 注入：把 `CATS` 里任一项的顺序改掉 ⇒ 本条红。
-    #[test]
     fn cats_are_positionally_paired() {
-        assert_eq!(CATS.len(), 8);
-        let pairs: Vec<(&str, &str)> = CATS.iter().map(|(k, n, _)| (*k, *n)).collect();
+        assert_eq!(CATS.len(), 7);
         assert_eq!(
-            pairs,
-            vec![
-                ("hot_gaia", "热门电影"),
+            CATS,
+            &[
+                ("movie_hot", "热播电影"),
                 ("tv_hot", "热播剧集"),
-                ("anime_hot", "热门动漫"),
                 ("show_hot", "热播综艺"),
-                ("movie", "电影筛选"),
-                ("tv", "电视筛选"),
-                ("rank_list_movie", "电影榜单"),
-                ("rank_list_tv", "电视剧榜单"),
-            ],
-            "★ key 与显示名必须按 DEX 的数组顺序逐位对应"
+                ("tv_animation", "热门动漫"),
+                ("movie_top250", "豆瓣高分"),
+                ("tv_chinese_best_weekly", "华语口碑"),
+                ("tv_global_best_weekly", "全球口碑"),
+            ]
         );
-        // 三个 recommend/hot_gaia 类走 items[]，四个 collection 类走 subject_collection_items[]
-        let items_kind = CATS.iter().filter(|(_, _, k)| *k != Kind::Collection).count();
-        assert_eq!(items_kind, 4, "hot_gaia/movie/tv/anime_hot 走 items[]");
-        assert_eq!(8 - items_kind, 4, "tv_hot/show_hot/rank_* 走 subject_collection_items[]");
     }
 
     #[test]
-    /// ★★ 请求形态：端点 + 条目键 + 实测参数（逐条对齐上面那份真网读数）
-    ///
-    /// 注入：把 `anime_hot` 的固定 `tags=动画` 去掉、或把 `Collection` 的键写成 `items`
-    /// ⇒ 本条红。
-    #[test]
     fn request_shape_matches_live_readings() {
-        let (u, k) = request_of("hot_gaia", 1, "").unwrap();
-        assert!(u.contains("/movie/hot_gaia?"), "{u}");
-        assert!(u.contains("apikey=0ac44ae016490db2204ce0a042db2916"), "{u}");
-        assert!(u.contains("sort=recommend"), "{u}");
-        assert!(u.contains("area=%E5%85%A8%E9%83%A8"), "默认 area=全部 要编码：{u}");
-        assert!(u.contains("start=0&count=20"), "{u}");
-        assert_eq!(k, "items");
+        let (u, k) = request_of("movie_hot", 1, "").unwrap();
+        assert_eq!(
+            u,
+            "https://m.douban.com/rexxar/api/v2/subject_collection/movie_hot/items?start=0&count=20"
+        );
+        assert_eq!(k, "subject_collection_items");
+        assert!(!u.contains("apikey="), "m.douban.com 接口无需 apikey：{u}");
 
         let (u2, k2) = request_of("tv_hot", 1, "").unwrap();
         assert!(
-            u2.contains("/subject_collection/tv_hot/items?"),
-            "★ 合集类走 subject_collection，且默认值是该分类自己的 key：{u2}"
+            u2.contains("https://m.douban.com/rexxar/api/v2/subject_collection/tv_hot/items?start=0&count=20"),
+            "{u2}"
         );
-        assert_eq!(k2, "subject_collection_items", "★ 合集类条目键不同：{k2}");
+        assert_eq!(k2, "subject_collection_items");
 
-        let (u3, k3) = request_of("anime_hot", 1, "").unwrap();
-        assert!(u3.contains("/tv/recommend?"), "{u3}");
-        assert!(
-            u3.contains("tags=%E5%8A%A8%E7%94%BB"),
-            "★ anime_hot 的 tags 固定为「动画」（DEX 硬编码）：{u3}"
-        );
-        assert_eq!(k3, "items");
+        // 旧分类 ID 兼容映射
+        for (legacy, target) in [
+            ("hot_gaia", "movie_hot_gaia"),
+            ("anime_hot", "tv_animation"),
+            ("movie", "movie_hot"),
+            ("tv", "tv_hot"),
+            ("rank_list_movie", "movie_top250"),
+            ("rank_list_tv", "tv_chinese_best_weekly"),
+        ] {
+            let (url, key) = request_of(legacy, 1, "").unwrap();
+            assert!(
+                url.contains(&format!("/subject_collection/{target}/items?start=0&count=20")),
+                "{legacy} -> {url}"
+            );
+            assert_eq!(key, "subject_collection_items");
+        }
 
-        // 榜单类用 tag（没给就用默认榜单值）
-        let (u4, _) = request_of("rank_list_movie", 1, "").unwrap();
-        assert!(u4.contains(&format!("/subject_collection/{DEFAULT_RANK}/items?")), "{u4}");
-        let (u5, _) = request_of("rank_list_tv", 1, "").unwrap();
-        assert!(
-            u5.contains(&format!("/subject_collection/{DEFAULT_RANK_TV}/items?")),
-            "★ 电视剧榜单的默认值要是 tv_real_time_hotest：{u5}"
-        );
         let (u5b, _) = request_of("rank_list_tv", 1, "tv_chinese_best_weekly").unwrap();
         assert!(u5b.contains("/subject_collection/tv_chinese_best_weekly/items?"), "{u5b}");
 
-        // ★★ 合集类的默认值**按分类而不同**（tv_hot/show_hot 用自己的 key）
-        assert_eq!(collection_value("tv_hot", ""), "tv_hot");
-        assert_eq!(collection_value("show_hot", ""), "show_hot");
-        assert_eq!(collection_value("rank_list_movie", ""), DEFAULT_RANK);
-        // 有 tag 就用 tag（换榜单）
-        assert_eq!(collection_value("tv_hot", "tv_domestic"), "tv_domestic");
-        let (u7, _) = request_of("show_hot", 1, "").unwrap();
-        assert!(u7.contains("/subject_collection/show_hot/items?"), "{u7}");
-
-        // 分页：start = (page-1)*20（实测 start= 是偏移量）
+        // 分页：start = (page-1)*20
         let (u6, _) = request_of("hot_gaia", 3, "").unwrap();
-        assert!(u6.contains("start=40&count=20"), "★ 第 3 页 ⇒ start=40：{u6}");
+        assert!(u6.contains("start=40&count=20"), "{u6}");
 
-        // 未知分类 ⇒ None（由 list() 报错，不猜）
+        // 未知分类 ⇒ None
         assert!(request_of("不存在", 1, "").is_none());
 
-        // 首页预取末尾那一条（DEX homeContent）
-        assert!(
-            home_prefetch_url()
-                .contains("/subject_collection/subject_real_time_hotest/items?apikey="),
-            "{}",
-            home_prefetch_url()
+        // 首页预取走 m.douban.com movie_hot
+        assert_eq!(
+            home_prefetch_url(),
+            "https://m.douban.com/rexxar/api/v2/subject_collection/movie_hot/items?start=0&count=20"
         );
     }
 
-    #[test]
-    /// ★★ 反空真：`items` / `subject_collection_items` 解析出 0 条 ⇒ **必须 Err**
-    ///
-    /// 注入：把 `items_of` 的 `if out.is_empty()` 段删掉（改成 `Ok(out)`）⇒ 本条红。
     #[test]
     fn empty_items_are_an_error() {
         // 键名变了
@@ -751,89 +914,87 @@ mod tests {
     }
 
     #[test]
-    /// 真实条目形态（三种：`pic.normal` / `cover_url` / `images[]`）+ 评分备注
     fn parses_three_item_shapes() {
-        // 形态 1：items[] 标准（实测 hot_gaia 的字段）
         let v1: Value = serde_json::from_str(
-            r#"{"items":[{"id":"35724561","title":"怒刺","pic":{"normal":"https://img9/p1.jpg"},
+            r#"{"subject_collection_items":[
+                {"id":"35724561","title":"怒刺",
+                 "cover":{"url":"https://img9.doubanio.com/view/photo/m_ratio_poster/public/p1.jpg"},
+                 "pic":{"normal":"https://img9.doubanio.com/view/photo/s_ratio_poster/public/p1_old.jpg"},
                  "rating":{"value":4.6},"card_subtitle":"2026 / 中国大陆 / 犯罪 武侠 古装"},
-                {"id":36675942,"title":"剧集A","pic":{"normal":"https://img9/p2.jpg"},
+                {"id":36675942,"title":"剧集A",
+                 "pic":{"large":"https://img1.doubanio.com/view/photo/l_ratio_poster/public/p2.jpg",
+                        "normal":"https://img1.doubanio.com/view/photo/s_ratio_poster/public/p2_s.jpg"},
                  "rating":{"value":0},"card_subtitle":"2026 / 中国大陆 / 剧情"}]}"#,
         )
         .unwrap();
-        let l = items_of(&v1, "items", "热门电影").unwrap();
+        let l = items_of(&v1, "subject_collection_items", "热播电影").unwrap();
         assert_eq!(l.len(), 2);
-        assert_eq!(l[0].id, "35724561", "★ id 是字符串形态");
+        assert_eq!(l[0].id, "35724561");
         assert_eq!(l[0].title, "怒刺");
-        assert_eq!(l[0].cover.as_deref(), Some("https://img9/p1.jpg"));
+        assert_eq!(
+            l[0].cover.as_deref(),
+            Some("https://img9.doubanio.com/view/photo/raw/public/p1.jpg")
+        );
         assert_eq!(l[0].subtitle.as_deref(), Some("评分：4.6"));
+        assert_eq!(
+            l[1].cover.as_deref(),
+            Some("https://img1.doubanio.com/view/photo/raw/public/p2.jpg")
+        );
         assert_eq!(
             l[1].subtitle.as_deref(),
             Some("2026 / 中国大陆 / 剧情"),
-            "★ 评分为 0 ⇒ 退到 card_subtitle（不是「评分：0」）"
         );
 
-        // 形态 2：subject_collection_items[]，id 是**数字**
         let v2: Value = serde_json::from_str(
             r#"{"subject_collection_items":[{"id":36675942,"title":"小城大事",
-                 "pic":{"normal":"https://img3/p.jpg"},"episodes_info":"更新至第14集"}]}"#,
+                 "pic":{"normal":"https://img3.doubanio.com/view/photo/s_ratio_poster/public/p3.jpg"},
+                 "episodes_info":"更新至第14集"}]}"#,
         )
         .unwrap();
         let l2 = items_of(&v2, "subject_collection_items", "热播剧集").unwrap();
-        assert_eq!(l2[0].id, "36675942", "★ 数字 id 要转字符串");
+        assert_eq!(l2[0].id, "36675942");
+        assert_eq!(
+            l2[0].cover.as_deref(),
+            Some("https://img3.doubanio.com/view/photo/raw/public/p3.jpg")
+        );
         assert_eq!(l2[0].subtitle.as_deref(), Some("更新至第14集"));
 
-        // 形态 3：榜单里的 cover_url
         let v3: Value = serde_json::from_str(
             r#"{"subject_collection_items":[{"id":1,"title":"榜单片",
                  "cover_url":"https://img1/c.jpg"}]}"#,
         )
         .unwrap();
         let l3 = items_of(&v3, "subject_collection_items", "电影榜单").unwrap();
-        assert_eq!(l3[0].cover.as_deref(), Some("https://img1/c.jpg"), "★ 退到 cover_url");
+        assert_eq!(l3[0].cover.as_deref(), Some("https://img1/c.jpg"));
 
-        // 形态 3b：photos[]
         let v4: Value = serde_json::from_str(
-            r#"{"items":[{"id":"2","title":"照片片","photos":["https://img/p.jpg"]}]}"#,
+            r#"{"items":[
+                {"id":"2","title":"图集片","images":["https://img2.doubanio.com/view/photo/m_ratio_poster/public/p4.jpg"]},
+                {"id":"3","title":"照片片","photos":["https://img/p.jpg"]}
+            ]}"#,
         )
         .unwrap();
+        let l4 = items_of(&v4, "items", "x").unwrap();
         assert_eq!(
-            items_of(&v4, "items", "x").unwrap()[0].cover.as_deref(),
-            Some("https://img/p.jpg")
+            l4[0].cover.as_deref(),
+            Some("https://img2.doubanio.com/view/photo/raw/public/p4.jpg")
         );
+        assert_eq!(l4[1].cover.as_deref(), Some("https://img/p.jpg"));
     }
 
     #[test]
-    /// ★★ 封面必须是**裸 URL** —— 不许把 TVBox 的 `@Referer=…@User-Agent=…` 尾巴塞进去
-    ///
-    /// # 为什么这条必须钉
-    /// ```text
-    /// DEX 确实往 cover 尾部拼了那串（TVBox 的"地址@头=值"约定）。
-    /// 但**本仓的地址不带这种语法** ⇒ 照抄会把 `…jpg@Referer=https://api.douban.com/@…`
-    /// 整串当成 URL 去请求 ⇒ 必然 404。而现象只是"封面不显示"（静默）。
-    /// ★ 正确做法是走 `cover_headers`（声明式），但**本仓缺这个能力位**（已报 Lead）。
-    /// ```
-    /// 注入：给 `cover_of` 的返回值接上 `format!("{u}@Referer=…")` ⇒ 本条红。
-    #[test]
     fn cover_is_a_bare_url_without_tvbox_header_suffix() {
         let v: Value = serde_json::from_str(
-            r#"{"items":[{"id":"1","title":"x","pic":{"normal":"https://img9/p.jpg"}}]}"#,
+            r#"{"items":[{"id":"1","title":"x","pic":{"normal":"https://img9.doubanio.com/view/photo/s_ratio_poster/public/p.jpg"}}]}"#,
         )
         .unwrap();
         let c = items_of(&v, "items", "x").unwrap()[0].cover.clone().unwrap();
-        assert_eq!(c, "https://img9/p.jpg");
+        assert_eq!(c, "https://img9.doubanio.com/view/photo/raw/public/p.jpg");
         assert!(!c.contains('@'), "★ 不许带 @ 尾巴（本仓没有那个地址语法）：{c}");
         assert!(!c.contains("Referer"), "★ 不许把 Referer 拼进 URL：{c}");
 
-        // 值本身不能丢 —— 它现在只能挂在常量上（等能力位）
-        assert_eq!(COVER_REFERER, "https://api.douban.com/");
-        assert!(COVER_UA.contains("Chrome/151"), "逐字是 Chrome151 那条：{COVER_UA}");
-        // 并在源码里登记"缺能力位"这件事（防止将来被当成"忘了写"）
-        let src = include_str!("douban.rs");
-        assert!(
-            src.contains("cover_headers"),
-            "★ 必须登记缺的是 cover_headers 这个能力位"
-        );
+        assert_eq!(COVER_REFERER, "https://m.douban.com/");
+        assert!(COVER_UA.contains("Chrome/"), "{COVER_UA}");
     }
 
     /// ★★ 三段"上游不提供"必须**手写 Err**（不是 `Ok(空)`），能力位必须是 false
@@ -861,64 +1022,157 @@ mod tests {
     }
 
     #[test]
-    /// `homePage` 裁剪：空 ⇒ 全 8 个；给了逗号列表 ⇒ 只留列出的（且**保持 CATS 顺序**）
     fn homepage_trims_categories_in_order() {
-        assert_eq!(cats_of_homepage("").len(), 8, "★ 取不到 peizhi ⇒ 全上（DEX 兜底）");
-        let three = cats_of_homepage("movie,tv,hot_gaia");
+        assert_eq!(cats_of_homepage("").len(), 7);
+        let three = cats_of_homepage("tv_animation,movie_top250,movie_hot");
         assert_eq!(three.len(), 3);
         assert_eq!(
             three.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
-            vec!["hot_gaia", "movie", "tv"],
-            "★ 顺序按 CATS，不按 homePage 里写的顺序"
+            vec!["movie_hot", "tv_animation", "movie_top250"],
         );
-        // 全是空白 ⇒ 视作没给
-        assert_eq!(cats_of_homepage("  , ,  ").len(), 8);
-        // 写了个不存在的 key ⇒ 只留匹配上的（不报错、不猜）
+        assert_eq!(cats_of_homepage("  , ,  ").len(), 7);
         assert_eq!(cats_of_homepage("不存在的key").len(), 0);
     }
 
     #[test]
-    /// ★★ 合集类的默认取值**按分类而不同** —— 门禁打出来的真缺口（第一版全用榜单默认值）
-    ///
-    /// # 防的是什么
-    /// ```text
-    /// DEX homeContent 里 `tv_hot` 的筛选器第一项是 `{n:"综合", v:"tv_hot"}`、
-    /// `show_hot` 是 `{n:"综合", v:"show_hot"}` ⇒ 默认值**就是分类自己的 key**。
-    /// 第一版一律用 `movie_real_time_hotest` ⇒ **「热播剧集」会拉到「实时热门电影」**
-    /// （现象是"点剧集出电影"，静默、很难查）。
-    /// ```
-    /// 注入：让 `collection_value` 恒返回 `DEFAULT_RANK` ⇒ 本条红。
-    #[test]
     fn collection_defaults_per_category() {
-        assert_eq!(collection_value("tv_hot", ""), "tv_hot", "★ 剧集用 tv_hot");
-        assert_eq!(collection_value("show_hot", ""), "show_hot", "★ 综艺用 show_hot");
-        assert_eq!(
-            collection_value("rank_list_movie", ""),
-            DEFAULT_RANK,
-            "榜单没给 q 时用实测可用的默认值"
-        );
-        assert_eq!(
-            collection_value("rank_list_tv", ""),
-            DEFAULT_RANK_TV,
-            "★ 电视剧榜单要用**电视**的榜单值（真网读数曾把两个榜单打成同一份电影数据）"
-        );
+        assert_eq!(collection_value("movie_hot", ""), "movie_hot");
+        assert_eq!(collection_value("tv_hot", ""), "tv_hot");
+        assert_eq!(collection_value("show_hot", ""), "show_hot");
+        assert_eq!(collection_value("tv_animation", ""), "tv_animation");
+        assert_eq!(collection_value("hot_gaia", ""), "movie_hot_gaia");
+        assert_eq!(collection_value("anime_hot", ""), "tv_animation");
+        assert_eq!(collection_value("movie", ""), "movie_hot");
+        assert_eq!(collection_value("tv", ""), "tv_hot");
+        assert_eq!(collection_value("rank_list_movie", ""), "movie_top250");
+        assert_eq!(collection_value("rank_list_tv", ""), "tv_chinese_best_weekly");
         assert_ne!(
             collection_value("rank_list_movie", ""),
             collection_value("rank_list_tv", ""),
-            "★ 两个榜单的默认值不该相同 —— 相同就会返回同一份数据"
         );
-        assert_ne!(DEFAULT_RANK, DEFAULT_RANK_TV);
-        assert_eq!(DEFAULT_RANK_TV, "tv_real_time_hotest");
+        assert_eq!(collection_value("tv_hot", "tv_domestic"), "tv_domestic");
+    }
+
+    #[test]
+    fn pick_backdrop_filters_landscape_and_prefers_raw() {
+        let payload: Value = serde_json::from_str(
+            r#"{
+              "photos": [
+                {
+                  "image": {
+                    "raw": {"url": "https://img9.doubanio.com/view/photo/raw/public/portrait.jpg", "width": 800, "height": 1200}
+                  }
+                },
+                {
+                  "image": {
+                    "raw": {"url": "https://img9.doubanio.com/view/photo/raw/public/too_small.jpg", "width": 500, "height": 280}
+                  }
+                },
+                {
+                  "image": {
+                    "large": {"url": "https://img9.doubanio.com/view/photo/l/public/still_l.jpg", "width": 1280, "height": 720},
+                    "raw": {"url": "https://img9.doubanio.com/view/photo/raw/public/still_raw.jpg", "width": 1920, "height": 1080}
+                  }
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
         assert_eq!(
-            collection_value("tv_hot", "tv_domestic"),
-            "tv_domestic",
-            "ext 给了值就用给的"
+            pick_backdrop_url(&payload).as_deref(),
+            Some("https://img9.doubanio.com/view/photo/raw/public/still_raw.jpg")
         );
-        assert_ne!(
-            collection_value("tv_hot", ""),
-            collection_value("rank_list_movie", ""),
-            "★ 两者不该相同（第一版就是这个问题）"
+
+        let large_only: Value = serde_json::from_str(
+            r#"{
+              "photos": [
+                {
+                  "image": {
+                    "large": {"url": "https://img1.doubanio.com/view/photo/l/public/still_large.jpg", "width": 1000, "height": 560}
+                  }
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            pick_backdrop_url(&large_only).as_deref(),
+            Some("https://img1.doubanio.com/view/photo/l/public/still_large.jpg")
         );
+    }
+
+    #[tokio::test]
+    async fn backdrop_falls_back_to_tv_and_uses_cache() {
+        let srv = serve(|req| {
+            let path = req.uri.path();
+            if path == "/movie/36675942/photos" {
+                axum::http::StatusCode::NOT_FOUND.into_response()
+            } else if path == "/tv/36675942/photos" {
+                axum::Json(serde_json::json!({
+                    "photos": [{
+                        "image": {
+                            "raw": {
+                                "url": "https://img2.doubanio.com/view/photo/raw/public/tv_still.jpg",
+                                "width": 1600,
+                                "height": 900
+                            }
+                        }
+                    }]
+                }))
+                .into_response()
+            } else {
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+        })
+        .await;
+
+        let site = Douban::new();
+        let first = site
+            .fetch_backdrop_url_with_base(&srv.url, "36675942")
+            .await
+            .unwrap();
+        assert_eq!(
+            first.as_deref(),
+            Some("https://img2.doubanio.com/view/photo/raw/public/tv_still.jpg")
+        );
+        assert_eq!(srv.hits.lock().unwrap().len(), 2);
+
+        // 第二次命中 60 分钟缓存，不再发请求
+        let second = site
+            .fetch_backdrop_url_with_base(&srv.url, "36675942")
+            .await
+            .unwrap();
+        assert_eq!(second, first);
+        assert_eq!(srv.hits.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn ttl_cache_dedups_concurrent_requests_and_evicts_over_capacity() {
+        let cache = Arc::new(TtlInflightCache::<String>::new(Duration::from_secs(60), 2));
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let c = cache.clone();
+            let n = calls.clone();
+            handles.push(tokio::spawn(async move {
+                c.get_or_fetch("k1".to_string(), || async move {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    Ok("v1".to_string())
+                })
+                .await
+            }));
+        }
+        for h in handles {
+            assert_eq!(h.await.unwrap().unwrap(), "v1");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "同键并发请求应合并为 1 次回源");
+
+        let _ = cache.get_or_fetch("k2".to_string(), || async { Ok("v2".to_string()) }).await.unwrap();
+        let _ = cache.get_or_fetch("k3".to_string(), || async { Ok("v3".to_string()) }).await.unwrap();
+        assert_eq!(cache.state.lock().unwrap().entries.len(), 2);
+        assert!(!cache.state.lock().unwrap().entries.contains_key("k1"));
     }
 
     #[test]
@@ -951,7 +1205,7 @@ mod tests {
             home.items.len(),
             home.items.first().map(|i| i.title.clone()).unwrap_or_default()
         );
-        assert_eq!(home.categories.len(), 8);
+        assert_eq!(home.categories.len(), 7);
         let mut ok = 0;
         for c in &home.categories {
             match s.list(&c.id, 1, "").await {

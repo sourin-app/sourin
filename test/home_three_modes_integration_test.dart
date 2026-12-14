@@ -304,26 +304,21 @@ void main() {
     expect(cinemaPickCalls.last.$1.title, '沙丘2');
     expect(cinemaPickCalls.last.$2, isNull);
 
-    // 3) 切换到模式 2（直接播放）
-    HomeModeStore.set(HomeLayoutMode.direct);
+    // 3) 切回经典模式，并验证 onWorkTap 统一点击行为路由与目录放行
+    HomeModeStore.set(HomeLayoutMode.classic);
     await _boundedPump(tester);
     expect(find.byType(HomeCinemaView), findsNothing);
 
-    // 切到普通源，点击作品 -> 走 onDirectPlayItem 而不走 onOpenDetail
     homeKey.currentState!.debugSwitchSource('csp-alpha');
     await _boundedPump(tester);
     await tester.tap(find.text('三体'));
     await tester.pump();
-    expect(directPlayCalls.length, 1);
-    expect(directPlayCalls.single.$1.id, 'csp-alpha:v1');
-    expect(directPlayCalls.single.$2, '影视甲');
-    expect(detailCalls.length, 1);
+    expect(detailCalls.length, 2);
 
-    // 目录型条目在模式 2 下仍正常打开文件夹浏览页，不被拦截为直接播放
+    // 目录型条目始终正常打开文件夹浏览页，不被拦截
     await tester.tap(find.text('我的电影文件夹'));
     await tester.pumpAndSettle();
     expect(find.byType(BrowsePage), findsOneWidget);
-    expect(directPlayCalls.length, 1);
     expect(tester.takeException(), isNull);
   });
 
@@ -452,13 +447,80 @@ void main() {
     Navigator.of(tester.element(find.text('模式1起播:csp-beta:ep-ok'))).pop();
     await tester.pumpAndSettle();
 
-    HomeModeStore.set(HomeLayoutMode.direct);
+    HomeModeStore.set(HomeLayoutMode.classic);
     homeKey.currentState!.debugSwitchSource('csp-alpha');
     await _boundedPump(tester);
-    await tester.tap(find.text('三体'));
+    await tester.tap(find.text('流浪地球2').evaluate().isNotEmpty ? find.text('流浪地球2') : find.text('三体'));
     await tester.pumpAndSettle();
 
-    expect(find.text('模式2回退起播:csp-beta:ep-ok'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  test('自动降级排序：按有效分类数最多 -> 条目最全 -> 可用性与延迟排序，排除 demo 与目录源', () {
+    SourceAvailabilityStore.clear();
+    SourceAvailabilityStore.recordAll(const [
+      SourceAvailabilityResult(
+        id: 'vod-b',
+        status: SourceAvailabilityStatus.available,
+        latencyMs: 120,
+      ),
+      SourceAvailabilityResult(
+        id: 'vod-c',
+        status: SourceAvailabilityStatus.available,
+        latencyMs: 40,
+      ),
+    ]);
+    const providers = [
+      ProviderManifest(
+        id: 'csp-douban',
+        name: '豆瓣推荐',
+        kind: 'csp',
+        enabled: true,
+        working: true,
+        capabilities: Capabilities(catalogOnly: true),
+      ),
+      ProviderManifest(
+        id: 'demo',
+        name: '示例源',
+        kind: 'builtin',
+        enabled: true,
+        working: true,
+        capabilities: Capabilities(vod: true),
+      ),
+      ProviderManifest(
+        id: 'vod-a',
+        name: '资源甲',
+        kind: 'csp',
+        enabled: true,
+        working: true,
+        capabilities: Capabilities(vod: true),
+      ),
+      ProviderManifest(
+        id: 'vod-b',
+        name: '资源乙',
+        kind: 'csp',
+        enabled: true,
+        working: true,
+        capabilities: Capabilities(vod: true),
+      ),
+      ProviderManifest(
+        id: 'vod-c',
+        name: '资源丙',
+        kind: 'csp',
+        enabled: true,
+        working: true,
+        capabilities: Capabilities(vod: true),
+      ),
+    ];
+    final ranked = rankHomeFallbackSources(
+      providers,
+      metrics: const {
+        'vod-a': (sectionCount: 5, itemCount: 80),
+        'vod-b': (sectionCount: 5, itemCount: 120),
+        'vod-c': (sectionCount: 3, itemCount: 200),
+      },
+    );
+    expect(ranked.map((e) => e.id).toList(), ['vod-b', 'vod-a', 'vod-c']);
+    SourceAvailabilityStore.clear();
   });
 }

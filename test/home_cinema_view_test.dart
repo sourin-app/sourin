@@ -430,15 +430,11 @@ void main() {
       await t.pump();
       expect(refreshCount, 1);
 
-      // Switch source -> hero resets to new source's first item.
-      await t.tap(find.text('星辰影视'));
-      await t.pumpAndSettle();
-      expect(selectedSources, ['srca']);
+      // Top source switch bar is removed in cinema view.
+      expect(find.text('星辰影视'), findsNothing);
+      expect(selectedSources, isEmpty);
       final heroFinder = find.byKey(const ValueKey('home-cinema-hero'));
-      expect(
-        find.descendant(of: heroFinder, matching: find.text('深海迷航')),
-        findsOneWidget,
-      );
+      expect(heroFinder, findsOneWidget);
     },
   );
 }

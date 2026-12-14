@@ -58,6 +58,7 @@ import 'widgets/miuix_controls.dart' as ui;
 import '../core/disk_cache.dart';
 import '../core/ffi.dart' show HealthLease, SourinCore, userErrorText;
 import '../core/home_failure_retry.dart';
+import '../core/home_click_action.dart';
 import '../core/home_mode.dart';
 import '../core/provider_display.dart';
 import '../core/json_utils.dart' show jmapOrNull, jmap, jlist;
@@ -312,6 +313,48 @@ const Duration? kHomeCacheTtl = null;
 /// ⚠️ 有意的代价：这 30 秒内**不会**发现源那边新上的内容。
 ///    用户手动下拉刷新永远是 `force: true` ⇒ **不受本窗口影响**。
 const Duration kHomeCacheFreshFor = Duration(seconds: 30);
+const Duration kHomeSoftRefreshDouban = Duration(minutes: 30);
+const Duration kHomeSoftRefreshNormal = Duration(minutes: 15);
+const int kHomeBackgroundRefreshConcurrency = 2;
+
+bool isBuiltinDoubanProviderId(String providerId) {
+  final lower = providerId.trim().toLowerCase();
+  return lower == 'csp-douban' || lower == 'douban';
+}
+
+/// 自动降级候选评分排序：有效分类数最多 -> 首屏/缓存条目总数最多 -> 最近可用性最佳与延迟最低。
+List<ProviderManifest> rankHomeFallbackSources(
+  List<ProviderManifest> candidates, {
+  required Map<String, ({int sectionCount, int itemCount})> metrics,
+  Set<String> excludedIds = const <String>{},
+}) {
+  final filtered = candidates
+      .where(
+        (p) =>
+            !excludedIds.contains(p.id) &&
+            !isDemoProvider(p.id) &&
+            !isCatalogOnlyProvider(p),
+      )
+      .toList();
+  filtered.sort((a, b) {
+    final ma = metrics[a.id];
+    final mb = metrics[b.id];
+    final secCmp = (mb?.sectionCount ?? 0).compareTo(ma?.sectionCount ?? 0);
+    if (secCmp != 0) return secCmp;
+    final itemCmp = (mb?.itemCount ?? 0).compareTo(ma?.itemCount ?? 0);
+    if (itemCmp != 0) return itemCmp;
+    final avA = SourceAvailabilityStore.of(a.id);
+    final avB = SourceAvailabilityStore.of(b.id);
+    final rankA = SourceAvailabilityStore.availabilityPriorityOf(a.id);
+    final rankB = SourceAvailabilityStore.availabilityPriorityOf(b.id);
+    final rankCmp = rankA.compareTo(rankB);
+    if (rankCmp != 0) return rankCmp;
+    final latA = avA?.latencyMs ?? 1 << 30;
+    final latB = avB?.latencyMs ?? 1 << 30;
+    return latA.compareTo(latB);
+  });
+  return filtered;
+}
 
 /// 一个源的首页列表快照（分区骨架 + 各区块 items）
 ///
@@ -517,6 +560,9 @@ class HomeListCache {
     hits++;
     return s;
   }
+
+  /// 只读窥探缓存快照（不计 hits/misses，用于多级自动降级评分）
+  HomeSnapshot? peek(String provider) => _entries[provider];
 
   void put(String provider, HomeSnapshot s) {
     if (provider.isEmpty || !enabled) return;
@@ -1010,6 +1056,8 @@ class HomePage extends StatefulWidget {
     this.onDirectPlayCatalogItem,
     this.onDirectPlayItem,
     this.onPickSourceAndPlay,
+    this.onWorkTap,
+    this.fetchHeroBackdrop,
     this.onOpenProgressDetail,
     this.onOpenLive,
     this.onBrowse,
@@ -1039,6 +1087,16 @@ class HomePage extends StatefulWidget {
     String? preferProvider,
     String? preferProviderName,
   })? onPickSourceAndPlay;
+
+  /// 统一作品点击路由（由 shell 根据点击行为配置分发至直达播放页或单页详情页）
+  final void Function(
+    MediaItem item, {
+    String? preferProvider,
+    String? preferProviderName,
+  })? onWorkTap;
+
+  /// 影院焦点舞台横版 16:9 剧照拉取回调（传入豆瓣 subjectId）
+  final Future<String?> Function(String subjectId)? fetchHeroBackdrop;
 
   /// Opens the same detail route while retaining the clicked history episode.
   final void Function(String provider, String id, String episodeId)?
@@ -1524,6 +1582,7 @@ class HomePageState extends State<HomePage> {
       ..addListener(_onWebHomeChanged)
       ..ensureLoaded();
     HomeModeStore.current.addListener(_onHomeModeChanged);
+    HomeClickActionStore.current.addListener(_onHomeModeChanged);
   }
 
   void _onWebHomeChanged() {
@@ -1542,6 +1601,7 @@ class HomePageState extends State<HomePage> {
     _disposed = true;
     WebHomeController.instance.removeListener(_onWebHomeChanged);
     HomeModeStore.current.removeListener(_onHomeModeChanged);
+    HomeClickActionStore.current.removeListener(_onHomeModeChanged);
     _scrollController.dispose();
     super.dispose();
   }
@@ -1581,6 +1641,192 @@ class HomePageState extends State<HomePage> {
   int _homeLoadEpoch = 0;
   int _coverRefreshEpoch = 0;
   final Map<String, DateTime> _catalogFetchedAt = {};
+  final Set<String> _sessionUnavailableSources = <String>{};
+  int _bgRefreshToken = 0;
+
+  Duration _softRefreshIntervalFor(String provider) =>
+      isBuiltinDoubanProviderId(provider)
+          ? kHomeSoftRefreshDouban
+          : kHomeSoftRefreshNormal;
+
+  Map<String, ({int sectionCount, int itemCount})> _collectSourceMetrics(
+    List<ProviderManifest> sources,
+  ) {
+    final out = <String, ({int sectionCount, int itemCount})>{};
+    for (final s in sources) {
+      var secCount = 0;
+      var itemCount = 0;
+      final liveGroups =
+          _allGroups.where((g) => g.provider == s.id).toList(growable: false);
+      if (liveGroups.isNotEmpty) {
+        for (final g in liveGroups) {
+          for (final sec in g.sections) {
+            if (sec.source.type == 'custom') continue;
+            secCount++;
+            itemCount += _itemsOf(s.id, sec.id).length;
+          }
+        }
+      } else {
+        final snap = homeListCache.peek(s.id);
+        if (snap != null) {
+          for (final g in snap.groups) {
+            for (final sec in g.sections) {
+              if (sec.source.type == 'custom') continue;
+              secCount++;
+              itemCount += (snap.items['${s.id}::${sec.id}'] ?? const []).length;
+            }
+          }
+        }
+      }
+      out[s.id] = (sectionCount: secCount, itemCount: itemCount);
+    }
+    return out;
+  }
+
+  String _pickPrimaryHomeSource(
+    List<ProviderManifest> homeSources, {
+    required String preferred,
+    Set<String> excluded = const <String>{},
+  }) {
+    if (homeSources.isEmpty) return '';
+    // 内置豆瓣处于启用态且未失效时优先展示；若已被用户手动禁用则不在 homeSources 内，绝不自动重开。
+    final douban = homeSources
+        .where(
+          (p) => isBuiltinDoubanProviderId(p.id) && !excluded.contains(p.id),
+        )
+        .firstOrNull;
+    if (douban != null) {
+      if (preferred == douban.id) return douban.id;
+      if (preferred.isEmpty ||
+          excluded.contains(preferred) ||
+          !homeSources.any((p) => p.id == preferred)) {
+        return douban.id;
+      }
+    }
+    if (preferred.isNotEmpty &&
+        !excluded.contains(preferred) &&
+        homeSources.any((p) => p.id == preferred)) {
+      return preferred;
+    }
+    final ranked = rankHomeFallbackSources(
+      homeSources,
+      metrics: _collectSourceMetrics(homeSources),
+      excludedIds: excluded,
+    );
+    if (ranked.isNotEmpty) return ranked.first.id;
+    final remaining =
+        homeSources.where((p) => !excluded.contains(p.id)).firstOrNull;
+    return remaining?.id ?? homeSources.first.id;
+  }
+
+  Future<bool> _attemptAutoFallback({
+    required String failedProvider,
+    required List<ProviderManifest> homeSources,
+    required int epoch,
+    required bool disableDoubanIfFailed,
+  }) async {
+    if (!mounted || _disposed || epoch != _homeLoadEpoch) return false;
+    _sessionUnavailableSources.add(failedProvider);
+    if (disableDoubanIfFailed && isBuiltinDoubanProviderId(failedProvider)) {
+      debugPrint(
+        '[HOME] 内置豆瓣源($failedProvider)首屏检测不可用，自动禁用并降级到其他启用源',
+      );
+      try {
+        await SourinApi.setProviderEnabled(failedProvider, false);
+      } catch (e) {
+        debugPrint('[HOME] 自动禁用豆瓣源失败: $e');
+      }
+    }
+    final candidates = homeSources
+        .where(
+          (p) =>
+              p.id != failedProvider &&
+              !_sessionUnavailableSources.contains(p.id),
+        )
+        .toList();
+    if (candidates.isEmpty) return false;
+    final nextId = _pickPrimaryHomeSource(
+      candidates,
+      preferred: '',
+      excluded: _sessionUnavailableSources,
+    );
+    if (nextId.isEmpty || nextId == failedProvider) return false;
+    debugPrint('[HOME] 首页主源自动降级：$failedProvider -> $nextId');
+    UiPrefs.setHomeSource(nextId);
+    setState(() {
+      _enabled = homeSources
+          .where(
+            (p) => !(disableDoubanIfFailed && isBuiltinDoubanProviderId(p.id)),
+          )
+          .toList();
+      _currentSource = nextId;
+      _groups = [];
+      _fingerprint = _sourceFingerprint(nextId);
+      _error = null;
+      _loading = true;
+    });
+    await loadAll(force: false, reason: 'auto-fallback');
+    return true;
+  }
+
+  Future<void> _runWithConcurrencyLimit(
+    List<Future<void> Function()> tasks, {
+    required int maxConcurrent,
+  }) async {
+    if (tasks.isEmpty) return;
+    final limit = maxConcurrent.clamp(1, tasks.length);
+    var cursor = 0;
+    Future<void> worker() async {
+      while (true) {
+        if (_disposed || !mounted) return;
+        final idx = cursor++;
+        if (idx >= tasks.length) return;
+        await tasks[idx]();
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < limit; i++) worker()]);
+  }
+
+  void _scheduleSilentBackgroundRefresh({
+    required String provider,
+    required int epoch,
+    required List<({String sectionId, SectionSource source})> sections,
+  }) {
+    if (sections.isEmpty) return;
+    final token = ++_bgRefreshToken;
+    unawaited(() async {
+      final tasks = <Future<void> Function()>[
+        for (final s in sections)
+          () async {
+            if (_disposed ||
+                !mounted ||
+                token != _bgRefreshToken ||
+                epoch != _homeLoadEpoch ||
+                provider != _currentSource) {
+              return;
+            }
+            await _loadSection(
+              provider,
+              s.sectionId,
+              s.source,
+              silentBackground: true,
+            );
+          },
+      ];
+      await _runWithConcurrencyLimit(
+        tasks,
+        maxConcurrent: kHomeBackgroundRefreshConcurrency,
+      );
+      if (!_disposed &&
+          mounted &&
+          token == _bgRefreshToken &&
+          epoch == _homeLoadEpoch &&
+          provider == _currentSource) {
+        _cacheSource(provider);
+      }
+    }());
+  }
 
   Future<void> _refreshCurrentSource() async {
     final provider = _currentSource;
@@ -1609,6 +1855,7 @@ class HomePageState extends State<HomePage> {
     final epoch = ++_homeLoadEpoch;
     if (reason == 'providers-changed' || reason == 'github-source-enabled') {
       _catalogFetchedAt.clear();
+      _sessionUnavailableSources.clear();
       _aggregateRevision++;
       _liveProbeGen++;
       homeListCache.clear();
@@ -1753,20 +2000,14 @@ class HomePageState extends State<HomePage> {
        *      写死行号的注释必然过期（我自己这一轮就把空态从 :714
        *      推到了 :837）。引用**内容**比引用**位置**耐用。
        */
-      if (current.isEmpty || !homeSources.any((p) => p.id == current)) {
-        current = homeSources.isNotEmpty ? homeSources.first.id : '';
-        /*
-         * ★ 回退后也要落盘（2026-09-24）
-         *
-         * 原版注释强调过这个场景：
-         * > **上次选的那个源被停用/删掉了**时要优雅回退。
-         *
-         * 回退发生时不写盘的话，下次启动又会读到那个**已失效的 id**
-         * （`UiPrefs` 里还存着旧的），于是一次次走回退逻辑 ——
-         * 功能上没错，但存的是脏数据。
-         *
-         * ⚠️ 用 `setHomeSource`（空串 = 清除）而不是直接 `set`。
-         */
+      if (current.isEmpty ||
+          !homeSources.any((p) => p.id == current) ||
+          _sessionUnavailableSources.contains(current)) {
+        current = _pickPrimaryHomeSource(
+          homeSources,
+          preferred: current,
+          excluded: _sessionUnavailableSources,
+        );
         UiPrefs.setHomeSource(current);
       }
 
@@ -1838,6 +2079,12 @@ class HomePageState extends State<HomePage> {
         fingerprint: _fingerprint,
         now: DateTime.now(),
       );
+      final hasCachedSnapshot = cachedTop != null && cachedTop.groups.isNotEmpty;
+      final nowClock = (widget.catalogClock ?? DateTime.now)();
+      final softRefreshWindow = _softRefreshIntervalFor(current);
+      final snapshotSoftFresh =
+          hasCachedSnapshot &&
+          nowClock.difference(cachedTop.at) <= softRefreshWindow;
       final showSkeleton = _groups.isEmpty && cachedTop == null;
       if (cachedTop != null && _groups.isEmpty) {
         debugPrint(
@@ -1866,19 +2113,41 @@ class HomePageState extends State<HomePage> {
           : (widget.catalogClock ?? DateTime.now)().difference(fetchedAt);
       final reuseCatalog =
           !force &&
-          (reason == 'tab-switch' || reason == 'source-switch') &&
-          !sourcesChanged &&
-          _error == null &&
-          catalogAge != null &&
-          !catalogAge.isNegative &&
-          catalogAge <= kHomeCacheFreshFor;
+          ((snapshotSoftFresh && cachedTop.groups.isNotEmpty) ||
+              ((reason == 'tab-switch' || reason == 'source-switch') &&
+                  !sourcesChanged &&
+                  _error == null &&
+                  catalogAge != null &&
+                  !catalogAge.isNegative &&
+                  catalogAge <= kHomeCacheFreshFor));
       final List<ProviderGroup> next;
       if (reuseCatalog) {
-        next = _allGroups.where((g) => g.provider == current).toList();
+        final fromAll = _allGroups.where((g) => g.provider == current).toList();
+        next = fromAll.isNotEmpty ? fromAll : (cachedTop?.groups ?? const []);
       } else {
         _catalogFetchedAt.remove(current);
         debugPrint('[HOME] 请求当前源目录（源=$current）');
-        final fetched = await SourinApi.getProviderHome(current);
+        List<ProviderGroup> fetched;
+        try {
+          fetched = await SourinApi.getProviderHome(current);
+        } catch (e) {
+          if (!mounted || epoch != _homeLoadEpoch || current != _currentSource) {
+            return;
+          }
+          if (hasCachedSnapshot) {
+            debugPrint('[HOME] 源($current)目录刷新失败，保留现有缓存快照: $e');
+            fetched = cachedTop.groups;
+          } else {
+            final fellBack = await _attemptAutoFallback(
+              failedProvider: current,
+              homeSources: homeSources,
+              epoch: epoch,
+              disableDoubanIfFailed: true,
+            );
+            if (fellBack) return;
+            rethrow;
+          }
+        }
         if (!mounted || epoch != _homeLoadEpoch || current != _currentSource) {
           return;
         }
@@ -1934,7 +2203,10 @@ class HomePageState extends State<HomePage> {
       final recentItems = recent?.items ?? const <String, List<MediaItem>>{};
       final recentlyFresh =
           recent != null &&
-          DateTime.now().difference(recent.at) <= kHomeCacheFreshFor;
+          DateTime.now().difference(recent.at) <=
+              (reason == 'user-refresh'
+                  ? kHomeCacheFreshFor
+                  : softRefreshWindow);
       if (recentlyFresh) {
         debugPrint(
           '[HOME] 快照足够新（源=$current，存了 '
@@ -1943,7 +2215,9 @@ class HomePageState extends State<HomePage> {
         );
       }
 
-      final pending = <Future<void>>[];
+      final pendingTasks = <Future<void> Function()>[];
+      final silentRefreshSections =
+          <({String sectionId, SectionSource source})>[];
       for (final g in _groups) {
         if (current.isNotEmpty && g.provider != current) continue;
         for (final s in g.sections) {
@@ -1957,20 +2231,65 @@ class HomePageState extends State<HomePage> {
            *    会在**每一帧**都被算成「没拉过」⇒ 无限重拉（见 _loadedBy 的说明）。
            */
           final cachedSection = recentlyFresh && recentItems.containsKey(key);
-          if (force || (!has && !tried && !cachedSection)) {
-            pending.add(_loadSection(g.provider, s.id, s.source));
+          if (force) {
+            pendingTasks.add(() => _loadSection(g.provider, s.id, s.source));
+          } else if (!has && !tried && !cachedSection) {
+            pendingTasks.add(() => _loadSection(g.provider, s.id, s.source));
+          } else if (has && !recentlyFresh && recent != null) {
+            silentRefreshSections.add((sectionId: s.id, source: s.source));
           }
         }
       }
       debugPrint(
-        '[HOME] 待加载区块 ${pending.length} 个'
+        '[HOME] 待加载区块 ${pendingTasks.length} 个，后台静默刷新 ${silentRefreshSections.length} 个'
         '（当前源=$current）',
       );
-      await Future.wait(pending);
+      await _runWithConcurrencyLimit(
+        pendingTasks,
+        maxConcurrent:
+            reason == 'user-refresh' ? 4 : kHomeBackgroundRefreshConcurrency,
+      );
       if (!mounted || epoch != _homeLoadEpoch) return;
       debugPrint('[HOME] 全部区块加载完成');
+      if (silentRefreshSections.isNotEmpty) {
+        _scheduleSilentBackgroundRefresh(
+          provider: current,
+          epoch: epoch,
+          sections: silentRefreshSections,
+        );
+      }
 
       if (mounted && _loading) setState(() => _loading = false);
+
+      // 若当前源所有非 custom 有效分类均加载失败且无缓存条目，触发自动降级（豆瓣同时自动禁用）
+      final currentVisibleGroups =
+          _groups.where((g) => g.provider == current).toList();
+      final nonCustomSections = [
+        for (final g in currentVisibleGroups)
+          for (final s in g.sections)
+            if (s.source.type != 'custom') s,
+      ];
+      final anyRenderableItems = nonCustomSections.any(
+        (s) => _itemsOf(current, s.id).isNotEmpty,
+      );
+      final allSectionsFailedOrEmpty = nonCustomSections.isEmpty ||
+          (!anyRenderableItems &&
+              nonCustomSections.every(
+                (s) =>
+                    _sectionErrors.containsKey('$current::${s.id}') ||
+                    (_loadedBy[current]?.contains(s.id) ?? false),
+              ));
+      if (allSectionsFailedOrEmpty &&
+          reason != 'source-switch' &&
+          homeSources.length > 1) {
+        final fellBack = await _attemptAutoFallback(
+          failedProvider: current,
+          homeSources: homeSources,
+          epoch: epoch,
+          disableDoubanIfFailed: true,
+        );
+        if (fellBack) return;
+      }
 
       /*
        * ★ task-11：loadAll 换源时把视口复位到顶部
@@ -2110,6 +2429,7 @@ class HomePageState extends State<HomePage> {
     SectionSource src, {
     SourceConfigurationToken? retryConfiguration,
     void Function(bool? succeeded)? onOutcome,
+    bool silentBackground = false,
   }) async {
     final key = '$provider::$sectionId';
     final revision = _aggregateRevision;
@@ -2174,9 +2494,15 @@ class HomePageState extends State<HomePage> {
       // Keep successful/cached sections visible. Transport failure is not an
       // empty catalog, and an old configuration may not restore its errors.
       final message = SourceFailure.fromError(e).safeSummary;
-      debugPrint('[HOME] 区块 $sectionId 加载失败: $message');
+      debugPrint(
+        '[HOME] 区块 $sectionId 加载失败'
+        '${silentBackground ? "（后台静默刷新，保留旧缓存）" : "（静默隐藏空分类）"}: $message',
+      );
       if (mayPublish()) {
         outcome = false;
+        if (silentBackground && (_sectionItems[key]?.isNotEmpty ?? false)) {
+          return;
+        }
         setState(() {
           _sectionErrors[key] = message;
           if (ownsConfiguration()) {
@@ -2472,21 +2798,30 @@ class HomePageState extends State<HomePage> {
     final manifest =
         _enabled.where((p) => p.id == effectiveProvider).firstOrNull;
     final isCatalog =
-        effectiveProvider.toLowerCase() == 'csp-douban' ||
+        isBuiltinDoubanProviderId(effectiveProvider) ||
         (manifest != null && isCatalogOnlyProvider(manifest));
-    if (isCatalog && widget.onDirectPlayCatalogItem != null) {
-      widget.onDirectPlayCatalogItem!(item);
+    if (widget.onWorkTap != null) {
+      final preferProvider = isCatalog ? null : effectiveProvider;
+      final preferProviderName = preferProvider == null
+          ? null
+          : (manifest != null
+                ? formatProviderDisplayName(
+                    manifest.name,
+                    providerId: manifest.id,
+                  )
+                : formatProviderDisplayName(
+                    preferProvider,
+                    providerId: preferProvider,
+                  ));
+      widget.onWorkTap!(
+        item,
+        preferProvider: preferProvider,
+        preferProviderName: preferProviderName,
+      );
       return;
     }
-    final mode = HomeModeStore.current.value;
-    if (mode == HomeLayoutMode.direct && widget.onDirectPlayItem != null) {
-      final providerName = manifest != null
-          ? formatProviderDisplayName(manifest.name, providerId: manifest.id)
-          : formatProviderDisplayName(
-              effectiveProvider,
-              providerId: effectiveProvider,
-            );
-      widget.onDirectPlayItem!(item, providerName: providerName);
+    if (isCatalog && widget.onDirectPlayCatalogItem != null) {
+      widget.onDirectPlayCatalogItem!(item);
       return;
     }
     widget.onOpenDetail?.call(provider, id);
@@ -2517,8 +2852,28 @@ class HomePageState extends State<HomePage> {
     final manifest =
         _enabled.where((p) => p.id == effectiveProvider).firstOrNull;
     final isCatalog =
-        effectiveProvider.toLowerCase() == 'csp-douban' ||
+        isBuiltinDoubanProviderId(effectiveProvider) ||
         (manifest != null && isCatalogOnlyProvider(manifest));
+    if (widget.onWorkTap != null) {
+      final preferProvider = isCatalog ? null : effectiveProvider;
+      final preferProviderName = preferProvider == null
+          ? null
+          : (manifest != null
+                ? formatProviderDisplayName(
+                    manifest.name,
+                    providerId: manifest.id,
+                  )
+                : formatProviderDisplayName(
+                    preferProvider,
+                    providerId: preferProvider,
+                  ));
+      widget.onWorkTap!(
+        item,
+        preferProvider: preferProvider,
+        preferProviderName: preferProviderName,
+      );
+      return;
+    }
     if (widget.onPickSourceAndPlay != null) {
       final preferProvider = isCatalog ? null : effectiveProvider;
       final preferProviderName = preferProvider == null
@@ -2700,51 +3055,43 @@ class HomePageState extends State<HomePage> {
     }
 
     final visible = _groups.where((g) => g.provider == _currentSource).toList();
-    final hasVisibleSections = visible.any((group) => group.sections.isNotEmpty);
-    final failures = [
+    // 单分类 403/失败无缓存时静默隐藏该分类；不展示顶部 403 报错横幅。
+    final renderableGroups = <ProviderGroup>[
       for (final group in visible)
-        for (final section in group.sections)
-          if (_sectionErrors['${group.provider}::${section.id}']
-              case final String message)
-            message,
-    ];
-    final failedSectionsKeepContent = visible.any((group) =>
-      group.sections.any((section) =>
-        _sectionErrors.containsKey('${group.provider}::${section.id}') &&
-        _itemsOf(group.provider, section.id).isNotEmpty));
+        ProviderGroup(
+          provider: group.provider,
+          providerName: group.providerName,
+          sections: [
+            for (final section in group.sections)
+              if (!_sectionErrors.containsKey(
+                    '${group.provider}::${section.id}',
+                  ) ||
+                  _itemsOf(group.provider, section.id).isNotEmpty)
+                section,
+          ],
+        ),
+    ].where((g) => g.sections.isNotEmpty).toList();
+    final hasVisibleSections = renderableGroups.isNotEmpty;
 
     final homeMode = HomeModeStore.current.value;
     if (homeMode == HomeLayoutMode.cinema) {
       Widget? errorBanner;
-      if (!_loading && _error != null) {
+      if (!_loading && _error != null && _providerListError) {
         errorBanner = _SourceFailureCard(
           count: 0,
-          title: _providerListError
-              ? hasVisibleSections
-                    ? '正在显示上次内容，内容源列表读取失败'
-                    : '内容源列表读取失败'
-              : hasVisibleSections
-              ? '正在显示上次缓存，本次刷新失败'
-              : '${_enabled.where((source) => source.id == _currentSource).firstOrNull?.name ?? '当前源'} · 加载失败',
+          title: hasVisibleSections
+              ? '正在显示上次内容，内容源列表读取失败'
+              : '内容源列表读取失败',
           message: _error!,
           retrying: _manualRefreshes.contains(_currentSource),
           onRetry: _refreshCurrentSource,
         );
-      } else if (!_loading && failures.isNotEmpty) {
-        errorBanner = _SourceFailureCard(
-          count: failures.length,
-          title: failedSectionsKeepContent ? '正在显示上次缓存，本次刷新失败' : null,
-          message: failures.first,
-          retrying: _retryingSources.contains(_currentSource),
-          onRetry: () => _retryFailedSections(_currentSource),
-        );
       }
-      final showEmpty =
-          !_loading && !hasVisibleSections && _error == null && failures.isEmpty;
+      final showEmpty = !_loading && !hasVisibleSections && errorBanner == null;
       return HomeCinemaView(
         enabledSources: _enabled,
         currentSource: _currentSource,
-        groups: _groups,
+        groups: renderableGroups,
         itemsOf: _itemsOf,
         isSectionLoading: (provider, sectionId) =>
             !_sectionItems.containsKey('$provider::$sectionId') &&
@@ -2752,6 +3099,11 @@ class HomePageState extends State<HomePage> {
         onSelectSource: _switchSource,
         onRefresh: _refreshCurrentSource,
         onPickSourceAndPlay: _openCinemaPickSource,
+        fetchHeroBackdrop: widget.fetchHeroBackdrop,
+        heroActionLabel:
+            HomeClickActionStore.current.value == HomeClickAction.detail
+            ? '查看详情'
+            : '立即播放',
         discoveryNotice: SourceDiscoveryEntry(
           noticeOnly: true,
           onSourcesChanged: () =>
@@ -2904,40 +3256,21 @@ class HomePageState extends State<HomePage> {
                   ),
                   const SliverToBoxAdapter(child: SizedBox(height: Sp.x6)),
 
-                  // ── ★ 多源切换条（吸附在顶部）──
+                  // ── 经典模式精简工具栏（移除顶部源切换条，仅保留当前源标识、刷新与布局切换）──
                   SliverPersistentHeader(
-                    /*
-             * `pinned: true` 才是"吸附"
-             *
-             * ```text
-             * pinned: true   → 滚上去之后**钉在顶部**，一直可见   ✓ 我们要的
-             * pinned: false  → 滚上去就跟着滚走（floating 也只管收缩）
-             * ```
-             */
                     pinned: true,
-                    delegate: _StickySourceBar(
-                      // ★ 与 `SourceBar` 用**同一个**过滤结果算 extent ——
-                      //   两者必须同步（详见 `extentFor` 的长注释）。
-                      //
-                      // ⚠️ 2026-10-31 Owner 改判：**单源也占位**。
-                      //   旧注释写的是"源少于 2 个时那条返回 `SizedBox.shrink()`，
-                      //   此刻吸附条必须完全不占位"—— 那是**改判前**的语义，
-                      //   而且它就是**本次漏改的帮凶**：正因为这里写着"不占位"，
-                      //   删 source_bar 早退时没人想到本文件还有第二道门槛。
-                      //   现在的口径：**只有一个源也照样给它 `_extent`**
-                      //   （Owner 逐字：「首页就算只有一个源也要显示那个液态选择的」）；
-                      //   点击重选零副作用由 `_switchSource` 的同源守卫保证，
-                      //   与 `source_bar.dart` 同源。
-                      visibleCount: visibleSourceList(_enabled).length,
-                      // ⚠️ 必须传**同一个 GlobalKey** 给 SourceBar
-                      //    （见 `_sourceBarKey` 的说明：不用 key 的话
-                      //     delegate 每次重建都会**丢 ScrollController 状态**）
-                      child: SourceBar(
-                        key: sourceBarKey,
-                        sources: _enabled,
-                        current: _currentSource,
-                        onSelect: _switchSource,
-                      ),
+                    delegate: _StickyHomeToolbar(
+                      visible: _enabled.isNotEmpty || _providerListError,
+                      sourceLabel: () {
+                        final m = _enabled
+                            .where((s) => s.id == _currentSource)
+                            .firstOrNull;
+                        if (m == null) return '';
+                        return formatProviderDisplayName(
+                          m.name,
+                          providerId: m.id,
+                        );
+                      }(),
                       refreshing: _manualRefreshes.contains(_currentSource),
                       onRefresh: _currentSource.isEmpty
                           ? null
@@ -2949,17 +3282,13 @@ class HomePageState extends State<HomePage> {
 
                   // Loading keeps the source rail interactive; real content
                   // retains the existing sliver fade and lazy section layout.
-                  if (!_loading && _error != null)
+                  if (!_loading && _error != null && _providerListError)
                     SliverToBoxAdapter(
                       child: _SourceFailureCard(
                         count: 0,
-                        title: _providerListError
-                            ? hasVisibleSections
-                                  ? '正在显示上次内容，内容源列表读取失败'
-                                  : '内容源列表读取失败'
-                            : hasVisibleSections
-                            ? '正在显示上次缓存，本次刷新失败'
-                            : '${_enabled.where((source) => source.id == _currentSource).firstOrNull?.name ?? '当前源'} · 加载失败',
+                        title: hasVisibleSections
+                            ? '正在显示上次内容，内容源列表读取失败'
+                            : '内容源列表读取失败',
                         message: _error!,
                         retrying: _manualRefreshes.contains(_currentSource),
                         onRetry: _refreshCurrentSource,
@@ -2971,24 +3300,10 @@ class HomePageState extends State<HomePage> {
                       child: Center(child: AppLoading()),
                     ),
 
-                  if (!_loading && failures.isNotEmpty)
-                    SliverToBoxAdapter(
-                      child: _SourceFailureCard(
-                        count: failures.length,
-                        title: failedSectionsKeepContent
-                            ? '正在显示上次缓存，本次刷新失败'
-                            : null,
-                        message: failures.first,
-                        retrying: _retryingSources.contains(_currentSource),
-                        onRetry: () => _retryFailedSections(_currentSource),
-                      ),
-                    ),
-
                   // ── 空状态（★ 淡入）──
                   if (!_loading &&
                       !hasVisibleSections &&
-                      _error == null &&
-                      failures.isEmpty)
+                      !_providerListError)
                     FadeInSliver(
                       sliver: SliverToBoxAdapter(child: _buildEmptyState()),
                     ),
@@ -3000,13 +3315,9 @@ class HomePageState extends State<HomePage> {
                         token: (_currentSource, _coverRefreshEpoch),
                         child: SliverList(
                         delegate: SliverChildListDelegate([
-                          for (final g in visible)
+                          for (final g in renderableGroups)
                             for (final s in g.sections)
-                              if (!_sectionErrors.containsKey(
-                                    '${g.provider}::${s.id}',
-                                  ) ||
-                                  _itemsOf(g.provider, s.id).isNotEmpty)
-                                _SectionBlock(
+                              _SectionBlock(
                                   aggregateRevision: _aggregateRevision,
                                   provider: g.provider,
                                   section: s,
@@ -3101,6 +3412,98 @@ class HomePageState extends State<HomePage> {
 /// 显式给 GlobalKey 让 Flutter **跨位置**保持同一个 Element，
 /// 这是唯一可靠的保证。
 final sourceBarKey = GlobalKey();
+
+class _StickyHomeToolbar extends SliverPersistentHeaderDelegate {
+  _StickyHomeToolbar({
+    required this.visible,
+    required this.sourceLabel,
+    this.refreshing = false,
+    this.onRefresh,
+    this.modeSwitchButton,
+    this.homeMode = HomeLayoutMode.classic,
+  });
+
+  final bool visible;
+  final String sourceLabel;
+  final bool refreshing;
+  final VoidCallback? onRefresh;
+  final Widget? modeSwitchButton;
+  final HomeLayoutMode homeMode;
+
+  static const double _height = 48;
+
+  @override
+  double get minExtent => visible ? _height : 0;
+
+  @override
+  double get maxExtent => visible ? _height : 0;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) {
+    if (!visible) return const SizedBox.shrink();
+    final colors = Theme.of(context).colorScheme;
+    final bg = Theme.of(context).scaffoldBackgroundColor;
+    return Container(
+      height: _height,
+      color: overlapsContent ? bg.withValues(alpha: 0.94) : Colors.transparent,
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          if (sourceLabel.isNotEmpty)
+            Container(
+              key: const ValueKey('home-active-source-label'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: colors.surfaceContainerHighest.withValues(alpha: 0.60),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: colors.outlineVariant.withValues(alpha: 0.45),
+                ),
+              ),
+              child: Text(
+                sourceLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  fontWeight: FontWeights.semibold,
+                  letterSpacing: 0,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+          const Spacer(),
+          if (onRefresh != null)
+            ui.IconButton(
+              key: const ValueKey('home-refresh-current-source'),
+              tooltip: '刷新当前内容',
+              onPressed: refreshing ? null : onRefresh,
+              icon: refreshing
+                  ? const AppInlineSpinner()
+                  : const Icon(AppIcons.refresh, size: 18),
+            ),
+          if (modeSwitchButton != null) ...[
+            const SizedBox(width: Sp.x1),
+            modeSwitchButton!,
+          ],
+        ],
+      ),
+    );
+  }
+
+  @override
+  bool shouldRebuild(_StickyHomeToolbar old) =>
+      old.visible != visible ||
+      old.sourceLabel != sourceLabel ||
+      old.refreshing != refreshing ||
+      old.onRefresh != onRefresh ||
+      old.homeMode != homeMode ||
+      (old.modeSwitchButton == null) != (modeSwitchButton == null);
+}
 
 /// 「吸附在顶部」的源条 sliver
 class _StickySourceBar extends SliverPersistentHeaderDelegate {

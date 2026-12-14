@@ -222,12 +222,15 @@ void main() {
       await _boundedPump(tester);
 
       // 豆瓣推荐位于首位且默认激活，demo 被排除
-      final pills = tester.widgetList<SourcePill>(find.byType(SourcePill)).toList();
-      expect(pills.map((p) => p.providerId).toList(), ['csp-douban', 'csp-alpha']);
-      expect(pills.first.active, isTrue);
-      expect(pills.first.catalogOnly, isTrue);
+      // 顶部源切换条已移除，仅保留当前激活源标识，demo 被排除
+      expect(find.byType(SourceBar), findsNothing);
+      final activeLabel = find.byKey(const ValueKey('home-active-source-label'));
+      expect(activeLabel, findsOneWidget);
+      expect(
+        find.descendant(of: activeLabel, matching: find.text('豆瓣推荐')),
+        findsOneWidget,
+      );
       expect(find.text('示例源'), findsNothing);
-      expect(find.text('榜单'), findsOneWidget);
 
       // 点击豆瓣推荐卡片 -> 只触发 onDirectPlayCatalogItem，不触发 onOpenDetail
       expect(find.text('流浪地球2'), findsOneWidget);

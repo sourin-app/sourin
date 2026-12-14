@@ -130,22 +130,20 @@ class MiuixShellNavigation extends StatelessWidget {
 
     final colors = miuix.MiuixTheme.of(context).colors;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(Sp.x3, 0, Sp.x3, Sp.x4),
+      padding: const EdgeInsets.fromLTRB(Sp.x3, 0, Sp.x3, 10),
       child: Align(
         alignment: Alignment.bottomCenter,
         heightFactor: 1,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 560),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final compact = constraints.maxWidth < 440;
-              final tabs = compact ? _primaryTabs : AppTab.values;
-              final secondary = compact && _secondaryTabs.contains(current);
-              final selectedIndex = secondary
-                  ? tabs.length
-                  : tabs.indexOf(current);
-              final itemCount = tabs.length + (compact ? 1 : 0);
-              Widget iconFor(AppTab tab) {
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 440;
+            final tabs = compact ? _primaryTabs : AppTab.values;
+            final secondary = compact && _secondaryTabs.contains(current);
+            final selectedIndex = secondary
+                ? tabs.length
+                : tabs.indexOf(current);
+            final itemCount = tabs.length + (compact ? 1 : 0);
+            Widget iconFor(AppTab tab) {
                 final badge = _badge(tab);
                 return Stack(
                   clipBehavior: Clip.none,
@@ -156,7 +154,7 @@ class MiuixShellNavigation extends StatelessWidget {
                       color: tab == current
                           ? colors.primary
                           : colors.onSurfaceSecondary,
-                      size: Sp.x6,
+                      size: Sp.x5,
                     ),
                     if (badge != null)
                       Positioned(top: -Sp.x1, right: -Sp.x1, child: badge),
@@ -164,7 +162,9 @@ class MiuixShellNavigation extends StatelessWidget {
                 );
               }
 
-              return Shortcuts(
+            return ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Shortcuts(
                 shortcuts: const <ShortcutActivator, Intent>{
                   SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
                   SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
@@ -172,7 +172,7 @@ class MiuixShellNavigation extends StatelessWidget {
                 },
                 child: miuix.MiuixGlassNavigationBar(
                   key: const ValueKey('shell-navigation-bar'),
-                  height: Sp.x16,
+                  height: Sp.x12,
                   selectedIndex: selectedIndex,
                   selectedColor: colors.onSurface,
                   unselectedColor: colors.onSurfaceSecondary,
@@ -200,16 +200,16 @@ class MiuixShellNavigation extends StatelessWidget {
                           color: secondary
                               ? colors.primary
                               : colors.onSurfaceSecondary,
-                          size: Sp.x6,
+                          size: Sp.x5,
                         ),
                         label: secondary ? current.label : '更多',
                         isAction: true,
                       ),
                   ],
                 ),
-              );
-            },
-          ),
+              ),
+            );
+          },
         ),
       ),
     );

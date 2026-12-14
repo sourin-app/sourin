@@ -67,11 +67,11 @@ void main() {
         expect(find.byType(miuix.MiuixNavigationRail), findsNothing);
         final panelBounds = tester.getRect(panel);
         expect(panelBounds.left, greaterThanOrEqualTo(12));
-        expect(panelBounds.width, lessThanOrEqualTo(560));
+        expect(panelBounds.width, lessThanOrEqualTo(420));
         expect(panelBounds.center.dx, closeTo(size.width / 2, .01));
         expect(panelBounds.right, lessThanOrEqualTo(size.width + .01));
         expect(panelBounds.top, greaterThanOrEqualTo(0));
-        expect(panelBounds.bottom, closeTo(size.height - 16, .01));
+        expect(panelBounds.bottom, closeTo(size.height - 10, .01));
         final body = tester.getRect(find.byKey(const ValueKey('page-body')));
         expect(body.left, 0);
         expect(body.width, closeTo(size.width, .01));

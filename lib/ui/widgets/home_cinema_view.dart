@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui_fx;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -14,12 +15,12 @@ import 'cover_image.dart';
 import 'miuix_controls.dart' as ui;
 import 'poster_card.dart';
 import 'sourin_scroll_behavior.dart';
-import 'source_bar.dart';
 import 'source_origin_badge.dart';
 import 'source_pan_badge.dart';
 
 const String _kAllCategoryId = '__all__';
 const int _kMaxHeroCandidates = 8;
+final RegExp _kDigitsOnly = RegExp(r'^\d+$');
 
 final RegExp _kRatingPattern = RegExp(
   r'^(?:评分\s*[:：]\s*)?(10(?:\.0)?|[0-9](?:\.[0-9])?)\s*分?$',
@@ -38,9 +39,11 @@ class HomeCinemaView extends StatefulWidget {
     required this.groups,
     required this.itemsOf,
     required this.isSectionLoading,
-    required this.onSelectSource,
+    this.onSelectSource,
     required this.onRefresh,
     required this.onPickSourceAndPlay,
+    this.fetchHeroBackdrop,
+    this.heroActionLabel = '立即播放',
     this.myShelf,
     this.discoveryNotice,
     this.onBrowse,
@@ -60,9 +63,11 @@ class HomeCinemaView extends StatefulWidget {
   final List<ProviderGroup> groups;
   final List<MediaItem> Function(String provider, String sectionId) itemsOf;
   final bool Function(String provider, String sectionId) isSectionLoading;
-  final ValueChanged<String> onSelectSource;
+  final ValueChanged<String>? onSelectSource;
   final Future<void> Function() onRefresh;
   final void Function(MediaItem item) onPickSourceAndPlay;
+  final Future<String?> Function(String subjectId)? fetchHeroBackdrop;
+  final String heroActionLabel;
   final Widget? myShelf;
   final Widget? discoveryNotice;
   final void Function(String provider, String sectionTitle, SectionSource src)?
@@ -84,6 +89,8 @@ class HomeCinemaView extends StatefulWidget {
 class _HomeCinemaViewState extends State<HomeCinemaView> {
   String _selectedCategoryId = _kAllCategoryId;
   String? _activeHeroId;
+  final Map<String, String?> _backdropByItemId = <String, String?>{};
+  final Set<String> _backdropInFlight = <String>{};
 
   @override
   void didUpdateWidget(covariant HomeCinemaView oldWidget) {
@@ -127,6 +134,43 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
   void _selectHero(MediaItem item) {
     if (_activeHeroId == item.id) return;
     setState(() => _activeHeroId = item.id);
+  }
+
+  String? _extractDoubanSubjectId(MediaItem item) {
+    final raw = item.id.trim();
+    if (raw.isEmpty) return null;
+    final idx = raw.indexOf(':');
+    final provider = idx >= 0
+        ? raw.substring(0, idx).trim().toLowerCase()
+        : (item.provider?.trim().toLowerCase() ?? widget.currentSource.toLowerCase());
+    final idPart = idx >= 0 ? raw.substring(idx + 1).trim() : raw;
+    if (provider != 'csp-douban' && provider != 'douban') return null;
+    if (!_kDigitsOnly.hasMatch(idPart)) return null;
+    return idPart;
+  }
+
+  void _ensureHeroBackdrop(MediaItem hero) {
+    final fetcher = widget.fetchHeroBackdrop;
+    if (fetcher == null) return;
+    if (_backdropByItemId.containsKey(hero.id) ||
+        _backdropInFlight.contains(hero.id)) {
+      return;
+    }
+    final subjectId = _extractDoubanSubjectId(hero);
+    if (subjectId == null) return;
+    _backdropInFlight.add(hero.id);
+    unawaited(() async {
+      String? url;
+      try {
+        url = await fetcher(subjectId);
+      } catch (_) {
+        url = null;
+      } finally {
+        _backdropInFlight.remove(hero.id);
+      }
+      if (!mounted) return;
+      setState(() => _backdropByItemId[hero.id] = url?.trim());
+    }());
   }
 
   void _stepHero(List<MediaItem> candidates, MediaItem active, int delta) {
@@ -190,6 +234,10 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
             : null) ??
         candidates.firstOrNull;
 
+    if (activeHero != null) {
+      _ensureHeroBackdrop(activeHero);
+    }
+
     final effectiveCategoryId = sections.any(
       (e) => e.section.id == _selectedCategoryId,
     )
@@ -213,9 +261,11 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
           child: _CinemaHeroStage(
             key: const ValueKey('home-cinema-hero'),
             hero: activeHero,
+            backdropUrl: _backdropByItemId[activeHero.id],
             candidates: candidates,
             sourceLabel: sourceBadge.label,
             isCatalogRank: sourceBadge.isCatalogRank,
+            actionLabel: widget.heroActionLabel,
             isFavorited: widget.favoriteIds.contains(activeHero.id),
             onPlay: () => widget.onPickSourceAndPlay(activeHero),
             onToggleFavorite: widget.onToggleFavorite == null
@@ -235,13 +285,21 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
           ),
           child: Row(
             children: [
-              Expanded(
-                child: SourceBar(
-                  sources: widget.enabledSources,
-                  current: widget.currentSource,
-                  onSelect: widget.onSelectSource,
-                ),
-              ),
+              if (sections.isNotEmpty)
+                Expanded(
+                  child: _CinemaCategoryBar(
+                    key: const ValueKey('home-cinema-cat-bar'),
+                    horizontalPadding: 0,
+                    sections: sections,
+                    selectedId: effectiveCategoryId,
+                    onSelect: (id) {
+                      if (_selectedCategoryId == id) return;
+                      setState(() => _selectedCategoryId = id);
+                    },
+                  ),
+                )
+              else
+                const Spacer(),
               const SizedBox(width: Sp.x2),
               _CinemaRefreshButton(
                 key: const ValueKey('home-cinema-refresh'),
@@ -258,22 +316,6 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
           ),
         ),
       ),
-      if (sections.isNotEmpty)
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.only(top: Sp.x1, bottom: Sp.x3),
-            child: _CinemaCategoryBar(
-              key: const ValueKey('home-cinema-cat-bar'),
-              horizontalPadding: bandInset.left,
-              sections: sections,
-              selectedId: effectiveCategoryId,
-              onSelect: (id) {
-                if (_selectedCategoryId == id) return;
-                setState(() => _selectedCategoryId = id);
-              },
-            ),
-          ),
-        ),
       if (widget.discoveryNotice != null)
         SliverToBoxAdapter(
           child: Padding(
@@ -531,9 +573,11 @@ class _CinemaHeroStage extends StatelessWidget {
   const _CinemaHeroStage({
     super.key,
     required this.hero,
+    this.backdropUrl,
     required this.candidates,
     required this.sourceLabel,
     required this.isCatalogRank,
+    this.actionLabel = '立即播放',
     required this.isFavorited,
     required this.onPlay,
     required this.onPrev,
@@ -542,9 +586,11 @@ class _CinemaHeroStage extends StatelessWidget {
   });
 
   final MediaItem hero;
+  final String? backdropUrl;
   final List<MediaItem> candidates;
   final String sourceLabel;
   final bool isCatalogRank;
+  final String actionLabel;
   final bool isFavorited;
   final VoidCallback onPlay;
   final VoidCallback? onToggleFavorite;
@@ -592,6 +638,9 @@ class _CinemaHeroStage extends StatelessWidget {
     final contentInset =
         Layout.horizontalInsetOf(context) + Layout.contentInsetOf(context);
     final coverUrl = hero.cover?.trim();
+    final resolvedBackdrop = backdropUrl?.trim();
+    final hasWideBackdrop =
+        resolvedBackdrop != null && resolvedBackdrop.isNotEmpty;
     final extraBadges = _extraBadges();
     final auxText = _auxSubtitle();
     final activeIdx = candidates.indexWhere((e) => e.id == hero.id);
@@ -609,6 +658,14 @@ class _CinemaHeroStage extends StatelessWidget {
                     constraints.maxWidth > 0
                 ? constraints.maxWidth
                 : screenSize.width;
+            final showSidePoster = !hasWideBackdrop &&
+                !isNarrow &&
+                stageWidth >= 680 &&
+                coverUrl != null &&
+                coverUrl.isNotEmpty;
+            final sidePosterHeight =
+                (heroHeight - Sp.x5 * 2).clamp(180.0, 290.0);
+            final sidePosterWidth = sidePosterHeight * (2 / 3);
             return Stack(
               fit: StackFit.expand,
               children: [
@@ -617,17 +674,42 @@ class _CinemaHeroStage extends StatelessWidget {
                   switchInCurve: Motion.easeOut,
                   switchOutCurve: Curves.easeIn,
                   child: SizedBox.expand(
-                    key: ValueKey('hero-cover:${hero.id}:${coverUrl ?? ''}'),
-                    child: coverUrl != null && coverUrl.isNotEmpty
+                    key: ValueKey(
+                      'hero-cover:${hero.id}:${hasWideBackdrop ? resolvedBackdrop : (coverUrl ?? '')}',
+                    ),
+                    child: hasWideBackdrop
                         ? coverImage(
                             context,
-                            url: coverUrl,
+                            url: resolvedBackdrop,
                             layoutWidth: stageWidth,
                             layoutHeight: heroHeight,
                             fit: BoxFit.cover,
+                            preferHighRes: true,
                             errorBuilder: (_, __, ___) => _HeroFallbackBackdrop(
                               isDark: isDark,
                               primary: colors.primary,
+                            ),
+                          )
+                        : (coverUrl != null && coverUrl.isNotEmpty)
+                        ? ImageFiltered(
+                            imageFilter: ui_fx.ImageFilter.blur(
+                              sigmaX: 28,
+                              sigmaY: 28,
+                            ),
+                            child: Opacity(
+                              opacity: isDark ? 0.42 : 0.34,
+                              child: coverImage(
+                                context,
+                                url: coverUrl,
+                                layoutWidth: stageWidth,
+                                layoutHeight: heroHeight,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) =>
+                                    _HeroFallbackBackdrop(
+                                  isDark: isDark,
+                                  primary: colors.primary,
+                                ),
+                              ),
                             ),
                           )
                         : _HeroFallbackBackdrop(
@@ -642,11 +724,15 @@ class _CinemaHeroStage extends StatelessWidget {
                     gradient: LinearGradient(
                       begin: Alignment.centerLeft,
                       end: Alignment.centerRight,
-                      stops: const [0.0, 0.46, 0.82],
+                      stops: const [0.0, 0.48, 0.86],
                       colors: [
-                        bg.withValues(alpha: isDark ? 0.96 : 0.95),
-                        bg.withValues(alpha: isDark ? 0.64 : 0.68),
-                        bg.withValues(alpha: 0.0),
+                        bg.withValues(alpha: isDark ? 0.94 : 0.92),
+                        bg.withValues(
+                          alpha: hasWideBackdrop
+                              ? (isDark ? 0.56 : 0.60)
+                              : (isDark ? 0.72 : 0.76),
+                        ),
+                        bg.withValues(alpha: hasWideBackdrop ? 0.0 : 0.24),
                       ],
                     ),
                   ),
@@ -679,165 +765,216 @@ class _CinemaHeroStage extends StatelessWidget {
                     contentInset.right,
                     Sp.x5,
                   ),
-                  child: Align(
-                    alignment: Alignment.bottomLeft,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 620),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Wrap(
-                            spacing: Sp.x2,
-                            runSpacing: Sp.x1,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              if (sourceLabel.isNotEmpty)
-                                _HeroMetaPill(
-                                  text: sourceLabel,
-                                  accent: isCatalogRank,
-                                  primaryHighlight: !isCatalogRank,
-                                ),
-                              if (hero.year != null &&
-                                  hero.year!.trim().isNotEmpty)
-                                _HeroMetaPill(text: hero.year!.trim()),
-                              if (hero.note != null &&
-                                  hero.note!.trim().isNotEmpty)
-                                _HeroMetaPill(text: hero.note!.trim()),
-                              for (final badge in extraBadges)
-                                _HeroMetaPill(text: badge),
-                            ],
-                          ),
-                          const SizedBox(height: Sp.x2),
-                          Text(
-                            hero.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: isNarrow ? 24 : 30,
-                              fontWeight: FontWeights.semibold,
-                              height: 1.18,
-                              letterSpacing: 0,
-                              color: colors.onSurface,
-                            ),
-                          ),
-                          if (auxText != null) ...[
-                            const SizedBox(height: Sp.x1 + 2),
-                            Text(
-                              auxText,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: FontSizes.sm,
-                                fontWeight: FontWeights.regular,
-                                letterSpacing: 0,
-                                color: colors.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: Sp.x3),
-                          SizedBox(
-                            width: double.infinity,
-                            child: Wrap(
-                              alignment: WrapAlignment.spaceBetween,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              spacing: Sp.x2,
-                              runSpacing: Sp.x2,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.bottomLeft,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 620),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
+                                Wrap(
+                                  spacing: Sp.x2,
+                                  runSpacing: Sp.x1,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
-                                    ui.FilledButton.icon(
-                                      key: const ValueKey(
-                                        'home-cinema-hero-play',
+                                    if (sourceLabel.isNotEmpty)
+                                      _HeroMetaPill(
+                                        text: sourceLabel,
+                                        accent: isCatalogRank,
+                                        primaryHighlight: !isCatalogRank,
                                       ),
-                                      onPressed: onPlay,
-                                      icon: const Icon(
-                                        AppIcons.play_arrow,
-                                        size: 18,
-                                      ),
-                                      label: const Text('选源播放'),
-                                      style: ui.FilledButton.styleFrom(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: Sp.x5,
-                                          vertical: 10,
-                                        ),
-                                        minimumSize: const Size(0, 40),
-                                        shape: const StadiumBorder(),
-                                        textStyle: const TextStyle(
-                                          fontSize: FontSizes.sm,
-                                          fontWeight: FontWeights.semibold,
-                                          letterSpacing: 0,
-                                        ),
-                                      ),
-                                    ),
-                                    if (onToggleFavorite != null) ...[
-                                      const SizedBox(width: Sp.x2),
-                                      _HeroCircleIconButton(
-                                        key: const ValueKey(
-                                          'home-cinema-hero-fav',
-                                        ),
-                                        // AppIcons exposes star/star_border for favorites (same as detail_page.dart).
-                                        icon: isFavorited
-                                            ? AppIcons.star
-                                            : AppIcons.star_border,
-                                        tooltip: isFavorited ? '取消收藏' : '收藏',
-                                        active: isFavorited,
-                                        activeColor: AppColors.badge,
-                                        onTap: onToggleFavorite!,
-                                      ),
-                                    ],
+                                    if (hero.year != null &&
+                                        hero.year!.trim().isNotEmpty)
+                                      _HeroMetaPill(text: hero.year!.trim()),
+                                    if (hero.note != null &&
+                                        hero.note!.trim().isNotEmpty)
+                                      _HeroMetaPill(text: hero.note!.trim()),
+                                    for (final badge in extraBadges)
+                                      _HeroMetaPill(text: badge),
                                   ],
                                 ),
-                                if (counterText != null)
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
+                                const SizedBox(height: Sp.x2),
+                                Text(
+                                  hero.title,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: isNarrow ? 24 : 30,
+                                    fontWeight: FontWeights.semibold,
+                                    height: 1.18,
+                                    letterSpacing: 0,
+                                    color: colors.onSurface,
+                                  ),
+                                ),
+                                if (auxText != null) ...[
+                                  const SizedBox(height: Sp.x1 + 2),
+                                  Text(
+                                    auxText,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: FontSizes.sm,
+                                      fontWeight: FontWeights.regular,
+                                      letterSpacing: 0,
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: Sp.x3),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: Wrap(
+                                    alignment: WrapAlignment.spaceBetween,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    spacing: Sp.x2,
+                                    runSpacing: Sp.x2,
                                     children: [
-                                      _HeroCircleIconButton(
-                                        key: const ValueKey(
-                                          'home-cinema-hero-prev',
-                                        ),
-                                        icon: AppIcons.chevron_left,
-                                        tooltip: '上一部',
-                                        size: 34,
-                                        iconSize: 18,
-                                        onTap: onPrev,
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: Sp.x2,
-                                        ),
-                                        child: Text(
-                                          counterText,
-                                          style: TextStyle(
-                                            fontSize: FontSizes.cap,
-                                            fontWeight: FontWeights.semibold,
-                                            letterSpacing: 0,
-                                            color: colors.onSurfaceVariant,
-                                            fontFeatures: const [
-                                              FontFeature.tabularFigures(),
-                                            ],
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          ui.FilledButton.icon(
+                                            key: const ValueKey(
+                                              'home-cinema-hero-play',
+                                            ),
+                                            onPressed: onPlay,
+                                            icon: const Icon(
+                                              AppIcons.play_arrow,
+                                              size: 18,
+                                            ),
+                                            label: Text(actionLabel),
+                                            style: ui.FilledButton.styleFrom(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: Sp.x5,
+                                                vertical: 10,
+                                              ),
+                                              minimumSize: const Size(0, 40),
+                                              shape: const StadiumBorder(),
+                                              textStyle: const TextStyle(
+                                                fontSize: FontSizes.sm,
+                                                fontWeight: FontWeights.semibold,
+                                                letterSpacing: 0,
+                                              ),
+                                            ),
                                           ),
-                                        ),
+                                          if (onToggleFavorite != null) ...[
+                                            const SizedBox(width: Sp.x2),
+                                            _HeroCircleIconButton(
+                                              key: const ValueKey(
+                                                'home-cinema-hero-fav',
+                                              ),
+                                              icon: isFavorited
+                                                  ? AppIcons.star
+                                                  : AppIcons.star_border,
+                                              tooltip:
+                                                  isFavorited ? '取消收藏' : '收藏',
+                                              active: isFavorited,
+                                              activeColor: AppColors.badge,
+                                              onTap: onToggleFavorite!,
+                                            ),
+                                          ],
+                                        ],
                                       ),
-                                      _HeroCircleIconButton(
-                                        key: const ValueKey(
-                                          'home-cinema-hero-next',
+                                      if (counterText != null)
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            _HeroCircleIconButton(
+                                              key: const ValueKey(
+                                                'home-cinema-hero-prev',
+                                              ),
+                                              icon: AppIcons.chevron_left,
+                                              tooltip: '上一部',
+                                              size: 34,
+                                              iconSize: 18,
+                                              onTap: onPrev,
+                                            ),
+                                            Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: Sp.x2,
+                                              ),
+                                              child: Text(
+                                                counterText,
+                                                style: TextStyle(
+                                                  fontSize: FontSizes.cap,
+                                                  fontWeight:
+                                                      FontWeights.semibold,
+                                                  letterSpacing: 0,
+                                                  color:
+                                                      colors.onSurfaceVariant,
+                                                  fontFeatures: const [
+                                                    FontFeature
+                                                        .tabularFigures(),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                            _HeroCircleIconButton(
+                                              key: const ValueKey(
+                                                'home-cinema-hero-next',
+                                              ),
+                                              icon: AppIcons.chevron_right,
+                                              tooltip: '下一部',
+                                              size: 34,
+                                              iconSize: 18,
+                                              onTap: onNext,
+                                            ),
+                                          ],
                                         ),
-                                        icon: AppIcons.chevron_right,
-                                        tooltip: '下一部',
-                                        size: 34,
-                                        iconSize: 18,
-                                        onTap: onNext,
-                                      ),
                                     ],
                                   ),
+                                ),
                               ],
                             ),
                           ),
-                        ],
+                        ),
                       ),
-                    ),
+                      if (showSidePoster) ...[
+                        const SizedBox(width: Sp.x6),
+                        Container(
+                          key: const ValueKey('home-cinema-hero-side-poster'),
+                          width: sidePosterWidth,
+                          height: sidePosterHeight,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: colors.outlineVariant.withValues(
+                                alpha: isDark ? 0.55 : 0.70,
+                              ),
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(
+                                  alpha: isDark ? 0.45 : 0.20,
+                                ),
+                                blurRadius: 20,
+                                offset: const Offset(0, 8),
+                              ),
+                            ],
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: coverImage(
+                            context,
+                            url: coverUrl,
+                            layoutWidth: sidePosterWidth,
+                            layoutHeight: sidePosterHeight,
+                            fit: BoxFit.cover,
+                            preferHighRes: true,
+                            errorBuilder: (_, __, ___) => _HeroFallbackBackdrop(
+                              isDark: isDark,
+                              primary: colors.primary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ],

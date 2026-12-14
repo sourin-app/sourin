@@ -6,14 +6,36 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
-final _doubanImageHost = RegExp(r'^img[0-9]+\.doubanio\.com$');
+final _doubanImageHost = RegExp(r'^img[0-9]*\.(?:doubanio|douban)\.com$');
 const _doubanCoverHeaders = <String, String>{
-  'Referer': 'https://movie.douban.com/',
+  'Referer': 'https://m.douban.com/',
   'User-Agent':
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
 };
 
+/// Upgrades Douban thumbnail poster paths (`s/m/l_ratio_poster`) to `raw`
+/// original resolution for large hero banners while preserving non-Douban URLs.
+String upgradeDoubanCoverUrl(String url) {
+  final trimmed = url.trim();
+  if (trimmed.isEmpty) return trimmed;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      !_doubanImageHost.hasMatch(uri.host)) {
+    return trimmed;
+  }
+  for (final token in const <String>[
+    's_ratio_poster',
+    'm_ratio_poster',
+    'l_ratio_poster',
+  ]) {
+    if (trimmed.contains(token)) {
+      return trimmed.replaceFirst(token, 'raw');
+    }
+  }
+  return trimmed;
+}
 Map<String, String>? _coverHeaders(String url) {
   final uri = Uri.tryParse(url);
   if (uri == null ||
@@ -420,9 +442,17 @@ Image coverImage(
   ImageLoadingBuilder? loadingBuilder,
   ImageErrorWidgetBuilder? errorBuilder,
   double? layoutHeight,
+  bool preferHighRes = false,
 }) {
-  final useHeight =
+  final effectiveUrl = preferHighRes ? upgradeDoubanCoverUrl(url) : url;
+  final hasHeight =
       layoutHeight != null && layoutHeight.isFinite && layoutHeight > 0;
+  // Wide hero banners (width > height) decode by width so portrait or 16:9 art
+  // is never downsampled to the banner height before BoxFit.cover scaling.
+  final isWideBanner =
+      hasHeight && layoutWidth.isFinite && layoutWidth > layoutHeight;
+  final useHeight =
+      hasHeight && !isWideBanner;
   final cacheWidth = useHeight ? null : coverDecodeWidth(context, layoutWidth);
   final cacheHeight = useHeight
       ? coverDecodeHeightFor(
@@ -437,7 +467,7 @@ Image coverImage(
       image: ResizeImage.resizeIfNeeded(
         cacheWidth,
         cacheHeight,
-        _CoverNetworkImage(url),
+        _CoverNetworkImage(effectiveUrl),
       ),
       fit: fit,
       frameBuilder: frameBuilder,
@@ -447,7 +477,7 @@ Image coverImage(
   }
 
   return Image.network(
-    url,
+    effectiveUrl,
     fit: fit,
     cacheWidth: cacheWidth,
     cacheHeight: cacheHeight,

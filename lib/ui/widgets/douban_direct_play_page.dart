@@ -107,7 +107,7 @@ class _DoubanDirectPlayPageState extends State<DoubanDirectPlayPage> {
     }
   }
 
-  Future<void> _startResolve() async {
+  Future<void> _startResolve({bool bypassSearchCache = false}) async {
     final epoch = ++_runEpoch;
     _cancelled = false;
     if (mounted) {
@@ -122,6 +122,7 @@ class _DoubanDirectPlayPageState extends State<DoubanDirectPlayPage> {
       widget.item,
       preferCurrentSource: widget.preferCurrentSource,
       preferProviderName: widget.currentProviderName,
+      bypassSearchCache: bypassSearchCache,
       isCancelled: () => _cancelled || !mounted || epoch != _runEpoch,
       onProgress: (p) {
         if (!mounted || _cancelled || epoch != _runEpoch) return;
@@ -216,6 +217,12 @@ class _DoubanDirectPlayPageState extends State<DoubanDirectPlayPage> {
             ? detail.sources.first.flattened.first.code
             : null);
 
+    final resolvedCover = firstNonEmptyCover([
+      detail.cover,
+      widget.item.cover,
+    ]);
+    final patchedDetail = ensureDetailCover(detail, resolvedCover);
+
     final match = DoubanAutoPlayMatch(
       provider: pick.provider,
       providerName: formatProviderDisplayName(
@@ -224,8 +231,8 @@ class _DoubanDirectPlayPageState extends State<DoubanDirectPlayPage> {
       ),
       mediaId: pick.id,
       title: detail.title.trim().isNotEmpty ? detail.title : pick.title,
-      cover: detail.cover ?? widget.item.cover,
-      detail: detail,
+      cover: resolvedCover,
+      detail: patchedDetail,
       episodeId: firstEp?.id ?? pick.id,
       episodeTitle: firstEp?.title,
       sourceCode: sourceCode,
@@ -442,7 +449,8 @@ class _DoubanDirectPlayPageState extends State<DoubanDirectPlayPage> {
                                     alignment: WrapAlignment.center,
                                     children: [
                                       ui.FilledButton(
-                                        onPressed: _startResolve,
+                                        onPressed: () =>
+                                            _startResolve(bypassSearchCache: true),
                                         child: const Text('重新寻源'),
                                       ),
                                       ui.OutlinedButton(

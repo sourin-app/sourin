@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
+import 'ffi.dart' show SourinCore;
 import 'provider_display.dart';
 import 'source_origin_display.dart';
 import 'sourin_api.dart';
@@ -48,6 +51,359 @@ typedef DoubanProgressRunner = Future<Progress?> Function(
 );
 
 typedef DoubanEnabledProvidersRunner = Future<Set<String>?> Function();
+
+typedef DoubanPanAuthStatusRunner = Future<Set<String>?> Function();
+
+const Map<String, String> _kPanKindAliases = <String, String>{
+  'quark': 'quark',
+  'panquark': 'quark',
+  'pan-quark': 'quark',
+  '夸克': 'quark',
+  'uc': 'uc',
+  'panuc': 'uc',
+  'pan-uc': 'uc',
+  'baidu': 'baidu',
+  'panbaidu': 'baidu',
+  'pan-baidu': 'baidu',
+  '百度': 'baidu',
+  'aliyun': 'aliyun',
+  'ali': 'aliyun',
+  'alipan': 'aliyun',
+  'panali': 'aliyun',
+  'pan-ali': 'aliyun',
+  '阿里': 'aliyun',
+  '115': '115',
+  'pan115': '115',
+  'pan-115': '115',
+  '123': '123',
+  'pan123': '123',
+  'pan-123': '123',
+  'tianyi': 'tianyi',
+  'cloud189': 'tianyi',
+  '189': 'tianyi',
+  'pantianyi': 'tianyi',
+  'pan-tianyi': 'tianyi',
+  '天翼': 'tianyi',
+  'guangya': 'guangya',
+  'panguangya': 'guangya',
+  'pan-guangya': 'guangya',
+  '光鸭': 'guangya',
+  'xunlei': 'xunlei',
+  'panxunlei': 'xunlei',
+  'pan-xunlei': 'xunlei',
+  '迅雷': 'xunlei',
+  'pikpak': 'pikpak',
+  'panpikpak': 'pikpak',
+  'pan-pikpak': 'pikpak',
+  'caiyun': 'caiyun',
+  'yidong': 'caiyun',
+  'yidong4k': 'caiyun',
+  '139': 'caiyun',
+  '移动': 'caiyun',
+};
+
+const Map<String, String> _kPanShareHostKinds = <String, String>{
+  'pan.quark.cn': 'quark',
+  'drive.uc.cn': 'uc',
+  'pan.baidu.com': 'baidu',
+  'aliyundrive.com': 'aliyun',
+  'alipan.com': 'aliyun',
+  '123pan.com': '123',
+  '123684.com': '123',
+  '123pan.cn': '123',
+  '115.com': '115',
+  '115cdn.com': '115',
+  'anxia.com': '115',
+  'cloud.189.cn': 'tianyi',
+  'guangyapan.com': 'guangya',
+  'pan.xunlei.com': 'xunlei',
+  'xunlei.com': 'xunlei',
+  'mypikpak.com': 'pikpak',
+  'yun.139.com': 'caiyun',
+};
+
+final RegExp _kImportedPanProviderRegex =
+    RegExp(r'^csp-([a-z0-9_]+)-[0-9a-f]{8}(?:-[1-9][0-9]*)?$');
+
+String? normalizePanKind(String? raw) {
+  final trimmed = raw?.trim().toLowerCase() ?? '';
+  if (trimmed.isEmpty) return null;
+  return _kPanKindAliases[trimmed];
+}
+
+String? _detectPanKindFromFreeText(String? raw) {
+  final trimmed = raw?.trim() ?? '';
+  if (trimmed.isEmpty) return null;
+  final lower = trimmed.toLowerCase();
+  final direct = _kPanKindAliases[lower];
+  if (direct != null) return direct;
+
+  if (lower.contains('quark') || trimmed.contains('夸克')) return 'quark';
+  if (lower.contains('baidu') || trimmed.contains('百度')) return 'baidu';
+  if (lower.contains('aliyun') ||
+      lower.contains('alipan') ||
+      trimmed.contains('阿里')) {
+    return 'aliyun';
+  }
+  if (lower.contains('tianyi') ||
+      lower.contains('cloud189') ||
+      trimmed.contains('天翼')) {
+    return 'tianyi';
+  }
+  if (lower.contains('guangya') || trimmed.contains('光鸭')) return 'guangya';
+  if (lower.contains('xunlei') || trimmed.contains('迅雷')) return 'xunlei';
+  if (lower.contains('pikpak')) return 'pikpak';
+  if (lower.contains('caiyun') ||
+      lower.contains('yidong4k') ||
+      trimmed.contains('移动云盘') ||
+      trimmed.contains('彩云')) {
+    return 'caiyun';
+  }
+  if (RegExp(r'(^|[^a-z0-9])uc([^a-z0-9]|$)', caseSensitive: false)
+          .hasMatch(lower) ||
+      trimmed.contains('UC网盘') ||
+      trimmed.contains('uc网盘') ||
+      trimmed.contains('UC云盘')) {
+    return 'uc';
+  }
+  if (RegExp(r'(^|[^0-9])115([^0-9]|$)').hasMatch(lower) &&
+      (lower.contains('pan') ||
+          trimmed.contains('盘') ||
+          lower == '115')) {
+    return '115';
+  }
+  if (RegExp(r'(^|[^0-9])123([^0-9]|$)').hasMatch(lower) &&
+      (lower.contains('pan') || trimmed.contains('盘') || lower == '123')) {
+    return '123';
+  }
+  return null;
+}
+
+/// Recognizes a dedicated cloud-drive provider (e.g. `csp-pan-quark`).
+/// Multi-drive share aggregators (such as `PanShare` / `Wogg`) return null so
+/// they can still be inspected at the episode/line level.
+String? detectPanKindForSource(
+  String providerId, {
+  String? providerName,
+}) {
+  final pid = providerId.trim().toLowerCase();
+  if (pid.isNotEmpty) {
+    if (pid.startsWith('csp-')) {
+      final rest = pid.substring(4);
+      final direct = _kPanKindAliases[rest];
+      if (direct != null) return direct;
+      final imported = _kImportedPanProviderRegex.firstMatch(pid)?.group(1);
+      if (imported != null) {
+        final mapped = _kPanKindAliases[imported];
+        if (mapped != null) return mapped;
+      }
+    } else {
+      final direct = _kPanKindAliases[pid];
+      if (direct != null) return direct;
+    }
+    if (pid.contains('pan-quark') || pid.contains('pan_quark')) return 'quark';
+    if (pid.contains('pan-uc') || pid.contains('pan_uc')) return 'uc';
+    if (pid.contains('pan-baidu') || pid.contains('pan_baidu')) return 'baidu';
+    if (pid.contains('pan-ali') ||
+        pid.contains('pan_ali') ||
+        pid.contains('aliyun')) {
+      return 'aliyun';
+    }
+    if (pid.contains('pan-115') || pid.contains('pan_115')) return '115';
+    if (pid.contains('pan-123') || pid.contains('pan_123')) return '123';
+    if (pid.contains('pan-tianyi') ||
+        pid.contains('pan_tianyi') ||
+        pid.contains('cloud189')) {
+      return 'tianyi';
+    }
+    if (pid.contains('pan-guangya') || pid.contains('pan_guangya')) {
+      return 'guangya';
+    }
+    if (pid.contains('pan-xunlei') || pid.contains('pan_xunlei')) {
+      return 'xunlei';
+    }
+    if (pid.contains('pikpak')) return 'pikpak';
+    if (pid.contains('caiyun') || pid.contains('yidong4k')) return 'caiyun';
+  }
+  if (providerName != null && providerName.trim().isNotEmpty) {
+    final name = providerName.trim();
+    if (name.contains('网盘') ||
+        name.contains('云盘') ||
+        name.toLowerCase().contains('pikpak')) {
+      return _detectPanKindFromFreeText(name);
+    }
+  }
+  return null;
+}
+
+String? _panKindFromUriString(String raw) {
+  var value = raw.trim();
+  if (value.isEmpty) return null;
+  if (!value.startsWith('tvbox-line:')) {
+    value = value.replaceFirst(RegExp(r'^[\w-]+::'), '');
+  }
+  if (value.startsWith('tvbox-line:')) {
+    final match = RegExp(r'^tvbox-line:([1-9][0-9]*):').firstMatch(value);
+    if (match != null) {
+      value = value.substring(match.end);
+    }
+  } else if (value.startsWith('pan|') || value.startsWith('res|')) {
+    value = value.substring(4);
+  } else if (value.contains('\u0001')) {
+    value = value.split('\u0001').last;
+  }
+
+  if (value.startsWith('bd-file:')) return 'baidu';
+
+  final isPanFile = value.startsWith('panfile:');
+  if (isPanFile || value.startsWith('app99:')) {
+    if (value.length <= 8192) {
+      try {
+        final encoded = base64Url.normalize(value.substring(isPanFile ? 8 : 6));
+        final data = jsonDecode(utf8.decode(base64Url.decode(encoded)));
+        if (data is Map) {
+          if (isPanFile) {
+            return normalizePanKind(data['kind']?.toString());
+          }
+          final url = data['url']?.toString();
+          if (url != null && url.isNotEmpty) {
+            value = url;
+          }
+        }
+      } catch (_) {
+        return null;
+      }
+    }
+  }
+
+  final uri = Uri.tryParse(value);
+  if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+    return null;
+  }
+  final host = uri.host.toLowerCase();
+  for (final entry in _kPanShareHostKinds.entries) {
+    if (host == entry.key || host.endsWith('.${entry.key}')) {
+      return entry.value;
+    }
+  }
+  return null;
+}
+
+String? detectPanKindForEpisodeOrLine({
+  String? flag,
+  String? sourceCode,
+  String? sourceTitle,
+  String? episodeId,
+  String? url,
+}) {
+  if (url != null) {
+    final fromUrl = _panKindFromUriString(url);
+    if (fromUrl != null) return fromUrl;
+  }
+  if (episodeId != null) {
+    final fromId = _panKindFromUriString(episodeId);
+    if (fromId != null) return fromId;
+  }
+  for (final label in <String?>[flag, sourceCode, sourceTitle]) {
+    final fromLabel = _detectPanKindFromFreeText(label);
+    if (fromLabel != null) return fromLabel;
+  }
+  return null;
+}
+
+String? firstNonEmptyCover(Iterable<String?> candidates) {
+  for (final raw in candidates) {
+    final trimmed = raw?.trim();
+    if (trimmed != null && trimmed.isNotEmpty) return trimmed;
+  }
+  return null;
+}
+
+MediaDetail ensureDetailCover(MediaDetail detail, String? fallbackCover) {
+  final current = detail.cover?.trim();
+  if (current != null && current.isNotEmpty) return detail;
+  final resolved = fallbackCover?.trim();
+  if (resolved == null || resolved.isEmpty) return detail;
+  return MediaDetail(
+    id: detail.id,
+    title: detail.title,
+    cover: resolved,
+    description: detail.description,
+    year: detail.year,
+    area: detail.area,
+    kind: detail.kind,
+    actors: detail.actors,
+    directors: detail.directors,
+    badges: detail.badges,
+    meta: detail.meta,
+    episodes: detail.episodes,
+    sources: detail.sources,
+  );
+}
+
+class _CachedSearchEntry {
+  const _CachedSearchEntry({
+    required this.events,
+    required this.cachedAt,
+  });
+
+  final List<SearchStreamEvent> events;
+  final DateTime cachedAt;
+}
+
+/// Lightweight in-process LRU cache for work-title search fan-out results.
+class WorkSearchMemoryCache {
+  WorkSearchMemoryCache._();
+
+  static const Duration ttl = Duration(minutes: 3);
+  static const int maxEntries = 32;
+
+  static final LinkedHashMap<String, _CachedSearchEntry> _entries =
+      LinkedHashMap<String, _CachedSearchEntry>();
+
+  static String normalizeKey(String keyword) => keyword
+      .replaceAll(RegExp(r'[\s\p{P}\p{S}]+', unicode: true), '')
+      .trim()
+      .toLowerCase();
+
+  static List<SearchStreamEvent>? get(String keyword, {DateTime? now}) {
+    final key = normalizeKey(keyword);
+    if (key.isEmpty) return null;
+    final entry = _entries.remove(key);
+    if (entry == null) return null;
+    final clock = now ?? DateTime.now();
+    if (clock.difference(entry.cachedAt) > ttl) {
+      return null;
+    }
+    _entries[key] = entry;
+    return entry.events;
+  }
+
+  static void put(
+    String keyword,
+    List<SearchStreamEvent> events, {
+    DateTime? now,
+  }) {
+    final key = normalizeKey(keyword);
+    if (key.isEmpty || events.isEmpty) return;
+    _entries.remove(key);
+    _entries[key] = _CachedSearchEntry(
+      events: List<SearchStreamEvent>.unmodifiable(events),
+      cachedAt: now ?? DateTime.now(),
+    );
+    while (_entries.length > maxEntries) {
+      _entries.remove(_entries.keys.first);
+    }
+  }
+
+  static void remove(String keyword) {
+    final key = normalizeKey(keyword);
+    if (key.isEmpty) return;
+    _entries.remove(key);
+  }
+
+  static void clear() => _entries.clear();
+}
 
 enum DoubanAutoPlayStage {
   searching,
@@ -159,6 +515,7 @@ class _RankedCandidate {
     required this.cover,
     required this.similarity,
     required this.arrivalOrder,
+    this.isPan = false,
   });
 
   final String key;
@@ -170,6 +527,7 @@ class _RankedCandidate {
   final String? cover;
   final double similarity;
   final int arrivalOrder;
+  final bool isPan;
 }
 
 class DoubanAutoPlayResolver {
@@ -181,10 +539,14 @@ class DoubanAutoPlayResolver {
     this.historyRunner,
     this.progressRunner,
     this.enabledProvidersRunner,
+    this.panAuthStatusRunner,
     this.initialWaitWindow = const Duration(milliseconds: 1200),
-    this.probeTimeout = const Duration(seconds: 8),
+    this.probeTimeout = const Duration(seconds: 5),
+    this.historyProbeTimeout = const Duration(seconds: 4),
     this.maxSearchWait = const Duration(seconds: 12),
     this.maxProbeAttempts = 12,
+    this.maxConcurrency = 4,
+    this.useSearchCache = true,
     this.catalogOnlyProviderIds = const <String>{},
   });
 
@@ -210,6 +572,25 @@ class DoubanAutoPlayResolver {
   static DoubanEnabledProvidersRunner? debugEnabledProvidersRunner;
 
   @visibleForTesting
+  static DoubanPanAuthStatusRunner? debugPanAuthStatusRunner;
+
+  static const Duration _kAuthCacheTtl = Duration(seconds: 30);
+  static Set<String>? _cachedPanAuthKinds;
+  static DateTime? _cachedPanAuthAt;
+  static Set<String>? _cachedEnabledProviders;
+  static DateTime? _cachedEnabledProvidersAt;
+
+  static void invalidatePanAuthCache() {
+    _cachedPanAuthKinds = null;
+    _cachedPanAuthAt = null;
+  }
+
+  static void invalidateEnabledProvidersCache() {
+    _cachedEnabledProviders = null;
+    _cachedEnabledProvidersAt = null;
+  }
+
+  @visibleForTesting
   static void debugResetRunners() {
     debugSearchRunner = null;
     debugDetailRunner = null;
@@ -218,6 +599,10 @@ class DoubanAutoPlayResolver {
     debugHistoryRunner = null;
     debugProgressRunner = null;
     debugEnabledProvidersRunner = null;
+    debugPanAuthStatusRunner = null;
+    invalidatePanAuthCache();
+    invalidateEnabledProvidersCache();
+    WorkSearchMemoryCache.clear();
   }
 
   final DoubanSearchRunner? searchRunner;
@@ -227,10 +612,14 @@ class DoubanAutoPlayResolver {
   final DoubanHistoryRunner? historyRunner;
   final DoubanProgressRunner? progressRunner;
   final DoubanEnabledProvidersRunner? enabledProvidersRunner;
+  final DoubanPanAuthStatusRunner? panAuthStatusRunner;
   final Duration initialWaitWindow;
   final Duration probeTimeout;
+  final Duration historyProbeTimeout;
   final Duration maxSearchWait;
   final int maxProbeAttempts;
+  final int maxConcurrency;
+  final bool useSearchCache;
   final Set<String> catalogOnlyProviderIds;
 
   static Future<List<HistoryEntry>> _defaultHistoryRunner({
@@ -255,11 +644,70 @@ class DoubanAutoPlayResolver {
   }
 
   static Future<Set<String>?> _defaultEnabledProvidersRunner() async {
+    final cached = _cachedEnabledProviders;
+    final cachedAt = _cachedEnabledProvidersAt;
+    if (cached != null &&
+        cachedAt != null &&
+        DateTime.now().difference(cachedAt) < _kAuthCacheTtl) {
+      return cached;
+    }
     try {
       final providers = await SourinApi.listProviders();
-      return <String>{
+      final enabled = Set<String>.unmodifiable(<String>{
         for (final p in providers)
           if (p.enabled) p.id,
+      });
+      _cachedEnabledProviders = enabled;
+      _cachedEnabledProvidersAt = DateTime.now();
+      return enabled;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<Set<String>?> _defaultPanAuthStatusRunner() async {
+    final cached = _cachedPanAuthKinds;
+    final cachedAt = _cachedPanAuthAt;
+    if (cached != null &&
+        cachedAt != null &&
+        DateTime.now().difference(cachedAt) < _kAuthCacheTtl) {
+      return cached;
+    }
+    try {
+      final raw = await SourinCore.callAsync('pan_auth_status', const {});
+      if (raw is! Map) return null;
+      final accounts = raw['accounts'];
+      if (accounts is! List) return null;
+      final loggedIn = <String>{};
+      for (final row in accounts) {
+        if (row is! Map) continue;
+        if (row['loggedIn'] == true && row['expired'] != true) {
+          final kind = normalizePanKind(row['kind']?.toString());
+          if (kind != null) loggedIn.add(kind);
+        }
+      }
+      final frozen = Set<String>.unmodifiable(loggedIn);
+      _cachedPanAuthKinds = frozen;
+      _cachedPanAuthAt = DateTime.now();
+      return frozen;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<Set<String>?> loadLoggedInPanKinds({
+    DoubanPanAuthStatusRunner? runner,
+    bool forceRefresh = false,
+  }) async {
+    if (forceRefresh) invalidatePanAuthCache();
+    final activeRunner =
+        runner ?? debugPanAuthStatusRunner ?? _defaultPanAuthStatusRunner;
+    try {
+      final raw = await activeRunner();
+      if (raw == null) return null;
+      return <String>{
+        for (final item in raw)
+          if (normalizePanKind(item) != null) normalizePanKind(item)!,
       };
     } catch (_) {
       return null;
@@ -302,6 +750,7 @@ class DoubanAutoPlayResolver {
     required String itemProvider,
     required String itemMediaId,
     required Set<String>? enabledProviders,
+    required Set<String>? loggedInPanKinds,
   }) {
     if (history.isEmpty) return null;
     final sorted = List<HistoryEntry>.of(history)
@@ -317,6 +766,9 @@ class DoubanAutoPlayResolver {
       if (enabledProviders != null &&
           !enabledProviders.contains(provider) &&
           !enabledProviders.contains(availKey)) {
+        return false;
+      }
+      if (_isUnloggedPanSource(provider, availKey, loggedInPanKinds)) {
         return false;
       }
       return true;
@@ -365,11 +817,24 @@ class DoubanAutoPlayResolver {
     return runner(provider, id, sourceCode);
   }
 
-  static int _similarityTier(double score) {
-    if (score >= 0.85) return 3;
-    if (score >= 0.55) return 2;
-    if (score >= 0.30) return 1;
-    return 0;
+  static bool _isUnloggedPanKind(String? kind, Set<String>? loggedInPanKinds) {
+    if (kind == null || loggedInPanKinds == null) return false;
+    return !loggedInPanKinds.contains(kind);
+  }
+
+  static bool _isUnloggedPanSource(
+    String provider,
+    String availabilityKey,
+    Set<String>? loggedInPanKinds, {
+    String? providerName,
+  }) {
+    if (loggedInPanKinds == null) return false;
+    final kind = detectPanKindForSource(
+          availabilityKey,
+          providerName: providerName,
+        ) ??
+        detectPanKindForSource(provider, providerName: providerName);
+    return _isUnloggedPanKind(kind, loggedInPanKinds);
   }
 
   bool _isExcludedProvider(String providerId) {
@@ -414,14 +879,20 @@ class DoubanAutoPlayResolver {
   }
 
   static int _compareCandidates(_RankedCandidate a, _RankedCandidate b) {
-    final tierCmp =
-        _similarityTier(b.similarity).compareTo(_similarityTier(a.similarity));
-    if (tierCmp != 0) return tierCmp;
+    final relevantA = a.similarity >= 0.30 ? 1 : 0;
+    final relevantB = b.similarity >= 0.30 ? 1 : 0;
+    if (relevantA != relevantB) return relevantB.compareTo(relevantA);
     final availCmp = SourceAvailabilityStore.comparePriority(
       a.availabilityKey,
       b.availabilityKey,
     );
     if (availCmp != 0) return availCmp;
+    final exactA = a.similarity >= 0.999 ? 1 : 0;
+    final exactB = b.similarity >= 0.999 ? 1 : 0;
+    if (exactA != exactB) return exactB.compareTo(exactA);
+    if (a.isPan != b.isPan) {
+      return a.isPan ? 1 : -1;
+    }
     final simCmp = b.similarity.compareTo(a.similarity);
     if (simCmp != 0) return simCmp;
     return a.arrivalOrder.compareTo(b.arrivalOrder);
@@ -451,6 +922,7 @@ class DoubanAutoPlayResolver {
     bool preferCurrentSource = false,
     String? preferProviderName,
     bool checkHistory = true,
+    bool bypassSearchCache = false,
   }) async {
     final targetTitle = catalogItem.title.trim();
     if (targetTitle.isEmpty) {
@@ -473,6 +945,7 @@ class DoubanAutoPlayResolver {
     final runEnabledProviders = enabledProvidersRunner ??
         debugEnabledProvidersRunner ??
         _defaultEnabledProvidersRunner;
+    final activePanAuthRunner = panAuthStatusRunner ?? debugPanAuthStatusRunner;
 
     var stopSearch = false;
     var searchDone = false;
@@ -509,26 +982,44 @@ class DoubanAutoPlayResolver {
       catalogItem.provider ?? '',
     );
 
+    // Fetch pan auth status in parallel with history & enabled providers to
+    // avoid blocking history resume behind serial listProviders calls.
+    final panAuthFuture = loadLoggedInPanKinds(runner: activePanAuthRunner);
+    final historyFuture = checkHistory
+        ? () async {
+            try {
+              return await runHistory(limit: 100);
+            } catch (_) {
+              return const <HistoryEntry>[];
+            }
+          }()
+        : Future<List<HistoryEntry>>.value(const <HistoryEntry>[]);
+    final enabledProvidersFuture = checkHistory
+        ? () async {
+            try {
+              return await runEnabledProviders();
+            } catch (_) {
+              return null;
+            }
+          }()
+        : Future<Set<String>?>.value(null);
+
+    final loggedInPanKinds = await panAuthFuture;
+    if (cancelled()) {
+      return const DoubanAutoPlayResult(failureReason: '已取消自动寻源');
+    }
+
     if (checkHistory) {
-      List<HistoryEntry> historyList;
-      try {
-        historyList = await runHistory(limit: 100);
-      } catch (_) {
-        historyList = const <HistoryEntry>[];
-      }
+      final historyList = await historyFuture;
       if (!cancelled() && historyList.isNotEmpty) {
-        Set<String>? enabledProviders;
-        try {
-          enabledProviders = await runEnabledProviders();
-        } catch (_) {
-          enabledProviders = null;
-        }
+        final enabledProviders = await enabledProvidersFuture;
         final matchedHistory = _matchHistoryEntry(
           historyList,
           targetTitle: targetTitle,
           itemProvider: itemProvider,
           itemMediaId: itemMediaId,
           enabledProviders: enabledProviders,
+          loggedInPanKinds: loggedInPanKinds,
         );
         if (matchedHistory != null && !cancelled()) {
           final histProvider = matchedHistory.provider.trim();
@@ -541,6 +1032,10 @@ class DoubanAutoPlayResolver {
             histProvider,
             providerId: histAvailKey,
           );
+          final histCover = firstNonEmptyCover([
+            matchedHistory.cover,
+            catalogItem.cover,
+          ]);
           final histKey = '$histProvider|$histMediaId';
           final histCandidate = _RankedCandidate(
             key: histKey,
@@ -551,7 +1046,7 @@ class DoubanAutoPlayResolver {
             title: matchedHistory.title.trim().isNotEmpty
                 ? matchedHistory.title.trim()
                 : targetTitle,
-            cover: matchedHistory.cover ?? catalogItem.cover,
+            cover: histCover,
             similarity: 1.0,
             arrivalOrder: -2,
           );
@@ -572,28 +1067,77 @@ class DoubanAutoPlayResolver {
             ),
           );
 
-          Progress? progress;
-          try {
-            progress = await runProgress(histProvider, histMediaId);
-          } catch (_) {
-            progress = null;
-          }
-
           if (!cancelled()) {
-            final histOutcome = await _probeCandidate(
-              histCandidate,
-              fallbackCover: catalogItem.cover,
-              runDetail: runDetail,
-              runEpisodes: runEpisodes,
-              runResolve: runResolve,
-              isCancelled: cancelled,
-              targetEpisodeId: progress?.episodeId,
-              targetEpisodeTitle:
-                  progress?.episodeTitle ?? matchedHistory.episodeTitle,
-              fromHistory: true,
-              historyEntry: matchedHistory,
-              resumePosition: progress?.position ?? matchedHistory.position,
-            );
+            final histDeadline = DateTime.now().add(historyProbeTimeout);
+            Duration remainingBudget() {
+              final rem = histDeadline.difference(DateTime.now());
+              return rem.isNegative ? Duration.zero : rem;
+            }
+
+            // Run progress lookup and detail fetch concurrently under one
+            // tight timeout so unresponsive history sources fall back quickly.
+            final progressFuture = () async {
+              try {
+                final budget = remainingBudget();
+                if (budget <= Duration.zero) return null;
+                return await runProgress(histProvider, histMediaId)
+                    .timeout(budget);
+              } catch (_) {
+                return null;
+              }
+            }();
+            final detailFuture = () async {
+              final budget = remainingBudget();
+              if (budget <= Duration.zero) {
+                throw TimeoutException('history detail timeout');
+              }
+              return await runDetail(histProvider, histMediaId).timeout(budget);
+            }();
+            unawaited(detailFuture.then<void>((_) {}, onError: (_) {}));
+
+            Progress? progress;
+            MediaDetail? preloadedDetail;
+            String? preloadedError;
+            try {
+              final pair = await Future.wait<Object?>(<Future<Object?>>[
+                progressFuture,
+                detailFuture.then<Object?>((d) => d).catchError((Object err) {
+                  preloadedError = err is TimeoutException ? '获取详情超时' : '获取详情失败';
+                  return null;
+                }),
+              ]);
+              progress = pair[0] as Progress?;
+              preloadedDetail = pair[1] as MediaDetail?;
+            } catch (_) {
+              preloadedError ??= '获取详情失败';
+            }
+
+            final ({DoubanAutoPlayMatch? match, String? failureReason})
+                histOutcome;
+            if (preloadedDetail == null) {
+              histOutcome = (
+                match: null,
+                failureReason: preloadedError ?? '获取详情失败',
+              );
+            } else {
+              histOutcome = await _probeCandidate(
+                histCandidate,
+                fallbackCover: histCover,
+                runDetail: runDetail,
+                runEpisodes: runEpisodes,
+                runResolve: runResolve,
+                isCancelled: cancelled,
+                loggedInPanKinds: loggedInPanKinds,
+                preloadedDetail: preloadedDetail,
+                stepTimeout: remainingBudget,
+                targetEpisodeId: progress?.episodeId,
+                targetEpisodeTitle:
+                    progress?.episodeTitle ?? matchedHistory.episodeTitle,
+                fromHistory: true,
+                historyEntry: matchedHistory,
+                resumePosition: progress?.position ?? matchedHistory.position,
+              );
+            }
 
             if (cancelled()) {
               stopSearch = true;
@@ -665,7 +1209,13 @@ class DoubanAutoPlayResolver {
           prefMediaId.isNotEmpty &&
           !probedKeys.contains(prefKey) &&
           !_isExcludedProvider(prefProvider) &&
-          !_isExcludedProvider(prefAvailKey)) {
+          !_isExcludedProvider(prefAvailKey) &&
+          !_isUnloggedPanSource(
+            prefProvider,
+            prefAvailKey,
+            loggedInPanKinds,
+            providerName: preferProviderName,
+          )) {
         final explicitName = preferProviderName?.trim();
         final providerName = formatProviderDisplayName(
           (explicitName != null && explicitName.isNotEmpty)
@@ -718,6 +1268,7 @@ class DoubanAutoPlayResolver {
           runEpisodes: runEpisodes,
           runResolve: runResolve,
           isCancelled: cancelled,
+          loggedInPanKinds: loggedInPanKinds,
         );
 
         if (cancelled()) {
@@ -784,62 +1335,116 @@ class DoubanAutoPlayResolver {
       );
     }
 
+    void ingestSearchEvent(SearchStreamEvent ev) {
+      if (ev.kind == SearchEventKind.done ||
+          ev.kind == SearchEventKind.error) {
+        return;
+      }
+      if (_isExcludedProvider(ev.provider)) {
+        return;
+      }
+      if (_isUnloggedPanSource(
+        ev.provider,
+        ev.provider,
+        loggedInPanKinds,
+        providerName: ev.providerName,
+      )) {
+        return;
+      }
+      if (ev.provider != probedPreferredProvider) {
+        searchedSources++;
+      }
+      if (ev.kind == SearchEventKind.hit && ev.items.isNotEmpty) {
+        final rankedItems = rankItemsByTitleDesc(targetTitle, ev.items);
+        var addedAny = false;
+        for (final item in rankedItems.take(3)) {
+          final (provider, mediaId) = _splitMediaKey(item.id, ev.provider);
+          if (mediaId.isEmpty || _isExcludedProvider(provider)) continue;
+          final availKey = _availabilityKeyFor(provider, item.id);
+          if (_isExcludedProvider(availKey)) continue;
+          final displayName = formatProviderDisplayName(
+            ev.providerName.isNotEmpty ? ev.providerName : provider,
+            providerId: availKey,
+          );
+          if (_isUnloggedPanSource(
+            provider,
+            availKey,
+            loggedInPanKinds,
+            providerName: displayName,
+          )) {
+            continue;
+          }
+          final key = '$provider|$mediaId';
+          // Skip already-probed candidates (such as a failed preferred source) so
+          // they neither re-probe nor end initialWaitWindow prematurely.
+          if (probedKeys.contains(key)) continue;
+          final sim = titleSimilarity(targetTitle, item.title);
+          final existing = candidatesByKey[key];
+          if (existing != null && existing.similarity >= sim) continue;
+          final cand = _RankedCandidate(
+            key: key,
+            provider: provider,
+            availabilityKey: availKey,
+            providerName: displayName,
+            mediaId: mediaId,
+            title: item.title.trim().isNotEmpty ? item.title : targetTitle,
+            cover: firstNonEmptyCover([item.cover, catalogItem.cover]),
+            similarity: sim,
+            arrivalOrder: arrivalCounter++,
+            isPan:
+                detectPanKindForSource(availKey, providerName: displayName) !=
+                    null ||
+                detectPanKindForSource(provider, providerName: displayName) !=
+                    null,
+          );
+          candidatesByKey[key] = cand;
+          addedAny = true;
+          if (_isFastHighConfidence(cand)) {
+            notifyReady();
+          }
+        }
+        if (addedAny) {
+          notifyArrival();
+        }
+      }
+    }
+
+    final cachedSearchEvents = (useSearchCache && !bypassSearchCache)
+        ? WorkSearchMemoryCache.get(targetTitle)
+        : null;
+
     final searchFuture = () async {
+      if (cachedSearchEvents != null) {
+        for (final ev in cachedSearchEvents) {
+          if (cancelled()) break;
+          ingestSearchEvent(ev);
+        }
+        searchDone = true;
+        notifyReady();
+        notifyArrival();
+        return;
+      }
+      final collectedForCache = <SearchStreamEvent>[];
+      var sawDone = false;
       try {
         await runSearch(targetTitle, (ev) {
           if (cancelled()) return false;
-          if (ev.kind == SearchEventKind.done ||
-              ev.kind == SearchEventKind.error) {
+          if (ev.kind == SearchEventKind.done) {
+            sawDone = true;
             return true;
           }
-          if (_isExcludedProvider(ev.provider)) {
+          if (ev.kind == SearchEventKind.error) {
             return true;
-          }
-          if (ev.provider != probedPreferredProvider) {
-            searchedSources++;
           }
           if (ev.kind == SearchEventKind.hit && ev.items.isNotEmpty) {
-            final rankedItems = rankItemsByTitleDesc(targetTitle, ev.items);
-            var addedAny = false;
-            for (final item in rankedItems.take(3)) {
-              final (provider, mediaId) = _splitMediaKey(item.id, ev.provider);
-              if (mediaId.isEmpty || _isExcludedProvider(provider)) continue;
-              final availKey = _availabilityKeyFor(provider, item.id);
-              if (_isExcludedProvider(availKey)) continue;
-              final key = '$provider|$mediaId';
-              // Skip already-probed candidates (such as a failed preferred source) so
-              // they neither re-probe nor end initialWaitWindow prematurely.
-              if (probedKeys.contains(key)) continue;
-              final sim = titleSimilarity(targetTitle, item.title);
-              final existing = candidatesByKey[key];
-              if (existing != null && existing.similarity >= sim) continue;
-              final displayName = formatProviderDisplayName(
-                ev.providerName.isNotEmpty ? ev.providerName : provider,
-                providerId: availKey,
-              );
-              final cand = _RankedCandidate(
-                key: key,
-                provider: provider,
-                availabilityKey: availKey,
-                providerName: displayName,
-                mediaId: mediaId,
-                title: item.title.trim().isNotEmpty ? item.title : targetTitle,
-                cover: item.cover ?? catalogItem.cover,
-                similarity: sim,
-                arrivalOrder: arrivalCounter++,
-              );
-              candidatesByKey[key] = cand;
-              addedAny = true;
-              if (_isFastHighConfidence(cand)) {
-                notifyReady();
-              }
-            }
-            if (addedAny) {
-              notifyArrival();
-            }
+            collectedForCache.add(ev);
           }
+          ingestSearchEvent(ev);
           return !cancelled();
         });
+        if (useSearchCache && sawDone && collectedForCache.isNotEmpty) {
+          WorkSearchMemoryCache.put(targetTitle, collectedForCache);
+        }
       } catch (_) {
         // Ignore stream errors; partial hits can still be probed.
       } finally {
@@ -866,13 +1471,119 @@ class DoubanAutoPlayResolver {
 
     final searchDeadline = DateTime.now().add(maxSearchWait);
 
-    while (!cancelled() && triedAttempts.length < maxProbeAttempts) {
-      final unprobed = candidatesByKey.values
-          .where((c) => !probedKeys.contains(c.key))
-          .toList(growable: false)
-        ..sort(_compareCandidates);
+    final concurrency = maxConcurrency < 1 ? 1 : maxConcurrency;
+    var inFlight = 0;
+    var launchedCount = triedAttempts.length;
+    var winnerFound = false;
+    DoubanAutoPlayMatch? winningMatch;
+    Completer<void>? poolEventWaiter;
 
-      if (unprobed.isEmpty) {
+    bool probeCancelled() => winnerFound || cancelled();
+
+    void notifyPool() {
+      final waiter = poolEventWaiter;
+      if (waiter != null && !waiter.isCompleted) {
+        waiter.complete();
+      }
+      poolEventWaiter = null;
+    }
+
+    void launchProbe(_RankedCandidate candidate) {
+      probedKeys.add(candidate.key);
+      inFlight++;
+      launchedCount++;
+      onProgress?.call(
+        DoubanAutoPlayProgress(
+          stage: DoubanAutoPlayStage.probing,
+          message:
+              '正在并发检测「${candidate.providerName}」可播放线路… 已尝试 ${triedAttempts.length} 个源',
+          searchedSources: searchedSources,
+          candidateCount: candidatesByKey.length,
+          triedCount: triedAttempts.length,
+          currentProviderName: candidate.providerName,
+        ),
+      );
+      unawaited(
+        _probeCandidate(
+          candidate,
+          fallbackCover: catalogItem.cover,
+          runDetail: runDetail,
+          runEpisodes: runEpisodes,
+          runResolve: runResolve,
+          isCancelled: probeCancelled,
+          loggedInPanKinds: loggedInPanKinds,
+        ).then((attemptOutcome) {
+          inFlight--;
+          if (winnerFound || cancelled()) {
+            notifyPool();
+            return;
+          }
+          if (attemptOutcome.match != null) {
+            winnerFound = true;
+            stopSearch = true;
+            winningMatch = attemptOutcome.match;
+            notifyPool();
+            return;
+          }
+          triedAttempts.add(
+            DoubanAutoPlayAttempt(
+              provider: candidate.provider,
+              providerName: candidate.providerName,
+              mediaId: candidate.mediaId,
+              title: candidate.title,
+              similarity: candidate.similarity,
+              reason: attemptOutcome.failureReason ?? '线路不可用',
+            ),
+          );
+          notifyPool();
+        }).catchError((Object _) {
+          inFlight--;
+          if (!winnerFound && !cancelled()) {
+            triedAttempts.add(
+              DoubanAutoPlayAttempt(
+                provider: candidate.provider,
+                providerName: candidate.providerName,
+                mediaId: candidate.mediaId,
+                title: candidate.title,
+                similarity: candidate.similarity,
+                reason: '探测异常',
+              ),
+            );
+          }
+          notifyPool();
+        }),
+      );
+    }
+
+    while (!cancelled() && !winnerFound) {
+      while (!cancelled() &&
+          !winnerFound &&
+          inFlight < concurrency &&
+          launchedCount < maxProbeAttempts) {
+        final unprobed = candidatesByKey.values
+            .where((c) => !probedKeys.contains(c.key))
+            .toList(growable: false)
+          ..sort(_compareCandidates);
+        if (unprobed.isEmpty) break;
+        launchProbe(unprobed.first);
+      }
+
+      if (winnerFound) break;
+      if (cancelled()) {
+        stopSearch = true;
+        return DoubanAutoPlayResult(
+          failureReason: '已取消自动寻源',
+          searchedSources: searchedSources,
+          matchedCandidates: candidatesByKey.length,
+          triedAttempts: List<DoubanAutoPlayAttempt>.unmodifiable(triedAttempts),
+        );
+      }
+
+      if (inFlight == 0) {
+        if (launchedCount >= maxProbeAttempts) break;
+        final hasUnprobed =
+            candidatesByKey.values.any((c) => !probedKeys.contains(c.key));
+        if (hasUnprobed) continue;
         if (searchDone) break;
         final remaining = searchDeadline.difference(DateTime.now());
         if (remaining <= Duration.zero) break;
@@ -886,84 +1597,61 @@ class DoubanAutoPlayResolver {
         continue;
       }
 
-      final candidate = unprobed.first;
-      probedKeys.add(candidate.key);
+      final waiter = Completer<void>();
+      poolEventWaiter = waiter;
+      arrivalWaiter = waiter;
+      await waiter.future;
+      if (identical(poolEventWaiter, waiter)) {
+        poolEventWaiter = null;
+      }
+      if (identical(arrivalWaiter, waiter)) {
+        arrivalWaiter = null;
+      }
+    }
 
+    if (winnerFound && winningMatch != null) {
+      stopSearch = true;
+      final m = winningMatch!;
+      final resolved = DoubanAutoPlayMatch(
+        provider: m.provider,
+        providerName: m.providerName,
+        mediaId: m.mediaId,
+        title: m.title,
+        cover: m.cover,
+        detail: m.detail,
+        episodeId: m.episodeId,
+        episodeTitle: m.episodeTitle,
+        sourceCode: m.sourceCode,
+        episodes: m.episodes,
+        episodeIndex: m.episodeIndex,
+        streamCount: m.streamCount,
+        triedAttempts: List<DoubanAutoPlayAttempt>.unmodifiable(triedAttempts),
+      );
       onProgress?.call(
         DoubanAutoPlayProgress(
-          stage: DoubanAutoPlayStage.probing,
-          message:
-              '正在检测「${candidate.providerName}」可播放线路… 已尝试 ${triedAttempts.length} 个源',
+          stage: DoubanAutoPlayStage.resolved,
+          message: '已定位可播放源「${resolved.providerName}」，正在进入播放…',
           searchedSources: searchedSources,
           candidateCount: candidatesByKey.length,
-          triedCount: triedAttempts.length,
-          currentProviderName: candidate.providerName,
+          triedCount: triedAttempts.length + 1,
+          currentProviderName: resolved.providerName,
         ),
       );
-
-      final attemptOutcome = await _probeCandidate(
-        candidate,
-        fallbackCover: catalogItem.cover,
-        runDetail: runDetail,
-        runEpisodes: runEpisodes,
-        runResolve: runResolve,
-        isCancelled: cancelled,
+      return DoubanAutoPlayResult(
+        match: resolved,
+        searchedSources: searchedSources,
+        matchedCandidates: candidatesByKey.length,
+        triedAttempts: List<DoubanAutoPlayAttempt>.unmodifiable(triedAttempts),
       );
+    }
 
-      if (cancelled()) {
-        stopSearch = true;
-        return DoubanAutoPlayResult(
-          failureReason: '已取消自动寻源',
-          searchedSources: searchedSources,
-          matchedCandidates: candidatesByKey.length,
-          triedAttempts: List<DoubanAutoPlayAttempt>.unmodifiable(triedAttempts),
-        );
-      }
-
-      if (attemptOutcome.match != null) {
-        stopSearch = true;
-        final resolved = DoubanAutoPlayMatch(
-          provider: attemptOutcome.match!.provider,
-          providerName: attemptOutcome.match!.providerName,
-          mediaId: attemptOutcome.match!.mediaId,
-          title: attemptOutcome.match!.title,
-          cover: attemptOutcome.match!.cover,
-          detail: attemptOutcome.match!.detail,
-          episodeId: attemptOutcome.match!.episodeId,
-          episodeTitle: attemptOutcome.match!.episodeTitle,
-          sourceCode: attemptOutcome.match!.sourceCode,
-          episodes: attemptOutcome.match!.episodes,
-          episodeIndex: attemptOutcome.match!.episodeIndex,
-          streamCount: attemptOutcome.match!.streamCount,
-          triedAttempts: List<DoubanAutoPlayAttempt>.unmodifiable(triedAttempts),
-        );
-        onProgress?.call(
-          DoubanAutoPlayProgress(
-            stage: DoubanAutoPlayStage.resolved,
-            message: '已定位可播放源「${resolved.providerName}」，正在进入播放…',
-            searchedSources: searchedSources,
-            candidateCount: candidatesByKey.length,
-            triedCount: triedAttempts.length + 1,
-            currentProviderName: resolved.providerName,
-          ),
-        );
-        return DoubanAutoPlayResult(
-          match: resolved,
-          searchedSources: searchedSources,
-          matchedCandidates: candidatesByKey.length,
-          triedAttempts: List<DoubanAutoPlayAttempt>.unmodifiable(triedAttempts),
-        );
-      }
-
-      triedAttempts.add(
-        DoubanAutoPlayAttempt(
-          provider: candidate.provider,
-          providerName: candidate.providerName,
-          mediaId: candidate.mediaId,
-          title: candidate.title,
-          similarity: candidate.similarity,
-          reason: attemptOutcome.failureReason ?? '线路不可用',
-        ),
+    if (cancelled()) {
+      stopSearch = true;
+      return DoubanAutoPlayResult(
+        failureReason: '已取消自动寻源',
+        searchedSources: searchedSources,
+        matchedCandidates: candidatesByKey.length,
+        triedAttempts: List<DoubanAutoPlayAttempt>.unmodifiable(triedAttempts),
       );
     }
 
@@ -998,43 +1686,147 @@ class DoubanAutoPlayResolver {
     required DoubanEpisodesRunner runEpisodes,
     required DoubanResolveRunner runResolve,
     required bool Function() isCancelled,
+    required Set<String>? loggedInPanKinds,
+    MediaDetail? preloadedDetail,
+    Duration Function()? stepTimeout,
     String? targetEpisodeId,
     String? targetEpisodeTitle,
     bool fromHistory = false,
     HistoryEntry? historyEntry,
     int resumePosition = 0,
   }) async {
+    Duration nextTimeout() {
+      if (stepTimeout == null) return probeTimeout;
+      final rem = stepTimeout();
+      return rem < probeTimeout ? rem : probeTimeout;
+    }
+
     MediaDetail detail;
-    try {
-      detail = await runDetail(candidate.provider, candidate.mediaId)
-          .timeout(probeTimeout);
-    } on TimeoutException {
-      return (match: null, failureReason: '获取详情超时');
-    } catch (_) {
-      return (match: null, failureReason: '获取详情失败');
+    if (preloadedDetail != null) {
+      detail = preloadedDetail;
+    } else {
+      final budget = nextTimeout();
+      if (budget <= Duration.zero) {
+        return (match: null, failureReason: '获取详情超时');
+      }
+      try {
+        detail = await runDetail(candidate.provider, candidate.mediaId)
+            .timeout(budget);
+      } on TimeoutException {
+        return (match: null, failureReason: '获取详情超时');
+      } catch (_) {
+        return (match: null, failureReason: '获取详情失败');
+      }
     }
     if (isCancelled()) return (match: null, failureReason: '已取消');
 
+    var skippedUnloggedPan = false;
     var episodes = detail.episodes
         .where((e) => e.id.trim().isNotEmpty)
         .toList(growable: false);
     String? sourceCode;
+    if (episodes.isNotEmpty) {
+      final directEps = <Episode>[];
+      final loggedPanEps = <Episode>[];
+      for (final ep in episodes) {
+        final kind = detectPanKindForEpisodeOrLine(
+          flag: ep.flag,
+          episodeId: ep.id,
+        );
+        if (_isUnloggedPanKind(kind, loggedInPanKinds)) {
+          skippedUnloggedPan = true;
+          continue;
+        }
+        if (kind == null) {
+          directEps.add(ep);
+        } else {
+          loggedPanEps.add(ep);
+        }
+      }
+      final hasTarget = (targetEpisodeId?.trim().isNotEmpty ?? false) ||
+          (targetEpisodeTitle?.trim().isNotEmpty ?? false);
+      final targetInLoggedPan = hasTarget &&
+          loggedPanEps.any(
+            (e) =>
+                (targetEpisodeId != null &&
+                    e.id.trim() == targetEpisodeId.trim()) ||
+                (targetEpisodeTitle != null &&
+                    _normEpisodeTitle(e.title) ==
+                        _normEpisodeTitle(targetEpisodeTitle)),
+          );
+      if (targetInLoggedPan &&
+          !directEps.any(
+            (e) =>
+                (targetEpisodeId != null &&
+                    e.id.trim() == targetEpisodeId.trim()) ||
+                (targetEpisodeTitle != null &&
+                    _normEpisodeTitle(e.title) ==
+                        _normEpisodeTitle(targetEpisodeTitle)),
+          )) {
+        episodes = loggedPanEps;
+      } else if (directEps.isNotEmpty) {
+        episodes = directEps;
+      } else if (loggedPanEps.isNotEmpty) {
+        episodes = loggedPanEps;
+      } else {
+        episodes = const <Episode>[];
+      }
+    }
+
     if (episodes.isEmpty && detail.sources.isNotEmpty) {
+      final directLines = <PlaySource>[];
+      final loggedPanLines = <PlaySource>[];
       for (final source in detail.sources) {
-        final flatList = source.flattened;
-        if (flatList.isEmpty) continue;
-        final code = flatList.first.code.trim();
-        if (code.isEmpty) continue;
+        for (final flat in source.flattened) {
+          final code = flat.code.trim();
+          if (code.isEmpty) continue;
+          final lineKind = detectPanKindForEpisodeOrLine(
+            sourceCode: code,
+            sourceTitle: flat.label,
+          );
+          if (_isUnloggedPanKind(lineKind, loggedInPanKinds)) {
+            skippedUnloggedPan = true;
+            continue;
+          }
+          if (lineKind == null) {
+            directLines.add(flat);
+          } else {
+            loggedPanLines.add(flat);
+          }
+        }
+      }
+      final orderedLines = <PlaySource>[...directLines, ...loggedPanLines];
+      for (final flat in orderedLines) {
+        if (isCancelled()) return (match: null, failureReason: '已取消');
+        final budget = nextTimeout();
+        if (budget <= Duration.zero) {
+          return (match: null, failureReason: '获取剧集超时');
+        }
+        final code = flat.code.trim();
         sourceCode = code;
         try {
           final fetched = await runEpisodes(
             candidate.provider,
             candidate.mediaId,
             code,
-          ).timeout(probeTimeout);
-          episodes = fetched
+          ).timeout(budget);
+          final nonEmpty = fetched
               .where((e) => e.id.trim().isNotEmpty)
               .toList(growable: false);
+          final filtered = nonEmpty.where((e) {
+            final epKind = detectPanKindForEpisodeOrLine(
+              flag: e.flag ?? code,
+              sourceCode: code,
+              sourceTitle: flat.label,
+              episodeId: e.id,
+            );
+            if (_isUnloggedPanKind(epKind, loggedInPanKinds)) {
+              skippedUnloggedPan = true;
+              return false;
+            }
+            return true;
+          }).toList(growable: false);
+          episodes = filtered;
         } catch (_) {
           episodes = const <Episode>[];
         }
@@ -1043,7 +1835,10 @@ class DoubanAutoPlayResolver {
     }
 
     if (episodes.isEmpty) {
-      return (match: null, failureReason: '未找到可播剧集');
+      return (
+        match: null,
+        failureReason: skippedUnloggedPan ? '需登录对应网盘' : '未找到可播剧集',
+      );
     }
     if (isCancelled()) return (match: null, failureReason: '已取消');
 
@@ -1055,6 +1850,10 @@ class DoubanAutoPlayResolver {
     final targetEpisode = episodes[targetIndex];
     sourceCode ??= _firstSourceCode(detail, targetEpisode);
 
+    final resolveBudget = nextTimeout();
+    if (resolveBudget <= Duration.zero) {
+      return (match: null, failureReason: '解析播放流超时');
+    }
     List<StreamCandidate> streams;
     try {
       streams = await runResolve(
@@ -1067,30 +1866,46 @@ class DoubanAutoPlayResolver {
           episodeTitle: targetEpisode.title,
           episodeOrder: targetEpisode.index,
         ),
-      ).timeout(probeTimeout);
+      ).timeout(resolveBudget);
     } on TimeoutException {
       return (match: null, failureReason: '解析播放流超时');
     } catch (_) {
       return (match: null, failureReason: '解析播放流失败');
     }
+    if (isCancelled()) return (match: null, failureReason: '已取消');
 
-    final playable = streams
-        .where((s) => s.isPlayable && s.url.trim().isNotEmpty)
-        .toList(growable: false);
+    final playable = streams.where((s) {
+      if (!s.isPlayable || s.url.trim().isEmpty) return false;
+      final urlKind = detectPanKindForEpisodeOrLine(url: s.url);
+      if (_isUnloggedPanKind(urlKind, loggedInPanKinds)) {
+        skippedUnloggedPan = true;
+        return false;
+      }
+      return true;
+    }).toList(growable: false);
     if (playable.isEmpty) {
-      return (match: null, failureReason: '无有效可播放流');
+      return (
+        match: null,
+        failureReason: skippedUnloggedPan ? '需登录对应网盘' : '无有效可播放流',
+      );
     }
 
     final resolvedTitle =
         detail.title.trim().isNotEmpty ? detail.title.trim() : candidate.title;
+    final resolvedCover = firstNonEmptyCover([
+      detail.cover,
+      candidate.cover,
+      fallbackCover,
+    ]);
+    final patchedDetail = ensureDetailCover(detail, resolvedCover);
     return (
       match: DoubanAutoPlayMatch(
         provider: candidate.provider,
         providerName: candidate.providerName,
         mediaId: candidate.mediaId,
         title: resolvedTitle,
-        cover: detail.cover ?? candidate.cover ?? fallbackCover,
-        detail: detail,
+        cover: resolvedCover,
+        detail: patchedDetail,
         episodeId: targetEpisode.id,
         episodeTitle: targetEpisode.title,
         sourceCode: sourceCode,

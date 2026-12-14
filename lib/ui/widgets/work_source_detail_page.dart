@@ -144,6 +144,7 @@ class WorkSourceDetailPage extends StatefulWidget {
     this.setFavoriteRunner,
     this.setFollowingRunner,
     this.providerNameRunner,
+    this.panAuthStatusRunner,
   });
 
   @visibleForTesting
@@ -168,6 +169,9 @@ class WorkSourceDetailPage extends StatefulWidget {
   static WorkDetailProviderNameRunner? debugProviderNameRunner;
 
   @visibleForTesting
+  static DoubanPanAuthStatusRunner? debugPanAuthStatusRunner;
+
+  @visibleForTesting
   static void debugResetRunners() {
     debugSearchRunner = null;
     debugHistoryRunner = null;
@@ -176,6 +180,7 @@ class WorkSourceDetailPage extends StatefulWidget {
     debugSetFavoriteRunner = null;
     debugSetFollowingRunner = null;
     debugProviderNameRunner = null;
+    debugPanAuthStatusRunner = null;
   }
 
   final MediaItem item;
@@ -190,6 +195,7 @@ class WorkSourceDetailPage extends StatefulWidget {
   final WorkDetailSetFavoriteRunner? setFavoriteRunner;
   final WorkDetailSetFollowingRunner? setFollowingRunner;
   final WorkDetailProviderNameRunner? providerNameRunner;
+  final DoubanPanAuthStatusRunner? panAuthStatusRunner;
 
   @override
   State<WorkSourceDetailPage> createState() => _WorkSourceDetailPageState();
@@ -225,6 +231,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
 
   HistoryEntry? _matchedHistory;
   Progress? _matchedProgress;
+  Set<String>? _loggedInPanKinds;
 
   static (String, String) _splitMediaKey(
     String rawId,
@@ -322,11 +329,34 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     super.initState();
     _seedPreferredCandidate();
     unawaited(_loadHistoryAndLibrary());
+    unawaited(_loadPanAuthStatus());
     unawaited(_startSearch());
     final initial = _selectedCandidate;
     if (initial != null) {
       unawaited(_selectCandidate(initial, forceReload: true));
     }
+  }
+
+  Future<void> _loadPanAuthStatus() async {
+    final runner = widget.panAuthStatusRunner ??
+        WorkSourceDetailPage.debugPanAuthStatusRunner ??
+        widget.resolver.panAuthStatusRunner;
+    final kinds = await DoubanAutoPlayResolver.loadLoggedInPanKinds(
+      runner: runner,
+    );
+    if (_disposed || !mounted || kinds == null) return;
+    setState(() => _loggedInPanKinds = kinds);
+  }
+
+  bool _needsPanLogin(_DetailSourceCandidate candidate, String displayName) {
+    final logged = _loggedInPanKinds;
+    if (logged == null) return false;
+    final kind = detectPanKindForSource(
+          candidate.availabilityKey,
+          providerName: displayName,
+        ) ??
+        detectPanKindForSource(candidate.provider, providerName: displayName);
+    return kind != null && !logged.contains(kind);
   }
 
   @override
@@ -526,7 +556,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     }
   }
 
-  Future<void> _startSearch() async {
+  Future<void> _startSearch({bool bypassCache = false}) async {
     final keyword = widget.item.title.trim();
     if (keyword.isEmpty) {
       if (mounted) {
@@ -541,92 +571,126 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         _searchedSources = 0;
       });
     }
+
+    void handleEvent(SearchStreamEvent ev) {
+      if (ev.kind == SearchEventKind.done ||
+          ev.kind == SearchEventKind.error) {
+        return;
+      }
+      if (_isExcludedProvider(ev.provider)) return;
+
+      var changed = false;
+      _searchedSources++;
+      if (ev.kind == SearchEventKind.hit && ev.items.isNotEmpty) {
+        final ranked = rankItemsByTitleDesc(keyword, ev.items);
+        for (final hit in ranked.take(2)) {
+          final (provider, mediaId) = _splitMediaKey(hit.id, ev.provider);
+          if (provider.isEmpty || mediaId.isEmpty) continue;
+          if (_isExcludedProvider(provider)) continue;
+          final availKey = _availabilityKeyFor(provider, hit.id);
+          if (_isExcludedProvider(availKey)) continue;
+          final key = '$provider|$mediaId';
+          final sim = titleSimilarity(keyword, hit.title);
+          final rawName =
+              ev.providerName.trim().isNotEmpty ? ev.providerName : provider;
+          final displayName = formatProviderDisplayName(
+            rawName,
+            providerId: availKey,
+          );
+          final existing = _candidatesByKey[key];
+          if (existing != null) {
+            if (sim > existing.similarity) {
+              _candidatesByKey[key] = existing.copyWith(
+                providerName: displayName,
+                rawItem: hit,
+                title: hit.title.trim().isNotEmpty ? hit.title : existing.title,
+                cover: firstNonEmptyCover([hit.cover, existing.cover]),
+                note: hit.note ?? existing.note,
+                year: hit.year ?? existing.year,
+                similarity: sim,
+              );
+              changed = true;
+            }
+            continue;
+          }
+          _candidatesByKey[key] = _DetailSourceCandidate(
+            key: key,
+            provider: provider,
+            availabilityKey: availKey,
+            providerName: displayName,
+            mediaId: mediaId,
+            rawItem: hit,
+            title: hit.title.trim().isNotEmpty ? hit.title : keyword,
+            cover: firstNonEmptyCover([hit.cover, widget.item.cover]),
+            note: hit.note,
+            year: hit.year ?? widget.item.year,
+            similarity: sim,
+            arrivalOrder: _arrivalCounter++,
+            isPreferred: false,
+          );
+          unawaited(_resolveProviderDisplayName(availKey));
+          changed = true;
+        }
+      }
+
+      if (mounted && epoch == _searchEpoch) {
+        final autoSelect = _selectedKey == null && _candidatesByKey.isNotEmpty;
+        setState(() {
+          if (autoSelect) {
+            _selectedKey = _sortedCandidates.first.key;
+          }
+        });
+        if (autoSelect) {
+          final first = _selectedCandidate;
+          if (first != null) {
+            unawaited(_selectCandidate(first, forceReload: true));
+          }
+        } else if (changed) {
+          setState(() {});
+        }
+      }
+    }
+
+    if (!bypassCache) {
+      final cachedEvents = WorkSearchMemoryCache.get(keyword);
+      if (cachedEvents != null) {
+        for (final ev in cachedEvents) {
+          if (_disposed || !mounted || epoch != _searchEpoch) return;
+          handleEvent(ev);
+        }
+        if (!_disposed && mounted && epoch == _searchEpoch) {
+          setState(() => _searching = false);
+        }
+        return;
+      }
+    }
+
     final runSearch = widget.searchRunner ??
         WorkSourceDetailPage.debugSearchRunner ??
         widget.resolver.searchRunner ??
         SourinApi.searchAllStream;
 
+    final collectedForCache = <SearchStreamEvent>[];
+    var sawDone = false;
     try {
       await runSearch(keyword, (ev) {
         if (_disposed || !mounted || epoch != _searchEpoch) return false;
-        if (ev.kind == SearchEventKind.done ||
-            ev.kind == SearchEventKind.error) {
+        if (ev.kind == SearchEventKind.done) {
+          sawDone = true;
           return true;
         }
-        if (_isExcludedProvider(ev.provider)) return true;
-
-        var changed = false;
-        _searchedSources++;
+        if (ev.kind == SearchEventKind.error) {
+          return true;
+        }
         if (ev.kind == SearchEventKind.hit && ev.items.isNotEmpty) {
-          final ranked = rankItemsByTitleDesc(keyword, ev.items);
-          for (final hit in ranked.take(2)) {
-            final (provider, mediaId) = _splitMediaKey(hit.id, ev.provider);
-            if (provider.isEmpty || mediaId.isEmpty) continue;
-            if (_isExcludedProvider(provider)) continue;
-            final availKey = _availabilityKeyFor(provider, hit.id);
-            if (_isExcludedProvider(availKey)) continue;
-            final key = '$provider|$mediaId';
-            final sim = titleSimilarity(keyword, hit.title);
-            final rawName =
-                ev.providerName.trim().isNotEmpty ? ev.providerName : provider;
-            final displayName = formatProviderDisplayName(
-              rawName,
-              providerId: availKey,
-            );
-            final existing = _candidatesByKey[key];
-            if (existing != null) {
-              if (sim > existing.similarity) {
-                _candidatesByKey[key] = existing.copyWith(
-                  providerName: displayName,
-                  rawItem: hit,
-                  title: hit.title.trim().isNotEmpty ? hit.title : existing.title,
-                  cover: hit.cover ?? existing.cover,
-                  note: hit.note ?? existing.note,
-                  year: hit.year ?? existing.year,
-                  similarity: sim,
-                );
-                changed = true;
-              }
-              continue;
-            }
-            _candidatesByKey[key] = _DetailSourceCandidate(
-              key: key,
-              provider: provider,
-              availabilityKey: availKey,
-              providerName: displayName,
-              mediaId: mediaId,
-              rawItem: hit,
-              title: hit.title.trim().isNotEmpty ? hit.title : keyword,
-              cover: hit.cover ?? widget.item.cover,
-              note: hit.note,
-              year: hit.year ?? widget.item.year,
-              similarity: sim,
-              arrivalOrder: _arrivalCounter++,
-              isPreferred: false,
-            );
-            unawaited(_resolveProviderDisplayName(availKey));
-            changed = true;
-          }
+          collectedForCache.add(ev);
         }
-
-        if (mounted && epoch == _searchEpoch) {
-          final autoSelect = _selectedKey == null && _candidatesByKey.isNotEmpty;
-          setState(() {
-            if (autoSelect) {
-              _selectedKey = _sortedCandidates.first.key;
-            }
-          });
-          if (autoSelect) {
-            final first = _selectedCandidate;
-            if (first != null) {
-              unawaited(_selectCandidate(first, forceReload: true));
-            }
-          } else if (changed) {
-            setState(() {});
-          }
-        }
+        handleEvent(ev);
         return !_disposed && mounted && epoch == _searchEpoch;
       });
+      if (sawDone && collectedForCache.isNotEmpty) {
+        WorkSearchMemoryCache.put(keyword, collectedForCache);
+      }
     } catch (_) {
       // Keep already collected candidates.
     } finally {
@@ -894,6 +958,12 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         (ep.flag?.trim().isNotEmpty == true ? ep.flag!.trim() : null);
     final isHistoryEp =
         _watchedEpisodeIndex != null && _watchedEpisodeIndex == safeIdx;
+    final resolvedCover = firstNonEmptyCover([
+      detail.cover,
+      candidate.cover,
+      widget.item.cover,
+    ]);
+    final patchedDetail = ensureDetailCover(detail, resolvedCover);
 
     widget.onPlayEpisode(
       DoubanAutoPlayMatch(
@@ -903,8 +973,8 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         title: detail.title.trim().isNotEmpty
             ? detail.title.trim()
             : candidate.title,
-        cover: detail.cover ?? candidate.cover ?? widget.item.cover,
-        detail: detail,
+        cover: resolvedCover,
+        detail: patchedDetail,
         episodeId: ep.id,
         episodeTitle: ep.title,
         sourceCode: sourceCode,
@@ -1227,7 +1297,8 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                         ui.IconButton(
                           key: const ValueKey<String>('work-detail-refresh'),
                           tooltip: '重新检索播放源',
-                          onPressed: _startSearch,
+                          onPressed: () =>
+                              unawaited(_startSearch(bypassCache: true)),
                           icon: Icon(
                             AppIcons.refresh,
                             color: colors.onSurfaceVariant,
@@ -1243,6 +1314,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                         _buildPoster(
                           context,
                           url: cover,
+                          fallbackUrl: widget.item.cover?.trim() ?? '',
                           width: posterWidth,
                           height: posterHeight,
                           colors: colors,
@@ -1270,24 +1342,27 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   Widget _buildPoster(
     BuildContext context, {
     required String url,
+    required String fallbackUrl,
     required double width,
     required double height,
     required ColorScheme colors,
   }) {
+    Widget placeholder() => ColoredBox(
+      color: colors.surfaceContainerHighest,
+      child: Icon(
+        AppIcons.movie_outlined,
+        size: 36,
+        color: colors.onSurfaceVariant,
+      ),
+    );
+
     return ClipRRect(
       borderRadius: BorderRadius.circular(8),
       child: SizedBox(
         width: width,
         height: height,
         child: url.isEmpty
-            ? ColoredBox(
-                color: colors.surfaceContainerHighest,
-                child: Icon(
-                  AppIcons.movie_outlined,
-                  size: 36,
-                  color: colors.onSurfaceVariant,
-                ),
-              )
+            ? placeholder()
             : coverImage(
                 context,
                 url: url,
@@ -1295,14 +1370,20 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                 layoutHeight: height,
                 fit: BoxFit.cover,
                 preferHighRes: true,
-                errorBuilder: (_, _, _) => ColoredBox(
-                  color: colors.surfaceContainerHighest,
-                  child: Icon(
-                    AppIcons.movie_outlined,
-                    size: 36,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
+                errorBuilder: (_, _, _) {
+                  if (fallbackUrl.isNotEmpty && fallbackUrl != url) {
+                    return coverImage(
+                      context,
+                      url: fallbackUrl,
+                      layoutWidth: width,
+                      layoutHeight: height,
+                      fit: BoxFit.cover,
+                      preferHighRes: true,
+                      errorBuilder: (_, _, _) => placeholder(),
+                    );
+                  }
+                  return placeholder();
+                },
               ),
       ),
     );
@@ -1582,9 +1663,11 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   }) {
     final displayName = _displayNameFor(candidate);
     final panLabel = sourcePanLabel(providerId: candidate.availabilityKey);
+    final needsPanLogin = _needsPanLogin(candidate, displayName);
     final hasOrigin =
         SourceOriginRegistry.primaryOriginOf(candidate.availabilityKey) != null;
     final statusText = _statusSubtitleFor(candidate);
+    final showStatusText = !(needsPanLogin && statusText == '需登录');
 
     return Material(
       color: Colors.transparent,
@@ -1661,18 +1744,48 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                     SourcePanBadge(label: panLabel),
                     const SizedBox(width: 4),
                   ],
-                  Flexible(
-                    child: Text(
-                      statusText,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: FontSizes.cap,
-                        letterSpacing: 0,
-                        color: colors.onSurfaceVariant,
+                  if (needsPanLogin) ...[
+                    Container(
+                      key: ValueKey<String>(
+                        'work-detail-pan-login-hint-${candidate.provider}',
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceContainerHighest.withValues(
+                          alpha: 0.75,
+                        ),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        '需登录',
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 10,
+                          letterSpacing: 0,
+                          color: colors.onSurfaceVariant.withValues(
+                            alpha: 0.85,
+                          ),
+                        ),
                       ),
                     ),
-                  ),
+                    if (showStatusText) const SizedBox(width: 4),
+                  ],
+                  if (showStatusText)
+                    Flexible(
+                      child: Text(
+                        statusText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: FontSizes.cap,
+                          letterSpacing: 0,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ],

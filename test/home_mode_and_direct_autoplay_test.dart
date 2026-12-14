@@ -322,6 +322,11 @@ void main() {
           },
           detailRunner: (provider, id) async {
             probedKeys.add('$provider:$id');
+            if (provider == 'mid-src') {
+              await Future<void>.delayed(const Duration(milliseconds: 40));
+            } else if (provider == 'slow-src') {
+              await Future<void>.delayed(const Duration(milliseconds: 80));
+            }
             return MediaDetail(
               id: '$provider:$id',
               title: '三体',
@@ -352,7 +357,14 @@ void main() {
         );
 
         expect(result.isSuccess, isTrue);
-        expect(probedKeys, ['csp-alpha:101', 'fast-src:202']);
+        expect(probedKeys.take(2).toList(), ['csp-alpha:101', 'fast-src:202']);
+        if (probedKeys.contains('mid-src:8') &&
+            probedKeys.contains('slow-src:9')) {
+          expect(
+            probedKeys.indexOf('mid-src:8'),
+            lessThan(probedKeys.indexOf('slow-src:9')),
+          );
+        }
         expect(probedKeys.where((k) => k == 'csp-alpha:101').length, 1);
         expect(probedKeys.any((k) => k.startsWith('demo:')), isFalse);
         expect(probedKeys.any((k) => k.startsWith('csp-douban:')), isFalse);
@@ -474,10 +486,23 @@ void main() {
       expect(rankRes.match!.provider, 'vod-ok');
       expect(rankRes.triedAttempts, isEmpty);
 
-      expect(searchCalls, 2);
+      // 第二次同片名解析命中 3 分钟内存搜索缓存，不重复扇出搜索
+      expect(searchCalls, 1);
       expect(probedProviders, ['vod-ok', 'vod-ok']);
       expect(probedProviders, isNot(contains('csp-douban')));
       expect(probedProviders, isNot(contains('custom-rank')));
+
+      // 显式绕过缓存时重新触发全源搜索
+      final bypassRes = await resolver.resolve(
+        const MediaItem(
+          id: 'csp-douban:300',
+          provider: 'csp-douban',
+          title: '繁花',
+        ),
+        bypassSearchCache: true,
+      );
+      expect(bypassRes.isSuccess, isTrue);
+      expect(searchCalls, 2);
     });
 
     test('d) 命中本地观看历史时优先按历史源与历史剧集续播（支持精确 ID 与片名匹配）', () async {
@@ -590,6 +615,495 @@ void main() {
       expect(result.isSuccess, isTrue);
       expect(result.match!.fromHistory, isFalse);
       expect(result.match!.provider, 'csp-alpha');
+    });
+
+    test('f) 自动寻源跳过未登录网盘源与仅含未登录网盘线路的源，混合源优先直链或已登录网盘', () async {
+      SourceAvailabilityStore.recordAll(const [
+        SourceAvailabilityResult(
+          id: 'csp-pan-baidu',
+          name: '百度网盘',
+          status: SourceAvailabilityStatus.available,
+          reachable: true,
+          latencyMs: 20,
+        ),
+        SourceAvailabilityResult(
+          id: 'pan-agg-unlogged',
+          name: '网盘聚合甲',
+          status: SourceAvailabilityStatus.available,
+          reachable: true,
+          latencyMs: 40,
+        ),
+        SourceAvailabilityResult(
+          id: 'mixed-vod',
+          name: '混合影视源',
+          status: SourceAvailabilityStatus.available,
+          reachable: true,
+          latencyMs: 120,
+        ),
+      ]);
+
+      final detailProviders = <String>[];
+      final resolvedEpisodes = <String>[];
+
+      final resolver = DoubanAutoPlayResolver(
+        initialWaitWindow: const Duration(milliseconds: 30),
+        panAuthStatusRunner: () async => const <String>{'quark'},
+        searchRunner: (keyword, onEvent) async {
+          onEvent(
+            const SearchStreamEvent(
+              kind: SearchEventKind.hit,
+              provider: 'csp-pan-baidu',
+              providerName: '百度网盘',
+              items: [MediaItem(id: 'csp-pan-baidu:1', title: '黑神话')],
+            ),
+          );
+          onEvent(
+            const SearchStreamEvent(
+              kind: SearchEventKind.hit,
+              provider: 'pan-agg-unlogged',
+              providerName: '网盘聚合甲',
+              items: [MediaItem(id: 'pan-agg-unlogged:2', title: '黑神话')],
+            ),
+          );
+          onEvent(
+            const SearchStreamEvent(
+              kind: SearchEventKind.hit,
+              provider: 'mixed-vod',
+              providerName: '混合影视源',
+              items: [MediaItem(id: 'mixed-vod:3', title: '黑神话')],
+            ),
+          );
+          onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+        },
+        detailRunner: (provider, id) async {
+          detailProviders.add(provider);
+          if (provider == 'pan-agg-unlogged') {
+            return const MediaDetail(
+              id: 'pan-agg-unlogged:2',
+              title: '黑神话',
+              sources: [
+                PlaySource(code: 'baidu-1', title: '百度网盘线路'),
+                PlaySource(code: 'uc-1', title: 'UC网盘线路'),
+              ],
+            );
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          return const MediaDetail(
+            id: 'mixed-vod:3',
+            title: '黑神话',
+            episodes: [
+              Episode(
+                id: 'https://pan.baidu.com/s/1abc',
+                title: '第1集',
+                index: 1,
+                flag: '百度网盘',
+              ),
+              Episode(
+                id: 'ep-direct-1',
+                title: '第1集',
+                index: 1,
+                flag: '高清直链',
+              ),
+            ],
+          );
+        },
+        resolveRunner: (provider, episodeId, {req}) async {
+          resolvedEpisodes.add('$provider:$episodeId');
+          return const [
+            StreamCandidate(url: 'https://cdn.example.com/direct.m3u8'),
+          ];
+        },
+      );
+
+      final res = await resolver.resolve(
+        const MediaItem(id: 'csp-douban:801', title: '黑神话'),
+      );
+
+      expect(res.isSuccess, isTrue);
+      expect(detailProviders, isNot(contains('csp-pan-baidu')));
+      expect(resolvedEpisodes, ['mixed-vod:ep-direct-1']);
+      expect(res.match!.provider, 'mixed-vod');
+      expect(res.match!.episodeId, 'ep-direct-1');
+      expect(
+        res.triedAttempts.any(
+          (a) => a.provider == 'pan-agg-unlogged' && a.reason == '需登录对应网盘',
+        ),
+        isTrue,
+      );
+
+      // 仅含已登录夸克与未登录百度线路时，自动选中已登录夸克线路
+      final quarkOnlyResolver = DoubanAutoPlayResolver(
+        initialWaitWindow: const Duration(milliseconds: 20),
+        panAuthStatusRunner: () async => const <String>{'quark'},
+        searchRunner: (_, onEvent) async {
+          onEvent(
+            const SearchStreamEvent(
+              kind: SearchEventKind.hit,
+              provider: 'pan-multi',
+              providerName: '多网盘聚合',
+              items: [MediaItem(id: 'pan-multi:9', title: '黑神话2')],
+            ),
+          );
+          onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+        },
+        detailRunner: (_, _) async => const MediaDetail(
+          id: 'pan-multi:9',
+          title: '黑神话2',
+          episodes: [
+            Episode(
+              id: 'https://pan.baidu.com/s/999',
+              title: '正片',
+              index: 1,
+              flag: '百度网盘',
+            ),
+            Episode(
+              id: 'https://pan.quark.cn/s/888',
+              title: '正片',
+              index: 1,
+              flag: '夸克4K',
+            ),
+          ],
+        ),
+        resolveRunner: (_, episodeId, {req}) async {
+          expect(episodeId, 'https://pan.quark.cn/s/888');
+          return const [
+            StreamCandidate(url: 'https://cdn.example.com/quark-4k.mp4'),
+          ];
+        },
+      );
+
+      final quarkRes = await quarkOnlyResolver.resolve(
+        const MediaItem(id: 'csp-douban:802', title: '黑神话2'),
+      );
+      expect(quarkRes.isSuccess, isTrue);
+      expect(quarkRes.match!.episodeId, 'https://pan.quark.cn/s/888');
+    });
+
+    test('g) 有界并发竞速上限为 4 路，快速候选率先胜出并取消其余在途探测', () async {
+      final gates = <String, Completer<MediaDetail>>{
+        'src-1': Completer<MediaDetail>(),
+        'src-2': Completer<MediaDetail>(),
+        'src-3': Completer<MediaDetail>(),
+      };
+      final started = <String>[];
+      final resolvedProviders = <String>[];
+      var inFlight = 0;
+      var maxObservedInFlight = 0;
+
+      final resolver = DoubanAutoPlayResolver(
+        initialWaitWindow: const Duration(milliseconds: 20),
+        maxConcurrency: 4,
+        panAuthStatusRunner: () async => const <String>{},
+        searchRunner: (_, onEvent) async {
+          for (var i = 1; i <= 6; i++) {
+            onEvent(
+              SearchStreamEvent(
+                kind: SearchEventKind.hit,
+                provider: 'src-$i',
+                providerName: '源$i',
+                items: [MediaItem(id: 'src-$i:$i', title: '盗梦空间')],
+              ),
+            );
+          }
+          onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+        },
+        detailRunner: (provider, id) async {
+          started.add(provider);
+          inFlight++;
+          if (inFlight > maxObservedInFlight) {
+            maxObservedInFlight = inFlight;
+          }
+          try {
+            if (gates.containsKey(provider)) {
+              return await gates[provider]!.future;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 15));
+            return MediaDetail(
+              id: '$provider:$id',
+              title: '盗梦空间',
+              episodes: [Episode(id: 'ep-$provider', title: '正片', index: 1)],
+            );
+          } finally {
+            inFlight--;
+          }
+        },
+        resolveRunner: (provider, episodeId, {req}) async {
+          resolvedProviders.add(provider);
+          return [
+            StreamCandidate(url: 'https://cdn.example.com/$provider.m3u8'),
+          ];
+        },
+      );
+
+      final res = await resolver.resolve(
+        const MediaItem(id: 'csp-douban:803', title: '盗梦空间'),
+      );
+
+      expect(res.isSuccess, isTrue);
+      expect(res.match!.provider, 'src-4');
+      expect(maxObservedInFlight, 4);
+      expect(started, ['src-1', 'src-2', 'src-3', 'src-4']);
+      expect(started, isNot(contains('src-5')));
+      expect(started, isNot(contains('src-6')));
+      expect(resolvedProviders, ['src-4']);
+
+      // 释放仍在途的慢探测，确认取消后不会触发后续 resolveRunner
+      for (final entry in gates.entries) {
+        entry.value.complete(
+          MediaDetail(
+            id: '${entry.key}:late',
+            title: '盗梦空间',
+            episodes: const [Episode(id: 'ep-late', title: '正片', index: 1)],
+          ),
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(resolvedProviders, ['src-4']);
+    });
+
+    test('h) 历史续播快路径并行拉取进度与详情、跳过未登录网盘历史并在超时后迅速回退寻源', () async {
+      // 1) 验证 progress 与 detail 并发启动（互等屏障）
+      final progressStarted = Completer<void>();
+      final detailStarted = Completer<void>();
+      final fastResolver = DoubanAutoPlayResolver(
+        panAuthStatusRunner: () async => const <String>{},
+        enabledProvidersRunner: () async => const <String>{'csp-hist'},
+        historyRunner: ({limit = 100}) async => const [
+          HistoryEntry(
+            key: 'csp-hist:10',
+            provider: 'csp-hist',
+            nativeId: '10',
+            title: '隐秘的角落',
+            episodeTitle: '第4集',
+            position: 300,
+            duration: 2400,
+            watchedAt: 9000,
+          ),
+        ],
+        progressRunner: (provider, id) async {
+          progressStarted.complete();
+          await detailStarted.future.timeout(const Duration(milliseconds: 200));
+          return Progress(
+            key: '$provider:$id:ep-4',
+            provider: provider,
+            nativeId: id,
+            title: '隐秘的角落',
+            episodeId: 'ep-4',
+            episodeTitle: '第4集',
+            position: 320,
+            duration: 2400,
+          );
+        },
+        detailRunner: (provider, id) async {
+          detailStarted.complete();
+          await progressStarted.future.timeout(const Duration(milliseconds: 200));
+          return MediaDetail(
+            id: '$provider:$id',
+            title: '隐秘的角落',
+            episodes: const [
+              Episode(id: 'ep-1', title: '第1集', index: 1),
+              Episode(id: 'ep-4', title: '第4集', index: 4),
+            ],
+          );
+        },
+        resolveRunner: (_, _, {req}) async => const [
+          StreamCandidate(url: 'https://cdn.example.com/corner-4.m3u8'),
+        ],
+      );
+      final fastRes = await fastResolver.resolve(
+        const MediaItem(id: 'csp-douban:804', title: '隐秘的角落'),
+      );
+      expect(fastRes.isSuccess, isTrue);
+      expect(fastRes.match!.fromHistory, isTrue);
+      expect(fastRes.match!.episodeId, 'ep-4');
+      expect(fastRes.match!.resumePosition, 320);
+
+      // 2) 未登录网盘历史被直接跳过并回退寻源
+      final skippedPanProbed = <String>[];
+      final unloggedPanHistResolver = DoubanAutoPlayResolver(
+        initialWaitWindow: const Duration(milliseconds: 20),
+        panAuthStatusRunner: () async => const <String>{},
+        enabledProvidersRunner: () async => const <String>{
+          'csp-pan-uc',
+          'vod-backup',
+        },
+        historyRunner: ({limit = 100}) async => const [
+          HistoryEntry(
+            key: 'csp-pan-uc:20',
+            provider: 'csp-pan-uc',
+            nativeId: '20',
+            title: '白夜追凶',
+            episodeTitle: '第2集',
+            watchedAt: 9500,
+          ),
+        ],
+        searchRunner: (_, onEvent) async {
+          onEvent(
+            const SearchStreamEvent(
+              kind: SearchEventKind.hit,
+              provider: 'vod-backup',
+              providerName: '备用直链源',
+              items: [MediaItem(id: 'vod-backup:21', title: '白夜追凶')],
+            ),
+          );
+          onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+        },
+        detailRunner: (provider, id) async {
+          skippedPanProbed.add(provider);
+          return MediaDetail(
+            id: '$provider:$id',
+            title: '白夜追凶',
+            episodes: const [Episode(id: 'ep-b1', title: '第1集', index: 1)],
+          );
+        },
+        resolveRunner: (_, _, {req}) async => const [
+          StreamCandidate(url: 'https://cdn.example.com/byzx.m3u8'),
+        ],
+      );
+      final unloggedRes = await unloggedPanHistResolver.resolve(
+        const MediaItem(id: 'csp-douban:805', title: '白夜追凶'),
+      );
+      expect(unloggedRes.isSuccess, isTrue);
+      expect(unloggedRes.match!.fromHistory, isFalse);
+      expect(unloggedRes.match!.provider, 'vod-backup');
+      expect(skippedPanProbed, ['vod-backup']);
+
+      // 3) 历史源超过 historyProbeTimeout 快速超时回退至并发寻源
+      final slowDetailGate = Completer<MediaDetail>();
+      final timeoutResolver = DoubanAutoPlayResolver(
+        initialWaitWindow: const Duration(milliseconds: 20),
+        historyProbeTimeout: const Duration(milliseconds: 60),
+        panAuthStatusRunner: () async => const <String>{},
+        enabledProvidersRunner: () async => const <String>{
+          'csp-hist-slow',
+          'vod-fast',
+        },
+        historyRunner: ({limit = 100}) async => const [
+          HistoryEntry(
+            key: 'csp-hist-slow:30',
+            provider: 'csp-hist-slow',
+            nativeId: '30',
+            title: '沉默的真相',
+            episodeTitle: '第3集',
+            watchedAt: 9900,
+          ),
+        ],
+        progressRunner: (_, _) async => null,
+        searchRunner: (_, onEvent) async {
+          onEvent(
+            const SearchStreamEvent(
+              kind: SearchEventKind.hit,
+              provider: 'vod-fast',
+              providerName: '快速备用源',
+              items: [MediaItem(id: 'vod-fast:31', title: '沉默的真相')],
+            ),
+          );
+          onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+        },
+        detailRunner: (provider, id) async {
+          if (provider == 'csp-hist-slow') {
+            return slowDetailGate.future;
+          }
+          return MediaDetail(
+            id: '$provider:$id',
+            title: '沉默的真相',
+            episodes: const [Episode(id: 'ep-f1', title: '第1集', index: 1)],
+          );
+        },
+        resolveRunner: (_, _, {req}) async => const [
+          StreamCandidate(url: 'https://cdn.example.com/truth.m3u8'),
+        ],
+      );
+      final timeoutRes = await timeoutResolver.resolve(
+        const MediaItem(id: 'csp-douban:806', title: '沉默的真相'),
+      );
+      expect(timeoutRes.isSuccess, isTrue);
+      expect(timeoutRes.match!.provider, 'vod-fast');
+      expect(
+        timeoutRes.triedAttempts.any(
+          (a) => a.provider == 'csp-hist-slow' && a.reason == '获取详情超时',
+        ),
+        isTrue,
+      );
+    });
+
+    test('i) 目标源详情封面缺失或为空白时回退入口海报或历史封面并补齐 detail.cover', () async {
+      const entryCover = 'https://img.example.com/douban-entry.jpg';
+      const historyCover = 'https://img.example.com/history-poster.jpg';
+
+      final fallbackResolver = DoubanAutoPlayResolver(
+        initialWaitWindow: const Duration(milliseconds: 20),
+        panAuthStatusRunner: () async => const <String>{},
+        searchRunner: (_, onEvent) async {
+          onEvent(
+            const SearchStreamEvent(
+              kind: SearchEventKind.hit,
+              provider: 'vod-no-cover',
+              providerName: '缺图源',
+              items: [
+                MediaItem(id: 'vod-no-cover:1', title: '哪吒', cover: '   '),
+              ],
+            ),
+          );
+          onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+        },
+        detailRunner: (provider, id) async => MediaDetail(
+          id: '$provider:$id',
+          title: '哪吒',
+          cover: '   ',
+          episodes: const [Episode(id: 'ep-1', title: '正片', index: 1)],
+        ),
+        resolveRunner: (_, _, {req}) async => const [
+          StreamCandidate(url: 'https://cdn.example.com/nezha.m3u8'),
+        ],
+      );
+
+      final res1 = await fallbackResolver.resolve(
+        const MediaItem(
+          id: 'csp-douban:901',
+          title: '哪吒',
+          cover: entryCover,
+        ),
+      );
+      expect(res1.isSuccess, isTrue);
+      expect(res1.match!.cover, entryCover);
+      expect(res1.match!.detail.cover, entryCover);
+
+      final historyCoverResolver = DoubanAutoPlayResolver(
+        panAuthStatusRunner: () async => const <String>{},
+        enabledProvidersRunner: () async => const <String>{'csp-hist'},
+        historyRunner: ({limit = 100}) async => const [
+          HistoryEntry(
+            key: 'csp-hist:902',
+            provider: 'csp-hist',
+            nativeId: '902',
+            title: '长安十二时辰',
+            cover: historyCover,
+            episodeTitle: '第1集',
+            watchedAt: 5000,
+          ),
+        ],
+        progressRunner: (_, _) async => null,
+        detailRunner: (provider, id) async => MediaDetail(
+          id: '$provider:$id',
+          title: '长安十二时辰',
+          episodes: const [Episode(id: 'ep-1', title: '第1集', index: 1)],
+        ),
+        resolveRunner: (_, _, {req}) async => const [
+          StreamCandidate(url: 'https://cdn.example.com/ca.m3u8'),
+        ],
+      );
+
+      final res2 = await historyCoverResolver.resolve(
+        const MediaItem(
+          id: 'csp-douban:902',
+          title: '长安十二时辰',
+          cover: entryCover,
+        ),
+      );
+      expect(res2.isSuccess, isTrue);
+      expect(res2.match!.cover, historyCover);
+      expect(res2.match!.detail.cover, historyCover);
     });
   });
 

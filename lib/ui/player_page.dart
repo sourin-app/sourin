@@ -851,6 +851,7 @@ class PlayerPage extends StatefulWidget {
     required this.id,
     required this.title,
     this.cover,
+    this.fallbackCover,
     this.episodeId,
     this.episodeTitle,
     this.initialCachedIdentity,
@@ -956,6 +957,7 @@ class PlayerPage extends StatefulWidget {
   final String id;
   final String title;
   final String? cover;
+  final String? fallbackCover;
   final String? episodeId;
   final String? episodeTitle;
   final CachedPlaybackIdentity? initialCachedIdentity;
@@ -2923,6 +2925,18 @@ class _PlayerPageState extends State<PlayerPage>
   ///    求值时机不同 —— 但那个写法同样脆弱，这里按报错提示改成显式赋值。
   String? _cover;
 
+  final Set<String> _coverBackfilledKeys = <String>{};
+
+  String? _nonEmptyCover(String? raw) {
+    final trimmed = raw?.trim();
+    return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+  }
+
+  String? get _effectiveCover =>
+      _nonEmptyCover(_cover) ??
+      _nonEmptyCover(widget.cover) ??
+      _nonEmptyCover(widget.fallbackCover);
+
   /// 当前**站点**的显示名（task-32）
   ///
   /// ══════════════════════════════════════════════════════════════════
@@ -4622,7 +4636,8 @@ class _PlayerPageState extends State<PlayerPage>
      *    `late String? _cover = widget.cover;` —— 那个写法会报
      *    `implicit_this_reference_in_initializer`（实测 analyze 报过）。
      */
-    _cover = widget.cover;
+    _cover =
+        _nonEmptyCover(widget.cover) ?? _nonEmptyCover(widget.fallbackCover);
     /*
      * ★ 把当前 state 登记给探针（2026-09-25）
      *
@@ -6860,6 +6875,30 @@ class _PlayerPageState extends State<PlayerPage>
       // ★ Owner 缺陷④：画面真的出帧 ⇒ 输出层是活的，看门狗判决作废
       _videoOutputDead = false;
     });
+    unawaited(_backfillHistoryCoverIfMissing());
+  }
+
+  Future<void> _backfillHistoryCoverIfMissing() async {
+    if (_isLive || _provider == 'push-link') return;
+    final cover = _effectiveCover;
+    if (cover == null) return;
+    final key = '$_provider::$_contentId';
+    if (!_coverBackfilledKeys.add(key)) return;
+    try {
+      final existing = await SourinApi.getProgress(_provider, _contentId);
+      if (existing == null) return;
+      if (existing.cover != null && existing.cover!.trim().isNotEmpty) return;
+      final title = existing.title.trim().isNotEmpty
+          ? existing.title
+          : _liveTitle;
+      await SourinApi.patchProgressMetadata(
+        existing,
+        title: title,
+        cover: cover,
+      );
+    } catch (e) {
+      AppLog.write('PLAY', '补写历史封面失败: $e');
+    }
   }
 
   String? _loopbackDiagnosticUriForError(String error) {
@@ -13040,7 +13079,7 @@ class _PlayerPageState extends State<PlayerPage>
          *   取哪个都对；用 `??`/空串判断兜底只是让"没走详情页的路径"也正确。
          */
         title: _title.isNotEmpty ? _title : widget.title,
-        cover: _cover ?? widget.cover,
+        cover: _effectiveCover,
         episodeId: ep?.id ?? _unlistedEpisodeId,
         episodeTitle: ep?.title ?? _unlistedEpisodeTitle,
         position: pos,
@@ -14137,6 +14176,8 @@ class _PlayerPageState extends State<PlayerPage>
        *    把已经正确的标题**清成空串**。
        */
       if (req.title.isNotEmpty) _title = req.title;
+      final reqCover = _nonEmptyCover(req.cover);
+      if (reqCover != null) _cover = reqCover;
       _streams = [];
       _current = null;
       _skipMarker = null;
@@ -14310,8 +14351,9 @@ class _PlayerPageState extends State<PlayerPage>
   @override
   void updateDisplayTitle(String title, {String? cover}) {
     final newTitle = (title.isNotEmpty && title != _title) ? title : null;
-    final newCover = (cover != null && cover.isNotEmpty && cover != _cover)
-        ? cover
+    final trimmedCover = _nonEmptyCover(cover);
+    final newCover = (trimmedCover != null && trimmedCover != _cover)
+        ? trimmedCover
         : null;
     if (newTitle == null && newCover == null) return;
     debugPrint(
@@ -14324,6 +14366,9 @@ class _PlayerPageState extends State<PlayerPage>
       if (newTitle != null) _title = newTitle;
       if (newCover != null) _cover = newCover;
     });
+    if (newCover != null && _sawFirstFrame) {
+      unawaited(_backfillHistoryCoverIfMissing());
+    }
   }
 
   /// ★★★ 当前**正在播**的剧集 id（`MediaSession` 的实现，2026-09-26 第二轮）
@@ -14900,7 +14945,7 @@ class _PlayerPageState extends State<PlayerPage>
       outroEnd: _skipMarker?.outroEnd,
       autoSkip: _autoSkip,
       // ★ 手机端遥控页新增的几项（见 rust 侧 RemoteState 的同名字段注释）
-      cover: _cover,
+      cover: _effectiveCover,
       isLive: _isLive,
       liveChannelId: _liveChannelId ?? '',
       // 直播频道列表：与「所有直播」抽屉同一个取值入口（`onLiveChannels`），

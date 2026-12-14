@@ -349,4 +349,135 @@ void main() {
     expect(played.single.resumePosition, 615);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('3. 未登录网盘源保留展示并标注需登录，复用搜索缓存且支持刷新绕过，播放时封面兜底回退入口海报', (
+    tester,
+  ) async {
+    const entryCover = 'https://img.example.com/entry-cover.jpg';
+    var searchCalls = 0;
+    final played = <DoubanAutoPlayMatch>[];
+
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async => MediaDetail(
+        id: '$provider:$id',
+        title: '热辣滚烫',
+        cover: '   ',
+        episodes: [Episode(id: 'ep-$provider-1', title: '正片', index: 1)],
+      ),
+    );
+
+    Widget buildPage({Key? key}) => _host(
+      WorkSourceDetailPage(
+        key: key,
+        item: const MediaItem(
+          id: 'csp-douban:700',
+          provider: 'csp-douban',
+          title: '热辣滚烫',
+          cover: entryCover,
+        ),
+        resolver: resolver,
+        panAuthStatusRunner: () async => const <String>{'quark'},
+        historyRunner: ({limit = 100}) async => const [],
+        favoritesRunner: () async => const [],
+        providerNameRunner: (id) async => switch (id) {
+          'csp-direct' => '直链影视',
+          'csp-pan-quark' => '夸克片库',
+          'csp-pan-baidu' => '百度片库',
+          _ => id,
+        },
+        searchRunner: (keyword, onEvent) async {
+          searchCalls++;
+          onEvent(
+            const SearchStreamEvent(
+              kind: SearchEventKind.hit,
+              provider: 'csp-direct',
+              providerName: '直链影视',
+              items: [MediaItem(id: 'csp-direct:1', title: '热辣滚烫')],
+            ),
+          );
+          onEvent(
+            const SearchStreamEvent(
+              kind: SearchEventKind.hit,
+              provider: 'csp-pan-quark',
+              providerName: '夸克片库',
+              items: [MediaItem(id: 'csp-pan-quark:2', title: '热辣滚烫')],
+            ),
+          );
+          onEvent(
+            const SearchStreamEvent(
+              kind: SearchEventKind.hit,
+              provider: 'csp-pan-baidu',
+              providerName: '百度片库',
+              items: [MediaItem(id: 'csp-pan-baidu:3', title: '热辣滚烫')],
+            ),
+          );
+          onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+        },
+        onPlayEpisode: played.add,
+      ),
+    );
+
+    await tester.pumpWidget(buildPage(key: const ValueKey<String>('page-1')));
+    await tester.pumpAndSettle();
+
+    expect(searchCalls, 1);
+    expect(
+      find.byKey(const ValueKey<String>('work-detail-source-csp-direct')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('work-detail-source-csp-pan-quark')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('work-detail-source-csp-pan-baidu')),
+      findsOneWidget,
+    );
+
+    // 未登录百度网盘展示「需登录」提示，已登录夸克与直链源不展示
+    final baiduHint = find.byKey(
+      const ValueKey<String>('work-detail-pan-login-hint-csp-pan-baidu'),
+    );
+    expect(baiduHint, findsOneWidget);
+    expect(
+      find.descendant(of: baiduHint, matching: find.text('需登录')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(
+        const ValueKey<String>('work-detail-pan-login-hint-csp-pan-quark'),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.byKey(
+        const ValueKey<String>('work-detail-pan-login-hint-csp-direct'),
+      ),
+      findsNothing,
+    );
+
+    // 目标源详情封面为空白时，点击播放自动回退入口封面并补齐 detail.cover
+    await tester.tap(
+      find.byKey(const ValueKey<String>('work-detail-primary-play')),
+    );
+    await tester.pumpAndSettle();
+    expect(played.length, 1);
+    expect(played.single.cover, entryCover);
+    expect(played.single.detail.cover, entryCover);
+
+    // 重新进入同片名详情页直接复用内存搜索缓存，不重复扇出搜索
+    await tester.pumpWidget(buildPage(key: const ValueKey<String>('page-2')));
+    await tester.pumpAndSettle();
+    expect(searchCalls, 1);
+    expect(
+      find.byKey(const ValueKey<String>('work-detail-source-csp-pan-baidu')),
+      findsOneWidget,
+    );
+
+    // 点击刷新按钮强制绕过缓存重新检索
+    await tester.tap(find.byKey(const ValueKey<String>('work-detail-refresh')));
+    await tester.pumpAndSettle();
+    expect(searchCalls, 2);
+    expect(tester.takeException(), isNull);
+  });
 }

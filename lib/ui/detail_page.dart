@@ -875,6 +875,7 @@ class DetailPage extends StatefulWidget {
     this.onPlayLocalEpisode,
     this.localTitle,
     this.localCover,
+    this.fallbackCover,
     this.localEpisodes = const <LocalEpisodeRef>[],
     this.onLocalEpisodesChanged,
     this.localMeta,
@@ -1013,6 +1014,9 @@ class DetailPage extends StatefulWidget {
   /// ⚠️ 它**不是**下载时记录的封面一定存在：本地播放的前提就是没有旁文件
   ///    （shell.dart:4773）。真拿到了才会显示，否则走标题首字占位。
   final String? localCover;
+
+  /// 入口海报或历史封面兜底：当目标源详情缺图或加载失败时用于回退展示。
+  final String? fallbackCover;
 
   /// ★ task-12 ⑤：本地模式下**已下载的集**（一集一个文件）
   ///
@@ -3388,7 +3392,11 @@ class _DetailPageState extends State<DetailPage> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _Cover(detail: d, width: 112),
+              _Cover(
+                detail: d,
+                width: 112,
+                fallbackCover: widget.fallbackCover,
+              ),
               const SizedBox(height: Sp.x4),
               info(),
             ],
@@ -3416,7 +3424,11 @@ class _DetailPageState extends State<DetailPage> {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _Cover(detail: d, width: coverW),
+                  _Cover(
+                    detail: d,
+                    width: coverW,
+                    fallbackCover: widget.fallbackCover,
+                  ),
                   SizedBox(width: w >= 420 ? Sp.x4 : Sp.x4),
                   // ★ 只有"标题 + 徽章"跟着封面并排
                   Expanded(child: info(part: _InfoPart.head)),
@@ -3433,7 +3445,11 @@ class _DetailPageState extends State<DetailPage> {
         return Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _Cover(detail: d, width: widget.compactHeader ? 138.0 : 212.0),
+            _Cover(
+              detail: d,
+              width: widget.compactHeader ? 138.0 : 212.0,
+              fallbackCover: widget.fallbackCover,
+            ),
             const SizedBox(width: Sp.x6),
             Expanded(child: info()),
           ],
@@ -4441,7 +4457,11 @@ List<String> _metaFallbackBadges(Map<String, dynamic> meta) {
 }
 
 class _Cover extends StatelessWidget {
-  const _Cover({required this.detail, required this.width});
+  const _Cover({
+    required this.detail,
+    required this.width,
+    this.fallbackCover,
+  });
 
   /// 这个封面是**本地文件**还是**网络 URL**
   ///
@@ -4477,6 +4497,7 @@ class _Cover extends StatelessWidget {
 
   final MediaDetail detail;
   final double width;
+  final String? fallbackCover;
 
   @override
   Widget build(BuildContext context) {
@@ -4496,6 +4517,51 @@ class _Cover extends StatelessWidget {
      *    若各算各的，就又造出一种新的不一致。
      */
     final coverH = width / AppMetrics.posterAspect;
+    final primaryCover = detail.cover?.trim();
+    final backupCover = fallbackCover?.trim();
+    final effectivePrimary =
+        (primaryCover != null && primaryCover.isNotEmpty)
+        ? primaryCover
+        : ((backupCover != null && backupCover.isNotEmpty) ? backupCover : null);
+    final secondaryFallback =
+        (primaryCover != null &&
+            primaryCover.isNotEmpty &&
+            backupCover != null &&
+            backupCover.isNotEmpty &&
+            backupCover != primaryCover)
+        ? backupCover
+        : null;
+    Widget initialPlaceholder() => Center(
+      child: Text(
+        detail.title.isEmpty ? '?' : detail.title.characters.first,
+        style: TextStyle(
+          fontSize: FontSizes.display * 0.6,
+          color: colors.onSurfaceVariant.withValues(alpha: 0.5),
+        ),
+      ),
+    );
+    Widget buildCoverLayer(String source, {Widget? fallback}) {
+      if (_isLocalCover(source)) {
+        return Image.file(
+          File(source),
+          fit: BoxFit.cover,
+          cacheHeight: coverDecodeHeightFor(
+            context,
+            layoutWidth: width,
+            layoutHeight: coverH,
+          ),
+          errorBuilder: (_, __, ___) => fallback ?? initialPlaceholder(),
+        );
+      }
+      return coverImage(
+        context,
+        url: source,
+        layoutWidth: width,
+        layoutHeight: coverH,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => fallback ?? initialPlaceholder(),
+      );
+    }
     return SizedBox(
       width: width,
       child: AspectRatio(
@@ -4512,76 +4578,15 @@ class _Cover extends StatelessWidget {
                   alpha: AppColors.posterPlaceholderAlpha,
                 ),
               ),
-              /*
-               * ★ Owner ３：本地页的封面是**磁盘上那张图**（断网也能看见）
-               * ```dart
-               * Image.network(‘C:\...\_sourin-cover.jpg’)  → 网络协议，离线拿不到。
-               * ```
-               * ⇒ 本地路径走 `Image.file`。判据是「能被解析成本地路径」，
-               *   而不是 provider == local（那只是一个字符串常量）。
-               */
-              if (_isLocalCover(detail.cover))
-                Image.file(
-                  File(detail.cover!),
-                  fit: BoxFit.cover,
-                  // ★ 本地分支没有 `layoutHeight` 参数机制，要自己换算成
-                  //   `cacheHeight`；用与网络分支**同一个** `coverH`（见上）。
-                  //   ⚠️ 不要再给 `cacheWidth`：两者互斥，同时给会把图拉伸变形
-                  //   （`cover_image.dart:196-206`）。
-                  cacheHeight: coverDecodeHeightFor(
-                    context,
-                    layoutWidth: width,
-                    layoutHeight: coverH,
-                  ),
-                  errorBuilder: (_, __, ___) => Center(
-                    child: Text(
-                      detail.title.isEmpty
-                          ? '?'
-                          : detail.title.characters.first,
-                      style: TextStyle(
-                        fontSize: FontSizes.display * 0.6,
-                        color: colors.onSurfaceVariant.withValues(alpha: 0.5),
-                      ),
-                    ),
-                  ),
-                )
-              else if (detail.cover != null && detail.cover!.isNotEmpty)
-                coverImage(
-                  context,
-                  url: detail.cover!,
-                  // 本组件自己就带 `width` 字段（三个调用点分别传 112 / coverW / 212）
-                  layoutWidth: width,
-                  // ★ 与本地分支**同一个** `coverH`（见 build 顶部）——
-                  //   网络分支则靠 `coverImage` 把它翻成 `cacheHeight`。
-                  layoutHeight: coverH,
-                  fit: BoxFit.cover,
-                  // ★ 封面 URL 非空但加载失败时也要画首字 —— 语义与 PosterCard
-                  //   （task-63：!_loaded || _failed 都画首字）一致。
-                  //   改之前这里返回 SizedBox.shrink() ⇒ 148×222 的空灰框里
-                  //   什么都不画（真机像素扫描 inkpx=0），与「压根没有封面」
-                  //   那条分支表现不同，同一件事两种 UI。
-                  errorBuilder: (_, __, ___) => Center(
-                    child: Text(
-                      detail.title.isEmpty
-                          ? '?'
-                          : detail.title.characters.first,
-                      style: TextStyle(
-                        fontSize: FontSizes.display * 0.6,
-                        color: colors.onSurfaceVariant.withValues(alpha: 0.5),
-                      ),
-                    ),
-                  ),
+              if (effectivePrimary != null)
+                buildCoverLayer(
+                  effectivePrimary,
+                  fallback: secondaryFallback != null
+                      ? buildCoverLayer(secondaryFallback)
+                      : null,
                 )
               else
-                Center(
-                  child: Text(
-                    detail.title.isEmpty ? '?' : detail.title.characters.first,
-                    style: TextStyle(
-                      fontSize: FontSizes.display * 0.6,
-                      color: colors.onSurfaceVariant.withValues(alpha: 0.5),
-                    ),
-                  ),
-                ),
+                initialPlaceholder(),
             ],
           ),
         ),

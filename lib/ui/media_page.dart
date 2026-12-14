@@ -951,7 +951,11 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
      * ```
      * 而本方法手里**正好**有 `d.cover` ⇒ 一次送达（理由见 `MediaSession` 的文档）。
      */
-    _session?.updateDisplayTitle(d.title, cover: d.cover);
+    final resolvedCover =
+        (d.cover != null && d.cover!.trim().isNotEmpty)
+        ? d.cover
+        : widget.cover;
+    _session?.updateDisplayTitle(d.title, cover: resolvedCover);
 
     /*
      * ★★★ 2026-09-26 第二轮：**回填剧集列表**（Owner「上一集 下一集」的前提）
@@ -1660,6 +1664,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
       id: _contentId,
       title: widget.title,
       cover: widget.cover,
+      fallbackCover: widget.cover,
       episodeId: widget.episodeId,
       episodeTitle: widget.episodeTitle,
       initialCachedIdentity: widget.initialCachedIdentity,
@@ -1778,6 +1783,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
       localFile: _resolvedLocalPath,
       localTitle: widget.title,
       localCover: widget.cover,
+      fallbackCover: widget.cover,
       localMeta: widget.localMeta,
       localEpisodeCount: _resolvedLocalPath == null ? 0 : _localEpisodeRefs.length,
       localEpisodes: _resolvedLocalPath == null

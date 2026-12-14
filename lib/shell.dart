@@ -194,6 +194,16 @@ import './design/icons/app_icons.dart';
 final bool kIsDesktop =
     Platform.isWindows || Platform.isMacOS || Platform.isLinux;
 
+const double kMacOsImmersiveTitleBarInset = 28.0;
+
+bool usesImmersiveMacOsTitleBarForPlatform({TargetPlatform? platformOverride}) {
+  final override = platformOverride ?? debugDefaultTargetPlatformOverride;
+  if (override != null) {
+    return override == TargetPlatform.macOS;
+  }
+  return Platform.isMacOS;
+}
+
 /// macOS uses its native NSWindow title bar; Windows and Linux render the
 /// custom Flutter caption bar.
 bool usesCustomTitleBarForPlatform({TargetPlatform? platformOverride}) {
@@ -4870,11 +4880,20 @@ class _ShellPageState extends State<ShellPage>
                * ⚠️ 包的是**整个三元**（错误页那一支也要安全区）——
                *    核心启动失败时错误页同样会顶到状态栏下面。
                */
-      child: SafeArea(
-        top: true,
-        bottom: false,
-        left: false,
-        right: false,
+      child: ValueListenableBuilder<HomeLayoutMode>(
+        valueListenable: HomeModeStore.current,
+        builder: (context, homeMode, child) => SafeArea(
+          // On macOS cinema home, let the hero backdrop bleed under the native
+          // transparent title bar; all other tabs and classic mode respect top inset.
+          top: !(usesImmersiveMacOsTitleBarForPlatform() &&
+              widget.coreError == null &&
+              _tab == AppTab.home &&
+              homeMode == HomeLayoutMode.cinema),
+          bottom: false,
+          left: false,
+          right: false,
+          child: child!,
+        ),
         child: widget.coreError != null
             /*
                    * ★★ 核心启动失败 → 内容区**整体**换成错误页（任务 AM）
@@ -6397,7 +6416,49 @@ class _TitleBarHostState extends State<_TitleBarHost>
   @override
   Widget build(BuildContext context) {
     // Native title bar platforms (macOS, mobile) render no custom caption bar.
-    if (!usesCustomTitleBarForPlatform()) return widget.child;
+    if (!usesCustomTitleBarForPlatform()) {
+      if (!usesImmersiveMacOsTitleBarForPlatform()) return widget.child;
+      final mq = MediaQuery.of(context);
+      final topInset = mq.padding.top > kMacOsImmersiveTitleBarInset
+          ? mq.padding.top
+          : kMacOsImmersiveTitleBarInset;
+      final viewTopInset = mq.viewPadding.top > kMacOsImmersiveTitleBarInset
+          ? mq.viewPadding.top
+          : kMacOsImmersiveTitleBarInset;
+      return MediaQuery(
+        data: mq.copyWith(
+          padding: mq.padding.copyWith(top: topInset),
+          viewPadding: mq.viewPadding.copyWith(top: viewTopInset),
+        ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            widget.child,
+            Positioned(
+              top: 0,
+              left: 78,
+              right: 0,
+              height: kMacOsImmersiveTitleBarInset,
+              child: GestureDetector(
+                key: const ValueKey('macos-immersive-drag-strip'),
+                behavior: HitTestBehavior.translucent,
+                onPanStart: (_) {
+                  unawaited(windowManager.startDragging());
+                },
+                onDoubleTap: () async {
+                  final max = await windowManager.isMaximized();
+                  if (max) {
+                    await windowManager.unmaximize();
+                  } else {
+                    await windowManager.maximize();
+                  }
+                },
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     /*
      * ══════════════════════════════════════════════════════════════════

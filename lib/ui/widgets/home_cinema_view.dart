@@ -4,6 +4,7 @@ import 'dart:ui' as ui_fx;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/media_badge_formatter.dart';
 import '../../core/models.dart';
 import '../../core/provider_display.dart';
 import '../../core/source_origin_display.dart';
@@ -407,6 +408,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
                     const SizedBox(height: Sp.x3),
                     _CinemaPosterRail(
                       sectionId: entry.section.id,
+                      sectionTitle: entry.section.title,
                       items: items,
                       loading: loadingSection,
                       activeHeroId: activeHero?.id,
@@ -544,6 +546,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
                         'home-cinema-poster-${entry.section.id}-${item.id}',
                       ),
                       item: item,
+                      sectionTitle: entry.section.title,
                       width: cardWidth,
                       featured: item.id == activeHeroId,
                       onHover: () => _selectHero(item),
@@ -630,10 +633,10 @@ class _CinemaHeroStage extends StatelessWidget {
     final isDark = colors.brightness == Brightness.dark;
     final screenSize = MediaQuery.sizeOf(context);
     final isNarrow = screenSize.width <= Layout.narrowBreakpoint;
-    final heroHeight = math.min(
-      400.0,
-      math.max(290.0, screenSize.height * 0.42),
-    );
+    final topSafeInset = MediaQuery.paddingOf(context).top;
+    final heroHeight = isNarrow
+        ? (screenSize.height * 0.42).clamp(290.0, 400.0)
+        : (screenSize.height * 0.48).clamp(380.0, 520.0);
     final bg = theme.scaffoldBackgroundColor;
     final contentInset =
         Layout.horizontalInsetOf(context) + Layout.contentInsetOf(context);
@@ -663,8 +666,9 @@ class _CinemaHeroStage extends StatelessWidget {
                 stageWidth >= 680 &&
                 coverUrl != null &&
                 coverUrl.isNotEmpty;
-            final sidePosterHeight =
-                (heroHeight - Sp.x5 * 2).clamp(180.0, 290.0);
+            final sidePosterHeight = (heroHeight - topSafeInset - Sp.x5 * 2)
+                .clamp(210.0, 340.0)
+                .toDouble();
             final sidePosterWidth = sidePosterHeight * (2 / 3);
             return Stack(
               fit: StackFit.expand,
@@ -684,6 +688,7 @@ class _CinemaHeroStage extends StatelessWidget {
                             layoutWidth: stageWidth,
                             layoutHeight: heroHeight,
                             fit: BoxFit.cover,
+                            alignment: const Alignment(0, -0.25),
                             preferHighRes: true,
                             errorBuilder: (_, __, ___) => _HeroFallbackBackdrop(
                               isDark: isDark,
@@ -697,7 +702,7 @@ class _CinemaHeroStage extends StatelessWidget {
                               sigmaY: 28,
                             ),
                             child: Opacity(
-                              opacity: isDark ? 0.42 : 0.34,
+                              opacity: isDark ? 0.46 : 0.36,
                               child: coverImage(
                                 context,
                                 url: coverUrl,
@@ -730,9 +735,9 @@ class _CinemaHeroStage extends StatelessWidget {
                         bg.withValues(
                           alpha: hasWideBackdrop
                               ? (isDark ? 0.56 : 0.60)
-                              : (isDark ? 0.72 : 0.76),
+                              : (isDark ? 0.62 : 0.68),
                         ),
-                        bg.withValues(alpha: hasWideBackdrop ? 0.0 : 0.24),
+                        bg.withValues(alpha: hasWideBackdrop ? 0.0 : 0.14),
                       ],
                     ),
                   ),
@@ -761,7 +766,7 @@ class _CinemaHeroStage extends StatelessWidget {
                 Padding(
                   padding: EdgeInsets.fromLTRB(
                     contentInset.left,
-                    Sp.x4,
+                    topSafeInset + Sp.x4,
                     contentInset.right,
                     Sp.x5,
                   ),
@@ -826,110 +831,53 @@ class _CinemaHeroStage extends StatelessWidget {
                                   ),
                                 ],
                                 const SizedBox(height: Sp.x3),
-                                SizedBox(
-                                  width: double.infinity,
-                                  child: Wrap(
-                                    alignment: WrapAlignment.spaceBetween,
-                                    crossAxisAlignment:
-                                        WrapCrossAlignment.center,
-                                    spacing: Sp.x2,
-                                    runSpacing: Sp.x2,
-                                    children: [
-                                      Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          ui.FilledButton.icon(
-                                            key: const ValueKey(
-                                              'home-cinema-hero-play',
-                                            ),
-                                            onPressed: onPlay,
-                                            icon: const Icon(
-                                              AppIcons.play_arrow,
-                                              size: 18,
-                                            ),
-                                            label: Text(actionLabel),
-                                            style: ui.FilledButton.styleFrom(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                horizontal: Sp.x5,
-                                                vertical: 10,
-                                              ),
-                                              minimumSize: const Size(0, 40),
-                                              shape: const StadiumBorder(),
-                                              textStyle: const TextStyle(
-                                                fontSize: FontSizes.sm,
-                                                fontWeight: FontWeights.semibold,
-                                                letterSpacing: 0,
-                                              ),
-                                            ),
-                                          ),
-                                          if (onToggleFavorite != null) ...[
-                                            const SizedBox(width: Sp.x2),
-                                            _HeroCircleIconButton(
-                                              key: const ValueKey(
-                                                'home-cinema-hero-fav',
-                                              ),
-                                              icon: isFavorited
-                                                  ? AppIcons.star
-                                                  : AppIcons.star_border,
-                                              tooltip:
-                                                  isFavorited ? '取消收藏' : '收藏',
-                                              active: isFavorited,
-                                              activeColor: AppColors.badge,
-                                              onTap: onToggleFavorite!,
-                                            ),
-                                          ],
-                                        ],
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    ui.FilledButton.icon(
+                                      key: const ValueKey(
+                                        'home-cinema-hero-play',
                                       ),
-                                      if (counterText != null)
-                                        Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            _HeroCircleIconButton(
-                                              key: const ValueKey(
-                                                'home-cinema-hero-prev',
-                                              ),
-                                              icon: AppIcons.chevron_left,
-                                              tooltip: '上一部',
-                                              size: 34,
-                                              iconSize: 18,
-                                              onTap: onPrev,
-                                            ),
-                                            Padding(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                horizontal: Sp.x2,
-                                              ),
-                                              child: Text(
-                                                counterText,
-                                                style: TextStyle(
-                                                  fontSize: FontSizes.cap,
-                                                  fontWeight:
-                                                      FontWeights.semibold,
-                                                  letterSpacing: 0,
-                                                  color:
-                                                      colors.onSurfaceVariant,
-                                                  fontFeatures: const [
-                                                    FontFeature
-                                                        .tabularFigures(),
-                                                  ],
-                                                ),
-                                              ),
-                                            ),
-                                            _HeroCircleIconButton(
-                                              key: const ValueKey(
-                                                'home-cinema-hero-next',
-                                              ),
-                                              icon: AppIcons.chevron_right,
-                                              tooltip: '下一部',
-                                              size: 34,
-                                              iconSize: 18,
-                                              onTap: onNext,
-                                            ),
-                                          ],
+                                      onPressed: onPlay,
+                                      icon: const Icon(
+                                        AppIcons.play_arrow,
+                                        size: 16,
+                                      ),
+                                      label: Text(actionLabel),
+                                      style: ui.FilledButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: Sp.x4,
+                                          vertical: 6,
                                         ),
+                                        minimumSize: const Size(0, 34),
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                        shape: const StadiumBorder(),
+                                        textStyle: const TextStyle(
+                                          fontSize: FontSizes.cap,
+                                          fontWeight: FontWeight.w500,
+                                          letterSpacing: 0,
+                                        ),
+                                      ),
+                                    ),
+                                    if (onToggleFavorite != null) ...[
+                                      const SizedBox(width: Sp.x2),
+                                      _HeroCircleIconButton(
+                                        key: const ValueKey(
+                                          'home-cinema-hero-fav',
+                                        ),
+                                        icon: isFavorited
+                                            ? AppIcons.star
+                                            : AppIcons.star_border,
+                                        tooltip: isFavorited ? '取消收藏' : '收藏',
+                                        size: 32,
+                                        iconSize: 17,
+                                        active: isFavorited,
+                                        activeColor: AppColors.badge,
+                                        onTap: onToggleFavorite!,
+                                      ),
                                     ],
-                                  ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -977,6 +925,69 @@ class _CinemaHeroStage extends StatelessWidget {
                     ],
                   ),
                 ),
+                if (counterText != null)
+                  Positioned(
+                    right: contentInset.right,
+                    bottom: Sp.x3,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: (isDark
+                                ? const Color(0xFF141519)
+                                : const Color(0xFFFFFFFF))
+                            .withValues(alpha: isDark ? 0.56 : 0.72),
+                        borderRadius: Radii.rFull,
+                        border: Border.all(
+                          color: colors.outlineVariant.withValues(
+                            alpha: isDark ? 0.30 : 0.55,
+                          ),
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 2,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _HeroCircleIconButton(
+                              key: const ValueKey('home-cinema-hero-prev'),
+                              icon: AppIcons.chevron_left,
+                              tooltip: '上一部',
+                              size: 26,
+                              iconSize: 15,
+                              subtle: true,
+                              onTap: onPrev,
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              child: Text(
+                                counterText,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                  letterSpacing: 0,
+                                  color: colors.onSurfaceVariant,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            _HeroCircleIconButton(
+                              key: const ValueKey('home-cinema-hero-next'),
+                              icon: AppIcons.chevron_right,
+                              tooltip: '下一部',
+                              size: 26,
+                              iconSize: 15,
+                              subtle: true,
+                              onTap: onNext,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             );
           },
@@ -1083,6 +1094,7 @@ class _HeroCircleIconButton extends StatelessWidget {
     this.size = 40,
     this.iconSize = 20,
     this.active = false,
+    this.subtle = false,
     this.activeColor,
   });
 
@@ -1092,18 +1104,25 @@ class _HeroCircleIconButton extends StatelessWidget {
   final double size;
   final double iconSize;
   final bool active;
+  final bool subtle;
   final Color? activeColor;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final isDark = colors.brightness == Brightness.dark;
-    final tint = active ? (activeColor ?? colors.primary) : colors.onSurface;
-    final bg = (isDark ? const Color(0xFF1C1D21) : const Color(0xFFFFFFFF))
-        .withValues(alpha: isDark ? 0.80 : 0.88);
-    final border = active
-        ? tint.withValues(alpha: 0.50)
-        : colors.outlineVariant.withValues(alpha: isDark ? 0.45 : 0.75);
+    final tint = active
+        ? (activeColor ?? colors.primary)
+        : (subtle ? colors.onSurfaceVariant : colors.onSurface);
+    final bg = subtle
+        ? Colors.transparent
+        : (isDark ? const Color(0xFF1C1D21) : const Color(0xFFFFFFFF))
+            .withValues(alpha: isDark ? 0.80 : 0.88);
+    final border = subtle
+        ? Colors.transparent
+        : (active
+            ? tint.withValues(alpha: 0.50)
+            : colors.outlineVariant.withValues(alpha: isDark ? 0.45 : 0.75));
 
     return ui.Tooltip(
       message: tooltip,
@@ -1357,30 +1376,40 @@ class _CinemaSectionHeader extends StatelessWidget {
           ),
           if (onBrowse != null) ...[
             const SizedBox(width: Sp.x2),
-            ui.TextButton(
+            Material(
               key: ValueKey('home-cinema-browse-${section.id}'),
-              onPressed: onBrowse,
-              style: ui.TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: Sp.x2,
-                  vertical: Sp.x1,
-                ),
-                minimumSize: const Size(0, 32),
-                foregroundColor: colors.onSurfaceVariant,
-              ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '查看全部',
-                    style: TextStyle(
-                      fontSize: FontSizes.sm,
-                      letterSpacing: 0,
-                    ),
+              color: Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: onBrowse,
+                borderRadius: BorderRadius.circular(6),
+                hoverColor: colors.onSurface.withValues(alpha: 0.06),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
                   ),
-                  SizedBox(width: 2),
-                  Icon(AppIcons.chevron_right, size: 16),
-                ],
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '查看全部',
+                        style: TextStyle(
+                          fontSize: 12,
+                          letterSpacing: 0,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(
+                        AppIcons.chevron_right,
+                        size: 14,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ],
@@ -1393,6 +1422,7 @@ class _CinemaSectionHeader extends StatelessWidget {
 class _CinemaPosterRail extends StatelessWidget {
   const _CinemaPosterRail({
     required this.sectionId,
+    required this.sectionTitle,
     required this.items,
     required this.loading,
     required this.activeHeroId,
@@ -1402,6 +1432,7 @@ class _CinemaPosterRail extends StatelessWidget {
   });
 
   final String sectionId;
+  final String sectionTitle;
   final List<MediaItem> items;
   final bool loading;
   final String? activeHeroId;
@@ -1463,6 +1494,7 @@ class _CinemaPosterRail extends StatelessWidget {
             return _CinemaPosterTile(
               key: ValueKey('home-cinema-poster-$sectionId-${item.id}'),
               item: item,
+              sectionTitle: sectionTitle,
               featured: item.id == activeHeroId,
               onHover: () => onHoverItem(item),
               onTap: () => onTapItem(item),
@@ -1478,6 +1510,7 @@ class _CinemaPosterTile extends StatelessWidget {
   const _CinemaPosterTile({
     super.key,
     required this.item,
+    this.sectionTitle,
     required this.featured,
     required this.onHover,
     required this.onTap,
@@ -1485,6 +1518,7 @@ class _CinemaPosterTile extends StatelessWidget {
   });
 
   final MediaItem item;
+  final String? sectionTitle;
   final bool featured;
   final VoidCallback onHover;
   final VoidCallback onTap;
@@ -1497,7 +1531,10 @@ class _CinemaPosterTile extends StatelessWidget {
         .where((badge) => _kRatingPattern.hasMatch(badge.trim()))
         .firstOrNull;
     final noteRating = _kRatingPattern.firstMatch(item.note?.trim() ?? '');
-    final releaseStatus = PosterCard.releaseStatusFor(note: item.note);
+    final releaseStatus = formatMediaStatusBadge(
+      item,
+      sectionTitle: sectionTitle,
+    );
     final rating = ratingBadge == null
         ? noteRating?.group(1)
         : _kRatingPattern.firstMatch(ratingBadge.trim())?.group(1);

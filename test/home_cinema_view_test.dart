@@ -181,7 +181,7 @@ void main() {
             final catRect = t.getRect(
               find.byKey(const ValueKey('home-cinema-cat-bar')),
             );
-            expect(heroRect.height, inInclusiveRange(290.0, 400.0));
+            expect(heroRect.height, inInclusiveRange(290.0, 520.0));
             expect(catRect.bottom, lessThan(vp.size.height));
           },
         );

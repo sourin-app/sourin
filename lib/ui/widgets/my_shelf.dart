@@ -1769,20 +1769,26 @@ class MyShelfState extends State<MyShelf> {
               // 原版 .mine__empty { padding: var(--sp-6) var(--sp-5); } 是单层
               // padding（纵向 24 / 横向 20）。改之前这里是外层 vertical Sp.x6
               // + 内层 all Sp.x5 = 纵向 88dp 包 29dp 文字，手机上白占近 1/5 屏。
-              padding: const EdgeInsets.symmetric(
-                vertical: Sp.x6,
-                horizontal: Sp.x5,
+              padding: EdgeInsets.symmetric(
+                vertical: widget.compact ? Sp.x2 : Sp.x6,
+                horizontal: widget.compact ? Sp.x4 : Sp.x5,
               ),
               decoration: BoxDecoration(
-                color: colors.surfaceContainerHighest.withValues(alpha: 0.3),
-                borderRadius: Radii.rLg,
-                border: Border.all(color: colors.outlineVariant),
+                color: colors.surfaceContainerHighest.withValues(
+                  alpha: widget.compact ? 0.18 : 0.3,
+                ),
+                borderRadius: widget.compact ? Radii.rMd : Radii.rLg,
+                border: Border.all(
+                  color: colors.outlineVariant.withValues(
+                    alpha: widget.compact ? 0.45 : 1.0,
+                  ),
+                ),
               ),
               child: Text(
                 _emptyText,
-                textAlign: TextAlign.center,
+                textAlign: widget.compact ? TextAlign.left : TextAlign.center,
                 style: TextStyle(
-                  fontSize: FontSizes.sm,
+                  fontSize: widget.compact ? FontSizes.cap : FontSizes.sm,
                   color: colors.onSurfaceVariant,
                 ),
               ),

@@ -29,11 +29,13 @@ class MainFlutterWindow: NSWindow {
     self.setContentSize(NSSize(width: 1280, height: 800))
     self.contentMinSize = NSSize(width: 900, height: 600)
     self.center()
-    // macOS keeps the native NSWindow title bar and window controls; Flutter
-    // skips _CustomTitleBar and custom rounded-corner clipping on macOS.
+    // macOS uses an immersive transparent title bar with native traffic lights
+    // while letting Flutter content extend under the title bar area.
     self.title = "源影"
-    self.titlebarAppearsTransparent = false
-    self.titleVisibility = .visible
+    self.styleMask.insert(.fullSizeContentView)
+    self.titlebarAppearsTransparent = true
+    self.titleVisibility = .hidden
+    self.isMovableByWindowBackground = false
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 

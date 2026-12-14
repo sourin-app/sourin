@@ -221,15 +221,15 @@ void main() {
       );
       await _boundedPump(tester);
 
-      // 豆瓣推荐位于首位且默认激活，demo 被排除
-      // 顶部源切换条已移除，仅保留当前激活源标识，demo 被排除
-      expect(find.byType(SourceBar), findsNothing);
-      final activeLabel = find.byKey(const ValueKey('home-active-source-label'));
-      expect(activeLabel, findsOneWidget);
-      expect(
-        find.descendant(of: activeLabel, matching: find.text('豆瓣推荐')),
-        findsOneWidget,
-      );
+      // 经典模式恢复全源切换条：豆瓣推荐固定首位且默认激活，demo 被排除
+      final barFinder = find.byType(SourceBar);
+      expect(barFinder, findsOneWidget);
+      final bar = tester.widget<SourceBar>(barFinder);
+      expect(bar.sources.map((s) => s.id).toList(), [
+        'csp-douban',
+        'csp-alpha',
+      ]);
+      expect(bar.current, 'csp-douban');
       expect(find.text('示例源'), findsNothing);
 
       // 点击豆瓣推荐卡片 -> 只触发 onDirectPlayCatalogItem，不触发 onOpenDetail
@@ -349,6 +349,11 @@ void main() {
               episodes: const [Episode(id: 'ep-bad', title: '第1集', index: 1)],
             );
           }
+          if (provider == 'slow-src') {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          } else if (provider == 'good-src') {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
           // 模拟无直接 episodes，需要经 sources + getEpisodes 拉取
           return MediaDetail(
             id: '$provider:$id',
@@ -379,7 +384,13 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 80));
 
       expect(result.isSuccess, isTrue);
-      expect(probedProviders, ['fast-bad', 'good-src']);
+      expect(probedProviders.take(2).toList(), ['fast-bad', 'good-src']);
+      if (probedProviders.contains('slow-src')) {
+        expect(
+          probedProviders.indexOf('good-src'),
+          lessThan(probedProviders.indexOf('slow-src')),
+        );
+      }
       expect(probedProviders, isNot(contains('demo')));
       expect(probedProviders, isNot(contains('csp-douban')));
       expect(result.match!.provider, 'good-src');

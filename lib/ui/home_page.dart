@@ -60,6 +60,7 @@ import '../core/ffi.dart' show HealthLease, SourinCore, userErrorText;
 import '../core/home_failure_retry.dart';
 import '../core/home_click_action.dart';
 import '../core/home_mode.dart';
+import '../core/media_badge_formatter.dart';
 import '../core/provider_display.dart';
 import '../core/json_utils.dart' show jmapOrNull, jmap, jlist;
 import '../core/snapshot_cover_codec.dart';
@@ -159,18 +160,31 @@ bool providesHomeContent(ProviderManifest p) =>
 ///
 /// ⚠️ 顺序**绝不能重排** —— 那是用户在设置页拖出来的顺序
 ///    （`provider-order.json`）。这里只做**减法**。
-List<ProviderManifest> homeSourceList(List<ProviderManifest> all) => all
-    .where(
-      (p) =>
-          p.enabled &&
-          p.working &&
-          !p.hidden &&
-          !isDemoProvider(p.id) &&
-          p.id != kTvboxAggregateId &&
-          p.kind != 'declarative' &&
-          providesHomeContent(p),
-    )
-    .toList();
+List<ProviderManifest> homeSourceList(List<ProviderManifest> all) {
+  final filtered = all
+      .where(
+        (p) =>
+            p.enabled &&
+            p.working &&
+            !p.hidden &&
+            !isDemoProvider(p.id) &&
+            p.id != kTvboxAggregateId &&
+            p.kind != 'declarative' &&
+            providesHomeContent(p),
+      )
+      .toList();
+  // 内置豆瓣源启用时固定排在首位，禁用时自然过滤消失；其余源保持原有顺序。
+  final douban = <ProviderManifest>[];
+  final others = <ProviderManifest>[];
+  for (final p in filtered) {
+    if (isBuiltinDoubanProviderId(p.id)) {
+      douban.add(p);
+    } else {
+      others.add(p);
+    }
+  }
+  return <ProviderManifest>[...douban, ...others];
+}
 
 /// 空态该说哪句话 —— **分情况**（2026-10-15 修正）
 ///
@@ -3256,21 +3270,17 @@ class HomePageState extends State<HomePage> {
                   ),
                   const SliverToBoxAdapter(child: SizedBox(height: Sp.x6)),
 
-                  // ── 经典模式精简工具栏（移除顶部源切换条，仅保留当前源标识、刷新与布局切换）──
+                  // ── 经典模式顶部吸附全源切换条（豆瓣启用时首位、禁用即消失）──
                   SliverPersistentHeader(
                     pinned: true,
-                    delegate: _StickyHomeToolbar(
-                      visible: _enabled.isNotEmpty || _providerListError,
-                      sourceLabel: () {
-                        final m = _enabled
-                            .where((s) => s.id == _currentSource)
-                            .firstOrNull;
-                        if (m == null) return '';
-                        return formatProviderDisplayName(
-                          m.name,
-                          providerId: m.id,
-                        );
-                      }(),
+                    delegate: _StickySourceBar(
+                      visibleCount: visibleSourceList(_enabled).length,
+                      child: SourceBar(
+                        key: sourceBarKey,
+                        sources: _enabled,
+                        current: _currentSource,
+                        onSelect: _switchSource,
+                      ),
                       refreshing: _manualRefreshes.contains(_currentSource),
                       onRefresh: _currentSource.isEmpty
                           ? null
@@ -3412,98 +3422,6 @@ class HomePageState extends State<HomePage> {
 /// 显式给 GlobalKey 让 Flutter **跨位置**保持同一个 Element，
 /// 这是唯一可靠的保证。
 final sourceBarKey = GlobalKey();
-
-class _StickyHomeToolbar extends SliverPersistentHeaderDelegate {
-  _StickyHomeToolbar({
-    required this.visible,
-    required this.sourceLabel,
-    this.refreshing = false,
-    this.onRefresh,
-    this.modeSwitchButton,
-    this.homeMode = HomeLayoutMode.classic,
-  });
-
-  final bool visible;
-  final String sourceLabel;
-  final bool refreshing;
-  final VoidCallback? onRefresh;
-  final Widget? modeSwitchButton;
-  final HomeLayoutMode homeMode;
-
-  static const double _height = 48;
-
-  @override
-  double get minExtent => visible ? _height : 0;
-
-  @override
-  double get maxExtent => visible ? _height : 0;
-
-  @override
-  Widget build(
-    BuildContext context,
-    double shrinkOffset,
-    bool overlapsContent,
-  ) {
-    if (!visible) return const SizedBox.shrink();
-    final colors = Theme.of(context).colorScheme;
-    final bg = Theme.of(context).scaffoldBackgroundColor;
-    return Container(
-      height: _height,
-      color: overlapsContent ? bg.withValues(alpha: 0.94) : Colors.transparent,
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          if (sourceLabel.isNotEmpty)
-            Container(
-              key: const ValueKey('home-active-source-label'),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: colors.surfaceContainerHighest.withValues(alpha: 0.60),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: colors.outlineVariant.withValues(alpha: 0.45),
-                ),
-              ),
-              child: Text(
-                sourceLabel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: FontSizes.cap,
-                  fontWeight: FontWeights.semibold,
-                  letterSpacing: 0,
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ),
-          const Spacer(),
-          if (onRefresh != null)
-            ui.IconButton(
-              key: const ValueKey('home-refresh-current-source'),
-              tooltip: '刷新当前内容',
-              onPressed: refreshing ? null : onRefresh,
-              icon: refreshing
-                  ? const AppInlineSpinner()
-                  : const Icon(AppIcons.refresh, size: 18),
-            ),
-          if (modeSwitchButton != null) ...[
-            const SizedBox(width: Sp.x1),
-            modeSwitchButton!,
-          ],
-        ],
-      ),
-    );
-  }
-
-  @override
-  bool shouldRebuild(_StickyHomeToolbar old) =>
-      old.visible != visible ||
-      old.sourceLabel != sourceLabel ||
-      old.refreshing != refreshing ||
-      old.onRefresh != onRefresh ||
-      old.homeMode != homeMode ||
-      (old.modeSwitchButton == null) != (modeSwitchButton == null);
-}
 
 /// 「吸附在顶部」的源条 sliver
 class _StickySourceBar extends SliverPersistentHeaderDelegate {
@@ -3971,10 +3889,20 @@ class _SectionBlock extends StatelessWidget {
               ),
             )
           else if (src.isRank && items.isNotEmpty)
-            _Rail(items: items, ranked: true, onOpenDetail: onOpenDetail)
+            _Rail(
+              items: items,
+              sectionTitle: section.title,
+              ranked: true,
+              onOpenDetail: onOpenDetail,
+            )
           // ── 普通区块：海报轨道 ──
           else
-            _Rail(items: items, ranked: false, onOpenDetail: onOpenDetail),
+            _Rail(
+              items: items,
+              sectionTitle: section.title,
+              ranked: false,
+              onOpenDetail: onOpenDetail,
+            ),
         ],
       ),
     );
@@ -3985,11 +3913,13 @@ class _SectionBlock extends StatelessWidget {
 class _Rail extends StatelessWidget {
   const _Rail({
     required this.items,
+    this.sectionTitle,
     required this.ranked,
     required this.onOpenDetail,
   });
 
   final List<MediaItem> items;
+  final String? sectionTitle;
   final bool ranked;
   final void Function(MediaItem) onOpenDetail;
 
@@ -4045,7 +3975,10 @@ class _Rail extends StatelessWidget {
                 .where((badge) => ratingPattern.hasMatch(badge.trim()))
                 .firstOrNull;
             final noteRating = ratingPattern.firstMatch(it.note?.trim() ?? '');
-            final releaseStatus = PosterCard.releaseStatusFor(note: it.note);
+            final releaseStatus = formatMediaStatusBadge(
+              it,
+              sectionTitle: sectionTitle,
+            );
             final rating = ratingText == null
                 ? noteRating?.group(1)
                 : ratingPattern.firstMatch(ratingText.trim())?.group(1);
@@ -4779,20 +4712,36 @@ class _MoreButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return ui.TextButton(
-      onPressed: onTap,
-      style: ui.TextButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: Sp.x2),
-        minimumSize: Size.zero,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        foregroundColor: colors.onSurfaceVariant,
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(label, style: const TextStyle(fontSize: FontSizes.sm)),
-          const Icon(AppIcons.chevron_right, size: 15),
-        ],
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(6),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(6),
+        hoverColor: colors.onSurface.withValues(alpha: 0.06),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  letterSpacing: 0,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(
+                AppIcons.chevron_right,
+                size: 14,
+                color: colors.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -2260,6 +2260,7 @@ impl MediaProvider for TvboxAppleCmsProvider {
         }
 
         // ② 非明确媒体直链 → 先当网页找 m3u8，找不到再上第三方解析
+        let mut stream_origin = crate::model::StreamOrigin::Source;
         if !url.to_lowercase().contains(".m3u8") && !is_direct_file_url(&url) {
             let page_url = url.clone();
             let mut found = match self.get_text(&page_url).await {
@@ -2271,6 +2272,9 @@ impl MediaProvider for TvboxAppleCmsProvider {
             };
             if found.is_none() {
                 found = self.try_parsers(&page_url).await;
+                if found.is_some() {
+                    stream_origin = crate::model::StreamOrigin::Parser;
+                }
             }
             match found {
                 Some(u) => url = u,
@@ -2294,7 +2298,8 @@ impl MediaProvider for TvboxAppleCmsProvider {
         Ok(vec![StreamCandidate::new(url, kind)
             .with_label(self.manifest.name.clone())
             .with_quality("自动")
-            .with_headers(headers)])
+            .with_headers(headers)
+            .with_origin(stream_origin)])
     }
 }
 
@@ -2947,6 +2952,8 @@ async fn import_tvbox_inner(
         crate::tvbox_aggregate::save(&state.data_dir, &aggregate)?;
     }
     crate::source_catalog::sync_enabled(&state.registry, &state.data_dir);
+    let saved_order = crate::commands::load_order(&state.data_dir);
+    state.registry.apply_saved_or_default_order(&saved_order);
     let origin_id = if !subscription_url.is_empty() {
         let ids: Vec<String> = meta_rows.iter().map(|row| row.0.clone()).collect();
         let live_ids: Vec<String> = live_rows.iter()
@@ -5242,6 +5249,8 @@ async fn update_tvbox_source_inner(
         apply_live_subscription_refresh(state, target.membership_key(), &live_refresh)?;
     // 成功路径收尾：已解析目标中没变化的点播源也要补章。
     crate::source_catalog::sync_enabled(&state.registry, &state.data_dir);
+    let saved_order = crate::commands::load_order(&state.data_dir);
+    state.registry.apply_saved_or_default_order(&saved_order);
     let added_ids: Vec<String> = added_out
         .iter()
         .filter_map(|row| row["id"].as_str().map(str::to_owned))

@@ -79,7 +79,7 @@ pub fn plan_restore(disabled: &[String], searchable: &HashSet<String>) -> (Vec<S
     let mut keep = Vec::with_capacity(disabled.len());
     let mut restored = Vec::new();
     for id in disabled {
-        if searchable.contains(id) {
+        if id != crate::registry::DEMO_PROVIDER_ID && searchable.contains(id) {
             restored.push(id.clone());
         } else {
             keep.push(id.clone());
@@ -233,5 +233,16 @@ mod tests {
             "★★ 用户手停的必须留在停用列表"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_never_restores_demo_even_when_searchable() {
+        let disabled = vec!["demo".to_string(), "alpha".to_string()];
+        let searchable: HashSet<String> = ["demo".to_string(), "alpha".to_string()]
+            .into_iter()
+            .collect();
+        let (keep, restored) = plan_restore(&disabled, &searchable);
+        assert_eq!(keep, vec!["demo".to_string()]);
+        assert_eq!(restored, vec!["alpha".to_string()]);
     }
 }

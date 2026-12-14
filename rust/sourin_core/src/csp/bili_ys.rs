@@ -133,36 +133,41 @@ impl BiliYS {
     /// ★ 地址形态会去 GET（DEX 的 `init` 就是这么做的：`Http.url(cookieConcat)`）；
     ///   失败 ⇒ `None`（**降级为未登录**，不把"本机服务不在"当成"上游挂了"）。
     async fn cookie(&self, ext: &str) -> Option<String> {
-        if let Ok(g) = self.cookie_cache.lock() {
-            if let Some(cached) = g.as_ref() {
-                return cached.clone();
-            }
-        }
-        let resolved = match Self::cookie_spec(ext) {
-            None => None,
-            Some(spec) if crate::tvbox::starts_http(&spec) => {
-                match self.get_text(&spec).await {
-                    Ok(t) => {
-                        let t = t.trim().to_string();
-                        if t.is_empty() {
+        let ext_cookie = if let Some(cached) = self
+            .cookie_cache
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+        {
+            cached
+        } else {
+            let resolved = match Self::cookie_spec(ext) {
+                None => None,
+                Some(spec) if crate::tvbox::starts_http(&spec) => {
+                    match self.get_text(&spec).await {
+                        Ok(t) => {
+                            let t = t.trim().to_string();
+                            if t.is_empty() {
+                                None
+                            } else {
+                                Some(t)
+                            }
+                        }
+                        Err(e) => {
+                            // 如实留痕：这不是站点错误，是本机文件服务不在
+                            log::warn!("BiliYS: ext 指向的 cookie 地址取不到（{e}）⇒ 降级为未登录");
                             None
-                        } else {
-                            Some(t)
                         }
                     }
-                    Err(e) => {
-                        // 如实留痕：这不是站点错误，是本机文件服务不在
-                        log::warn!("BiliYS: ext 指向的 cookie 地址取不到（{e}）⇒ 降级为未登录");
-                        None
-                    }
                 }
+                Some(raw) => Some(raw),
+            };
+            if let Ok(mut g) = self.cookie_cache.lock() {
+                *g = Some(resolved.clone());
             }
-            Some(raw) => Some(raw),
+            resolved
         };
-        if let Ok(mut g) = self.cookie_cache.lock() {
-            *g = Some(resolved.clone());
-        }
-        resolved
+        ext_cookie.or_else(|| crate::site_auth::load_secret(crate::site_auth::SiteAccountKind::BiliYs))
     }
 
     fn with_headers(&self, url: &str, cookie: Option<&str>) -> Result<reqwest::RequestBuilder, String> {
@@ -966,5 +971,46 @@ mod tests {
         let found = site.search(kw, 1, EXT).await.expect("search(WBI) 应成功");
         eprintln!("[LIVE] BiliYS search({kw}) ⇒ {} 条; 首条={:?}", found.items.len(), found.items[0].title);
         assert!(!found.items.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cookie_prefers_ext_and_hot_falls_back_to_site_auth_without_retrying_failed_ext_url() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _guard = crate::site_auth::debug_override_credentials(Vec::new());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cookie_url = format!("http://{}/cookie.txt", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+                let mut buf = vec![0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let site = BiliYS::new();
+        let ext = format!(r#"{{"cookie":"{cookie_url}"}}"#);
+        assert_eq!(site.cookie(&ext).await, None);
+        server.await.unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // 账号中心保存凭据后立即热生效，且不会重新请求已失败的 ext URL
+        crate::site_auth::command_save("bili_ys", "u_bili", "SESSDATA=acct_center").unwrap();
+        assert_eq!(site.cookie(&ext).await.as_deref(), Some("SESSDATA=acct_center"));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // 显式 ext cookie 优先级高于账号中心
+        let site_with_raw = BiliYS::new();
+        assert_eq!(
+            site_with_raw.cookie(r#"{"cookie":"SESSDATA=from_ext"}"#).await.as_deref(),
+            Some("SESSDATA=from_ext")
+        );
     }
 }

@@ -132,6 +132,7 @@ impl CspProvider {
             live: unavailable_reason.is_none() && site.is_live(),
             search: config_error.is_none() && site.supports_configured_search(ext),
             multi_source: unavailable_reason.is_none(),
+            catalog_only: unavailable_reason.is_none() && site.is_catalog_only(),
             ..Default::default()
         };
         /*
@@ -195,6 +196,7 @@ impl CspProvider {
             live: site.is_live(),
             search: site.supports_search(),
             multi_source: true,
+            catalog_only: site.is_catalog_only(),
             ..Default::default()
         };
         Self {
@@ -265,7 +267,7 @@ impl CspProvider {
 /// 上游 code != 0 / JSON 不对    → Parse（源站改版或需要登录）
 /// 我们的实现没有这项能力        → Unsupported
 /// ```
-/// 网盘类名 → 盘种 code（与 `pan::PanKind::code()` 同一套词；`None` = 不是网盘类）
+/// 需登录的 CSP 类名 → 登录标识（网盘类对应 `PanKind::code()`，站点源类对应 `site:<kind>`）
 fn login_kind_of_class(class: &str) -> Option<&'static str> {
     match class {
         "Pan115" => Some("115"),
@@ -276,6 +278,10 @@ fn login_kind_of_class(class: &str) -> Option<&'static str> {
         "PanGuangya" => Some("guangya"),
         "PanUC" => Some("uc"),
         "PanQuark" => Some("quark"),
+        "Juying" => Some("site:juying"),
+        "Wn4k" => Some("site:wn4k"),
+        "RenRen" => Some("site:renren"),
+        "BiliYS" => Some("site:bili_ys"),
         _ => None,
     }
 }
@@ -288,12 +294,14 @@ fn login_kind_of_class(class: &str) -> Option<&'static str> {
 /// 与其在那 8 个文件里逐处改（风险高、容易漏），不如在**唯一的分类点**判定：
 /// 这些文案全是我们自己写的、且都带上游原话，标记表放在一处、有门禁守着。
 /// ```
-/// 判据：**只有网盘类才走这条判定**（`login_kind_of_class` 不为 None）；
+/// 判据：只有已接入账号中心的网盘类与站点源类才走这条判定（`login_kind_of_class` 不为 None）；
 /// 普通影视源出现同样的字眼不会变成"要登录"。
 fn looks_like_login_required(msg: &str) -> bool {
     const MARKERS: &[&str] = &[
         "请重新登录",
         "未登录",
+        "需要登录",
+        "需要注册会员",
         "登录过期",
         "未授权",
         "InvalidSessionKey",
@@ -796,7 +804,7 @@ impl MediaProvider for CspProvider {
         // Explicit flag wins; otherwise use the selected source/episode's actual flag.
         let plays = self
             .site
-            .play(&flag, &episode, &self.ext)
+            .play_resolved(&flag, &episode, &self.ext)
             .await
             .map_err(|e| classify_err(self.site.class(), e))?;
         super::pan_playback_guard::check_current()
@@ -809,7 +817,7 @@ impl MediaProvider for CspProvider {
         }
         // 分享页必须检查并选出具体文件，不能把页面或最大文件当作所选集。
         let mut out: Vec<StreamCandidate> = Vec::new();
-        for p in plays {
+        for (p, origin) in plays {
             let ps = crate::pan::parse_share(&p.url);
             if ps.kind != crate::pan::PanKind::Unknown && !ps.share_id.is_empty() {
                 let resolved = super::pan_episode_select::resolve_share(&p.url, None, &spec).await
@@ -834,7 +842,7 @@ impl MediaProvider for CspProvider {
             } else {
                 StreamKind::Mp4
             };
-            let mut c = StreamCandidate::new(p.url, kind).with_headers(p.headers);
+            let mut c = StreamCandidate::new(p.url, kind).with_headers(p.headers).with_origin(origin);
             c.hls_query_policy = self.site.hls_query_policy(&c.url, &self.ext);
             if c.hls_query_policy.is_some() { c.kind = StreamKind::Hls; }
             if let Some(label) = p.label {
@@ -1555,6 +1563,17 @@ mod tests {
         assert_ne!(e2.kind, ErrorKind::Unauthorized, "非网盘类不许被误判成登录问题");
         assert!(e2.login_kind.is_none());
 
+        for (class, msg, expected_kind) in [
+            ("Juying", "条目 7 的资源列表需要登录才能取", "site:juying"),
+            ("Wn4k", "未登录：请到配置中心-其他-蜗牛登录", "site:wn4k"),
+            ("RenRen", "需要注册会员才能看网盘链接", "site:renren"),
+            ("BiliYS", "未登录，请先登录", "site:bili_ys"),
+        ] {
+            let site_err = classify_err(class, msg.into());
+            assert_eq!(site_err.kind, ErrorKind::Unauthorized, "{class} 应归类为 Unauthorized");
+            assert!(site_err.needs_login, "{class} 应设置 needs_login");
+            assert_eq!(site_err.login_kind.as_deref(), Some(expected_kind));
+        }
 
         assert_eq!(classify_err("Bili", "HTTP 502（x）：bad".into()).kind, ErrorKind::Network);
         assert_eq!(

@@ -11,6 +11,39 @@ use crate::provider::*;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
+pub const DEMO_PROVIDER_ID: &str = "demo";
+pub const DEMO_READONLY_ERR: &str = "示例源仅供查看，无法启用";
+pub const DEFAULT_LIVE_CONCURRENCY: usize = 8;
+pub const DEFAULT_LIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+#[derive(Debug, Clone)]
+pub enum LiveProviderEvent {
+    Init {
+        total: usize,
+    },
+    Group {
+        provider: String,
+        provider_name: String,
+        probe_live_only: bool,
+        channels: Vec<LiveChannel>,
+        done: usize,
+        total: usize,
+    },
+    ProviderEmpty {
+        provider: String,
+        provider_name: String,
+        done: usize,
+        total: usize,
+    },
+    ProviderError {
+        provider: String,
+        provider_name: String,
+        error: String,
+        done: usize,
+        total: usize,
+    },
+}
+
 // None is a successful empty page; a failure retains the provider's known kind.
 pub(crate) type SearchOutcome = std::result::Result<
     (String, String, Page<MediaItem>), (String, Option<ProviderError>),
@@ -72,15 +105,19 @@ impl Registry {
     ) {
         let mut list = self.providers.write().unwrap();
         let id = provider.manifest().id.clone();
+        let effective_enabled = if id == DEMO_PROVIDER_ID { false } else { enabled };
         // Replacing implementation must not reset the user's disabled flag or
         // position. Imports, subscription updates and plugin reloads share this path.
         if let Some(handle) = list.iter_mut().find(|h| h.provider.manifest().id == id) {
             handle.provider = provider;
             handle.health_config_tag = tag;
+            if id == DEMO_PROVIDER_ID {
+                handle.enabled = false;
+            }
             return;
         }
         let mut handle = ProviderHandle::new(provider);
-        handle.enabled = enabled;
+        handle.enabled = effective_enabled;
         handle.health_config_tag = tag;
         list.push(handle);
         // 按优先级稳定排序
@@ -91,8 +128,14 @@ impl Registry {
     pub fn register_with_priority(&self, provider: Arc<dyn MediaProvider>, priority: i32) {
         let mut list = self.providers.write().unwrap();
         let id = provider.manifest().id.clone();
-        let enabled = list.iter().find(|h| h.provider.manifest().id == id)
-            .map(|h| h.enabled).unwrap_or(true);
+        let enabled = if id == DEMO_PROVIDER_ID {
+            false
+        } else {
+            list.iter()
+                .find(|h| h.provider.manifest().id == id)
+                .map(|h| h.enabled)
+                .unwrap_or(true)
+        };
         list.retain(|h| h.provider.manifest().id != id);
         let mut handle = ProviderHandle::new(provider);
         handle.priority = priority;
@@ -140,6 +183,24 @@ impl Registry {
             .collect()
     }
 
+    /// 无自定义排序时的默认顺序：推荐榜单类（`catalog_only`）置顶，其余保持原有相对顺序
+    pub fn apply_default_order(&self) -> Vec<String> {
+        let mut list = self.providers.write().unwrap();
+        list.sort_by_key(|h| !h.provider.manifest().capabilities.catalog_only);
+        list.iter()
+            .map(|h| h.provider.manifest().id.clone())
+            .collect()
+    }
+
+    /// 有持久化排序时按用户顺序重排，否则应用默认排序（`catalog_only` 置顶）
+    pub fn apply_saved_or_default_order(&self, saved: &[String]) -> Vec<String> {
+        if saved.is_empty() {
+            self.apply_default_order()
+        } else {
+            self.reorder(saved)
+        }
+    }
+
     /// 注销
     pub fn unregister(&self, id: &str) -> bool {
         let mut list = self.providers.write().unwrap();
@@ -150,6 +211,9 @@ impl Registry {
 
     /// 启用/禁用
     pub fn set_enabled(&self, id: &str, enabled: bool) -> bool {
+        if id == DEMO_PROVIDER_ID && enabled {
+            return false;
+        }
         let mut list = self.providers.write().unwrap();
         if let Some(h) = list.iter_mut().find(|h| h.provider.manifest().id == id) {
             h.enabled = enabled;
@@ -661,6 +725,14 @@ impl Registry {
 
     /// 全部直播频道聚合（按 provider 分组）
     pub async fn live_all(&self) -> Vec<(String, String, Vec<LiveChannel>)> {
+        self.live_all_with_timeout(DEFAULT_LIVE_TIMEOUT).await
+    }
+
+    /// 全部直播频道聚合（有界并发 + 单源超时隔离，结果保持注册顺序）
+    pub async fn live_all_with_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Vec<(String, String, Vec<LiveChannel>)> {
         /*
          * ★★ A′（2026-10-26）：这里**故意不排除 `hidden`** —— 与 `for_each_search`
          *    和 `home_all` 相反。别当成"漏改"把它补上。
@@ -683,21 +755,153 @@ impl Registry {
             .map(|h| h.provider.clone())
             .collect();
 
-        let mut out = Vec::new();
-        for p in targets {
-            let m = p.manifest();
-            /*
-             * ★ 与 `home_all()` 同理：会话状态不是浏览门禁（2026-10-15）。
-             *   直播源「游客能不能列频道」由 `live_channels()` 自己回答，
-             *   它返回 Err 时下面的错误隔离会挡掉。
-             */
-            if let Ok(chans) = p.live_channels().await {
-                if !chans.is_empty() {
-                    out.push((m.id.clone(), m.name.clone(), chans));
+        let permits = Arc::new(tokio::sync::Semaphore::new(DEFAULT_LIVE_CONCURRENCY));
+        let mut tasks = tokio::task::JoinSet::new();
+        for (index, p) in targets.into_iter().enumerate() {
+            if !p.manifest().working {
+                continue;
+            }
+            let permits = permits.clone();
+            tasks.spawn(async move {
+                let _permit = permits.acquire_owned().await.ok()?;
+                /*
+                 * ★ 与 `home_all()` 同理：会话状态不是浏览门禁（2026-10-15）。
+                 *   直播源「游客能不能列频道」由 `live_channels()` 自己回答，
+                 *   它返回 Err 或超时时由错误隔离忽略，不阻塞其它直播源。
+                 */
+                let chans = tokio::time::timeout(timeout, p.live_channels())
+                    .await
+                    .ok()?
+                    .ok()?;
+                if chans.is_empty() {
+                    return None;
                 }
+                let m = p.manifest();
+                Some((index, (m.id.clone(), m.name.clone(), chans)))
+            });
+        }
+        let mut out = Vec::new();
+        while let Some(result) = tasks.join_next().await {
+            if let Ok(Some(group)) = result {
+                out.push(group);
             }
         }
-        out
+        out.sort_by_key(|(index, _)| *index);
+        out.into_iter().map(|(_, group)| group).collect()
+    }
+
+    /// 流式直播频道聚合（有界并发 + 单源超时隔离，完成即推；回调返回 false 时中止剩余任务）
+    pub async fn live_all_stream<F>(&self, on_event: F) -> (usize, usize, bool)
+    where
+        F: FnMut(LiveProviderEvent) -> bool,
+    {
+        self.live_all_stream_with_timeout(DEFAULT_LIVE_TIMEOUT, on_event)
+            .await
+    }
+
+    pub async fn live_all_stream_with_timeout<F>(
+        &self,
+        timeout: std::time::Duration,
+        mut on_event: F,
+    ) -> (usize, usize, bool)
+    where
+        F: FnMut(LiveProviderEvent) -> bool,
+    {
+        enum OneLiveOutcome {
+            Channels(Vec<LiveChannel>),
+            Error(String),
+        }
+
+        let targets: Vec<_> = self
+            .providers
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|h| h.enabled && h.provider.manifest().capabilities.live)
+            .map(|h| h.provider.clone())
+            .collect();
+        let total = targets.len();
+        if !on_event(LiveProviderEvent::Init { total }) {
+            return (0, total, true);
+        }
+        if total == 0 {
+            return (0, 0, false);
+        }
+
+        let permits = Arc::new(tokio::sync::Semaphore::new(DEFAULT_LIVE_CONCURRENCY));
+        let mut tasks = tokio::task::JoinSet::new();
+        for p in targets {
+            let permits = permits.clone();
+            tasks.spawn(async move {
+                let _permit = permits.acquire_owned().await.expect("live semaphore closed");
+                let m = p.manifest();
+                let id = m.id.clone();
+                let name = m.name.clone();
+                let probe_live_only =
+                    p.csp_class() == Some(crate::csp::sports_feiqiu::SportsFeiqiu::CLASS);
+                let outcome = if !m.working {
+                    OneLiveOutcome::Error(
+                        m.broken_reason
+                            .clone()
+                            .unwrap_or_else(|| "该直播源暂不可用".into()),
+                    )
+                } else {
+                    match tokio::time::timeout(timeout, p.live_channels()).await {
+                        Ok(Ok(channels)) => OneLiveOutcome::Channels(channels),
+                        Ok(Err(e)) => OneLiveOutcome::Error(e.message),
+                        Err(_) => OneLiveOutcome::Error("请求超时".into()),
+                    }
+                };
+                (id, name, probe_live_only, outcome)
+            });
+        }
+
+        let mut done = 0usize;
+        while let Some(joined) = tasks.join_next().await {
+            done += 1;
+            let event = match joined {
+                Ok((id, name, probe_live_only, OneLiveOutcome::Channels(channels))) => {
+                    if channels.is_empty() {
+                        LiveProviderEvent::ProviderEmpty {
+                            provider: id,
+                            provider_name: name,
+                            done,
+                            total,
+                        }
+                    } else {
+                        LiveProviderEvent::Group {
+                            provider: id,
+                            provider_name: name,
+                            probe_live_only,
+                            channels,
+                            done,
+                            total,
+                        }
+                    }
+                }
+                Ok((id, name, _, OneLiveOutcome::Error(error))) => {
+                    LiveProviderEvent::ProviderError {
+                        provider: id,
+                        provider_name: name,
+                        error,
+                        done,
+                        total,
+                    }
+                }
+                Err(join_err) => LiveProviderEvent::ProviderError {
+                    provider: String::new(),
+                    provider_name: String::new(),
+                    error: format!("任务异常: {join_err}"),
+                    done,
+                    total,
+                },
+            };
+            if !on_event(event) {
+                tasks.abort_all();
+                return (done, total, true);
+            }
+        }
+        (done, total, false)
     }
 
     /// 健康自愈：探测所有 provider，更新 working 状态
@@ -2273,5 +2477,263 @@ mod tests {
         assert!(n >= 1, "★★ search_all 的候选必须按 enabled 过滤（实际 {n} 处）");
         let hn = src.matches(".filter(|h| h.enabled)").count();
         assert!(hn >= 2, "★★ home_all / 其它路径也要按 enabled 过滤（实际 {hn} 处）");
+    }
+
+    struct TimedLiveProvider {
+        manifest: ProviderManifest,
+        delay: std::time::Duration,
+        outcome: std::result::Result<Vec<LiveChannel>, String>,
+        active: Option<Arc<std::sync::atomic::AtomicUsize>>,
+        peak: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    }
+
+    #[async_trait::async_trait]
+    impl MediaProvider for TimedLiveProvider {
+        fn manifest(&self) -> &ProviderManifest {
+            &self.manifest
+        }
+        async fn home(&self) -> Result<Vec<Section>> {
+            Ok(Vec::new())
+        }
+        async fn categories(&self) -> Result<Vec<Category>> {
+            Ok(Vec::new())
+        }
+        async fn list(&self, _req: ListRequest) -> Result<Page<MediaItem>> {
+            Ok(Page {
+                items: Vec::new(),
+                page: 1,
+                page_count: None,
+                total: None,
+            })
+        }
+        async fn detail(&self, _id: &MediaId) -> Result<MediaDetail> {
+            Err(ProviderError::unsupported("test"))
+        }
+        async fn resolve(&self, _id: &MediaId, _req: &PlayRequest) -> Result<Vec<StreamCandidate>> {
+            Err(ProviderError::unsupported("test"))
+        }
+        async fn live_channels(&self) -> Result<Vec<LiveChannel>> {
+            if let (Some(active), Some(peak)) = (&self.active, &self.peak) {
+                let now = active.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                let mut prev = peak.load(std::sync::atomic::Ordering::SeqCst);
+                while now > prev {
+                    match peak.compare_exchange(
+                        prev,
+                        now,
+                        std::sync::atomic::Ordering::SeqCst,
+                        std::sync::atomic::Ordering::SeqCst,
+                    ) {
+                        Ok(_) => break,
+                        Err(actual) => prev = actual,
+                    }
+                }
+            }
+            tokio::time::sleep(self.delay).await;
+            if let Some(active) = &self.active {
+                active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            match &self.outcome {
+                Ok(ch) => Ok(ch.clone()),
+                Err(msg) => Err(ProviderError::network(msg.clone())),
+            }
+        }
+    }
+
+    fn live_manifest(id: &str, name: &str, catalog_only: bool) -> ProviderManifest {
+        ProviderManifest {
+            id: id.to_string(),
+            name: name.to_string(),
+            version: "1.0".into(),
+            kind: "m3u_live".into(),
+            description: None,
+            icon: None,
+            id_prefixes: Vec::new(),
+            capabilities: Capabilities {
+                live: !catalog_only,
+                vod: catalog_only,
+                catalog_only,
+                ..Default::default()
+            },
+            cover_headers: Vec::new(),
+            config: Vec::new(),
+            api_version: 1,
+            theme_color: None,
+            working: true,
+            broken_reason: None,
+            enabled: None,
+            hidden: false,
+        }
+    }
+
+    fn sample_channel(id: &str) -> LiveChannel {
+        LiveChannel {
+            id: id.to_string(),
+            name: format!("Channel {id}"),
+            logo: None,
+            group: Some("Test".into()),
+            now_playing: None,
+        }
+    }
+
+    #[test]
+    fn demo_provider_is_forced_disabled_and_catalog_only_defaults_first() {
+        let reg = Registry::new();
+        reg.register(Arc::new(TimedLiveProvider {
+            manifest: live_manifest("demo", "Demo", false),
+            delay: std::time::Duration::ZERO,
+            outcome: Ok(Vec::new()),
+            active: None,
+            peak: None,
+        }));
+        reg.register(Arc::new(TimedLiveProvider {
+            manifest: live_manifest("regular", "Regular", false),
+            delay: std::time::Duration::ZERO,
+            outcome: Ok(Vec::new()),
+            active: None,
+            peak: None,
+        }));
+        reg.register(Arc::new(TimedLiveProvider {
+            manifest: live_manifest("csp-douban", "Douban", true),
+            delay: std::time::Duration::ZERO,
+            outcome: Ok(Vec::new()),
+            active: None,
+            peak: None,
+        }));
+
+        assert!(!reg.set_enabled("demo", true));
+        let enabled_ids: Vec<String> = reg
+            .enabled_manifests()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert!(!enabled_ids.contains(&"demo".to_string()));
+
+        let default_order = reg.apply_saved_or_default_order(&[]);
+        assert_eq!(default_order[0], "csp-douban");
+
+        let custom = vec!["regular".to_string(), "csp-douban".to_string()];
+        let custom_order = reg.apply_saved_or_default_order(&custom);
+        assert_eq!(custom_order[0], "regular");
+        assert_eq!(custom_order[1], "csp-douban");
+    }
+
+    #[tokio::test]
+    async fn live_all_runs_concurrently_isolates_timeout_and_preserves_order() {
+        let reg = Registry::new();
+        let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let peak = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        reg.register(Arc::new(TimedLiveProvider {
+            manifest: live_manifest("live-hang", "Hanging", false),
+            delay: std::time::Duration::from_millis(2000),
+            outcome: Ok(vec![sample_channel("hang")]),
+            active: Some(active.clone()),
+            peak: Some(peak.clone()),
+        }));
+        for idx in 0..10 {
+            reg.register(Arc::new(TimedLiveProvider {
+                manifest: live_manifest(&format!("live-{idx}"), &format!("Live {idx}"), false),
+                delay: std::time::Duration::from_millis(45),
+                outcome: Ok(vec![sample_channel(&format!("ch-{idx}"))]),
+                active: Some(active.clone()),
+                peak: Some(peak.clone()),
+            }));
+        }
+
+        let started = std::time::Instant::now();
+        let groups = reg
+            .live_all_with_timeout(std::time::Duration::from_millis(160))
+            .await;
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_millis(700),
+            "live_all 应并发并在单源超时后快速返回，实际耗时 {elapsed:?}"
+        );
+        let ids: Vec<String> = groups.into_iter().map(|(id, _, _)| id).collect();
+        let expected: Vec<String> = (0..10).map(|i| format!("live-{i}")).collect();
+        assert_eq!(ids, expected, "应过滤超时源并保持注册顺序");
+        let observed_peak = peak.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            observed_peak >= 2 && observed_peak <= DEFAULT_LIVE_CONCURRENCY,
+            "并发峰值应在 2..={DEFAULT_LIVE_CONCURRENCY}，实际 {observed_peak}"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_all_stream_emits_fast_first_and_cancels_early() {
+        let reg = Registry::new();
+        reg.register(Arc::new(TimedLiveProvider {
+            manifest: live_manifest("live-hang", "Hanging", false),
+            delay: std::time::Duration::from_millis(2000),
+            outcome: Ok(vec![sample_channel("hang")]),
+            active: None,
+            peak: None,
+        }));
+        reg.register(Arc::new(TimedLiveProvider {
+            manifest: live_manifest("live-fast", "Fast", false),
+            delay: std::time::Duration::from_millis(15),
+            outcome: Ok(vec![sample_channel("fast-1")]),
+            active: None,
+            peak: None,
+        }));
+        reg.register(Arc::new(TimedLiveProvider {
+            manifest: live_manifest("live-empty", "Empty", false),
+            delay: std::time::Duration::from_millis(35),
+            outcome: Ok(Vec::new()),
+            active: None,
+            peak: None,
+        }));
+        reg.register(Arc::new(TimedLiveProvider {
+            manifest: live_manifest("live-err", "Broken", false),
+            delay: std::time::Duration::from_millis(55),
+            outcome: Err("连接失败".into()),
+            active: None,
+            peak: None,
+        }));
+
+        let started = std::time::Instant::now();
+        let mut events = Vec::new();
+        let mut fast_arrived_at = None;
+        let (done, total, cancelled) = reg
+            .live_all_stream_with_timeout(std::time::Duration::from_millis(180), |ev| {
+                if matches!(&ev, LiveProviderEvent::Group { provider, .. } if provider == "live-fast")
+                {
+                    fast_arrived_at = Some(started.elapsed());
+                }
+                events.push(ev);
+                true
+            })
+            .await;
+
+        assert!(!cancelled);
+        assert_eq!((done, total), (4, 4));
+        assert!(matches!(events[0], LiveProviderEvent::Init { total: 4 }));
+        assert!(
+            matches!(&events[1], LiveProviderEvent::Group { provider, done: 1, total: 4, .. } if provider == "live-fast"),
+            "快源应先于慢源到达: {events:?}"
+        );
+        assert!(
+            fast_arrived_at.unwrap() < std::time::Duration::from_millis(120),
+            "快源应及时推送而非等待慢源超时"
+        );
+        assert!(events.iter().any(|e| matches!(e, LiveProviderEvent::ProviderEmpty { provider, .. } if provider == "live-empty")));
+        assert!(events.iter().any(|e| matches!(e, LiveProviderEvent::ProviderError { provider, .. } if provider == "live-err")));
+        assert!(events.iter().any(|e| matches!(e, LiveProviderEvent::ProviderError { provider, error, .. } if provider == "live-hang" && error == "请求超时")));
+
+        // 取消回调返回 false 时必须立即中断剩余慢源
+        let cancel_started = std::time::Instant::now();
+        let (done_c, total_c, cancelled_c) = reg
+            .live_all_stream_with_timeout(std::time::Duration::from_secs(5), |ev| {
+                !matches!(ev, LiveProviderEvent::Group { .. })
+            })
+            .await;
+        assert!(cancelled_c);
+        assert_eq!(total_c, 4);
+        assert_eq!(done_c, 1);
+        assert!(
+            cancel_started.elapsed() < std::time::Duration::from_millis(300),
+            "取消后不应等待 5 秒超时"
+        );
     }
 }

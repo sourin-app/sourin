@@ -64,6 +64,7 @@ use axum::routing::get;
 use axum::Router;
 use bytes::Bytes;
 use futures_core::Stream;
+use serde::Serialize;
 use tokio::sync::mpsc;
 
 #[path = "streamproxy_cover_diagnostics.rs"]
@@ -221,6 +222,20 @@ fn hdr_names(hs: &[(String, String)]) -> String {
         .join(", ")
 }
 
+/// Redacted record of the latest upstream failure observed by the local proxy
+/// for a media stream. Never stores URLs, hosts, paths, queries, or tokens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UpstreamFailure {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    pub stage: &'static str,
+    pub redirected_cross_host: bool,
+    pub origin: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transport: Option<&'static str>,
+    pub recorded_ms: u64,
+}
+
 /// 一次取流登记：真实地址 + 需要的请求头
 #[derive(Debug, Clone)]
 pub struct StreamEntry {
@@ -237,6 +252,7 @@ pub struct StreamEntry {
     /// 播放器的分片缓存与重试都能命中。
     pub hdr_token: String,
     pub hls_query_policy: Option<crate::hls_query_policy::ScopedHlsQueryPolicy>,
+    pub stream_origin: crate::model::StreamOrigin,
 }
 
 #[derive(Clone)]
@@ -244,6 +260,7 @@ struct HeaderEntry {
     headers: Vec<(String, String)>,
     hls_query_policy: Option<crate::hls_query_policy::ScopedHlsQueryPolicy>,
     playback_cache: Option<Arc<playback_disk_cache::CacheSession>>,
+    stream_origin: crate::model::StreamOrigin,
 }
 
 // Preserve per-image metadata for saved library records; the actual HTTP request
@@ -314,6 +331,7 @@ pub struct StreamProxy {
     /// 「播到一半突然 404」）。这里补一个 FIFO 记录：只在 `register_at`
     /// 里 push、淘汰时从队首 pop，不参与任何转发逻辑。
     order: Mutex<VecDeque<String>>,
+    last_failures: Mutex<HashMap<String, UpstreamFailure>>,
     playback_cache: Mutex<Option<(std::path::PathBuf, Arc<playback_disk_cache::DiskCache>)>>,
     cache_only: Mutex<playback_disk_cache::CacheOnlyTable>,
     /// 监听端口（0 = 还没启动 **或已失效**）
@@ -617,6 +635,7 @@ impl StreamProxy {
             cover_index: Mutex::new(HashMap::new()),
             hdr_table: Mutex::new(HashMap::new()),
             order: Mutex::new(VecDeque::new()),
+            last_failures: Mutex::new(HashMap::new()),
             playback_cache: Mutex::new(None),
             cache_only: Mutex::new(playback_disk_cache::CacheOnlyTable::default()),
             port: std::sync::atomic::AtomicU16::new(0),
@@ -959,12 +978,30 @@ impl StreamProxy {
 
     fn register_at_with_policy(&self, url: &str, headers: Vec<(String, String)>, port: u16,
         hls_query_policy: Option<crate::hls_query_policy::ScopedHlsQueryPolicy>) -> String {
+        self.register_at_with_options(
+            url,
+            headers,
+            port,
+            hls_query_policy,
+            crate::model::StreamOrigin::Source,
+        )
+    }
+
+    pub(crate) fn register_at_with_options(
+        &self,
+        url: &str,
+        headers: Vec<(String, String)>,
+        port: u16,
+        hls_query_policy: Option<crate::hls_query_policy::ScopedHlsQueryPolicy>,
+        stream_origin: crate::model::StreamOrigin,
+    ) -> String {
         let token = new_token();
         {
             let mut t = self.table.lock().unwrap_or_else(|e| e.into_inner());
             let mut ord = self.order.lock().unwrap_or_else(|e| e.into_inner());
             // A retained stream owns one header token. Evict both together.
             let mut h = self.hdr_table.lock().unwrap_or_else(|e| e.into_inner());
+            let mut failures = self.last_failures.lock().unwrap_or_else(|e| e.into_inner());
             /*
              * ★ 顺手清理：表不能无限涨
              *
@@ -982,6 +1019,7 @@ impl StreamProxy {
                 for victim in ord.drain(..drop_n) {
                     if let Some(entry) = t.remove(&victim) {
                         h.remove(&entry.hdr_token);
+                        failures.remove(&entry.hdr_token);
                     }
                 }
                 splog!("流表已满，淘汰最旧的一半: 淘汰 {drop_n} 条，剩 {} 条", t.len());
@@ -1000,12 +1038,14 @@ impl StreamProxy {
                 headers: headers.clone(),
                 hls_query_policy: hls_query_policy.clone(),
                 playback_cache: None,
+                stream_origin,
             });
             t.insert(token.clone(), StreamEntry {
                 url: url.to_string(),
                 headers,
                 hdr_token,
                 hls_query_policy,
+                stream_origin,
             });
         }
         /*
@@ -1013,6 +1053,72 @@ impl StreamProxy {
          *    （HLS 的相对路径要拼到 token 目录下，而不是替换掉 token）
          */
         format!("http://127.0.0.1:{port}/s/{token}/")
+    }
+
+    fn record_upstream_failure(&self, hdr_token: &str, failure: UpstreamFailure) {
+        let mut failures = self.last_failures.lock().unwrap_or_else(|e| e.into_inner());
+        failures.insert(hdr_token.to_string(), failure);
+    }
+
+    fn clear_upstream_failure(&self, hdr_token: &str, manifest_only: bool) {
+        let mut failures = self.last_failures.lock().unwrap_or_else(|e| e.into_inner());
+        if manifest_only {
+            if failures.get(hdr_token).is_some_and(|item| item.stage == "manifest") {
+                failures.remove(hdr_token);
+            }
+        } else {
+            failures.remove(hdr_token);
+        }
+    }
+
+    fn origin_for_hdr_token(&self, hdr_token: &str) -> crate::model::StreamOrigin {
+        self.hdr_table
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(hdr_token)
+            .map(|entry| entry.stream_origin)
+            .unwrap_or(crate::model::StreamOrigin::Source)
+    }
+
+    /// Returns the latest redacted upstream failure for a local proxy stream URL.
+    pub fn last_failure_for_url(&self, local_url: &str) -> Option<UpstreamFailure> {
+        let parsed = reqwest::Url::parse(local_url.trim()).ok()?;
+        if parsed.scheme() != "http" {
+            return None;
+        }
+        let host = parsed.host_str()?.to_ascii_lowercase();
+        if !matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]") {
+            return None;
+        }
+        let bound_port = self.port();
+        if bound_port != 0 && parsed.port() != Some(bound_port) {
+            return None;
+        }
+        let path = parsed.path();
+        let hdr_token = if let Some(rest) = path.strip_prefix("/s/") {
+            let token = rest.split('/').next().unwrap_or("");
+            if token.is_empty() {
+                return None;
+            }
+            self.table
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(token)
+                .map(|entry| entry.hdr_token.clone())?
+        } else if let Some(rest) = path.strip_prefix("/p/") {
+            let token = rest.split('/').next().unwrap_or("");
+            if token.is_empty() {
+                return None;
+            }
+            token.to_string()
+        } else {
+            return None;
+        };
+        self.last_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&hdr_token)
+            .cloned()
     }
 
     /// ★ 登记一张封面图，返回它的本地代理 URL
@@ -1129,7 +1235,13 @@ impl StreamProxy {
             let (request_url, headers) = crate::cover_request::decode(url, headers);
             tbl.insert(token.clone(), CoverEntry {
                 original_url: url.to_string(),
-                request: StreamEntry { url: request_url, headers, hdr_token: token.clone(), hls_query_policy: None },
+                request: StreamEntry {
+                    url: request_url,
+                    headers,
+                    hdr_token: token.clone(),
+                    hls_query_policy: None,
+                    stream_origin: crate::model::StreamOrigin::Source,
+                },
             });
         }
         drop(idx);
@@ -1461,7 +1573,7 @@ async fn handle_proxied(
     let mut url = format!("{scheme}://{host}/{path}");
     if let Some(query) = query { url.push('?'); url.push_str(&query); }
 
-    forward_request(&proxy, kind, &token, &headers, &url, &req_headers, policy.as_ref(), method == Method::GET).await
+    forward_request(&proxy, kind, &token, &headers, &url, &req_headers, policy.as_ref(), method == Method::GET, "segment").await
 }
 
 /// 转发一次取流
@@ -1624,8 +1736,15 @@ async fn handle_stream(
     );
 
     let t_start = std::time::Instant::now();
+    let stage = if rest.is_some() {
+        "segment"
+    } else if looks_like_playlist_url(&upstream_url) {
+        "manifest"
+    } else {
+        "media"
+    };
     let resp = forward_request(&proxy, kind, &entry.hdr_token, &entry.headers,
-                               &upstream_url, &req_headers, entry.hls_query_policy.as_ref(), method == Method::GET).await;
+                               &upstream_url, &req_headers, entry.hls_query_policy.as_ref(), method == Method::GET, stage).await;
     splog!(
         "OUT status={} elapsed={}ms upstream={}",
         resp.status().as_u16(),
@@ -2360,6 +2479,7 @@ struct HeaderFailure {
     message: String,
     connection: bool,
     deadline: bool,
+    transport: &'static str,
 }
 
 async fn send_headers(
@@ -2369,15 +2489,51 @@ async fn send_headers(
     match tokio::time::timeout(timeout, rb.send()).await {
         Ok(Ok(r)) => Ok(r),
         Ok(Err(e)) => {
-            let conn = e.is_connect() || e.is_timeout();
-            Err(HeaderFailure { message: e.without_url().to_string(), connection: conn, deadline: false })
+            let is_timeout = e.is_timeout();
+            let is_connect = e.is_connect();
+            let conn = is_connect || is_timeout;
+            let message = e.without_url().to_string();
+            let lower = message.to_ascii_lowercase();
+            let transport = if is_timeout {
+                "timeout"
+            } else if lower.contains("tls") || lower.contains("certificate") || lower.contains("ssl") {
+                "tls"
+            } else if is_connect {
+                "connect"
+            } else {
+                "request"
+            };
+            Err(HeaderFailure { message, connection: conn, deadline: false, transport })
         }
         Err(_) => Err(HeaderFailure {
             message: format!("等响应头超过 {:.1}s", timeout.as_secs_f64()),
             connection: true,
             deadline: true,
+            transport: "timeout",
         }),
     }
+}
+
+fn looks_like_playlist_url(url: &str) -> bool {
+    let path_only = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    path_only.ends_with(".m3u8")
+        || path_only.ends_with(".m3u")
+        || path_only.contains("m3u8")
+}
+
+fn failure_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn is_cross_host_redirect(requested_url: &str, final_url: &reqwest::Url) -> bool {
+    let req_host = reqwest::Url::parse(requested_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+    let final_host = final_url.host_str().map(str::to_ascii_lowercase);
+    matches!((req_host, final_host), (Some(a), Some(b)) if a != b)
 }
 
 /// Stream clients keep encoded bytes untouched for Range. HLS manifests must
@@ -2429,7 +2585,13 @@ async fn forward_request(
     req_headers: &HeaderMap,
     hls_query_policy: Option<&crate::hls_query_policy::ScopedHlsQueryPolicy>,
     cache_get: bool,
+    stage: &'static str,
 ) -> Response {
+    let origin = if matches!(kind, ForwardKind::Media) {
+        proxy.origin_for_hdr_token(hdr_token).as_str()
+    } else {
+        "source"
+    };
     /*
      * ★★★ task-57：用**共享**的 Client（连接池复用），不再每请求新建。
      *
@@ -2438,6 +2600,16 @@ async fn forward_request(
      * 详见 `StreamProxy::client` 字段上的说明。
      */
     if hls_query_policy.is_some_and(|policy| !policy.allows_str(upstream_url)) {
+        if matches!(kind, ForwardKind::Media) {
+            proxy.record_upstream_failure(hdr_token, UpstreamFailure {
+                status: None,
+                stage,
+                redirected_cross_host: false,
+                origin,
+                transport: Some("policy"),
+                recorded_ms: failure_now_ms(),
+            });
+        }
         return (StatusCode::BAD_GATEWAY, "播放列表包含未声明的媒体来源").into_response();
     }
     let disk_session = if cache_get && matches!(kind, ForwardKind::Media)
@@ -2522,7 +2694,7 @@ async fn forward_request(
     };
     let mut upstream = match send_headers(rb, header_timeout).await {
         Ok(r) => r,
-        Err(HeaderFailure { message: e, connection: is_conn, deadline }) => {
+        Err(HeaderFailure { message: e, connection: is_conn, deadline, transport }) => {
             if is_conn {
                 if let Some(session) = &disk_session {
                     if let Some(response) = playback_disk_cache::offline_playlist(
@@ -2543,6 +2715,16 @@ async fn forward_request(
             // Production obeys the selected policy, including ApiOnly's direct
             // media path. Connection errors never select a different route.
             if proxy.proxy_store.is_some() {
+                if matches!(kind, ForwardKind::Media) {
+                    proxy.record_upstream_failure(hdr_token, UpstreamFailure {
+                        status: None,
+                        stage,
+                        redirected_cross_host: false,
+                        origin,
+                        transport: Some(transport),
+                        recorded_ms: failure_now_ms(),
+                    });
+                }
                 if deadline && range_gateway == Some(playback_disk_cache::RangeGateway::WebDav) {
                     return (StatusCode::GATEWAY_TIMEOUT, "等待媒体响应超时，请重试").into_response();
                 }
@@ -2550,6 +2732,16 @@ async fn forward_request(
             }
             if !is_conn {
                 // 非连接类（例如 TLS 证书、非法 URL）⇒ 保持原行为，不回退
+                if matches!(kind, ForwardKind::Media) {
+                    proxy.record_upstream_failure(hdr_token, UpstreamFailure {
+                        status: None,
+                        stage,
+                        redirected_cross_host: false,
+                        origin,
+                        transport: Some(transport),
+                        recorded_ms: failure_now_ms(),
+                    });
+                }
                 return (StatusCode::BAD_GATEWAY, format!("取流失败: {e}")).into_response();
             }
             splog!(
@@ -2578,11 +2770,21 @@ async fn forward_request(
                     );
                     r
                 }
-                Err(HeaderFailure { message: e2, deadline, .. }) => {
+                Err(HeaderFailure { message: e2, deadline, transport: transport2, .. }) => {
                     splog!(
                         "[streamproxy] 经系统代理也失败（{e2}）；host={}；直连错误={e}",
                         redact_url(upstream_url),
                     );
+                    if matches!(kind, ForwardKind::Media) {
+                        proxy.record_upstream_failure(hdr_token, UpstreamFailure {
+                            status: None,
+                            stage,
+                            redirected_cross_host: false,
+                            origin,
+                            transport: Some(transport2),
+                            recorded_ms: failure_now_ms(),
+                        });
+                    }
                     return (
                         if deadline && range_gateway == Some(playback_disk_cache::RangeGateway::WebDav) {
                             StatusCode::GATEWAY_TIMEOUT
@@ -2710,6 +2912,16 @@ async fn forward_request(
     // 让播放器的 error 分支能正常工作（否则它会以为流是好的，一直转圈）
     if !status.is_success() {
         let code = status.as_u16();
+        if matches!(kind, ForwardKind::Media) {
+            proxy.record_upstream_failure(hdr_token, UpstreamFailure {
+                status: Some(code),
+                stage,
+                redirected_cross_host: is_cross_host_redirect(upstream_url, &final_upstream_url),
+                origin,
+                transport: None,
+                recorded_ms: failure_now_ms(),
+            });
+        }
         let hint = match code {
             403 => "（可能被防盗链拦截或地址已过期）",
             404 => "（地址不存在）",
@@ -2759,7 +2971,19 @@ async fn forward_request(
     {
         match playlist_sniff::sniff(&mut upstream).await {
             Ok((detected, prefix)) => { is_playlist = detected; sniffed_prefix = prefix; }
-            Err(_) => return (StatusCode::BAD_GATEWAY, "读取媒体响应失败").into_response(),
+            Err(_) => {
+                if matches!(kind, ForwardKind::Media) {
+                    proxy.record_upstream_failure(hdr_token, UpstreamFailure {
+                        status: None,
+                        stage,
+                        redirected_cross_host: is_cross_host_redirect(upstream_url, &final_upstream_url),
+                        origin,
+                        transport: Some("read"),
+                        recorded_ms: failure_now_ms(),
+                    });
+                }
+                return (StatusCode::BAD_GATEWAY, "读取媒体响应失败").into_response();
+            }
         }
     }
 
@@ -2774,6 +2998,16 @@ async fn forward_request(
             Err(e) => {
                 // ★ issue #9：改前这条**没有日志**（502 只在播放器那边看到）
                 splog!("读 m3u8 失败: {e} upstream={}", redact_url(upstream_url));
+                if matches!(kind, ForwardKind::Media) {
+                    proxy.record_upstream_failure(hdr_token, UpstreamFailure {
+                        status: None,
+                        stage: "manifest",
+                        redirected_cross_host: is_cross_host_redirect(upstream_url, &final_upstream_url),
+                        origin,
+                        transport: Some("read"),
+                        recorded_ms: failure_now_ms(),
+                    });
+                }
                 return (StatusCode::BAD_GATEWAY, format!("读取播放列表失败: {e}"))
                     .into_response()
             }
@@ -2801,6 +3035,9 @@ async fn forward_request(
         } else {
             rewrite_playlist(&text, final_upstream_url.as_str(), &local_base)
         };
+        if matches!(kind, ForwardKind::Media) {
+            proxy.clear_upstream_failure(hdr_token, true);
+        }
 
         if let Some(session) = &disk_session {
             playback_disk_cache::observe_playlist(
@@ -2826,6 +3063,9 @@ async fn forward_request(
                 )
                     .into_response()
             });
+    }
+    if matches!(kind, ForwardKind::Media) {
+        proxy.clear_upstream_failure(hdr_token, false);
     }
 
     let transfer_session = disk_session.as_ref().filter(|_| ctype.starts_with("video/")
@@ -3208,12 +3448,49 @@ pub async fn maybe_proxy(
     headers: &[(String, String)],
     not_web_ready: bool,
 ) -> Result<Option<String>, String> {
-    maybe_proxy_with_policy(proxy, url, headers, not_web_ready, None).await
+    maybe_proxy_with_policy_and_origin(
+        proxy,
+        url,
+        headers,
+        not_web_ready,
+        None,
+        crate::model::StreamOrigin::Source,
+    )
+    .await
+}
+
+pub async fn maybe_proxy_with_origin(
+    proxy: &Arc<StreamProxy>,
+    url: &str,
+    headers: &[(String, String)],
+    not_web_ready: bool,
+    stream_origin: crate::model::StreamOrigin,
+) -> Result<Option<String>, String> {
+    maybe_proxy_with_policy_and_origin(proxy, url, headers, not_web_ready, None, stream_origin).await
 }
 
 pub(crate) async fn maybe_proxy_with_policy(
     proxy: &Arc<StreamProxy>, url: &str, headers: &[(String, String)], not_web_ready: bool,
     policy: Option<&crate::hls_query_policy::ScopedHlsQueryPolicy>,
+) -> Result<Option<String>, String> {
+    maybe_proxy_with_policy_and_origin(
+        proxy,
+        url,
+        headers,
+        not_web_ready,
+        policy,
+        crate::model::StreamOrigin::Source,
+    )
+    .await
+}
+
+pub(crate) async fn maybe_proxy_with_policy_and_origin(
+    proxy: &Arc<StreamProxy>,
+    url: &str,
+    headers: &[(String, String)],
+    not_web_ready: bool,
+    policy: Option<&crate::hls_query_policy::ScopedHlsQueryPolicy>,
+    stream_origin: crate::model::StreamOrigin,
 ) -> Result<Option<String>, String> {
     if proxy.owns_url(url) { return Ok(None); }
     if policy.is_none() && !proxy.global_stream_proxy_enabled() && (!not_web_ready || headers.is_empty()) {
@@ -3244,7 +3521,7 @@ pub(crate) async fn maybe_proxy_with_policy(
             return Err("无法启动本地视频代理，请重试".to_string());
         }
     };
-    let local = proxy.register_at_with_policy(url, headers.to_vec(), port, policy.cloned());
+    let local = proxy.register_at_with_options(url, headers.to_vec(), port, policy.cloned(), stream_origin);
     // 本地地址形如 http://127.0.0.1:<port>/s/<token>/ ⇒ 取倒数第二段就是 token
     let tok_short: String = local.rsplit('/').nth(1).unwrap_or("").chars().take(12).collect();
     splog!(

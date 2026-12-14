@@ -103,12 +103,16 @@ impl RenRen {
     }
 
     async fn get(&self, url: &str) -> Result<String, String> {
-        let resp = self
+        let mut req = self
             .client
             .client()?
             .get(url)
             .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
-            .header(reqwest::header::REFERER, format!("{SITE}/"))
+            .header(reqwest::header::REFERER, format!("{SITE}/"));
+        if let Some(cookie) = crate::site_auth::load_secret(crate::site_auth::SiteAccountKind::RenRen) {
+            req = req.header(reqwest::header::COOKIE, cookie);
+        }
+        let resp = req
             .send()
             .await
             .map_err(|e| format!("请求失败（{url}）：{e}"))?;
@@ -716,6 +720,38 @@ mod tests {
             crate::csp::route("csp_RenRen").expect("route").class(),
             "RenRen"
         );
+    }
+
+    #[tokio::test]
+    async fn get_attaches_site_auth_cookie_when_logged_in() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _guard = crate::site_auth::debug_override_credentials(vec![
+            crate::site_auth::SiteCredential {
+                kind: crate::site_auth::SiteAccountKind::RenRen,
+                account: "rr_u".into(),
+                secret: "DedeUserID=88; PHPSESSID=rr_reuse".into(),
+                saved_at: 1_760_000_000,
+                expires_at: None,
+            },
+        ]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/plus/view.php?aid=1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let raw = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+            raw
+        });
+        let site = RenRen::new();
+        let body = site.get(&url).await.expect("get should succeed");
+        assert_eq!(body, "ok");
+        let raw = server.await.unwrap();
+        assert!(raw.contains("cookie: dedeuserid=88; phpsessid=rr_reuse"), "{raw}");
     }
 
     #[tokio::test]

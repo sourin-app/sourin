@@ -586,6 +586,10 @@ impl CspSite for Douban {
         false
     }
 
+    fn is_catalog_only(&self) -> bool {
+        true
+    }
+
     /// ★ **本类不提供详情** —— DEX 里 Douban **没有** `detailContent`
     ///   （见文件头「已知缺口 ①②」）。
     async fn detail(&self, id: &str, _ext: &str) -> Result<CspDetail, String> {

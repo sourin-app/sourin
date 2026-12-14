@@ -69,6 +69,11 @@ static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
  */
 static CANCELLED: std::sync::Mutex<Option<std::collections::HashSet<usize>>> =
     std::sync::Mutex::new(None);
+static CANCEL_NOTIFY: OnceLock<tokio::sync::Notify> = OnceLock::new();
+
+fn cancel_notify() -> &'static tokio::sync::Notify {
+    CANCEL_NOTIFY.get_or_init(tokio::sync::Notify::new)
+}
 
 /// 取取消集合（首次访问时初始化）
 ///
@@ -95,6 +100,19 @@ fn is_cancelled(token: usize) -> bool {
 fn mark_cancelled(token: usize) {
     if let Some(s) = cancel_set().as_mut() {
         s.insert(token);
+    }
+    cancel_notify().notify_waiters();
+}
+
+async fn wait_cancelled(token: usize) {
+    loop {
+        let notified = cancel_notify().notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if is_cancelled(token) {
+            return;
+        }
+        notified.await;
     }
 }
 
@@ -429,21 +447,39 @@ pub unsafe extern "C" fn sourin_call_stream(
 ) {
     let req = from_c(req_json);
 
-    /*
-     * 只有 `search_all_stream` 目前走流式 ——
-     * 其它命令名一律回一个 error 事件，不做静默忽略
-     *（静默忽略会让 Dart 侧一直等 "done"，表现为搜索结果永远不结束）。
-     */
-    let parsed: Option<(String, u32, bool)> = (|| {
+    enum StreamCmd {
+        SearchAll {
+            keyword: String,
+            page: u32,
+            with_health: bool,
+        },
+        LiveChannels {
+            timeout_ms: Option<u64>,
+        },
+    }
+
+    let parsed: Option<StreamCmd> = (|| {
         let v: serde_json::Value = serde_json::from_str(&req).ok()?;
         let cmd = v.get("cmd")?.as_str()?;
-        if cmd != "search_all_stream" {
-            return None;
+        match cmd {
+            "search_all_stream" => {
+                let a = crate::args::Args::new(&v, "search_all_stream");
+                let keyword = a.str("keyword").ok()?.to_string();
+                let page = a.u32_or("page", 1);
+                let with_health = a.bool_or("with_health_lease", false);
+                Some(StreamCmd::SearchAll {
+                    keyword,
+                    page,
+                    with_health,
+                })
+            }
+            "live_channels_stream" => {
+                let a = crate::args::Args::new(&v, "live_channels_stream");
+                let timeout_ms = a.u64_opt("timeout_ms").filter(|ms| *ms > 0);
+                Some(StreamCmd::LiveChannels { timeout_ms })
+            }
+            _ => None,
         }
-        let a = crate::args::Args::new(&v, "search_all_stream");
-        let kw = a.str("keyword").ok()?.to_string();
-        let page = a.u32_or("page", 1);
-        Some((kw, page, a.bool_or("with_health_lease", false)))
     })();
 
     let cb: Option<extern "C" fn(*mut c_char, usize)> = if callback_addr != 0 {
@@ -453,9 +489,9 @@ pub unsafe extern "C" fn sourin_call_stream(
         None
     };
 
-    let Some((keyword, page, with_health)) = parsed else {
+    let Some(stream_cmd) = parsed else {
         if let Some(cb) = cb {
-            let msg = r#"{"kind":"error","error":"sourin_call_stream 只支□search_all_stream"}"#;
+            let msg = r#"{"kind":"error","error":"sourin_call_stream 仅支持 search_all_stream 和 live_channels_stream"}"#;
             crate::ffi_callback_gate::gate().invoke(callback_addr, || {
                 cb(into_c(msg.to_string()), token);
             });
@@ -485,57 +521,155 @@ pub unsafe extern "C" fn sourin_call_stream(
      * 而 panic 跨 FFI 是 UB —— 会直接穿掉 Flutter。
      */
     std::thread::spawn(move || {
-        let fut = crate::commands::search_all_stream_with_health(st, &keyword, page, |ev, health| {
-            /*
-             * ★ 每次发事件前查一次取消标志
-             *
-             * 返回 false 会让 `search_all_stream` 提前 return，
-             * 进而 abort 生产者（当前网络请求随之取消）。
-             */
-            if is_cancelled(token) {
-                log::info!("流式搜索 token={token} 已被取消，停止搜索");
-                return false;
+        match stream_cmd {
+            StreamCmd::SearchAll {
+                keyword,
+                page,
+                with_health,
+            } => {
+                let fut = crate::commands::search_all_stream_with_health(
+                    st,
+                    &keyword,
+                    page,
+                    |ev, health| {
+                        if is_cancelled(token) {
+                            log::info!("流式搜索 token={token} 已被取消，停止搜索");
+                            return false;
+                        }
+                        let Some(cb) = cb else {
+                            return true;
+                        };
+                        let json = if with_health {
+                            serde_json::to_value(&ev)
+                                .map(|mut value| {
+                                    value["_sourin_health"] = serde_json::json!(1);
+                                    value["health_lease"] = serde_json::json!(health);
+                                    value
+                                })
+                                .and_then(|value| serde_json::to_string(&value))
+                        } else {
+                            serde_json::to_string(&ev)
+                        }
+                        .unwrap_or_else(|e| format!(r#"{{"kind":"error","error":"序列化失败: {e}"}}"#));
+                        crate::ffi_callback_gate::gate().invoke(callback_addr, || {
+                            cb(into_c(json), token);
+                        })
+                    },
+                );
+
+                let r = runtime().block_on(fut);
+                if let Some(cb) = cb {
+                    let done = match r {
+                        Ok(()) => r#"{"kind":"done"}"#.to_string(),
+                        Err(e) => format!(
+                            r#"{{"kind":"error","error":{}}}"#,
+                            serde_json::to_string(&e)
+                                .unwrap_or_else(|_| r#""unknown""#.to_string())
+                        ),
+                    };
+                    crate::ffi_callback_gate::gate().invoke(callback_addr, || {
+                        cb(into_c(done), token);
+                    });
+                }
             }
-            let Some(cb) = cb else {
-                // 没有回调 → 继续跑完（调用方不要结果，但命令仍需执行）
-                return true;
-            };
-            let json = if with_health {
-                serde_json::to_value(&ev).map(|mut value| {
-                    value["_sourin_health"] = serde_json::json!(1);
-                    value["health_lease"] = serde_json::json!(health);
-                    value
-                }).and_then(|value| serde_json::to_string(&value))
-            } else {
-                serde_json::to_string(&ev)
-            }.unwrap_or_else(|e| format!(r#"{{"kind":"error","error":"序列化失败? {e}"}}"#));
-            crate::ffi_callback_gate::gate().invoke(callback_addr, || {
-                cb(into_c(json), token);
-            })
-        });
+            StreamCmd::LiveChannels { timeout_ms } => {
+                let timeout = timeout_ms
+                    .map(std::time::Duration::from_millis)
+                    .unwrap_or(crate::registry::DEFAULT_LIVE_TIMEOUT);
+                let sent_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let last_done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let last_total = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let sent_done_cb = sent_done.clone();
+                let last_done_cb = last_done.clone();
+                let last_total_cb = last_total.clone();
 
-        let r = runtime().block_on(fut);
+                let r = runtime().block_on(async move {
+                    let stream_fut = crate::commands::get_live_channels_stream_with_timeout(
+                        st,
+                        timeout,
+                        move |ev| {
+                            let is_done =
+                                matches!(ev, crate::commands::LiveStreamEvent::Done { .. });
+                            if !is_done && is_cancelled(token) {
+                                log::info!("流式直播 token={token} 已被取消，停止加载");
+                                return false;
+                            }
+                            match &ev {
+                                crate::commands::LiveStreamEvent::Init { total } => {
+                                    last_total_cb.store(
+                                        *total,
+                                        std::sync::atomic::Ordering::SeqCst,
+                                    );
+                                }
+                                crate::commands::LiveStreamEvent::Group { done, total, .. }
+                                | crate::commands::LiveStreamEvent::ProviderEmpty {
+                                    done,
+                                    total,
+                                    ..
+                                }
+                                | crate::commands::LiveStreamEvent::ProviderError {
+                                    done,
+                                    total,
+                                    ..
+                                }
+                                | crate::commands::LiveStreamEvent::Done { done, total } => {
+                                    last_done_cb.store(*done, std::sync::atomic::Ordering::SeqCst);
+                                    last_total_cb
+                                        .store(*total, std::sync::atomic::Ordering::SeqCst);
+                                }
+                            }
+                            if is_done {
+                                sent_done_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
+                            let Some(cb) = cb else {
+                                return true;
+                            };
+                            let json = serde_json::to_string(&ev).unwrap_or_else(|e| {
+                                format!(r#"{{"kind":"error","error":"序列化失败: {e}"}}"#)
+                            });
+                            crate::ffi_callback_gate::gate().invoke(callback_addr, || {
+                                cb(into_c(json), token);
+                            })
+                        },
+                    );
+                    tokio::select! {
+                        res = stream_fut => res,
+                        _ = wait_cancelled(token) => {
+                            log::info!("流式直播 token={token} 收到取消通知，中止未完成直播源");
+                            Ok(())
+                        }
+                    }
+                });
 
-        // 收尾事件（已取消时也发）—— 让 Dart 侧知道流结束了，可以收起 loading
-        if let Some(cb) = cb {
-            let done = match r {
-                Ok(()) => r#"{"kind":"done"}"#.to_string(),
-                Err(e) => format!(
-                    r#"{{"kind":"error","error":{}}}"#,
-                    /*
-                     * ⚠️ 这里用 raw string（`r#""unknown""#`）而不是
-                     *    普通字符串 + 反斜杠转义 —— Rust 的普通字符串
-                     *    **不支持** JSON/C 那种 \" 写法，会报
-                     *    `unknown start of token: \`。
-                     *    （写这段注释时也别在注释里写出那个转义序列 ——
-                     *      它会干扰词法扫描。）
-                     */
-                    serde_json::to_string(&e).unwrap_or_else(|_| r#""unknown""#.to_string())
-                ),
-            };
-            crate::ffi_callback_gate::gate().invoke(callback_addr, || {
-                cb(into_c(done), token);
-            });
+                if let Some(cb) = cb {
+                    match r {
+                        Ok(()) if sent_done.load(std::sync::atomic::Ordering::SeqCst) => {}
+                        Ok(()) => {
+                            let done = last_done.load(std::sync::atomic::Ordering::SeqCst);
+                            let total = last_total.load(std::sync::atomic::Ordering::SeqCst);
+                            let payload = serde_json::json!({
+                                "kind": "done",
+                                "done": done,
+                                "total": total,
+                            })
+                            .to_string();
+                            crate::ffi_callback_gate::gate().invoke(callback_addr, || {
+                                cb(into_c(payload), token);
+                            });
+                        }
+                        Err(e) => {
+                            let payload = format!(
+                                r#"{{"kind":"error","error":{}}}"#,
+                                serde_json::to_string(&e)
+                                    .unwrap_or_else(|_| r#""unknown""#.to_string())
+                            );
+                            crate::ffi_callback_gate::gate().invoke(callback_addr, || {
+                                cb(into_c(payload), token);
+                            });
+                        }
+                    }
+                }
+            }
         }
 
         // 流结束，清掉标志（避免集合无限增长）
@@ -566,7 +700,7 @@ pub unsafe extern "C" fn sourin_call_stream(
 #[no_mangle]
 pub extern "C" fn sourin_cancel_stream(token: usize) {
     mark_cancelled(token);
-    log::info!("宸茶姹傚彇娑堟祦寮忓懡浠?token={token}");
+    log::info!("已请求取消流式命令 token={token}");
 }
 
 /// Stop sending to listener addresses before their Dart isolate exits.
@@ -819,6 +953,29 @@ async fn dispatch_inner(req: &str) -> String {
             } else {
                 with_state(|st| crate::commands::list_providers(st))
             }
+        }
+        "check_sources_availability" => {
+            let ids = match a.value_opt("ids") {
+                None => None,
+                Some(val) => match serde_json::from_value::<Vec<String>>(val.clone()) {
+                    Ok(list) => Some(list),
+                    Err(_) => return err_json("ids 必须是字符串数组", "other"),
+                },
+            };
+            let include_hidden = a.bool_or("include_hidden", false);
+            let timeout_ms = a.u64_opt("timeout_ms");
+            with_state_async(move |st| async move {
+                crate::source_check::check_sources_availability(
+                    st,
+                    crate::source_check::SourceCheckOptions {
+                        ids,
+                        include_hidden,
+                        timeout_ms,
+                    },
+                )
+                .await
+            })
+            .await
         }
 
         "source_catalog_get" => with_state(crate::source_catalog::command_get),
@@ -2433,6 +2590,15 @@ async fn dispatch_inner(req: &str) -> String {
                 st.stream_proxy.playback_cache_command(&st.data_dir, &st.registry, &action, args).await
             }).await
         }
+        "stream_proxy_last_failure" => {
+            let url = v
+                .get("args")
+                .and_then(|args| args.get("url"))
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_owned();
+            with_state(move |st| Ok(st.stream_proxy.last_failure_for_url(&url)))
+        }
         "install_plugin" => {
             let url = match a.str("url") {
                 Ok(s) => s.to_string(),
@@ -2640,7 +2806,57 @@ async fn dispatch_inner(req: &str) -> String {
         //
         //  ★ 实现全在 `pan_login`（可单测）；这里**只做参数取值 + 转发**，
         //    与其它命令同一分工（不在 ffi 层写业务）。
-        "pan_auth_status" => with_state(|_st| Ok::<_, String>(crate::pan_login::command_status())),
+        "pan_auth_status" => with_state(|st| {
+            let manifests =
+                crate::commands::list_providers(st).unwrap_or_else(|_| st.registry.manifests());
+            merge_pan_auth_status(crate::pan_login::command_status(), &manifests)
+        }),
+        "site_account_status" => with_state(|st| {
+            let manifests =
+                crate::commands::list_providers(st).unwrap_or_else(|_| st.registry.manifests());
+            Ok::<_, String>(crate::site_auth::command_status(&manifests))
+        }),
+        "site_account_login" => {
+            let kind = match a.str("kind") {
+                Ok(s) => s.to_string(),
+                Err(e) => return err_json(&e, "other"),
+            };
+            let account = match a.str("account") {
+                Ok(s) => s.to_string(),
+                Err(e) => return err_json(&e, "other"),
+            };
+            let password = match a.str("password") {
+                Ok(s) => s.to_string(),
+                Err(_) => return err_json("命令 site_account_login 缺少有效参数 password", "other"),
+            };
+            let host = match a.str_or("host", "").trim() {
+                "" => None,
+                s => Some(s.to_string()),
+            };
+            with_state_async(move |_st| async move {
+                crate::site_auth::command_login(&kind, &account, &password, host.as_deref()).await
+            })
+            .await
+        }
+        "site_account_save" => {
+            let kind = match a.str("kind") {
+                Ok(s) => s.to_string(),
+                Err(e) => return err_json(&e, "other"),
+            };
+            let account = a.str_or("account", "").to_string();
+            let secret = match a.str("secret") {
+                Ok(s) => s.to_string(),
+                Err(_) => return err_json("命令 site_account_save 缺少有效参数 secret", "other"),
+            };
+            with_state(move |_st| crate::site_auth::command_save(&kind, &account, &secret))
+        }
+        "site_account_logout" => {
+            let kind = match a.str("kind") {
+                Ok(s) => s.to_string(),
+                Err(e) => return err_json(&e, "other"),
+            };
+            with_state(move |_st| crate::site_auth::command_logout(&kind))
+        }
         "pan_baidu_open_save" => {
             let token = match a.str("token") {
                 Ok(token) => token.to_owned(),
@@ -3132,6 +3348,21 @@ where
         }),
         Err(e) => err_json(&e, classify_error(&e)),
     }
+}
+
+fn merge_pan_auth_status(
+    pan_status: crate::pan_login::AuthStatus,
+    manifests: &[crate::model::ProviderManifest],
+) -> Result<serde_json::Value, String> {
+    let mut status =
+        serde_json::to_value(pan_status).map_err(|e| format!("序列化账号状态失败：{e}"))?;
+    let site_status = crate::site_auth::command_status(manifests);
+    let provider_accounts = crate::site_auth::collect_login_provider_accounts(manifests);
+    status["siteAccounts"] = serde_json::to_value(site_status.accounts)
+        .map_err(|e| format!("序列化站点账号状态失败：{e}"))?;
+    status["providerAccounts"] = serde_json::to_value(provider_accounts)
+        .map_err(|e| format!("序列化登录源状态失败：{e}"))?;
+    Ok(status)
 }
 
 /// 把错误消息粗分类（与原版前端 `ApiError.kind` 判定规则对齐）
@@ -4165,6 +4396,10 @@ mod tests {
             "pan_qr_login_start",
             "pan_qr_login_poll",
             "pan_logout",
+            "site_account_status",
+            "site_account_login",
+            "site_account_save",
+            "site_account_logout",
         ] {
             // ⚠️ 不写 `format!("\"{cmd}\" =>")` —— 我在这个脚本里已经把
             //    Rust 的字符串转义搞错**两次**了（裸引号截断字符串、格式串占位符）。
@@ -4357,5 +4592,102 @@ mod login_kind_marker_tests {
             v["error"], "正文A\u{1f}login_kind=quark",
             "★ 上游文案必须逐字保留（从左切会截断它）"
         );
+    }
+
+    #[test]
+    fn site_account_commands_validate_required_args_and_pan_status_includes_site_and_provider_accounts() {
+        let login_missing = dispatch_blocking(r#"{"cmd":"site_account_login","args":{"kind":"juying"}}"#);
+        let v: serde_json::Value = serde_json::from_str(&login_missing).unwrap();
+        let err = v.get("error").and_then(|x| x.as_str()).unwrap_or("");
+        assert!(err.contains("account"), "site_account_login 缺 account 应点名：{login_missing}");
+
+        let save_missing = dispatch_blocking(r#"{"cmd":"site_account_save","args":{"kind":"renren"}}"#);
+        let v2: serde_json::Value = serde_json::from_str(&save_missing).unwrap();
+        let err2 = v2.get("error").and_then(|x| x.as_str()).unwrap_or("");
+        assert!(err2.contains("secret"), "site_account_save 缺 secret 应点名：{save_missing}");
+
+        let logout_missing = dispatch_blocking(r#"{"cmd":"site_account_logout","args":{}}"#);
+        let v3: serde_json::Value = serde_json::from_str(&logout_missing).unwrap();
+        let err3 = v3.get("error").and_then(|x| x.as_str()).unwrap_or("");
+        assert!(err3.contains("kind"), "site_account_logout 缺 kind 应点名：{logout_missing}");
+
+        let _guard = crate::site_auth::debug_override_credentials(vec![
+            crate::site_auth::SiteCredential {
+                kind: crate::site_auth::SiteAccountKind::Juying,
+                account: "jy_acct".into(),
+                secret: "tok_hidden".into(),
+                saved_at: 1_760_000_000,
+                expires_at: None,
+            },
+        ]);
+        let pan_status = crate::pan_login::AuthStatus {
+            accounts: vec![crate::pan_login::AccountRow {
+                kind: "quark",
+                kind_name: "夸克网盘",
+                logged_in: false,
+                account: String::new(),
+                expired: false,
+                keyring_available: true,
+            }],
+            baidu_open_configured: false,
+        };
+        let manifests = vec![
+            crate::model::ProviderManifest {
+                id: "csp-juying".into(),
+                name: "Juying".into(),
+                version: "1.0.0".into(),
+                kind: "tvbox".into(),
+                description: Some("由 TVBox 配置导入（Juying 的 Rust 重写实现）：csp_Juying".into()),
+                icon: None,
+                id_prefixes: Vec::new(),
+                capabilities: crate::model::Capabilities::default(),
+                hidden: true,
+                cover_headers: Vec::new(),
+                config: Vec::new(),
+                api_version: 1,
+                theme_color: None,
+                working: true,
+                broken_reason: None,
+                enabled: Some(true),
+            },
+            crate::model::ProviderManifest {
+                id: "plugin-login-demo".into(),
+                name: "登录插件源".into(),
+                version: "1.0.0".into(),
+                kind: "plugin".into(),
+                description: None,
+                icon: None,
+                id_prefixes: Vec::new(),
+                capabilities: crate::model::Capabilities {
+                    login_supported: true,
+                    ..Default::default()
+                },
+                hidden: false,
+                cover_headers: Vec::new(),
+                config: Vec::new(),
+                api_version: 1,
+                theme_color: None,
+                working: true,
+                broken_reason: None,
+                enabled: Some(true),
+            },
+        ];
+        let merged = merge_pan_auth_status(pan_status, &manifests).unwrap();
+        assert_eq!(merged["accounts"].as_array().unwrap().len(), 1);
+        assert_eq!(merged["baiduOpenConfigured"], false);
+        let site_accounts = merged["siteAccounts"].as_array().unwrap();
+        assert_eq!(site_accounts.len(), 4);
+        let juying = site_accounts.iter().find(|r| r["kind"] == "juying").unwrap();
+        assert_eq!(juying["loggedIn"], true);
+        assert_eq!(juying["account"], "jy_acct");
+        assert_eq!(juying["authMode"], "password_or_token");
+        assert_eq!(juying["matchedProviders"].as_array().unwrap().len(), 1);
+        assert_eq!(juying["matchedNames"].as_array().unwrap().len(), 1);
+        assert!(!merged.to_string().contains("tok_hidden"));
+        let provider_accounts = merged["providerAccounts"].as_array().unwrap();
+        assert_eq!(provider_accounts.len(), 1);
+        assert_eq!(provider_accounts[0]["id"], "plugin-login-demo");
+        assert_eq!(provider_accounts[0]["name"], "登录插件源");
+        assert_eq!(provider_accounts[0]["loginSupported"], true);
     }
 }

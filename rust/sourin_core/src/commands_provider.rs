@@ -43,6 +43,9 @@ pub fn set_enabled_persisted(
     enabled: bool,
 ) -> Result<bool, String> {
     let _guard = crate::source_catalog::write_lock()?;
+    if id == crate::registry::DEMO_PROVIDER_ID && enabled {
+        return Err(crate::registry::DEMO_READONLY_ERR.to_string());
+    }
     if state.registry.get(id).is_none() {
         // 源不存在 —— 返回 false 而不是报错（前端据此提示"源已不存在"）
         return Ok(false);

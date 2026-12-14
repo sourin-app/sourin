@@ -9,6 +9,133 @@ use std::{
 };
 
 const FILE: &str = "source-catalog.json";
+const TVBOX_DEFAULT_ORIGIN_NAME: &str = "TVBox 订阅";
+
+fn is_placeholder_tvbox_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty() || trimmed == TVBOX_DEFAULT_ORIGIN_NAME
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let h1 = (bytes[i + 1] as char).to_digit(16);
+            let h2 = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(a), Some(b)) = (h1, h2) {
+                out.push(((a << 4) | b) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+fn strip_tvbox_suffix(segment: &str) -> &str {
+    const SUFFIXES: &[&str] = &[
+        ".json5", ".jsonc", ".json", ".txt", ".js", ".cfg", ".m3u8", ".m3u",
+    ];
+    let lower = segment.to_ascii_lowercase();
+    for suffix in SUFFIXES {
+        if lower.ends_with(suffix) && segment.len() > suffix.len() {
+            return &segment[..segment.len() - suffix.len()];
+        }
+    }
+    segment
+}
+
+fn is_generic_tvbox_segment(segment: &str) -> bool {
+    let lower = segment.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || matches!(
+            lower.as_str(),
+            "index"
+                | "api"
+                | "config"
+                | "tvbox"
+                | "main"
+                | "master"
+                | "raw"
+                | "blob"
+                | "refs"
+                | "heads"
+                | "branch"
+                | "default"
+                | "sub"
+                | "list"
+                | "online"
+                | "all"
+                | "box"
+                | "tv"
+                | "v1"
+                | "v2"
+                | "v3"
+        )
+}
+
+/// 根据 TVBox 订阅 URL 推导可辨识的默认短名；非法或空 URL 回退为 `"TVBox 订阅"`。
+pub fn derive_tvbox_origin_name(url: &str) -> String {
+    let trimmed = url.trim();
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return TVBOX_DEFAULT_ORIGIN_NAME.into();
+    };
+    let host = parsed.host_str().unwrap_or("").trim();
+    let segments: Vec<String> = parsed
+        .path_segments()
+        .map(|iter| {
+            iter.filter(|s| !s.is_empty())
+                .map(percent_decode_utf8)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let candidate = if let Some((last, parents)) = segments.split_last() {
+        let stem = strip_tvbox_suffix(last).trim();
+        let stem_meaningful = !is_generic_tvbox_segment(stem) && stem.chars().count() >= 2;
+        if stem_meaningful {
+            stem.to_string()
+        } else if let Some(parent) = parents
+            .iter()
+            .rev()
+            .find(|seg| !is_generic_tvbox_segment(seg) && seg.chars().count() >= 2)
+        {
+            if stem.is_empty() {
+                parent.clone()
+            } else {
+                format!("{parent}/{stem}")
+            }
+        } else if !host.is_empty() {
+            if !stem.is_empty() && !is_generic_tvbox_segment(stem) {
+                format!("{host}/{stem}")
+            } else {
+                host.to_string()
+            }
+        } else if !stem.is_empty() {
+            stem.to_string()
+        } else {
+            TVBOX_DEFAULT_ORIGIN_NAME.into()
+        }
+    } else if !host.is_empty() {
+        host.to_string()
+    } else {
+        TVBOX_DEFAULT_ORIGIN_NAME.into()
+    };
+
+    let normalized: String = candidate.trim().chars().take(60).collect();
+    if normalized.is_empty() {
+        TVBOX_DEFAULT_ORIGIN_NAME.into()
+    } else {
+        normalized
+    }
+}
+
 #[cfg(test)]
 #[path = "source_catalog_tvbox_origin_refresh_tests.rs"]
 mod tvbox_origin_refresh_tests;
@@ -276,10 +403,7 @@ pub(crate) fn catalog_locked(state: &AppState) -> Result<SourceCatalog, String> 
                 let label = if url.is_empty() {
                     "本地 TVBox 配置".to_string()
                 } else {
-                    reqwest::Url::parse(url)
-                        .ok()
-                        .and_then(|u| u.host_str().map(str::to_owned))
-                        .unwrap_or_else(|| "TVBox 订阅".into())
+                    derive_tvbox_origin_name(url)
                 };
                 sources.push(legacy_origin("tvbox", &label, url, id));
                 let key = meta
@@ -335,6 +459,12 @@ pub(crate) fn catalog_locked(state: &AppState) -> Result<SourceCatalog, String> 
             && seen.insert(id.clone())
             && sources.iter().any(|source| source.kind == "live"
                 && source.provider_ids.contains(id)));
+        if origin.kind == "tvbox"
+            && !origin.primary_url.trim().is_empty()
+            && is_placeholder_tvbox_name(&origin.name)
+        {
+            origin.name = derive_tvbox_origin_name(&origin.primary_url);
+        }
         if origin.kind == "tvbox"
             && !origin.primary_url.trim().is_empty()
             && origin.last_update_at.is_none()
@@ -426,6 +556,12 @@ pub fn command_set_origin(
     origin.backup_urls = urls[1..].to_vec();
     if let Some(name) = args.get("name").and_then(|v| v.as_str()) {
         origin.name = name.trim().chars().take(60).collect();
+        if origin.kind == "tvbox"
+            && !origin.primary_url.trim().is_empty()
+            && is_placeholder_tvbox_name(&origin.name)
+        {
+            origin.name = derive_tvbox_origin_name(&origin.primary_url);
+        }
     }
     let binding = origin.clone();
     save(&state.data_dir, &out)?;
@@ -556,6 +692,9 @@ pub fn provider_enabled(
     disabled: &[String],
     aggregate: &crate::tvbox_aggregate::AggregateConfig,
 ) -> bool {
+    if manifest.id == crate::registry::DEMO_PROVIDER_ID {
+        return false;
+    }
     let explicit = aggregate.site_selection_explicit || !aggregate.enabled_site_ids.is_empty();
     !disabled.contains(&manifest.id)
         && (manifest.kind != "tvbox"
@@ -590,7 +729,7 @@ pub fn record_import(
     let index = idx.unwrap_or_else(|| {
         out.origins.push(SourceOrigin {
             id: origin_id("tvbox", primary),
-            name: "TVBox 订阅".into(),
+            name: derive_tvbox_origin_name(primary),
             kind: "tvbox".into(),
             primary_url: primary.into(),
             ..Default::default()
@@ -600,6 +739,8 @@ pub fn record_import(
     let origin = &mut out.origins[index];
     if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
         origin.name = name.trim().chars().take(60).collect();
+    } else if !primary.trim().is_empty() && is_placeholder_tvbox_name(&origin.name) {
+        origin.name = derive_tvbox_origin_name(primary);
     }
     if !backups.is_empty() {
         origin.backup_urls = validated_urls(primary, backups)?[1..].to_vec();
@@ -1825,6 +1966,103 @@ mod tests {
         assert!(origin.last_success_at >= recovery_started);
         drop(state);
         server.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn tvbox_origin_default_name_normalizes_placeholder_and_preserves_custom() {
+        assert_eq!(
+            derive_tvbox_origin_name(
+                "https://raw.githubusercontent.com/org/repo/main/media_pack_sources_online.json"
+            ),
+            "media_pack_sources_online"
+        );
+        assert_eq!(
+            derive_tvbox_origin_name(
+                "https://raw.githubusercontent.com/org/cinema-pack/main/tvbox.json"
+            ),
+            "cinema-pack/tvbox"
+        );
+        assert_eq!(
+            derive_tvbox_origin_name("https://feed.example.org/api.json"),
+            "feed.example.org"
+        );
+        assert_eq!(
+            derive_tvbox_origin_name("https://feed.example.org/"),
+            "feed.example.org"
+        );
+        assert_eq!(
+            derive_tvbox_origin_name("https://example.org/sub/%E8%87%AA%E7%94%A8%E6%BA%90.json"),
+            "自用源"
+        );
+        assert_eq!(derive_tvbox_origin_name(""), "TVBox 订阅");
+
+        let dir = std::env::temp_dir().join(format!(
+            "sourin-tvbox-name-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, body) in [
+            ("github-discovery.json", serde_json::json!({"automatic": false})),
+            ("tvbox-update-schedule.json", serde_json::json!({"enabled": false, "intervalSecs": 86400})),
+        ] {
+            std::fs::write(dir.join(file), serde_json::to_vec(&body).unwrap()).unwrap();
+        }
+        let state = AppState::bootstrap(dir.clone()).await.unwrap();
+
+        let url_a = "https://example.org/packs/cinema_alpha.json";
+        let url_b = "https://example.org/packs/cinema_beta.json";
+        let id_a = record_import(
+            &state,
+            url_a,
+            url_a,
+            url_a,
+            &[],
+            &[],
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
+        let id_b = record_import(
+            &state,
+            url_b,
+            url_b,
+            url_b,
+            &[],
+            &[],
+            Some("自定义聚合名称"),
+            &[],
+            None,
+        )
+        .unwrap();
+
+        let cat = catalog(&state).unwrap();
+        let origin_a = cat.origins.iter().find(|o| o.id == id_a).unwrap();
+        let origin_b = cat.origins.iter().find(|o| o.id == id_b).unwrap();
+        assert_eq!(origin_a.name, "cinema_alpha");
+        assert_eq!(origin_b.name, "自定义聚合名称");
+
+        // 模拟历史库中残留的占位名 "TVBox 订阅"，再次读取 catalog 时应自动规范化且不覆盖自定义名称。
+        let mut legacy = load(&dir);
+        for origin in &mut legacy.origins {
+            if origin.id == id_a {
+                origin.name = "TVBox 订阅".to_string();
+            }
+        }
+        save(&dir, &legacy).unwrap();
+
+        let repaired = catalog(&state).unwrap();
+        let origin_a = repaired.origins.iter().find(|o| o.id == id_a).unwrap();
+        let origin_b = repaired.origins.iter().find(|o| o.id == id_b).unwrap();
+        assert_eq!(origin_a.name, "cinema_alpha");
+        assert_eq!(origin_b.name, "自定义聚合名称");
+
+        drop(state);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

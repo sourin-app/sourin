@@ -130,11 +130,21 @@ impl AppGet {
     }
 
     pub(super) async fn compact_play(&self, cfg: &Cfg, flag: &str, id: &str) -> Result<Vec<CspPlay>, String> {
+        let resolved = self.compact_play_with_origin(cfg, flag, id).await?;
+        Ok(resolved.into_iter().map(|(play, _)| play).collect())
+    }
+
+    pub(super) async fn compact_play_with_origin(
+        &self,
+        cfg: &Cfg,
+        flag: &str,
+        id: &str,
+    ) -> Result<Vec<(CspPlay, crate::model::StreamOrigin)>, String> {
         let (_, line, _, payload) = split_ep_id(id).ok_or("parse: AppGet 取流需要完整选集")?;
-        let url = if payload.starts_with("http://") || payload.starts_with("https://") {
+        let (url, origin) = if payload.starts_with("http://") || payload.starts_with("https://") {
             if payload.contains("?url=") || payload.contains("?key=") {
-                self.compact_json_url(&payload, false).await?
-            } else { payload }
+                (self.compact_json_url(&payload, false).await?, crate::model::StreamOrigin::Parser)
+            } else { (payload, crate::model::StreamOrigin::Source) }
         } else {
             let pairs: std::collections::HashMap<_, _> = reqwest::Url::parse(&format!("http://unused.invalid/?{payload}"))
                 .map_err(|_| "parse: AppGet 选集参数无效")?.query_pairs().into_owned().collect();
@@ -145,7 +155,7 @@ impl AppGet {
                 let raw = String::from_utf8(plain).map_err(|_| "parse: AppGet 选集地址编码无效")?;
                 let mut parser = reqwest::Url::parse(parse).map_err(|_| "parse: AppGet 解析接口地址无效")?;
                 parser.query_pairs_mut().append_pair("url", &raw);
-                self.compact_json_url(parser.as_str(), true).await?
+                (self.compact_json_url(parser.as_str(), true).await?, crate::model::StreamOrigin::Parser)
             } else {
                 let data = self.compact_post(cfg, P_VOD_PARSE, payload, true).await?;
                 let parsed = match &data["json"] {
@@ -154,13 +164,17 @@ impl AppGet {
                     Value::Object(_) => data["json"].clone(),
                     _ => data,
                 };
-                parsed["url"].as_str().filter(|url| !url.is_empty()).ok_or("parse: AppGet 未返回媒体地址")?.to_string()
+                let resolved = parsed["url"].as_str().filter(|url| !url.is_empty()).ok_or("parse: AppGet 未返回媒体地址")?.to_string();
+                (resolved, crate::model::StreamOrigin::Parser)
             }
         };
         self.client.check_url(&url).map_err(|error| format!("parse: {error}"))?;
         if needs_parse(&url) { return Err("parse: AppGet 返回了播放网页，未取得媒体地址".into()); }
-        Ok(vec![CspPlay { url, label: Some(if line.is_empty() { flag.into() } else { line }),
-            headers: vec![("User-Agent".into(), cfg.ua.clone())] }])
+        Ok(vec![(
+            CspPlay { url, label: Some(if line.is_empty() { flag.into() } else { line }),
+                headers: vec![("User-Agent".into(), cfg.ua.clone())] },
+            origin,
+        )])
     }
 }
 

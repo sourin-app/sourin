@@ -131,6 +131,12 @@ impl Juying {
             .filter(|s| !s.is_empty())
     }
 
+    /// 有效 token：优先源 ext 显式配置，否则复用账号中心系统钥匙串凭据。
+    pub fn effective_token(ext: &str) -> Option<String> {
+        Self::token_of(ext)
+            .or_else(|| crate::site_auth::load_secret(crate::site_auth::SiteAccountKind::Juying))
+    }
+
     async fn get_json(&self, url: &str, token: Option<&str>) -> Result<Value, String> {
         let mut req = self
             .client
@@ -361,7 +367,7 @@ impl CspSite for Juying {
 
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
         let host = Self::host_of(ext);
-        let token = Self::token_of(ext);
+        let token = Self::effective_token(ext);
         let categories: Vec<CspCategory> = TYPES
             .iter()
             .map(|(id, name)| CspCategory {
@@ -385,7 +391,7 @@ impl CspSite for Juying {
             return Err("分类 id 为空（首页没给出分类）".to_string());
         }
         let host = Self::host_of(ext);
-        let token = Self::token_of(ext);
+        let token = Self::effective_token(ext);
         let page = if page == 0 { 1 } else { page };
         // tid 支持 `type|category|year` 三段（DEX 的筛选维度），也兼容只给 type
         let mut parts = tid.split('|');
@@ -410,7 +416,7 @@ impl CspSite for Juying {
             return Err("条目 id 为空".to_string());
         }
         let host = Self::host_of(ext);
-        let token = Self::token_of(ext);
+        let token = Self::effective_token(ext);
         let v = self
             .get_json(&format!("{host}/api/app/movie/{id}/detail/"), token.as_deref())
             .await?;
@@ -452,7 +458,7 @@ impl CspSite for Juying {
             return Err("搜索关键词为空".to_string());
         }
         let host = Self::host_of(ext);
-        let token = Self::token_of(ext);
+        let token = Self::effective_token(ext);
         let page = if page == 0 { 1 } else { page };
         let url = format!(
             "{host}/api/app/movies/?q={}&page={page}&page_size={PAGE_SIZE}&fuzzy=true",
@@ -472,7 +478,7 @@ impl CspSite for Juying {
         let raw = id.trim();
         if let Some(movie) = raw.strip_prefix(NEED_LOGIN_PREFIX) {
             return Err(format!(
-                "条目 {movie} 的资源列表需要登录才能取（配置中心-其他-聚影登录，或在 ext 里给 token）；\
+                "条目 {movie} 的资源列表需要登录才能取（设置-账号中心-聚影资源，或在 ext 里给 token）；\
                  未登录时本类不返回任何播放地址"
             ));
         }
@@ -656,6 +662,76 @@ mod tests {
         assert!(crate::csp::is_implemented("csp_Juying"), "★ 三条判据成立 ⇒ 必须注册");
         let flat = crate::csp::shared::impl_src_only(include_str!("juying.rs"));
         assert!(flat.contains("register_site!(Juying)"));
+    }
+
+    #[test]
+    fn effective_token_prefers_ext_and_falls_back_to_site_auth() {
+        let _guard = crate::site_auth::debug_override_credentials(vec![
+            crate::site_auth::SiteCredential {
+                kind: crate::site_auth::SiteAccountKind::Juying,
+                account: "jy_u".into(),
+                secret: "from_account_center".into(),
+                saved_at: 1_760_000_000,
+                expires_at: None,
+            },
+        ]);
+        assert_eq!(
+            Juying::effective_token("").as_deref(),
+            Some("from_account_center")
+        );
+        assert_eq!(
+            Juying::effective_token(r#"{"token":"from_ext"}"#).as_deref(),
+            Some("from_ext")
+        );
+    }
+
+    #[tokio::test]
+    async fn detail_reuses_site_auth_token_header_and_play_mentions_account_center() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _guard = crate::site_auth::debug_override_credentials(vec![
+            crate::site_auth::SiteCredential {
+                kind: crate::site_auth::SiteAccountKind::Juying,
+                account: "jy_u".into(),
+                secret: "reuse_tok_123".into(),
+                saved_at: 1_760_000_000,
+                expires_at: None,
+            },
+        ]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut seen_headers = Vec::new();
+            for body in [
+                r#"{"status":"success","data":{"id":7,"title":"测试片"}}"#,
+                r#"{"status":"success","resources":[{"title":"直链","url":"https://cdn.example.com/a.mp4"}]}"#,
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                seen_headers.push(String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+            seen_headers
+        });
+        let site = Juying::new();
+        let ext = format!(r#"{{"host":"{base}"}}"#);
+        let detail = site.detail("7", &ext).await.expect("detail should succeed");
+        let seen = server.await.unwrap();
+        assert_eq!(detail.episodes.len(), 1);
+        assert!(seen.iter().all(|h| h.contains("x-app-user-token: reuse_tok_123")));
+
+        let err = site
+            .play("登录", &format!("{NEED_LOGIN_PREFIX}7"), "")
+            .await
+            .unwrap_err();
+        assert!(err.contains("设置-账号中心-聚影资源"), "{err}");
     }
 
     /// 真网络（`#[ignore]`，必须显式点名 + `CSP_LIVE=1`）

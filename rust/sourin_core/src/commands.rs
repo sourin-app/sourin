@@ -134,6 +134,9 @@ fn listed_provider_manifests(state: &AppState) -> Vec<(crate::model::ProviderMan
 
 /// 读取某个源是否启用
 pub fn get_provider_enabled(state: &AppState, id: &str) -> Result<bool, String> {
+    if id == crate::registry::DEMO_PROVIDER_ID {
+        return Ok(false);
+    }
     let disabled = load_disabled(&state.data_dir);
     let aggregate = crate::tvbox_aggregate::load(&state.data_dir);
     Ok(state.registry.get(id).map_or_else(
@@ -146,8 +149,7 @@ pub fn get_provider_enabled(state: &AppState, id: &str) -> Result<bool, String> 
 pub fn get_provider_order(state: &AppState) -> Result<Vec<String>, String> {
     let saved = load_order(&state.data_dir);
     if saved.is_empty() {
-        // 没设过 → 用注册顺序
-        return Ok(state.registry.manifests().into_iter().map(|m| m.id).collect());
+        return Ok(state.registry.apply_default_order());
     }
     /*
      * ★★★ 必须与**实际注册的源**对齐后再返回
@@ -767,6 +769,120 @@ pub async fn get_live_channels(
             })
         })
         .collect())
+}
+
+/// 流式直播频道加载事件（序列化协议供 FFI `live_channels_stream` 使用）
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LiveStreamEvent {
+    Init {
+        total: usize,
+    },
+    Group {
+        provider: String,
+        #[serde(rename = "providerName")]
+        provider_name: String,
+        #[serde(rename = "probeLiveOnly")]
+        probe_live_only: bool,
+        channels: Vec<crate::model::LiveChannel>,
+        done: usize,
+        total: usize,
+    },
+    ProviderEmpty {
+        provider: String,
+        #[serde(rename = "providerName")]
+        provider_name: String,
+        done: usize,
+        total: usize,
+    },
+    ProviderError {
+        provider: String,
+        #[serde(rename = "providerName")]
+        provider_name: String,
+        error: String,
+        done: usize,
+        total: usize,
+    },
+    Done {
+        done: usize,
+        total: usize,
+    },
+}
+
+/// 流式获取全部直播频道：每完成一个直播源立即回调一次，全部结束后发送 `Done`
+pub async fn get_live_channels_stream<F>(
+    state: &AppState,
+    on_event: F,
+) -> Result<(), String>
+where
+    F: FnMut(LiveStreamEvent) -> bool,
+{
+    get_live_channels_stream_with_timeout(state, crate::registry::DEFAULT_LIVE_TIMEOUT, on_event)
+        .await
+}
+
+pub async fn get_live_channels_stream_with_timeout<F>(
+    state: &AppState,
+    timeout: std::time::Duration,
+    mut on_event: F,
+) -> Result<(), String>
+where
+    F: FnMut(LiveStreamEvent) -> bool,
+{
+    let (done, total, cancelled) = state
+        .registry
+        .live_all_stream_with_timeout(timeout, |ev| {
+            let mapped = match ev {
+                crate::registry::LiveProviderEvent::Init { total } => {
+                    LiveStreamEvent::Init { total }
+                }
+                crate::registry::LiveProviderEvent::Group {
+                    provider,
+                    provider_name,
+                    probe_live_only,
+                    channels,
+                    done,
+                    total,
+                } => LiveStreamEvent::Group {
+                    provider,
+                    provider_name,
+                    probe_live_only,
+                    channels,
+                    done,
+                    total,
+                },
+                crate::registry::LiveProviderEvent::ProviderEmpty {
+                    provider,
+                    provider_name,
+                    done,
+                    total,
+                } => LiveStreamEvent::ProviderEmpty {
+                    provider,
+                    provider_name,
+                    done,
+                    total,
+                },
+                crate::registry::LiveProviderEvent::ProviderError {
+                    provider,
+                    provider_name,
+                    error,
+                    done,
+                    total,
+                } => LiveStreamEvent::ProviderError {
+                    provider,
+                    provider_name,
+                    error,
+                    done,
+                    total,
+                },
+            };
+            on_event(mapped)
+        })
+        .await;
+    if !cancelled {
+        let _ = on_event(LiveStreamEvent::Done { done, total });
+    }
+    Ok(())
 }
 
 /// 取某频道的播放地址（可能多个候选）

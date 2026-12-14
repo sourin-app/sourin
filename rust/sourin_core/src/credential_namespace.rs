@@ -7,6 +7,7 @@ pub(crate) enum CredentialRole {
     Sync,
     CredentialKey,
     GithubDiscovery,
+    SiteAccount,
 }
 
 impl CredentialRole {
@@ -17,6 +18,7 @@ impl CredentialRole {
             Self::Sync => "-sync",
             Self::CredentialKey => "-credential-key",
             Self::GithubDiscovery => "-github-discovery",
+            Self::SiteAccount => "-site-account",
         }
     }
 }

@@ -959,6 +959,16 @@ impl CspSite for SaoHuo {
     /// ② 否则把传入的地址原样返回
     /// ```
     async fn play(&self, _flag: &str, id: &str, _ext: &str) -> Result<Vec<CspPlay>, String> {
+        let resolved = self.play_resolved(_flag, id, _ext).await?;
+        Ok(resolved.into_iter().map(|(play, _)| play).collect())
+    }
+
+    async fn play_resolved(
+        &self,
+        _flag: &str,
+        id: &str,
+        _ext: &str,
+    ) -> Result<Vec<(CspPlay, crate::model::StreamOrigin)>, String> {
         let (_, flag, _, ep_url) = split_ep_id(id)
             .ok_or_else(|| "parse: 选集信息无效，请从详情重新选择选集".to_string())?;
         let headers = vec![
@@ -972,17 +982,17 @@ impl CspSite for SaoHuo {
                     if let Some(page) = hhjx_entry(&src)? {
                         let mut play = self.resolve_hhjx(&page).await?;
                         play.label = Some(if flag.is_empty() { "默认".into() } else { flag });
-                        return Ok(vec![play]);
+                        return Ok(vec![(play, crate::model::StreamOrigin::Parser)]);
                     }
-                    return Ok(vec![CspPlay {
+                    return Ok(vec![(CspPlay {
                         url: src,
                         headers,
                         label: Some(if flag.is_empty() { "默认".to_string() } else { flag }),
-                    }]);
+                    }, crate::model::StreamOrigin::Source)]);
                 }
             }
             // ② 没找到 iframe ⇒ 原样交回（DEX 第二分支）
-            return Ok(vec![CspPlay {
+            return Ok(vec![(CspPlay {
                 url: ep_url.trim().to_string(),
                 headers,
                 label: Some(if flag.is_empty() {
@@ -990,7 +1000,7 @@ impl CspSite for SaoHuo {
                 } else {
                     format!("{flag}（未找到 iframe）")
                 }),
-            }]);
+            }, crate::model::StreamOrigin::Source)]);
         }
         Err("parse: 选集缺少可用的播放地址，请从详情重新选择选集".to_string())
     }

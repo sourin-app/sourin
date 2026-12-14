@@ -383,7 +383,7 @@ pub(crate) async fn resolve_stream_with_health(
                         && url.to_file_path().is_ok()
                 });
             if let Some(local) =
-                crate::streamproxy::maybe_proxy(&state.stream_proxy, &c.url, &c.headers, c.not_web_ready)
+                crate::streamproxy::maybe_proxy_with_origin(&state.stream_proxy, &c.url, &c.headers, c.not_web_ready, c.stream_origin)
                     .await?
             {
                 c.url = local;
@@ -392,11 +392,12 @@ pub(crate) async fn resolve_stream_with_health(
 
             // ★ 独立音轨也要走同一个代理（漏了就是"有画面没声音"）
             if let Some(audio) = c.audio_url.clone() {
-                if let Some(local) = crate::streamproxy::maybe_proxy(
+                if let Some(local) = crate::streamproxy::maybe_proxy_with_origin(
                     &state.stream_proxy,
                     &audio,
                     &c.headers,
                     c.not_web_ready,
+                    c.stream_origin,
                 )
                 .await?
                 {
@@ -424,8 +425,13 @@ pub(crate) async fn prepare_scoped_hls_candidates(
 ) -> Result<(), String> {
     for candidate in list {
         if let Some(policy) = candidate.hls_query_policy.as_ref() {
-            if let Some(local) = crate::streamproxy::maybe_proxy_with_policy(
-                proxy, &candidate.url, &candidate.headers, candidate.not_web_ready, Some(policy),
+            if let Some(local) = crate::streamproxy::maybe_proxy_with_policy_and_origin(
+                proxy,
+                &candidate.url,
+                &candidate.headers,
+                candidate.not_web_ready,
+                Some(policy),
+                candidate.stream_origin,
             ).await? {
                 candidate.url = local;
             }

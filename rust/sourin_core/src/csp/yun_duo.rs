@@ -483,6 +483,19 @@ impl CspSite for YunDuo {
             label: Some(line),
         }])
     }
+
+    async fn play_resolved(
+        &self,
+        flag: &str,
+        id: &str,
+        ext: &str,
+    ) -> Result<Vec<(CspPlay, crate::model::StreamOrigin)>, String> {
+        let plays = self.play(flag, id, ext).await?;
+        Ok(plays
+            .into_iter()
+            .map(|play| (play, crate::model::StreamOrigin::Parser))
+            .collect())
+    }
 }
 
 /// 洗掉 `vod_content` 里的 HTML（实测是 `<p>…</p>`）

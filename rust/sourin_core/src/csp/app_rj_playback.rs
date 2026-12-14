@@ -132,13 +132,25 @@ fn media(value: &Value, recipe: &EpisodeRef) -> Result<CspPlay, String> {
 
 impl AppRJ {
     pub(super) async fn resolve_selected(&self, flag: &str, id: &str) -> Result<Vec<CspPlay>, String> {
+        let resolved = self.resolve_selected_with_origin(flag, id).await?;
+        Ok(resolved.into_iter().map(|(play, _)| play).collect())
+    }
+
+    pub(super) async fn resolve_selected_with_origin(
+        &self,
+        flag: &str,
+        id: &str,
+    ) -> Result<Vec<(CspPlay, crate::model::StreamOrigin)>, String> {
         let recipe = reference(id)?;
         if !flag.trim().is_empty() && flag.trim() != recipe.line { return Err("剧集与所选线路不一致，请重新选择".into()); }
         if recipe.parsers.is_empty() {
             if !http_url(&recipe.value) { return Err("当前线路没有提供解析接口，请切换线路".into()); }
             let ua = if recipe.ua.is_empty() { APP_UA } else { &recipe.ua };
             reqwest::header::HeaderValue::from_str(ua).map_err(|_| "线路请求头无效")?;
-            return Ok(vec![CspPlay { url: recipe.value, headers: vec![("User-Agent".into(), ua.into())], label: Some(recipe.line) }]);
+            return Ok(vec![(
+                CspPlay { url: recipe.value, headers: vec![("User-Agent".into(), ua.into())], label: Some(recipe.line) },
+                crate::model::StreamOrigin::Source,
+            )]);
         }
         let client = self.client.client()?;
         let operation = async {
@@ -165,7 +177,9 @@ impl AppRJ {
                 };
                 match tokio::time::timeout(ATTEMPT_BUDGET, attempt).await {
                     Ok(Ok((_, true))) => return Err("当前解析线路需要权限或受到访问限制，请切换来源".into()),
-                    Ok(Ok((Some(play), false))) => return Ok(vec![play]),
+                    Ok(Ok((Some(play), false))) => {
+                        return Ok(vec![(play, crate::model::StreamOrigin::Parser)]);
+                    }
                     _ => continue,
                 }
             }

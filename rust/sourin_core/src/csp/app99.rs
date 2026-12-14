@@ -873,15 +873,24 @@ impl App99 {
     }
 
     async fn resolve_episode(&self, episode: &EpisodeRef, flag: &str) -> Result<CspPlay, String> {
+        let (play, _) = self.resolve_episode_with_origin(episode, flag).await?;
+        Ok(play)
+    }
+
+    async fn resolve_episode_with_origin(
+        &self,
+        episode: &EpisodeRef,
+        flag: &str,
+    ) -> Result<(CspPlay, crate::model::StreamOrigin), String> {
         if episode.url.is_empty() || episode.url.chars().any(char::is_control) {
             return Err("parse: 这条剧集没有有效的播放标识，请切换线路".to_string());
         }
         if native_share_url(&episode.url) {
-            return Ok(CspPlay {
+            return Ok((CspPlay {
                 url: episode.url.clone(),
                 headers: vec![("User-Agent".to_string(), UA.to_string())],
                 label: Some(flag.to_string()),
-            });
+            }, crate::model::StreamOrigin::Source));
         }
         let configured = {
             let state = self.state.lock().map_err(|_| "状态锁中毒".to_string())?;
@@ -899,11 +908,11 @@ impl App99 {
             .map(|kind| kind != 0).unwrap_or(false);
         // Media-shaped inputs on parser lines still carry the selected episode to vodParser.
         if direct_media_url(&episode.url) && !requires_parser {
-            return Ok(CspPlay {
+            return Ok((CspPlay {
                 url: episode.url.clone(),
                 headers: vec![("User-Agent".to_string(), UA.to_string())],
                 label: Some(flag.to_string()),
-            });
+            }, crate::model::StreamOrigin::Source));
         }
         let (player, ids) = configured
             .ok_or_else(|| "parse: 该线路没有媒体解析配置，请切换线路".to_string())?;
@@ -912,11 +921,11 @@ impl App99 {
                 return Err("parse: 这条直连线路没有有效的播放地址，请切换线路".to_string());
             }
             self.verify_media_response(&episode.url).await?;
-            return Ok(CspPlay {
+            return Ok((CspPlay {
                 url: episode.url.clone(),
                 headers: vec![("User-Agent".to_string(), UA.to_string())],
                 label: Some(flag.to_string()),
-            });
+            }, crate::model::StreamOrigin::Source));
         }
         let allowed: Vec<&str> = player.get("parseUrl").and_then(|v| v.as_str())
             .unwrap_or("").split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
@@ -944,11 +953,11 @@ impl App99 {
                                 continue;
                             }
                         }
-                        return Ok(CspPlay {
+                        return Ok((CspPlay {
                             url: url.to_string(),
                             headers: vec![("User-Agent".to_string(), UA.to_string())],
                             label: Some(flag.to_string()),
-                        });
+                        }, crate::model::StreamOrigin::Parser));
                     }
                     parse_failure.get_or_insert_with(|| format!("解析器 {id} 未返回媒体地址"));
                 }
@@ -1152,6 +1161,16 @@ impl CspSite for App99 {
     }
 
     async fn play(&self, flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
+        let resolved = self.play_resolved(flag, id, ext).await?;
+        Ok(resolved.into_iter().map(|(play, _)| play).collect())
+    }
+
+    async fn play_resolved(
+        &self,
+        flag: &str,
+        id: &str,
+        ext: &str,
+    ) -> Result<Vec<(CspPlay, crate::model::StreamOrigin)>, String> {
         let raw = id.trim();
         if raw.is_empty() {
             return Err("播放 id 为空".to_string());
@@ -1165,9 +1184,12 @@ impl CspSite for App99 {
             self.handshake(ext).await?;
         }
         // Parser attempts share one deadline; a slow configured parser cannot hang playback.
-        let play = tokio::time::timeout(PARSE_BUDGET, self.resolve_episode(&episode, flag))
+        let resolved = tokio::time::timeout(
+            PARSE_BUDGET,
+            self.resolve_episode_with_origin(&episode, flag),
+        )
             .await.map_err(|_| "network: 获取播放地址超时，请稍后重试或切换线路".to_string())??;
-        Ok(vec![play])
+        Ok(vec![resolved])
     }
 }
 

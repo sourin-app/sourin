@@ -451,6 +451,9 @@ pub trait CspSite: Send + Sync {
     /// Search-only sites have no browsable catalogue to probe or show on home.
     fn is_search_only(&self) -> bool { false }
 
+    /// Recommendation/ranking sources expose browsable catalogues without direct playback.
+    fn is_catalog_only(&self) -> bool { false }
+
     /// Validate configuration locally before probing or enabling a configured source.
     fn validate_config(&self, _ext: &str) -> Result<(), String> { Ok(()) }
 
@@ -489,6 +492,21 @@ pub trait CspSite: Send + Sync {
 
     /// 取流（`flag` 是线路标记，`id` 是 [`CspEpisode::id`]）
     async fn play(&self, flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String>;
+
+    /// Resolve playback candidates with explicit upstream origin metadata.
+    /// Adapters that route selected lines through parser services override this.
+    async fn play_resolved(
+        &self,
+        flag: &str,
+        id: &str,
+        ext: &str,
+    ) -> Result<Vec<(CspPlay, crate::model::StreamOrigin)>, String> {
+        let plays = self.play(flag, id, ext).await?;
+        Ok(plays
+            .into_iter()
+            .map(|play| (play, crate::model::StreamOrigin::Source))
+            .collect())
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════

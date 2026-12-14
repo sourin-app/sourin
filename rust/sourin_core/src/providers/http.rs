@@ -279,6 +279,7 @@ impl HttpProvider {
                 login_qr_supported: false,
                 // task-38：HTTP 声明式源没有插件凭据机制 —— 不能承诺"正在自动重登"
                 can_auto_login: false,
+                catalog_only: false,
             },
             // 进程外 HTTP Provider 的配置项由它自己的服务端管，
             // 客户端不渲染（协议里没有 config 字段）

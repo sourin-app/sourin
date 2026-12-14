@@ -58,8 +58,9 @@ use async_trait::async_trait;
 use md5::{Digest, Md5};
 use regex::Regex;
 use serde_json::Value;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPlay, CspSite};
 
@@ -69,6 +70,10 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 
 /// 参考实现的 headers[1]（平台B接口要 Dart UA，逐字）
 const UA_DART: &str = "Dart/3.4 (dart:io)";
+
+/// 虎牙客户端取流 User-Agent（避免 CDN 发送首段 GOP 后主动 EOF 或返回 403）
+const HUYA_PLAY_UA: &str =
+    "HYSDK(Windows,30000002)_APP(pc_exe&7060000&official)_SDK(trans&2.32.3.5646)";
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -521,6 +526,116 @@ fn huya_room_status(v: &Value) -> Option<&'static str> {
     }
 }
 
+static HUYA_UID_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_huya_uid(now_ms: u64) -> u64 {
+    let seq = HUYA_UID_SEQ.fetch_add(1, Ordering::Relaxed);
+    1_460_000_000_000 + ((now_ms.wrapping_mul(131).wrapping_add(seq)) % 10_000_000_000)
+}
+
+fn sign_huya_stream_url(raw_url: &str, best_rate: i64) -> String {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let uid = next_huya_uid(now_ms);
+    sign_huya_stream_url_at(raw_url, best_rate, uid, now_ms)
+}
+
+fn sign_huya_stream_url_at(raw_url: &str, best_rate: i64, uid: u64, now_ms: u64) -> String {
+    let fallback = || {
+        if best_rate > 0 && raw_url.contains(".m3u8") {
+            raw_url.replace("ratio=2000", &format!("ratio={best_rate}"))
+        } else {
+            raw_url.to_string()
+        }
+    };
+
+    let Ok(mut parsed) = reqwest::Url::parse(raw_url) else {
+        return fallback();
+    };
+    let params: Vec<(String, String)> = parsed
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    let param = |key: &str| {
+        params
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("")
+    };
+    let fm = param("fm");
+    if fm.is_empty() {
+        return fallback();
+    }
+    let Ok(decoded_bytes) = super::shared::b64_decode(fm) else {
+        return fallback();
+    };
+    let Ok(decoded) = String::from_utf8(decoded_bytes) else {
+        return fallback();
+    };
+    let Some(prefix) = decoded.split('_').next().filter(|s| !s.is_empty()) else {
+        return fallback();
+    };
+    let Some(last_segment) = parsed.path_segments().and_then(|mut s| s.next_back()) else {
+        return fallback();
+    };
+    let stream_name = last_segment
+        .strip_suffix(".m3u8")
+        .or_else(|| last_segment.strip_suffix(".flv"))
+        .unwrap_or(last_segment);
+    if stream_name.is_empty() {
+        return fallback();
+    }
+
+    let ctype = match param("ctype") {
+        "" => "huya_live",
+        v => v,
+    };
+    let t = match param("t") {
+        "" => "100",
+        v => v,
+    };
+    let fs = param("fs").to_string();
+    let ratio = if best_rate > 0 {
+        best_rate.to_string()
+    } else {
+        param("ratio").to_string()
+    };
+
+    let seqid = uid.saturating_add(now_ms);
+    let ws_time = format!("{:x}", (now_ms / 1000).saturating_add(21600));
+    let h = format!("{:x}", Md5::digest(format!("{seqid}|{ctype}|{t}").as_bytes()));
+    let ws_secret = format!(
+        "{:x}",
+        Md5::digest(format!("{prefix}_{uid}_{stream_name}_{h}_{ws_time}").as_bytes())
+    );
+    let uid_str = uid.to_string();
+    let seqid_str = seqid.to_string();
+    let sdk_sid_str = now_ms.to_string();
+
+    {
+        let mut pairs = parsed.query_pairs_mut();
+        pairs.clear();
+        pairs.append_pair("wsSecret", &ws_secret);
+        pairs.append_pair("wsTime", &ws_time);
+        pairs.append_pair("seqid", &seqid_str);
+        pairs.append_pair("ctype", ctype);
+        pairs.append_pair("ver", "1");
+        pairs.append_pair("fs", &fs);
+        pairs.append_pair("u", &uid_str);
+        pairs.append_pair("t", t);
+        pairs.append_pair("sv", "2401090219");
+        pairs.append_pair("sdk_sid", &sdk_sid_str);
+        pairs.append_pair("codec", "264");
+        if !ratio.is_empty() {
+            pairs.append_pair("ratio", &ratio);
+        }
+    }
+    parsed.to_string()
+}
+
 /// 平台A详情 → (标题, 平台/昵称, 线路列表)
 ///
 /// 线路来源：`data.stream.{hls,flv}` 的 `multiLine[].url`，
@@ -563,15 +678,7 @@ pub fn parse_platform_a_detail(v: &Value) -> Result<(String, Option<String>, Vec
                 continue;
             }
             let cdn = s_of(l, "cdnType").unwrap_or_else(|| format!("线路{}", i + 1));
-            let url = if best > 0 {
-                if url.contains(".m3u8") {
-                    url.replace("ratio=2000", &format!("ratio={best}"))
-                } else {
-                    url.replace("imgplus.flv", &format!("imgplus_{best}.flv"))
-                }
-            } else {
-                url
-            };
+            let url = sign_huya_stream_url(&url, best);
             eps.push((format!("{fmt}-{cdn}（{best}kbps）"), url));
         }
     }
@@ -702,7 +809,7 @@ impl CspSite for AllLive {
         // 参考实现的 playheaders（逐字）
         let headers: Vec<(String, String)> = match platform {
             "hu\u{79}a" => vec![
-                ("User-Agent".to_string(), "ExoPlayer".to_string()),
+                ("User-Agent".to_string(), HUYA_PLAY_UA.to_string()),
                 ("Connection".to_string(), "Keep-Alive".to_string()),
                 ("Icy-MetaData".to_string(), "1".to_string()),
             ],
@@ -1018,12 +1125,56 @@ mod tests {
             .expect("流地址要能返回");
         assert_eq!(v[0].url, "http://al.hls.hu\u{79}a.com/x.m3u8?ratio=8000");
         assert!(
-            v[0].headers.iter().any(|(k, val)| k == "User-Agent" && val == "ExoPlayer"),
+            v[0].headers.iter().any(|(k, val)| k == "User-Agent" && val == HUYA_PLAY_UA),
             "★ 取流头照参考的 playheaders：{:?}",
             v[0].headers
         );
         let e = s.play("x", "hu\u{79}a@not-a-url", "").await.expect_err("非 http 必须 Err");
         assert!(e.contains("不是 http"), "{e}");
+    }
+
+    #[test]
+    fn sign_huya_stream_url_resigns_fm_without_mutating_flv_path() {
+        let fm = super::super::shared::b64_encode(b"DWq8BcJ3h6DJt6TY_$0_$1_$2_$3");
+        let raw_flv = format!(
+            "https://al.flv.huya.com/src/12345-imgplus.flv?wsSecret=oldsecret&fm={fm}&ctype=huya_live&fs=bgct&t=100&ratio=2000"
+        );
+        let uid = 1_461_234_567_890u64;
+        let now_ms = 1_760_000_000_123u64;
+        let signed = sign_huya_stream_url_at(&raw_flv, 8000, uid, now_ms);
+        let parsed = reqwest::Url::parse(&signed).unwrap();
+        assert_eq!(
+            parsed.path(),
+            "/src/12345-imgplus.flv",
+            "FLV 路径文件名不得改写，避免破坏签名绑定"
+        );
+        let query: std::collections::HashMap<_, _> = parsed
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        let expected_seqid = uid + now_ms;
+        let expected_ws_time = format!("{:x}", now_ms / 1000 + 21600);
+        let expected_h = format!(
+            "{:x}",
+            Md5::digest(format!("{expected_seqid}|huya_live|100").as_bytes())
+        );
+        let expected_secret = format!(
+            "{:x}",
+            Md5::digest(
+                format!("DWq8BcJ3h6DJt6TY_{uid}_12345-imgplus_{expected_h}_{expected_ws_time}")
+                    .as_bytes()
+            )
+        );
+        assert_eq!(query.get("wsSecret").map(String::as_str), Some(expected_secret.as_str()));
+        assert_eq!(query.get("wsTime").map(String::as_str), Some(expected_ws_time.as_str()));
+        assert_eq!(query.get("seqid").map(String::as_str), Some(expected_seqid.to_string().as_str()));
+        assert_eq!(query.get("u").map(String::as_str), Some(uid.to_string().as_str()));
+        assert_eq!(query.get("ver").map(String::as_str), Some("1"));
+        assert_eq!(query.get("fs").map(String::as_str), Some("bgct"));
+        assert_eq!(query.get("ratio").map(String::as_str), Some("8000"));
+
+        let plain_flv = "https://al.flv.huya.com/src/12345-imgplus.flv?ratio=2000";
+        assert_eq!(sign_huya_stream_url_at(plain_flv, 8000, uid, now_ms), plain_flv);
     }
 
     #[test]

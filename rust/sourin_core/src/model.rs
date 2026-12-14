@@ -471,6 +471,40 @@ impl StreamFlags {
     }
 }
 
+/// Identifies whether a playback stream URL came directly from the source site,
+/// from a third-party/remote parser service, or from a plugin script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamOrigin {
+    #[default]
+    Source,
+    Parser,
+    Plugin,
+}
+
+impl StreamOrigin {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Source)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Parser => "parser",
+            Self::Plugin => "plugin",
+        }
+    }
+
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw {
+            "source" => Some(Self::Source),
+            "parser" => Some(Self::Parser),
+            "plugin" => Some(Self::Plugin),
+            _ => None,
+        }
+    }
+}
+
 /// 播放候选流
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamCandidate {
@@ -664,6 +698,9 @@ pub struct StreamCandidate {
     /// 曾拟过 `needs_host_decode`，**已砍掉**（会产生「插件没声明 ⇒ 宿主不解码？」的误导）。
     #[serde(default, skip_serializing_if = "StreamFlags::is_empty")]
     pub stream_flags: StreamFlags,
+
+    #[serde(default, skip_serializing_if = "StreamOrigin::is_default")]
+    pub stream_origin: StreamOrigin,
 }
 
 impl StreamCandidate {
@@ -695,6 +732,7 @@ impl StreamCandidate {
             needs_host_resolve: false,
             site_id: None,
             stream_flags: StreamFlags::default(),
+            stream_origin: StreamOrigin::Source,
             playlist_total_ms: None,
             playlist_discontinuous: false,
         }
@@ -712,6 +750,11 @@ impl StreamCandidate {
 
     pub fn with_headers(mut self, h: Vec<(String, String)>) -> Self {
         self.headers = h;
+        self
+    }
+
+    pub fn with_origin(mut self, origin: StreamOrigin) -> Self {
+        self.stream_origin = origin;
         self
     }
 
@@ -922,6 +965,10 @@ pub struct Capabilities {
     ///    ⇒ 比原来那句通用文案**更糟**（从"误导"变成"撒谎"）。
     #[serde(default)]
     pub can_auto_login: bool,
+
+    /// 仅提供推荐/榜单目录、不提供详情与直接播放，需要跨源寻源播放
+    #[serde(default)]
+    pub catalog_only: bool,
 }
 
 // ─────────────────────────── 插件配置声明 ───────────────────────────

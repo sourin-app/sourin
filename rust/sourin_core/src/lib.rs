@@ -108,6 +108,9 @@ pub mod pan_list;
 /// 网盘登录凭据管理（系统钥匙串，cookie 不落盘）
 pub mod pan_auth;
 
+/// 站点源登录凭据管理（系统钥匙串，凭据不落盘）
+pub mod site_auth;
+
 /// 网盘**扫码登录**协议层（R3-C B1：拿 token → 出码 → 轮询 → 换 cookie）
 ///
 /// 与 `pan_auth` 分工：那个是与协议无关的凭据仓库（存/取/清），
@@ -156,6 +159,7 @@ pub mod commands_remote;
 pub mod tvbox;
 pub mod tvbox_aggregate;
 pub mod source_catalog;
+pub mod source_check;
 
 // ── ★ TVBox `csp_Xxx` 路由层（第19项）──
 //

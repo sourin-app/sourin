@@ -1521,6 +1521,7 @@ fn validate_args(action: &str, args: &Value) -> CacheResult<()> {
             "drm",
             "title",
             "episode_title",
+            "stream_origin",
         ],
         _ => return Err("未知播放缓存操作".into()),
     };
@@ -1542,6 +1543,13 @@ fn validate_args(action: &str, args: &Value) -> CacheResult<()> {
         if let Some(value) = args.get("content_key") {
             if !value.as_str().is_some_and(valid_hash) {
                 return Err("缓存项目身份无效".into());
+            }
+        }
+    }
+    if action == "register" {
+        if let Some(value) = args.get("stream_origin") {
+            if !value.as_str().is_some_and(|raw| crate::model::StreamOrigin::from_wire(raw).is_some()) {
+                return Err("播放缓存来源标记格式不正确".into());
             }
         }
     }
@@ -1632,7 +1640,12 @@ pub(super) async fn command(
                 headers.push((k.clone(), value.to_string()));
             }
         }
-        let (url, headers, policy) = if proxy.owns_url(&original_url) {
+        let requested_origin = args
+            .get("stream_origin")
+            .and_then(Value::as_str)
+            .and_then(crate::model::StreamOrigin::from_wire)
+            .unwrap_or(crate::model::StreamOrigin::Source);
+        let (url, headers, policy, stream_origin) = if proxy.owns_url(&original_url) {
             let parsed = reqwest::Url::parse(&original_url).map_err(error)?;
             let token = parsed
                 .path()
@@ -1648,9 +1661,14 @@ pub(super) async fn command(
             let Some(entry) = entry else {
                 return Ok(bypass(&original_url, "当前媒体代理地址不可重新登记"));
             };
-            (entry.url, entry.headers, entry.hls_query_policy)
+            let origin = if entry.stream_origin != crate::model::StreamOrigin::Source {
+                entry.stream_origin
+            } else {
+                requested_origin
+            };
+            (entry.url, entry.headers, entry.hls_query_policy, origin)
         } else {
-            (original_url.clone(), headers, None)
+            (original_url.clone(), headers, None, requested_origin)
         };
         let parsed = match reqwest::Url::parse(&url) {
             Ok(url) => url,
@@ -1725,7 +1743,7 @@ pub(super) async fn command(
             Ok(port) => port,
             Err(_) => return Ok(bypass(&original_url, "播放缓存代理暂不可用")),
         };
-        let local = proxy.register_at_with_policy(&url, headers, port, policy);
+        let local = proxy.register_at_with_options(&url, headers, port, policy, stream_origin);
         let token = local.trim_end_matches('/').rsplit('/').next().unwrap_or("");
         let header_token = proxy
             .table

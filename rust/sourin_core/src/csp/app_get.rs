@@ -855,8 +855,18 @@ impl CspSite for AppGet {
     ///    （`Proxy.getUrl() + "?do=appdanmu&…"`）。本仓没有那个能力位、本批契约也不做
     ///    `mProxy` ⇒ **不拼**（拼了也没服务接，会给用户一个必然失败的地址）。
     async fn play(&self, flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
+        let resolved = self.play_resolved(flag, id, ext).await?;
+        Ok(resolved.into_iter().map(|(play, _)| play).collect())
+    }
+
+    async fn play_resolved(
+        &self,
+        flag: &str,
+        id: &str,
+        ext: &str,
+    ) -> Result<Vec<(CspPlay, crate::model::StreamOrigin)>, String> {
         let cfg = self.config(ext).await?;
-        if cfg.compact { return self.compact_play(&cfg, flag, id).await; }
+        if cfg.compact { return self.compact_play_with_origin(&cfg, flag, id).await; }
         if let Some((vid, f, _idx, url)) = split_ep_id(id) {
             if !url.trim().is_empty() {
                 let u = url.trim().to_string();
@@ -867,18 +877,20 @@ impl CspSite for AppGet {
                 } else {
                     f.clone()
                 };
-                return Ok(vec![CspPlay {
+                return Ok(vec![(CspPlay {
                     // ★ 若这是第三方播放页（需 parse），label 里**如实说明**（见 needs_parse 的注释）
                     label: Some(label_with_parse_hint(&lab, &u)),
                     url: u,
                     headers: vec![("User-Agent".to_string(), cfg.ua.clone())],
-                }]);
+                }, crate::model::StreamOrigin::Source)]);
             }
             // 有 id 但没地址 ⇒ 走 vodParse（用 vodId）
-            return self.vod_parse(&cfg, &vid, flag).await;
+            let plays = self.vod_parse(&cfg, &vid, flag).await?;
+            return Ok(plays.into_iter().map(|p| (p, crate::model::StreamOrigin::Parser)).collect());
         }
         // 只给了 vodId（可能是聚合层/调用方直接传的）
-        self.vod_parse(&cfg, id, flag).await
+        let plays = self.vod_parse(&cfg, id, flag).await?;
+        Ok(plays.into_iter().map(|p| (p, crate::model::StreamOrigin::Parser)).collect())
     }
 }
 

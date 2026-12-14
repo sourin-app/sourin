@@ -470,6 +470,7 @@ impl AppState {
         if !crate::source_catalog::migrate_legacy_solo(&registry, &data_dir, &persisted)? {
             crate::provider_migration::run_once(&data_dir, &registry.manifests());
         }
+        ensure_demo_disabled(&data_dir);
 
         let disabled = crate::commands::load_disabled(&data_dir);
         let mut restored = 0usize;
@@ -497,8 +498,8 @@ impl AppState {
          */
         {
             let saved = crate::commands::load_order(&data_dir);
+            let actual = registry.apply_saved_or_default_order(&saved);
             if !saved.is_empty() {
-                let actual = registry.reorder(&saved);
                 log::info!("已恢复源顺序（{} 项）", actual.len());
             }
         }
@@ -643,9 +644,7 @@ impl AppState {
                  * 它们会被"追加"到末尾 —— 而用户可能特意把某个 HTTP 源排在前面。
                  */
                 let saved = crate::commands::load_order(&dir_for_http);
-                if !saved.is_empty() {
-                    registry_for_http.reorder(&saved);
-                }
+                registry_for_http.apply_saved_or_default_order(&saved);
 
                 /*
                  * ★ 停用状态补一次
@@ -970,7 +969,7 @@ fn seed_demo_plugin(data_dir: &std::path::Path) {
 
     if path.exists() {
         // ★ 文件已存在也要确保停用状态（见上面那个坑）
-        ensure_demo_disabled_once(data_dir);
+        ensure_demo_disabled(data_dir);
         return;
     }
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -980,42 +979,22 @@ fn seed_demo_plugin(data_dir: &std::path::Path) {
     match std::fs::write(&path, DEMO_PLUGIN_SRC) {
         Ok(()) => {
             log::info!("已释放示例插件到 {:?}（默认停用）", path);
-            ensure_demo_disabled_once(data_dir);
+            ensure_demo_disabled(data_dir);
         }
         Err(e) => log::warn!("写入示例插件失败: {e}"),
     }
 }
 
-/// 把 demo 插件加入停用名单，**只做一次**
-///
-/// # 为什么需要「只做一次」的标记
-///
-/// 这个函数在每次启动时都会走到（见 `seed_demo_plugin`）。
-/// 如果无条件写停用名单，用户**手动启用 demo 之后，下次启动又会被关掉** ——
-/// 那就成了一个「用户改不了的设置」，比默认启用更糟。
-///
-/// 所以用一个一次性标记文件：写过一次就不再碰。
-/// 用户之后想启用/停用，都完全由他自己决定。
-fn ensure_demo_disabled_once(data_dir: &std::path::Path) {
-    let marker = data_dir.join(".demo-seeded");
-    if marker.exists() {
-        return;
-    }
-
+/// 每次启动均确保示例源 `demo` 保持在停用名单中（示例源仅供查看，不可启用）。
+fn ensure_demo_disabled(data_dir: &std::path::Path) {
     let mut list = crate::commands::load_disabled(data_dir);
-    if !list.iter().any(|x| x == "demo") {
-        list.push("demo".to_string());
+    if !list.iter().any(|x| x == crate::registry::DEMO_PROVIDER_ID) {
+        list.push(crate::registry::DEMO_PROVIDER_ID.to_string());
         if let Err(e) = crate::commands::save_disabled(data_dir, &list) {
             log::warn!("写入示例插件的停用状态失败: {e}");
-            // 写失败就不留标记，下次启动再试
             return;
         }
-        log::info!("示例插件已默认停用（可在设置页手动启用）");
-    }
-
-    // 留标记：以后不再干预用户的选择
-    if let Err(e) = std::fs::write(&marker, b"1") {
-        log::warn!("写入 demo 标记失败（下次启动会再尝试停用一次）: {e}");
+        log::info!("示例插件已强制保持停用状态（仅供查看源码）");
     }
 }
 

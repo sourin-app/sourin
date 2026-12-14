@@ -258,6 +258,7 @@ impl DeclarativeProvider {
             login_qr_supported: false,
             // task-38：声明式源没有登录能力
             can_auto_login: false,
+            catalog_only: false,
         };
 
         let manifest = ProviderManifest {

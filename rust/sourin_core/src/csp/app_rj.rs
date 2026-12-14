@@ -446,6 +446,15 @@ impl CspSite for AppRJ {
     async fn play(&self, flag: &str, id: &str, _ext: &str) -> Result<Vec<CspPlay>, String> {
         self.resolve_selected(flag, id).await
     }
+
+    async fn play_resolved(
+        &self,
+        flag: &str,
+        id: &str,
+        _ext: &str,
+    ) -> Result<Vec<(CspPlay, crate::model::StreamOrigin)>, String> {
+        self.resolve_selected_with_origin(flag, id).await
+    }
 }
 
 crate::csp::register_site!(AppRJ);

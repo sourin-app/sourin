@@ -5520,7 +5520,19 @@ class _RemotePanel extends StatelessWidget {
                 ? null
                 : Column(
                     children: [
-                      QrView(svg: status.qrSvg, size: 140),
+                      Container(
+                        padding: const EdgeInsets.all(Sp.x2),
+                        decoration: BoxDecoration(
+                          color: colors.surfaceContainerHighest.withValues(
+                            alpha: 0.45,
+                          ),
+                          borderRadius: Radii.rSm,
+                          border: Border.all(
+                            color: colors.outlineVariant.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: QrView(svg: status.qrSvg, size: 136),
+                      ),
                       const SizedBox(height: Sp.x2),
                       Text(
                         '手机扫码打开遥控页',
@@ -5537,45 +5549,73 @@ class _RemotePanel extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 _FieldLabel(text: '手机访问地址'),
+                const SizedBox(height: Sp.x1),
                 /*
                  * ★ URL 与「复制」也**不能**死板同行：
                  *   `SelectableText` 里的 URL 是不可断的 token，
                  *   窄屏下它会把「复制」挤出去 ⇒ 用 `Wrap` 让它们
                  *   在放不下时自动换行（宽屏仍是一行，观感不变）。
                  */
-                Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    SelectableText(
-                      status.url,
-                      style: TextStyle(
-                        fontSize: FontSizes.sm,
-                        fontFamily: 'monospace',
-                        color: colors.primary,
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Sp.x2,
+                    vertical: Sp.x1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.surfaceContainerHighest.withValues(
+                      alpha: 0.35,
+                    ),
+                    borderRadius: Radii.rSm,
+                    border: Border.all(
+                      color: colors.outlineVariant.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Wrap(
+                    spacing: Sp.x2,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      SelectableText(
+                        status.url,
+                        style: TextStyle(
+                          fontSize: FontSizes.sm,
+                          fontFamily: 'monospace',
+                          color: colors.primary,
+                        ),
                       ),
-                    ),
-                    AppTextButton(
-                      onPressed: () => onCopy(status.url),
-                      child: const Text('复制'),
-                    ),
-                  ],
+                      AppTextButton(
+                        onPressed: () => onCopy(status.url),
+                        child: const Text('复制'),
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: Sp.x3),
 
                 _FieldLabel(text: '配对码（输到手机上）'),
+                const SizedBox(height: Sp.x1),
                 Row(
                   children: [
-                    Text(
-                      status.pin,
-                      style: TextStyle(
-                        fontSize: FontSizes.lg,
-                        fontWeight: FontWeights.semibold,
-                        fontFamily: 'monospace',
-                        letterSpacing: 3,
-                        color: colors.primary,
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: Sp.x3,
+                        vertical: Sp.x1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.primaryContainer.withValues(alpha: 0.35),
+                        borderRadius: Radii.rSm,
+                      ),
+                      child: Text(
+                        status.pin,
+                        style: TextStyle(
+                          fontSize: FontSizes.lg,
+                          fontWeight: FontWeights.semibold,
+                          fontFamily: 'monospace',
+                          letterSpacing: 3,
+                          color: colors.primary,
+                        ),
                       ),
                     ),
-                    const SizedBox(width: Sp.x3),
+                    const SizedBox(width: Sp.x2),
                     AppTextButton(
                       onPressed: onRefreshPin,
                       child: const Text('换一个'),
@@ -5583,7 +5623,7 @@ class _RemotePanel extends StatelessWidget {
                   ],
                 ),
                 if (status.fixedPin != null) ...[
-                  const SizedBox(height: Sp.x1),
+                  const SizedBox(height: Sp.x2),
                   Text(
                     '固定码：${status.fixedPin}（两个码都能进）',
                     style: TextStyle(
@@ -5672,13 +5712,43 @@ class _RemotePanel extends StatelessWidget {
           children: [
             ui.OutlinedButton.icon(
               onPressed: busy ? null : onStop,
+              style: const ButtonStyle(
+                minimumSize: WidgetStatePropertyAll(Size(0, 36)),
+                padding: WidgetStatePropertyAll(
+                  EdgeInsets.symmetric(horizontal: Sp.x3),
+                ),
+                shape: WidgetStatePropertyAll(
+                  RoundedRectangleBorder(borderRadius: Radii.rSm),
+                ),
+              ),
               icon: const Icon(AppIcons.link_off, size: 16),
-              label: const Text('关闭遥控'),
+              label: const Text(
+                '关闭遥控',
+                textHeightBehavior: TextHeightBehavior(
+                  applyHeightToFirstAscent: false,
+                  applyHeightToLastDescent: false,
+                ),
+              ),
             ),
             ui.OutlinedButton.icon(
               onPressed: onSetFixedPin,
+              style: const ButtonStyle(
+                minimumSize: WidgetStatePropertyAll(Size(0, 36)),
+                padding: WidgetStatePropertyAll(
+                  EdgeInsets.symmetric(horizontal: Sp.x3),
+                ),
+                shape: WidgetStatePropertyAll(
+                  RoundedRectangleBorder(borderRadius: Radii.rSm),
+                ),
+              ),
               icon: const Icon(AppIcons.password, size: 16),
-              label: Text(status.fixedPin == null ? '设固定码' : '改固定码'),
+              label: Text(
+                status.fixedPin == null ? '设固定码' : '改固定码',
+                textHeightBehavior: const TextHeightBehavior(
+                  applyHeightToFirstAscent: false,
+                  applyHeightToLastDescent: false,
+                ),
+              ),
             ),
           ],
         ),

@@ -366,6 +366,12 @@ pub struct RemoteState {
     /// 片尾开始位置（秒）；`None` = 未设置
     #[serde(default)]
     pub outro_skip: Option<i64>,
+    /// 片头区间开始位置（秒）；`None` = 未设置
+    #[serde(default)]
+    pub intro_start: Option<i64>,
+    /// 片尾结束位置（秒）；`None` = 跳到结尾
+    #[serde(default)]
+    pub outro_end: Option<i64>,
     /// 是否启用自动跳过
     #[serde(default)]
     pub auto_skip: bool,
@@ -539,11 +545,19 @@ pub struct RemoteHub {
 pub struct SearchPayload {
     pub keyword: String,
     pub items: Vec<RemoteItem>,
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HomePayload {
     pub sections: Vec<RemoteSection>,
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -881,6 +895,11 @@ fn generate_pin() -> String {
 ///
 /// 拿不到时退回 `127.0.0.1`（只本机可用），并如实告知用户。
 pub fn lan_ip() -> IpAddr {
+    #[cfg(target_os = "macos")]
+    if let Some(ip) = macos_lan_ip() {
+        return IpAddr::V4(ip);
+    }
+
     let mut fallback: Option<IpAddr> = None;
 
     for target in PROBE_TARGETS {
@@ -898,12 +917,139 @@ pub fn lan_ip() -> IpAddr {
             return ip;
         }
         // 否则先记下来，继续找更好的
-        if fallback.is_none() && !ip.is_loopback() {
+        if fallback.is_none() && is_safe_fallback_ip(&ip) {
             fallback = Some(ip);
         }
     }
 
     fallback.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+}
+
+/// 兜底地址也必须排除环回、链路本地与代理假 IP 段（否则 TUN 模式下仍会暴露 198.18.0.1）
+fn is_safe_fallback_ip(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            !v4.is_loopback()
+                && !v4.is_unspecified()
+                && !v4.is_link_local()
+                && !is_fake_ip(v4)
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_lan_ip() -> Option<Ipv4Addr> {
+    let out = std::process::Command::new("/sbin/ifconfig").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let candidates = parse_macos_ifconfig(&text);
+    pick_best_lan_ip(&candidates)
+}
+
+/// 解析 macOS `ifconfig` 输出，提取已启用且非回环/非点对点的 IPv4 接口列表
+fn parse_macos_ifconfig(output: &str) -> Vec<(String, Ipv4Addr)> {
+    let mut out = Vec::new();
+    let mut cur_name: Option<String> = None;
+    let mut cur_eligible = false;
+
+    for line in output.lines() {
+        if !line.starts_with('\t') && !line.starts_with(' ') {
+            cur_name = None;
+            cur_eligible = false;
+            if let Some((name, rest)) = line.split_once(':') {
+                let flags = rest
+                    .split('<')
+                    .nth(1)
+                    .and_then(|s| s.split('>').next())
+                    .unwrap_or("");
+                let has_flag = |f: &str| flags.split(',').any(|x| x == f);
+                let eligible = has_flag("UP")
+                    && has_flag("RUNNING")
+                    && !has_flag("LOOPBACK")
+                    && !has_flag("POINTOPOINT");
+                cur_name = Some(name.trim().to_string());
+                cur_eligible = eligible;
+            }
+            continue;
+        }
+
+        if !cur_eligible {
+            continue;
+        }
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("inet ") {
+            if let Some(ip_str) = rest.split_whitespace().next() {
+                if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
+                    if let Some(name) = &cur_name {
+                        out.push((name.clone(), ip));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 识别常见的代理 / 隧道 / 虚拟机 / 容器桥接等虚拟网卡名称
+fn is_virtual_interface_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    const PREFIXES: &[&str] = &[
+        "lo",
+        "utun",
+        "tun",
+        "tap",
+        "wg",
+        "ppp",
+        "bridge",
+        "vmenet",
+        "vmnet",
+        "vboxnet",
+        "docker",
+        "br-",
+        "veth",
+        "virbr",
+        "awdl",
+        "llw",
+        "anpi",
+        "gif",
+        "stf",
+        "ap",
+        "tailscale",
+        "zt",
+    ];
+    PREFIXES.iter().any(|p| lower.starts_with(p))
+        || lower.contains("mihomo")
+        || lower.contains("clash")
+        || lower.contains("singbox")
+        || lower.contains("sing-box")
+}
+
+/// 从 `(接口名, IPv4)` 候选中挑选最可靠的物理局域网地址
+fn pick_best_lan_ip(candidates: &[(String, Ipv4Addr)]) -> Option<Ipv4Addr> {
+    candidates
+        .iter()
+        .filter(|(name, ip)| !is_virtual_interface_name(name) && is_usable_lan_ip(&IpAddr::V4(*ip)))
+        .max_by_key(|(name, ip)| {
+            let lower = name.to_ascii_lowercase();
+            let iface_score = if lower == "en0" {
+                40
+            } else if lower.starts_with("en") || lower.starts_with("eth") || lower.starts_with("wl") {
+                30
+            } else {
+                10
+            };
+            let subnet_score = match ip.octets() {
+                [192, 168, ..] => 3,
+                [10, ..] => 2,
+                [172, 16..=31, ..] => 1,
+                _ => 0,
+            };
+            (iface_score, subnet_score)
+        })
+        .map(|(_, ip)| *ip)
 }
 
 /// 探测目标：**先同网段网关，后公网**
@@ -932,7 +1078,7 @@ const PROBE_TARGETS: &[Ipv4Addr] = &[
 /// 要同时满足：私网 + 不是代理软件的假 IP 段。
 fn is_usable_lan_ip(ip: &IpAddr) -> bool {
     let IpAddr::V4(v4) = ip else { return false };
-    v4.is_private() && !is_fake_ip(v4)
+    v4.is_private() && !v4.is_loopback() && !v4.is_link_local() && !is_fake_ip(v4)
 }
 
 /// ★ 代理软件常用的「假 IP 段」（TUN / fake-ip 模式）
@@ -956,6 +1102,10 @@ fn is_fake_ip(ip: &Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
     // 198.18.0.0/15 —— Mihomo / Clash fake-ip 默认段
     (a == 198 && (b == 18 || b == 19))
+        // 169.254.0.0/16 —— APIPA 链路本地地址（无 DHCP 时系统自配，不可跨设备稳定通信）
+        || (a == 169 && b == 254)
+        // 100.64.0.0/10 —— CGNAT / Tailscale / 虚拟组网段
+        || (a == 100 && (64..=127).contains(&b))
         // 240.0.0.0/4 —— 保留段
         || a >= 240
 }
@@ -1186,7 +1336,7 @@ mod tests {
         let h = RemoteHub::new();
 
         // 第一次：拿到接收端 → 此时不该已收到关闭信号
-        let mut rx1 = h.resubscribe_shutdown();
+        let rx1 = h.resubscribe_shutdown();
         assert!(!*rx1.borrow(), "刚订阅时不该有未处理的关闭信号");
 
         // 发关闭信号 → 接收端应看到
@@ -1363,6 +1513,12 @@ mod tests {
         assert!(is_fake_ip(&Ipv4Addr::new(198, 18, 255, 254)));
         assert!(is_fake_ip(&Ipv4Addr::new(198, 19, 0, 1)), "198.19 也属于该 /15");
 
+        // 链路本地与 CGNAT / Tailscale 虚拟网段
+        assert!(is_fake_ip(&Ipv4Addr::new(169, 254, 12, 34)));
+        assert!(is_fake_ip(&Ipv4Addr::new(100, 64, 0, 1)));
+        assert!(is_fake_ip(&Ipv4Addr::new(100, 100, 10, 2)));
+        assert!(is_fake_ip(&Ipv4Addr::new(100, 127, 255, 254)));
+
         // 保留段
         assert!(is_fake_ip(&Ipv4Addr::new(240, 0, 0, 1)));
         assert!(is_fake_ip(&Ipv4Addr::new(255, 255, 255, 255)));
@@ -1371,6 +1527,7 @@ mod tests {
         assert!(!is_fake_ip(&Ipv4Addr::new(192, 168, 1, 100)));
         assert!(!is_fake_ip(&Ipv4Addr::new(10, 168, 1, 115)));
         assert!(!is_fake_ip(&Ipv4Addr::new(172, 16, 0, 5)));
+        assert!(!is_fake_ip(&Ipv4Addr::new(100, 63, 0, 1)));
         assert!(!is_fake_ip(&Ipv4Addr::new(8, 8, 8, 8)));
     }
 
@@ -1393,6 +1550,50 @@ mod tests {
 
         // 回环 → 不可用
         assert!(!is_usable_lan_ip(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    }
+
+    #[test]
+    fn macos_ifconfig_filters_virtual_and_picks_en0() {
+        let sample = "\
+lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 192.168.50.88 netmask 0xffffff00 broadcast 192.168.50.255
+bridge100: flags=8a63<UP,BROADCAST,SMART,RUNNING,ALLMULTI,SIMPLEX,MULTICAST> mtu 1500
+\tinet 192.168.64.1 netmask 0xffffff00 broadcast 192.168.64.255
+bridge101: flags=8a63<UP,BROADCAST,SMART,RUNNING,ALLMULTI,SIMPLEX,MULTICAST> mtu 1500
+\tinet 192.168.65.1 netmask 0xffffff00 broadcast 192.168.65.255
+utun4: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 9000
+\tinet 198.18.0.1 --> 198.18.0.1 netmask 0xfffffffc
+en1: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 169.254.10.20 netmask 0xffff0000
+";
+        let parsed = parse_macos_ifconfig(sample);
+        assert!(parsed.iter().any(|(n, ip)| n == "en0" && *ip == Ipv4Addr::new(192, 168, 50, 88)));
+        assert!(!parsed.iter().any(|(n, _)| n == "utun4"), "POINTOPOINT 隧道网卡应被排除");
+        assert!(!parsed.iter().any(|(n, _)| n == "lo0"), "回环网卡应被排除");
+        assert_eq!(
+            pick_best_lan_ip(&parsed),
+            Some(Ipv4Addr::new(192, 168, 50, 88))
+        );
+    }
+
+    #[test]
+    fn safe_fallback_rejects_fake_and_link_local_ips() {
+        assert!(!is_safe_fallback_ip(&IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1))));
+        assert!(!is_safe_fallback_ip(&IpAddr::V4(Ipv4Addr::new(169, 254, 1, 2))));
+        assert!(!is_safe_fallback_ip(&IpAddr::V4(Ipv4Addr::new(100, 64, 1, 2))));
+        assert!(!is_safe_fallback_ip(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    }
+
+    #[test]
+    fn search_and_home_payload_defaults_for_legacy_json() {
+        let s: SearchPayload = serde_json::from_str(r#"{"keyword":"k","items":[]}"#).unwrap();
+        assert!(!s.done);
+        assert!(s.error.is_none());
+        let h: HomePayload = serde_json::from_str(r#"{"sections":[]}"#).unwrap();
+        assert!(!h.done);
+        assert!(h.error.is_none());
     }
 
     /// 探测目标必须**先私网后公网**

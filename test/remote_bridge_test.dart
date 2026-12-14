@@ -1157,7 +1157,8 @@ void main() {
         'skip_config_open', 'skip_preview', 'skip_confirm', 'skip_clear',
         'skip_toggle_auto',
         'set_speed', 'set_quality', 'toggle_danmaku', 'toggle_fullscreen',
-        'goto_channel', 'move_provider', 'play_item',
+        'goto_channel', 'next_channel', 'prev_channel',
+        'move_provider', 'play_item',
       };
       for (final m in RegExp(r"kind:'([a-z_]+)'").allMatches(html)) {
         final k = m.group(1)!;
@@ -1165,6 +1166,13 @@ void main() {
             reason: '★ page.html 发出了客户端**不认识**的命令 `$k` —— '
                 '手机上点下去不会有任何反应（要么补 case，要么删掉这个控件）');
       }
+      // 确认 page.html 真实发起搜索与首页 POST 请求（避免只轮询不触发）
+      expect(html.contains("apiPost('/api/search'"), isTrue,
+          reason: 'page.html 搜索必须发起 POST /api/search');
+      expect(html.contains("apiPost('/api/home'"), isTrue,
+          reason: 'page.html 发现页必须发起 POST /api/home');
+      expect(html.contains("kind:'next_channel'"), isTrue);
+      expect(html.contains("kind:'prev_channel'"), isTrue);
     });
 
     test('★★ F: getState 要报真实的集数与剧集（选集面板靠它）', () {
@@ -1346,6 +1354,82 @@ void main() {
       expect(writes.last.length, lessThanOrEqualTo(60),
           reason: '上限 60 条（原版定的 —— 手机屏幕小，再多也滑不完）');
       expect(writes.last.length, 60, reason: '刚好截到 60');
+    });
+
+    test('★ 搜索流式过程 done=false，结束或空失败时 done=true', () async {
+      final payloads = <Map<String, dynamic>>[];
+
+      RemoteCapabilities.overrideSearchIO(
+        stream: (kw, onEvent, {page = 1}) async {
+          onEvent(SearchStreamEvent(
+            kind: SearchEventKind.hit,
+            provider: 'p1',
+            providerName: '源一',
+            items: [item('a1')],
+          ));
+          onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+        },
+        setSearch: (payload) async => payloads.add(Map.of(payload)),
+      );
+
+      await RemoteCapabilities.remoteSearch('测试');
+      expect(payloads.length, 2);
+      expect(payloads.first['done'], isFalse);
+      expect(payloads.last['done'], isTrue);
+    });
+  });
+
+  group('★ 发现页 remoteLoadHome 行为回归', () {
+    tearDown(RemoteCapabilities.overrideHomeIO);
+
+    test('拉取分区并回填 done=true，单分区异常不中断整体', () async {
+      Map<String, dynamic>? saved;
+      RemoteCapabilities.overrideHomeIO(
+        getHome: () async => [
+          const ProviderGroup(
+            provider: 'p1',
+            providerName: '测试源',
+            sections: [
+              Section(
+                id: 's1',
+                title: '坏分类',
+                source: SectionSource(type: 'category', categoryId: 'bad'),
+              ),
+              Section(
+                id: 's2',
+                title: '热播榜',
+                source: SectionSource(type: 'rank', rankId: 'hot'),
+              ),
+            ],
+          ),
+        ],
+        getList: (p, cat) async => throw StateError('单分区网络超时'),
+        getRank: (p, rank) async => const Page<MediaItem>(
+          items: [MediaItem(id: 'm1', title: '测试片1')],
+        ),
+        setHome: (payload) async => saved = Map.of(payload),
+      );
+
+      await RemoteCapabilities.remoteLoadHome();
+      expect(saved, isNotNull);
+      expect(saved!['done'], isTrue);
+      final secs = saved!['sections'] as List;
+      expect(secs.length, 1);
+      expect((secs.first as Map)['title'], '热播榜');
+    });
+
+    test('首页整体失败时仍回填 done=true 与 error', () async {
+      Map<String, dynamic>? saved;
+      RemoteCapabilities.overrideHomeIO(
+        getHome: () async => throw StateError('后端不可达'),
+        setHome: (payload) async => saved = Map.of(payload),
+      );
+
+      await RemoteCapabilities.remoteLoadHome();
+      expect(saved, isNotNull);
+      expect(saved!['done'], isTrue);
+      expect(saved!['sections'], isEmpty);
+      expect(saved!['error'], contains('后端不可达'));
     });
   });
 

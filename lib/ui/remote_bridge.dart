@@ -67,7 +67,7 @@
 
 import 'dart:async';
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/widgets.dart' hide Page;
 
 import '../core/models.dart';
 import '../core/sourin_api.dart';
@@ -180,7 +180,7 @@ class GlobalBridge {
 const _tickPlayingMs = 400;
 
 /// 未播放时的间隔 —— 手机端只需要知道「有没有在播」，不需要高频
-const _tickIdleMs = 2500;
+const _tickIdleMs = 1200;
 
 /// **遥控还没开**时的复查间隔
 ///
@@ -212,6 +212,7 @@ class RemoteBridge {
   // ── 轮询状态 ──
 
   Timer? _timer;
+  bool _isRecheckTimer = false;
   bool _inflight = false;
   bool _stopped = false;
 
@@ -318,6 +319,11 @@ class RemoteBridge {
   void setPlayer(PlayerBridge b) {
     _player = b;
     _lastSig = '';
+    if (_isRecheckTimer) {
+      _timer?.cancel();
+      _timer = null;
+      _isRecheckTimer = false;
+    }
     unawaited(_ensurePolling());
   }
 
@@ -352,6 +358,11 @@ class RemoteBridge {
   void notifyEnabled() {
     if (_stopped) return;
     _lastSig = '';
+    if (_isRecheckTimer) {
+      _timer?.cancel();
+      _timer = null;
+      _isRecheckTimer = false;
+    }
     unawaited(_ensurePolling());
   }
 
@@ -360,6 +371,7 @@ class RemoteBridge {
     _stopped = true;
     _timer?.cancel();
     _timer = null;
+    _isRecheckTimer = false;
     active.value = false;
   }
 
@@ -426,8 +438,10 @@ class RemoteBridge {
   /// 代码上就看得出一区别，避免以后有人把复查的间隔也改成 400ms。
   void _scheduleRecheck() {
     if (_stopped || _timer != null) return;
+    _isRecheckTimer = true;
     _timer = Timer(const Duration(milliseconds: _tickDisabledMs), () {
       _timer = null;
+      _isRecheckTimer = false;
       unawaited(_ensurePolling());
     });
   }
@@ -435,6 +449,7 @@ class RemoteBridge {
   /// 用 `Timer` 链而不是 `Timer.periodic` —— 间隔可以随状态动态调整
   void _schedule(int delayMs) {
     if (_stopped || _timer != null) return;
+    _isRecheckTimer = false;
     _timer = Timer(Duration(milliseconds: delayMs), () {
       _timer = null;
       unawaited(_tick());
@@ -1060,6 +1075,7 @@ abstract final class RemoteCapabilities {
      * ⚠️ 用 `List` 而不是 `Map` —— **到达顺序**要保留（轮转按这个顺序走）。
      */
     final groups = <_RemoteSearchGroup>[];
+    var searchDone = false;
 
     /// 按当前已知的源重算轮转结果并回填给遥控服务
     Future<void> flush() async {
@@ -1093,7 +1109,11 @@ abstract final class RemoteCapabilities {
         }
       }
 
-      await setSearch({'keyword': keyword, 'items': items});
+      await setSearch({
+        'keyword': keyword,
+        'items': items,
+        'done': searchDone,
+      });
     }
 
     try {
@@ -1125,6 +1145,7 @@ abstract final class RemoteCapabilities {
       });
 
       // 收尾再写一次（拿到**最终**的完整轮转结果）
+      searchDone = true;
       await flush();
       final total = groups.fold<int>(0, (n, g) => n + g.items.length);
       debugPrint('[REMOTE] 搜索「$keyword」流式回填完成：'
@@ -1144,6 +1165,8 @@ abstract final class RemoteCapabilities {
         await setSearch({
           'keyword': keyword,
           'items': const <Map<String, dynamic>>[],
+          'done': true,
+          'error': e.toString(),
         }).catchError((_) {});
       }
     }
@@ -1160,8 +1183,13 @@ abstract final class RemoteCapabilities {
   ///                  全拉一遍在电视盒子上要好几秒，用户在手机上等不起
   /// ```
   static Future<void> remoteLoadHome() async {
+    final getHome = _getHome ?? SourinApi.getHome;
+    final getList = _getList ?? SourinApi.getList;
+    final getRank = _getRank ?? SourinApi.getRank;
+    final setHome = _setHome ?? SourinApi.remoteSetHome;
+
     try {
-      final groups = await SourinApi.getHome();
+      final groups = await getHome();
       final sections = <Map<String, dynamic>>[];
 
       for (final g in groups) {
@@ -1177,13 +1205,13 @@ abstract final class RemoteCapabilities {
           List<MediaItem> items = const [];
           try {
             if (sec.source.isCategory && sec.source.categoryId != null) {
-              items = (await SourinApi.getList(
+              items = (await getList(
                 g.provider,
                 sec.source.categoryId!,
               ))
                   .items;
             } else if (sec.source.isRank && sec.source.rankId != null) {
-              items = (await SourinApi.getRank(g.provider, sec.source.rankId!))
+              items = (await getRank(g.provider, sec.source.rankId!))
                   .items;
             }
           } catch (_) {
@@ -1210,13 +1238,16 @@ abstract final class RemoteCapabilities {
         if (sections.length >= 8) break;
       }
 
-      await SourinApi.remoteSetHome({'sections': sections});
+      await setHome({'sections': sections, 'done': true});
       debugPrint('[REMOTE] 首页回填 ${sections.length} 个区块');
     } catch (e) {
       debugPrint('[REMOTE] 首页加载失败: $e');
       // 同上：失败也要回填，否则手机端一直转圈
-      await SourinApi.remoteSetHome({'sections': const <Map<String, dynamic>>[]})
-          .catchError((_) {});
+      await setHome({
+        'sections': const <Map<String, dynamic>>[],
+        'done': true,
+        'error': e.toString(),
+      }).catchError((_) {});
     }
   }
 
@@ -1244,6 +1275,11 @@ abstract final class RemoteCapabilities {
   /// 可注入的"回填搜索结果"（默认 = 真实的 `SourinApi.remoteSetSearch`）
   static Future<void> Function(Map<String, dynamic>)? _setSearch;
 
+  static Future<List<ProviderGroup>> Function()? _getHome;
+  static Future<Page<MediaItem>> Function(String, String)? _getList;
+  static Future<Page<MediaItem>> Function(String, String)? _getRank;
+  static Future<void> Function(Map<String, dynamic>)? _setHome;
+
   /// 替换搜索的两个接缝（**只给测试用**，传 null 还原成真实实现）
   @visibleForTesting
   static void overrideSearchIO({
@@ -1255,6 +1291,20 @@ abstract final class RemoteCapabilities {
   }) {
     _searchStream = stream;
     _setSearch = setSearch;
+  }
+
+  /// 替换首页加载接缝（**只给测试用**，传 null 还原成真实实现）
+  @visibleForTesting
+  static void overrideHomeIO({
+    Future<List<ProviderGroup>> Function()? getHome,
+    Future<Page<MediaItem>> Function(String, String)? getList,
+    Future<Page<MediaItem>> Function(String, String)? getRank,
+    Future<void> Function(Map<String, dynamic>)? setHome,
+  }) {
+    _getHome = getHome;
+    _getList = getList;
+    _getRank = getRank;
+    _setHome = setHome;
   }
 }
 

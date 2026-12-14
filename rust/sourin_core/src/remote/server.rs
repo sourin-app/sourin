@@ -134,6 +134,13 @@ async fn require_running(
     use axum::response::IntoResponse;
 
     if !hub.is_running() {
+        if req.uri().path().starts_with("/api/") {
+            return api_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "遥控已关闭（请在客户端重新开启）",
+            )
+            .into_response();
+        }
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "遥控已关闭（请在客户端重新开启）",
@@ -141,6 +148,12 @@ async fn require_running(
             .into_response();
     }
     next.run(req).await
+}
+
+type ApiError = (StatusCode, Json<serde_json::Value>);
+
+fn api_err(status: StatusCode, msg: &str) -> ApiError {
+    (status, Json(serde_json::json!({ "ok": false, "error": msg })))
 }
 
 async fn page() -> impl IntoResponse {
@@ -162,10 +175,10 @@ struct CmdBody {
 async fn post_cmd(
     State(hub): State<Arc<RemoteHub>>,
     Json(body): Json<CmdBody>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     if !hub.check_pin(&body.pin) {
         // 不区分「码错」与「没带码」—— 少给爆破者一点信息
-        return Err((StatusCode::UNAUTHORIZED, "配对码不正确".into()));
+        return Err(api_err(StatusCode::UNAUTHORIZED, "配对码不正确"));
     }
     hub.push_command(body.command);
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -180,11 +193,11 @@ struct PinBody {
 async fn check_pin(
     State(hub): State<Arc<RemoteHub>>,
     Json(body): Json<PinBody>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     if hub.check_pin(&body.pin) {
         Ok(Json(serde_json::json!({ "ok": true })))
     } else {
-        Err((StatusCode::UNAUTHORIZED, "配对码不正确".into()))
+        Err(api_err(StatusCode::UNAUTHORIZED, "配对码不正确"))
     }
 }
 
@@ -203,18 +216,24 @@ struct SearchBody {
 async fn post_search(
     State(hub): State<Arc<RemoteHub>>,
     Json(body): Json<SearchBody>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     if !hub.check_pin(&body.pin) {
-        return Err((StatusCode::UNAUTHORIZED, "配对码不正确".into()));
+        return Err(api_err(StatusCode::UNAUTHORIZED, "配对码不正确"));
+    }
+    let kw = body.keyword.trim().to_string();
+    if kw.is_empty() {
+        return Err(api_err(StatusCode::BAD_REQUEST, "请输入搜索关键词"));
     }
     // 清掉上一次结果，避免手机端把旧结果当新的
     hub.set_search(SearchPayload {
-        keyword: body.keyword.clone(),
+        keyword: kw.clone(),
         items: Vec::new(),
+        done: false,
+        error: None,
     });
     // 走命令通道交给前端执行（它才有 Provider 与缓存）
     hub.push_command(RemoteCommand::QuerySearch {
-        keyword: body.keyword,
+        keyword: kw,
     });
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -232,10 +251,15 @@ struct HomeBody {
 async fn post_home(
     State(hub): State<Arc<RemoteHub>>,
     Json(body): Json<HomeBody>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     if !hub.check_pin(&body.pin) {
-        return Err((StatusCode::UNAUTHORIZED, "配对码不正确".into()));
+        return Err(api_err(StatusCode::UNAUTHORIZED, "配对码不正确"));
     }
+    hub.set_home(HomePayload {
+        sections: Vec::new(),
+        done: false,
+        error: None,
+    });
     hub.push_command(RemoteCommand::QueryHome);
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -243,6 +267,7 @@ async fn post_home(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::to_bytes;
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
@@ -259,6 +284,28 @@ mod tests {
             .await
             .unwrap();
         res.status()
+    }
+
+    async fn post_json(
+        app: Router,
+        path: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+        let val: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        (status, val)
     }
 
     /// ★★ 「关闭遥控」后**必须真的访问不了**（实测踩到的安全问题）
@@ -293,5 +340,77 @@ mod tests {
                 "关闭遥控后 {path} 必须拒绝访问（否则「关了还开着」）"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn api_errors_return_structured_json_and_search_home_enqueue() {
+        let hub = Arc::new(RemoteHub::new());
+        let pin = hub.pin();
+        let app = build_router(hub.clone());
+
+        // 关闭时 /api/state 返回 JSON 503
+        hub.set_running(false);
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/state").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap_or("").contains("已关闭"));
+
+        hub.set_running(true);
+
+        // 错误 PIN 返回 401 JSON
+        let (st, v) = post_json(app.clone(), "/api/pin", serde_json::json!({ "pin": "000000" })).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(v["ok"], false);
+
+        // 正确 PIN 返回 200
+        let (st, v) = post_json(app.clone(), "/api/pin", serde_json::json!({ "pin": pin })).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["ok"], true);
+
+        // 空搜索词返回 400 JSON
+        let (st, v) = post_json(
+            app.clone(),
+            "/api/search",
+            serde_json::json!({ "pin": pin, "keyword": "   " }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(v["ok"], false);
+
+        // 正常搜索重置 payload(done=false) 并入队 QuerySearch
+        let (st, v) = post_json(
+            app.clone(),
+            "/api/search",
+            serde_json::json!({ "pin": pin, "keyword": " 庆余年 " }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["ok"], true);
+        let payload = hub.search().expect("search payload should be initialized");
+        assert_eq!(payload.keyword, "庆余年");
+        assert!(!payload.done);
+        assert!(payload.items.is_empty());
+
+        // 正常首页刷新重置 payload(done=false) 并入队 QueryHome
+        let (st, v) = post_json(
+            app.clone(),
+            "/api/home",
+            serde_json::json!({ "pin": pin }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["ok"], true);
+        let home = hub.home().expect("home payload should be initialized");
+        assert!(!home.done);
+
+        let cmds = hub.take_commands();
+        assert!(cmds.contains(&RemoteCommand::QuerySearch { keyword: "庆余年".into() }));
+        assert!(cmds.contains(&RemoteCommand::QueryHome));
     }
 }

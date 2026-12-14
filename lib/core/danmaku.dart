@@ -90,10 +90,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show immutable, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show ValueNotifier, immutable, visibleForTesting;
 
 import 'ui_prefs.dart';
 import 'ffi.dart';
@@ -1238,6 +1240,8 @@ String diagnoseDanmakuProxy({required DanmakuProxyMode mode, String url = ''}) {
 /// 这是当前唯一可选项：项目没有 keyring / secure-storage 依赖，
 /// 而 `pubspec.yaml` 不在本次改动范围内。
 /// 已在设置对话框里**明确告知用户**，并留了 TODO 见文件头。
+typedef DanmakuPrefs = DanmakuConfig;
+
 class DanmakuConfig {
   DanmakuConfig._();
 
@@ -1327,6 +1331,72 @@ class DanmakuConfig {
   static const double opacityMax = 1.0;
   static const double speedMin = 3.0;
   static const double speedMax = 16.0;
+
+  /// 仅影响绘制表现（透明度、显示区域、类型显隐、彩色过滤）的变更序号。
+  static final ValueNotifier<int> visualRevision = ValueNotifier<int>(0);
+
+  /// 影响轨道排布（字号、速度、屏蔽词、正则模式）的变更序号。
+  static final ValueNotifier<int> layoutRevision = ValueNotifier<int>(0);
+
+  /// 弹窗拖动显示区域滑块期间的引导遮罩显隐状态。
+  static final ValueNotifier<bool> areaGuideActive = ValueNotifier<bool>(false);
+
+  static double? _previewOpacity;
+  static double? _previewArea;
+  static double? _previewFontScale;
+  static double? _previewSpeed;
+
+  static double? get previewOpacity => _previewOpacity;
+  static double? get previewArea => _previewArea;
+  static double? get previewFontScale => _previewFontScale;
+  static double? get previewSpeed => _previewSpeed;
+
+  /// 设置视觉实时预览值（仅触发重绘，不触发轨道重排和磁盘写入）。
+  static void setVisualPreview({
+    double? opacity,
+    double? area,
+    bool? areaGuide,
+  }) {
+    if (opacity != null) {
+      _previewOpacity = _clamp(opacity, opacityMin, opacityMax);
+    }
+    if (area != null) {
+      _previewArea = _clamp(area, areaMin, areaMax);
+    }
+    if (areaGuide != null) {
+      areaGuideActive.value = areaGuide;
+    }
+    visualRevision.value++;
+  }
+
+  /// 设置排版实时预览值（由弹窗防抖后触发局部窗口重排，不写磁盘）。
+  static void setLayoutPreview({double? fontScale, double? speed}) {
+    if (fontScale != null) {
+      _previewFontScale = _clamp(fontScale, fontScaleMin, fontScaleMax);
+    }
+    if (speed != null) {
+      _previewSpeed = _clamp(speed, speedMin, speedMax);
+    }
+    layoutRevision.value++;
+  }
+
+  /// 清理所有滑块拖动预览态。
+  static void clearPreview({bool areaGuide = false}) {
+    final hadVisual = _previewOpacity != null || _previewArea != null;
+    final hadLayout = _previewFontScale != null || _previewSpeed != null;
+    _previewOpacity = null;
+    _previewArea = null;
+    _previewFontScale = null;
+    _previewSpeed = null;
+    if (areaGuideActive.value != areaGuide) {
+      areaGuideActive.value = areaGuide;
+    }
+    if (hadVisual) visualRevision.value++;
+    if (hadLayout) layoutRevision.value++;
+  }
+
+  /// 立即将所有弹幕偏好落盘。
+  static Future<void> flush() => UiPrefs.flush();
 
   /// ★ 2026-10-11：`area` 下界从 0.3 收到 0.1（Owner 第 ③ 条：按 某视频站）。
   ///
@@ -1647,7 +1717,10 @@ class DanmakuConfig {
 
   // ---- 写 ----
 
-  static void setEnabled(bool v) => UiPrefs.set(keyEnabled, v ? '1' : '0');
+  static void setEnabled(bool v) {
+    UiPrefs.set(keyEnabled, v ? '1' : '0');
+    unawaited(UiPrefs.flush());
+  }
 
   /// ★★★ 2026-10-14（Owner 反馈「弹弹play的凭证流程根本没走通」）：
   /// 面板上的凭证输入框**恢复**了（见 `danmaku_settings_dialog.dart` 的
@@ -1663,29 +1736,59 @@ class DanmakuConfig {
   /// # 纪律：用户填的是**他自己的**配置，存 UiPrefs（本机），不进仓库
   /// 落盘的是用户本机数据目录的 `ui-prefs.json`；仓库里仍然**绝无**真实
   /// Secret（内置值只经 `--dart-define` 从 CI Secrets 注入，见 [builtinAppId]）。
-  static void setAppId(String v) => _writeTrimmed(keyAppId, v);
+  static void setAppId(String v) {
+    _writeTrimmed(keyAppId, v);
+    unawaited(UiPrefs.flush());
+  }
 
-  static void setAppSecret(String v) => _writeTrimmed(keyAppSecret, v);
+  static void setAppSecret(String v) {
+    _writeTrimmed(keyAppSecret, v);
+    unawaited(UiPrefs.flush());
+  }
 
-  static void setFontScale(double v) =>
-      UiPrefs.set(keyFontScale, _fmt(_clamp(v, fontScaleMin, fontScaleMax)));
+  static void setFontScale(double v) {
+    _previewFontScale = null;
+    UiPrefs.set(keyFontScale, _fmt(_clamp(v, fontScaleMin, fontScaleMax)));
+    layoutRevision.value++;
+  }
 
-  static void setOpacity(double v) =>
-      UiPrefs.set(keyOpacity, _fmt(_clamp(v, opacityMin, opacityMax)));
+  static void setOpacity(double v) {
+    _previewOpacity = null;
+    UiPrefs.set(keyOpacity, _fmt(_clamp(v, opacityMin, opacityMax)));
+    visualRevision.value++;
+  }
 
-  static void setSpeed(double v) =>
-      UiPrefs.set(keySpeed, _fmt(_clamp(v, speedMin, speedMax)));
+  static void setSpeed(double v) {
+    _previewSpeed = null;
+    UiPrefs.set(keySpeed, _fmt(_clamp(v, speedMin, speedMax)));
+    layoutRevision.value++;
+  }
 
-  static void setArea(double v) =>
-      UiPrefs.set(keyArea, _fmt(_clamp(v, areaMin, areaMax)));
+  static void setArea(double v) {
+    _previewArea = null;
+    UiPrefs.set(keyArea, _fmt(_clamp(v, areaMin, areaMax)));
+    visualRevision.value++;
+  }
 
   // ---- ★ 2026-10-09 新增项的写 ----
 
-  static void setShowScroll(bool v) => UiPrefs.set(keyScroll, v ? '1' : '0');
+  static void setShowScroll(bool v) {
+    UiPrefs.set(keyScroll, v ? '1' : '0');
+    visualRevision.value++;
+    unawaited(UiPrefs.flush());
+  }
 
-  static void setShowTop(bool v) => UiPrefs.set(keyTop, v ? '1' : '0');
+  static void setShowTop(bool v) {
+    UiPrefs.set(keyTop, v ? '1' : '0');
+    visualRevision.value++;
+    unawaited(UiPrefs.flush());
+  }
 
-  static void setShowBottom(bool v) => UiPrefs.set(keyBottom, v ? '1' : '0');
+  static void setShowBottom(bool v) {
+    UiPrefs.set(keyBottom, v ? '1' : '0');
+    visualRevision.value++;
+    unawaited(UiPrefs.flush());
+  }
 
   /// 写入屏蔽词原文（多行，每行一个）
   static void setBlockWords(String raw) {
@@ -1694,21 +1797,40 @@ class DanmakuConfig {
     } else {
       UiPrefs.set(keyBlockWords, raw);
     }
+    layoutRevision.value++;
+    unawaited(UiPrefs.flush());
   }
 
-  static void setBlockRegex(bool v) =>
-      UiPrefs.set(keyBlockRegex, v ? '1' : '0');
+  static void setBlockRegex(bool v) {
+    UiPrefs.set(keyBlockRegex, v ? '1' : '0');
+    layoutRevision.value++;
+    unawaited(UiPrefs.flush());
+  }
 
-  static void setBlockScroll(bool v) =>
-      UiPrefs.set(keyBlockScroll, v ? '1' : '0');
+  static void setBlockScroll(bool v) {
+    UiPrefs.set(keyBlockScroll, v ? '1' : '0');
+    visualRevision.value++;
+    unawaited(UiPrefs.flush());
+  }
 
-  static void setBlockTop(bool v) => UiPrefs.set(keyBlockTop, v ? '1' : '0');
+  static void setBlockTop(bool v) {
+    UiPrefs.set(keyBlockTop, v ? '1' : '0');
+    visualRevision.value++;
+    unawaited(UiPrefs.flush());
+  }
 
-  static void setBlockBottom(bool v) =>
-      UiPrefs.set(keyBlockBottom, v ? '1' : '0');
+  static void setBlockBottom(bool v) {
+    UiPrefs.set(keyBlockBottom, v ? '1' : '0');
+    visualRevision.value++;
+    unawaited(UiPrefs.flush());
+  }
 
   /// ★ 2026-10-11：写「只显示彩色弹幕」开关
-  static void setColorOnly(bool v) => UiPrefs.set(keyColorOnly, v ? '1' : '0');
+  static void setColorOnly(bool v) {
+    UiPrefs.set(keyColorOnly, v ? '1' : '0');
+    visualRevision.value++;
+    unawaited(UiPrefs.flush());
+  }
 
   /// 清空凭证（面板上「清除」按钮的动作）。
   ///
@@ -1718,6 +1840,7 @@ class DanmakuConfig {
   static void clearCredentials() {
     UiPrefs.remove(keyAppId);
     UiPrefs.remove(keyAppSecret);
+    unawaited(UiPrefs.flush());
   }
 
   // ---- 展示用 ----
@@ -2817,7 +2940,111 @@ class ExternalDanmakuClient {
       uri: uri,
       headers: _authHeaders(path),
     );
+    if (resp.body.length >= _kIsolateParseThresholdBytes) {
+      _checkResponseHeaderAndHtml(resp, '获取弹幕', uri);
+      final decoded = await Isolate.run(
+        () => _decodeCommentsPayload(resp.body, shift),
+      );
+      return _unwrapDecodedComments(decoded, resp, '获取弹幕', uri);
+    }
     final j = _decode(resp, '获取弹幕', uri);
+    return _extractCommentsFromMap(j, shift: shift);
+  }
+
+  /// 大体积弹幕 JSON 在后台 Isolate 完成 decode + 解析 + 排序，避免阻塞 UI 线程。
+  static const int _kIsolateParseThresholdBytes = 64 * 1024;
+
+  void _checkResponseHeaderAndHtml(
+    DanmakuHttpResponse r,
+    String what,
+    Uri uri,
+  ) {
+    if (r.statusCode == 403 || r.statusCode == 401) {
+      final xe = r.xErrorMessage;
+      final e = DanmakuException(
+        xe.isEmpty ? '弹幕服务拒绝了这次请求（HTTP ${r.statusCode}）' : '弹幕服务拒绝了这次请求：$xe',
+        statusCode: r.statusCode,
+        xErrorMessage: xe,
+        body: _clip(r.body),
+        uri: _safeUri(uri),
+      );
+      throw DanmakuException(
+        e.message,
+        statusCode: e.statusCode,
+        xErrorMessage: e.xErrorMessage,
+        body: e.body,
+        uri: e.uri,
+        hint: DanmakuHint.of(e),
+      );
+    }
+    if (!r.isOk) {
+      throw DanmakuException(
+        '弹幕服务返回 HTTP ${r.statusCode}',
+        statusCode: r.statusCode,
+        xErrorMessage: r.xErrorMessage,
+        body: _clip(r.body),
+        uri: _safeUri(uri),
+        hint: r.statusCode == 412 || r.statusCode == 429
+            ? const DanmakuHint(
+                title: '被弹幕服务限流了',
+                text: '短时间内请求太多次了，等几分钟再点一次「重新获取弹幕」。',
+              )
+            : null,
+      );
+    }
+    if (_looksLikeHtml(r.body)) {
+      throw DanmakuException(
+        '弹幕服务返回的是一张网页，不是数据（$what）',
+        statusCode: r.statusCode,
+        body: _clip(r.body),
+        uri: _safeUri(uri),
+        hint: DanmakuHint.htmlPage(what: what),
+      );
+    }
+  }
+
+  List<DanmakuComment> _unwrapDecodedComments(
+    _DecodedCommentsResult decoded,
+    DanmakuHttpResponse r,
+    String what,
+    Uri uri,
+  ) {
+    switch (decoded.errorKind) {
+      case _DecodedCommentsError.none:
+        return decoded.comments;
+      case _DecodedCommentsError.notJson:
+        throw DanmakuException(
+          '弹幕服务返回的不是 JSON（$what）',
+          statusCode: r.statusCode,
+          xErrorMessage: r.xErrorMessage,
+          body: _clip(r.body),
+          uri: _safeUri(uri),
+        );
+      case _DecodedCommentsError.notMap:
+        throw DanmakuException(
+          '弹幕服务返回的 JSON 结构不对（$what）',
+          statusCode: r.statusCode,
+          body: _clip(r.body),
+          uri: _safeUri(uri),
+        );
+      case _DecodedCommentsError.apiFailure:
+        final code = decoded.errorCode;
+        final msg = decoded.errorMessage;
+        throw DanmakuException(
+          msg.isEmpty ? '弹幕服务报错（errorCode $code）' : '弹幕服务报错：$msg',
+          statusCode: r.statusCode,
+          errorCode: code,
+          errorMessage: msg,
+          body: _clip(r.body),
+          uri: _safeUri(uri),
+        );
+    }
+  }
+
+  static List<DanmakuComment> _extractCommentsFromMap(
+    Map<String, dynamic> j, {
+    double shift = 0,
+  }) {
     // ★ T8 六键兼容：**既有 comments 形态命中走原路（零变化——Owner 批复的
     //   硬门禁）**；未命中才试六键形态探测，仍未命中则维持原判
     //   （_parseComments 对无 comments 的响应返回空列表，与改前逐字一致）。
@@ -2827,6 +3054,33 @@ class ExternalDanmakuClient {
     final alt = danmakuListFromAnyJson(j, shift: shift);
     if (alt != null) return alt;
     return _parseComments(j, shift: shift);
+  }
+
+  static _DecodedCommentsResult _decodeCommentsPayload(
+    String body,
+    double shift,
+  ) {
+    Object? parsed;
+    try {
+      parsed = jsonDecode(body);
+    } catch (_) {
+      return const _DecodedCommentsResult.error(_DecodedCommentsError.notJson);
+    }
+    if (parsed is! Map<String, dynamic>) {
+      return const _DecodedCommentsResult.error(_DecodedCommentsError.notMap);
+    }
+    if (parsed['success'] == false) {
+      final code = _asInt(parsed['errorCode']) ?? 0;
+      final msg = parsed['errorMessage']?.toString() ?? '';
+      return _DecodedCommentsResult.error(
+        _DecodedCommentsError.apiFailure,
+        errorCode: code,
+        errorMessage: msg,
+      );
+    }
+    return _DecodedCommentsResult.ok(
+      _extractCommentsFromMap(parsed, shift: shift),
+    );
   }
 
   /// 3) 退路：按番剧名 / 集数搜索剧集
@@ -3080,6 +3334,26 @@ class ExternalDanmakuClient {
     _closed = true;
     _transport.close();
   }
+}
+
+enum _DecodedCommentsError { none, notJson, notMap, apiFailure }
+
+class _DecodedCommentsResult {
+  const _DecodedCommentsResult.ok(this.comments)
+    : errorKind = _DecodedCommentsError.none,
+      errorCode = 0,
+      errorMessage = '';
+
+  const _DecodedCommentsResult.error(
+    this.errorKind, {
+    this.errorCode = 0,
+    this.errorMessage = '',
+  }) : comments = const <DanmakuComment>[];
+
+  final List<DanmakuComment> comments;
+  final _DecodedCommentsError errorKind;
+  final int errorCode;
+  final String errorMessage;
 }
 
 /// 弹幕数据源：本机外部弹幕（127.0.0.1:2080）或官方开放平台
@@ -3677,36 +3951,151 @@ class DanmakuTrackAllocator {
     double gap = 24,
     double Function(String text, double fontSize)? measure,
   }) {
+    return _layoutRange(
+      comments: comments,
+      startIndex: 0,
+      endIndex: comments.length,
+      canvasWidth: canvasWidth,
+      canvasHeight: canvasHeight,
+      fontSize: fontSize,
+      lineHeight: lineHeight,
+      speed: speed,
+      area: area,
+      fixedSeconds: fixedSeconds,
+      gap: gap,
+      measure: measure,
+    );
+  }
+
+  /// 仅对时间窗口 `[windowStart, windowEnd]` 内的弹幕分配轨道。
+  ///
+  /// [comments] 须已按 `time` 升序排列，内部以二分定位切片，避免万级弹幕全量排布。
+  static DanmakuLayout layoutWindow({
+    required List<DanmakuComment> comments,
+    required double windowStart,
+    required double windowEnd,
+    required double canvasWidth,
+    required double canvasHeight,
+    required double fontSize,
+    double? lineHeight,
+    double speed = 120,
+    double area = 1.0,
+    double fixedSeconds = 4.0,
+    double gap = 24,
+    double Function(String text, double fontSize)? measure,
+    bool Function(DanmakuComment comment)? filter,
+  }) {
+    if (comments.isEmpty || windowEnd < windowStart) {
+      return _layoutRange(
+        comments: const <DanmakuComment>[],
+        startIndex: 0,
+        endIndex: 0,
+        canvasWidth: canvasWidth,
+        canvasHeight: canvasHeight,
+        fontSize: fontSize,
+        lineHeight: lineHeight,
+        speed: speed,
+        area: area,
+        fixedSeconds: fixedSeconds,
+        gap: gap,
+        measure: measure,
+        filter: filter,
+      );
+    }
+    final startIdx = _lowerBoundTime(comments, windowStart);
+    final endIdx = _upperBoundTime(comments, windowEnd);
+    return _layoutRange(
+      comments: comments,
+      startIndex: startIdx,
+      endIndex: endIdx,
+      canvasWidth: canvasWidth,
+      canvasHeight: canvasHeight,
+      fontSize: fontSize,
+      lineHeight: lineHeight,
+      speed: speed,
+      area: area,
+      fixedSeconds: fixedSeconds,
+      gap: gap,
+      measure: measure,
+      filter: filter,
+    );
+  }
+
+  static int _lowerBoundTime(List<DanmakuComment> comments, double t) {
+    var lo = 0;
+    var hi = comments.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (comments[mid].time >= t) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return lo;
+  }
+
+  static int _upperBoundTime(List<DanmakuComment> comments, double t) {
+    var lo = 0;
+    var hi = comments.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (comments[mid].time > t) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return lo;
+  }
+
+  static DanmakuLayout _layoutRange({
+    required List<DanmakuComment> comments,
+    required int startIndex,
+    required int endIndex,
+    required double canvasWidth,
+    required double canvasHeight,
+    required double fontSize,
+    double? lineHeight,
+    double speed = 120,
+    double area = 1.0,
+    double fixedSeconds = 4.0,
+    double gap = 24,
+    double Function(String text, double fontSize)? measure,
+    bool Function(DanmakuComment comment)? filter,
+  }) {
     final lh = lineHeight ?? fontSize * 1.35;
     final measurer = measure ?? estimateTextWidth;
     final v = speed <= 0 ? 1.0 : speed;
     final usable = math.max(canvasHeight * area.clamp(0.05, 1.0), lh);
     final laneCount = math.max(1, (usable / lh).floor());
-    final lanes = List<List<_Occ>>.generate(laneCount, (_) => <_Occ>[]);
+    // 每条轨道只需 O(1) 维护两个最早可进入时刻：
+    // laneMaxExit: 固定弹幕最早可进入时刻（等当前轨道所有弹幕完全离开）
+    // laneScrollReady: 滚动弹幕最早可进入时刻（等前一条固定离开或前一条滚动留出 gap）
+    final laneMaxExit = Float64List(laneCount);
+    final laneScrollReady = Float64List(laneCount);
+    for (var i = 0; i < laneCount; i++) {
+      laneMaxExit[i] = double.negativeInfinity;
+      laneScrollReady[i] = double.negativeInfinity;
+    }
     final out = <DanmakuPlacement>[];
     var dropped = 0;
 
-    for (final c in comments) {
+    for (var i = startIndex; i < endIndex; i++) {
+      final c = comments[i];
+      if (filter != null && !filter(c)) continue;
       final w = math.max(measurer(c.text, fontSize), fontSize);
       final fixed = c.mode.isFixed;
       final t = c.time;
-      // 先清掉"以后都不可能再挡路"的占用（时间只增不减，所以安全）
-      for (final occ in lanes) {
-        occ.removeWhere((o) => o.exitAt < t);
-      }
       var placed = false;
-      // 顶部固定从上往下找；底部固定从下往上找；滚动从上往下找
-      final order = _laneOrder(c.mode, laneCount);
-      for (final li in order) {
-        final occ = lanes[li];
-        var ok = true;
-        for (final o in occ) {
-          if (t < o.requiredStartFor(fixed, v, gap)) {
-            ok = false;
-            break;
-          }
+      final bottom = c.mode == DanmakuMode.bottom;
+      for (var step = 0; step < laneCount; step++) {
+        final li = bottom ? (laneCount - 1 - step) : step;
+        final maxExit = laneMaxExit[li];
+        if (maxExit >= t) {
+          final requiredStart = fixed ? maxExit : laneScrollReady[li];
+          if (t < requiredStart) continue;
         }
-        if (!ok) continue;
         final exitAt = fixed ? t + fixedSeconds : t + (canvasWidth + w) / v;
         out.add(
           DanmakuPlacement(
@@ -3721,7 +4110,13 @@ class DanmakuTrackAllocator {
             fontSize: fontSize,
           ),
         );
-        occ.add(_Occ(enterAt: t, exitAt: exitAt, width: w, fixed: fixed));
+        if (exitAt > laneMaxExit[li]) {
+          laneMaxExit[li] = exitAt;
+        }
+        final scrollReq = fixed ? exitAt : t + (w + gap) / v;
+        if (scrollReq > laneScrollReady[li]) {
+          laneScrollReady[li] = scrollReq;
+        }
         placed = true;
         break;
       }
@@ -3737,15 +4132,6 @@ class DanmakuTrackAllocator {
       canvasHeight: canvasHeight,
       speed: v,
     );
-  }
-
-  /// 轨道搜索顺序：顶部固定从上往下，底部固定从下往上，滚动从上往下。
-  /// 底部固定从下往上找，是为了让它优先待在画面下缘（符合直觉）。
-  static List<int> _laneOrder(DanmakuMode mode, int laneCount) {
-    if (mode == DanmakuMode.bottom) {
-      return List<int>.generate(laneCount, (i) => laneCount - 1 - i);
-    }
-    return List<int>.generate(laneCount, (i) => i);
   }
 }
 
@@ -3798,37 +4184,6 @@ class DanmakuLayout {
   String get summary =>
       '轨道 $laneCount 条 · 排版 $length 条'
       '${dropped > 0 ? " · 丢弃 $dropped 条" : ""}';
-}
-
-/// 轨道里的一次占用（内部用）
-class _Occ {
-  _Occ({
-    required this.enterAt,
-    required this.exitAt,
-    required this.width,
-    required this.fixed,
-  });
-
-  final double enterAt;
-  final double exitAt;
-  final double width;
-  final bool fixed;
-
-  /// 下一条弹幕最早能在什么时刻进入这条轨道
-  ///
-  /// * 上一条是固定弹幕 -> 必须等它整段消失
-  /// * 上一条是滚动弹幕，本条也是滚动 -> 只要上一条完整进入画面 + 留出空隙
-  /// * 上一条是滚动弹幕，本条是固定 -> 固定弹幕停在原地，必须等滚动弹幕走完
-  double requiredStartFor(bool newIsFixed, double speed, double gap) {
-    if (fixed || newIsFixed) return exitAt;
-    return enterAt + (width + gap) / speed;
-  }
-
-  @override
-  String toString() =>
-      '_Occ(${enterAt.toStringAsFixed(2)}~'
-      '${exitAt.toStringAsFixed(2)}s, w=${width.toStringAsFixed(1)}, '
-      '${fixed ? "固定" : "滚动"})';
 }
 
 // -----------------------------------------------------------------------
@@ -4045,6 +4400,61 @@ class DanmakuAggregator {
   ///    与面板上"合并去重 N 条"的语义一致（那个 N 只该统计跨源）。
   static DanmakuAggregate merge(List<DanmakuFeedInput> sources) {
     final feeds = <DanmakuFeedStat>[];
+    var nonEmptySources = 0;
+    var soleSourceIndex = -1;
+    for (var si = 0; si < sources.length; si++) {
+      final src = sources[si];
+      final list = src.comments;
+      feeds.add(
+        DanmakuFeedStat(
+          kind: src.kind,
+          count: list.length,
+          detail: src.detail,
+          error: src.error,
+          loaded: src.loaded,
+        ),
+      );
+      if (list.isNotEmpty) {
+        nonEmptySources++;
+        soleSourceIndex = si;
+      }
+    }
+
+    if (nonEmptySources == 0) {
+      return DanmakuAggregate(comments: const <DanmakuComment>[], feeds: feeds);
+    }
+
+    // 单路非空源快路径：无需跨源去重表；若已按时间有序，直接 O(N) 返回。
+    if (nonEmptySources == 1) {
+      final list = sources[soleSourceIndex].comments;
+      var sorted = true;
+      for (var i = 1; i < list.length; i++) {
+        if (list[i].time < list[i - 1].time) {
+          sorted = false;
+          break;
+        }
+      }
+      if (sorted) {
+        return DanmakuAggregate(
+          comments: List<DanmakuComment>.of(list, growable: false),
+          feeds: feeds,
+        );
+      }
+      final keyed = <({double time, int order, DanmakuComment c})>[
+        for (var i = 0; i < list.length; i++)
+          (time: list[i].time, order: i, c: list[i]),
+      ];
+      keyed.sort((a, b) {
+        final d = a.time.compareTo(b.time);
+        if (d != 0) return d;
+        return a.order.compareTo(b.order);
+      });
+      return DanmakuAggregate(
+        comments: <DanmakuComment>[for (final k in keyed) k.c],
+        feeds: feeds,
+      );
+    }
+
     /*
      * `seenBy` 记「这个 (时间,正文) 是**哪一路**先给的」。
      *
@@ -4059,24 +4469,6 @@ class DanmakuAggregator {
     for (var si = 0; si < sources.length; si++) {
       final src = sources[si];
       final list = src.comments;
-      feeds.add(
-        DanmakuFeedStat(
-          kind: src.kind,
-          count: list.length,
-          detail: src.detail,
-          error: src.error,
-          loaded: src.loaded,
-        ),
-      );
-      /*
-       * 这一路**自己**见过的键。用于区分两件事：
-       *   · 这一路内部又出现一次 ⇒ 保留（真实发言）
-       *   · **另一路**已经给过 ⇒ 丢掉（同一批数据被抓了两遍）
-       *
-       * ⚠️ 改前这里写的是 `Set<String> seen` 全局共享 ⇒ 第一路内部的同句
-       *    也被吃掉（真数据 9415 条掉到 9342 条，少了 73 条真实弹幕）。
-       *    见 merge 的文档「为什么每条源自己内部也去重一次」。
-       */
       for (final c in list) {
         final k = _dedupKey(c);
         final owner = seenBy[k];
@@ -4099,6 +4491,22 @@ class DanmakuAggregator {
       comments: <DanmakuComment>[for (final k in keyed) k.c],
       feeds: feeds,
     );
+  }
+
+  /// 异步合并多路弹幕；总量达到阈值时自动切换至后台 Isolate，避免阻塞 UI 线程。
+  static const int _kIsolateMergeThreshold = 2000;
+
+  static Future<DanmakuAggregate> mergeAsync(
+    List<DanmakuFeedInput> sources,
+  ) async {
+    var total = 0;
+    for (final src in sources) {
+      total += src.comments.length;
+    }
+    if (total < _kIsolateMergeThreshold) {
+      return merge(sources);
+    }
+    return Isolate.run(() => merge(sources));
   }
 
   /// 去重键：`时间（0.1s 精度）| 正文`

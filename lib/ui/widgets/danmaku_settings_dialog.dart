@@ -1766,6 +1766,14 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog>
   /// ⚠️ 每次发起测试 / 用户改输入 / 点清除 都要 ++，见各自的调用点。
   int _probeSeq = 0;
 
+  // 滑块拖动期间的本地草稿值：拖动过程走 DanmakuConfig 局部预览通知，松手再一次性提交宿主与落盘。
+  double? _draftFontScale;
+  double? _draftOpacity;
+  double? _draftSpeed;
+  double? _draftArea;
+  Timer? _layoutPreviewTimer;
+  static const Duration _kLayoutPreviewDebounce = Duration(milliseconds: 100);
+
   /// 当前页签。默认「配置」。
   ///
   /// 默认落在「显示」页签。
@@ -1845,6 +1853,9 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog>
 
   @override
   void dispose() {
+    _layoutPreviewTimer?.cancel();
+    _layoutPreviewTimer = null;
+    _flushPendingDraftsOnDispose();
     _tabMotion.dispose();
     for (final controller in _tabScroll.values) {
       controller.dispose();
@@ -1854,6 +1865,82 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog>
     _endpointUrl.dispose();
     _endpointToken.dispose();
     super.dispose();
+  }
+
+  void _scheduleLayoutPreview() {
+    _layoutPreviewTimer?.cancel();
+    _layoutPreviewTimer = Timer(_kLayoutPreviewDebounce, () {
+      if (!mounted) return;
+      DanmakuConfig.setLayoutPreview(
+        fontScale: _draftFontScale,
+        speed: _draftSpeed,
+      );
+    });
+  }
+
+  void _commitFontScale(double v) {
+    _layoutPreviewTimer?.cancel();
+    _layoutPreviewTimer = null;
+    if (_draftFontScale != null) {
+      setState(() => _draftFontScale = null);
+    }
+    DanmakuConfig.setFontScale(v);
+    widget.onSetFontScale(v);
+    unawaited(UiPrefs.flush());
+  }
+
+  void _commitOpacity(double v) {
+    if (_draftOpacity != null) {
+      setState(() => _draftOpacity = null);
+    }
+    DanmakuConfig.setOpacity(v);
+    widget.onSetOpacity(v);
+    unawaited(UiPrefs.flush());
+  }
+
+  void _commitSpeed(double v) {
+    _layoutPreviewTimer?.cancel();
+    _layoutPreviewTimer = null;
+    if (_draftSpeed != null) {
+      setState(() => _draftSpeed = null);
+    }
+    DanmakuConfig.setSpeed(v);
+    widget.onSetSpeed(v);
+    unawaited(UiPrefs.flush());
+  }
+
+  void _commitArea(double v) {
+    if (_draftArea != null) {
+      setState(() => _draftArea = null);
+    }
+    DanmakuConfig.areaGuideActive.value = false;
+    DanmakuConfig.setArea(v);
+    widget.onSetArea(v);
+    unawaited(UiPrefs.flush());
+  }
+
+  void _flushPendingDraftsOnDispose() {
+    var wrote = false;
+    if (_draftFontScale != null) {
+      DanmakuConfig.setFontScale(_draftFontScale!);
+      wrote = true;
+    }
+    if (_draftOpacity != null) {
+      DanmakuConfig.setOpacity(_draftOpacity!);
+      wrote = true;
+    }
+    if (_draftSpeed != null) {
+      DanmakuConfig.setSpeed(_draftSpeed!);
+      wrote = true;
+    }
+    if (_draftArea != null) {
+      DanmakuConfig.setArea(_draftArea!);
+      wrote = true;
+    }
+    DanmakuConfig.clearPreview(areaGuide: false);
+    if (wrote) {
+      unawaited(UiPrefs.flush());
+    }
   }
 
   @override
@@ -2757,6 +2844,7 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog>
     _endpointToken.text = p.token;
     UiPrefs.setDanmakuEndpoint(p.baseUrl);
     UiPrefs.setDanmakuToken(p.token);
+    unawaited(UiPrefs.flush());
     setState(() {
       _probeResult = null;
       _probeCustomMessage = null;
@@ -2954,6 +3042,7 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog>
     if (st.online) {
       UiPrefs.setDanmakuEndpoint(raw);
       UiPrefs.setDanmakuToken(rawToken);
+      unawaited(UiPrefs.flush());
     }
     /*
      * ★★★ 2026-10-19（R3-③ / R3-⑦ 的关键一步）：判了 offline 之后，
@@ -3042,6 +3131,7 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog>
     _probeRunningSeq = null;
     UiPrefs.setDanmakuEndpoint('');
     UiPrefs.setDanmakuToken('');
+    unawaited(UiPrefs.flush());
     setState(() {
       _endpointUrl.text = '';
       _endpointToken.text = '';
@@ -3211,7 +3301,10 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog>
     return _switchRow(
       label: '显示弹幕',
       value: widget.state.enabled,
-      onChanged: widget.onSetEnabled,
+      onChanged: (v) {
+        widget.onSetEnabled(v);
+        unawaited(UiPrefs.flush());
+      },
     );
   }
 
@@ -3393,42 +3486,85 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog>
 
   Widget _displaySection() {
     final s = widget.state;
+    final fontScale = _draftFontScale ?? s.fontScale;
+    final opacity = _draftOpacity ?? s.opacity;
+    final speed = _draftSpeed ?? s.speed;
+    final area = _draftArea ?? s.area;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _sectionTitle('显示', note: '即时生效'),
         _slider(
           '字号',
-          s.fontScale,
+          fontScale,
           DanmakuConfig.fontScaleMin,
           DanmakuConfig.fontScaleMax,
-          widget.onSetFontScale,
-          '${(s.fontScale * 100).round()}%',
+          (v) {
+            setState(() => _draftFontScale = v);
+            _scheduleLayoutPreview();
+          },
+          '${(fontScale * 100).round()}%',
+          onChangeEnd: _commitFontScale,
+          onChangeCancel: () {
+            final v = _draftFontScale;
+            if (v != null) _commitFontScale(v);
+          },
         ),
         _slider(
           '透明度',
-          s.opacity,
+          opacity,
           DanmakuConfig.opacityMin,
           DanmakuConfig.opacityMax,
-          widget.onSetOpacity,
-          '${(s.opacity * 100).round()}%',
+          (v) {
+            setState(() => _draftOpacity = v);
+            DanmakuConfig.setVisualPreview(opacity: v);
+          },
+          '${(opacity * 100).round()}%',
+          onChangeEnd: _commitOpacity,
+          onChangeCancel: () {
+            final v = _draftOpacity;
+            if (v != null) _commitOpacity(v);
+          },
         ),
         _slider(
           '速度',
-          s.speed,
+          speed,
           DanmakuConfig.speedMin,
           DanmakuConfig.speedMax,
-          widget.onSetSpeed,
-          '${s.speed.toStringAsFixed(1)}s',
+          (v) {
+            setState(() => _draftSpeed = v);
+            _scheduleLayoutPreview();
+          },
+          '${speed.toStringAsFixed(1)}s',
+          onChangeEnd: _commitSpeed,
+          onChangeCancel: () {
+            final v = _draftSpeed;
+            if (v != null) _commitSpeed(v);
+          },
         ),
         _hint('一条弹幕从右边缘走到左边缘的秒数（越大越慢）'),
         _slider(
           '显示区域',
-          s.area,
+          area,
           DanmakuConfig.areaMin,
           DanmakuConfig.areaMax,
-          widget.onSetArea,
-          '${(s.area * 100).round()}%',
+          (v) {
+            setState(() => _draftArea = v);
+            DanmakuConfig.setVisualPreview(area: v, areaGuide: true);
+          },
+          '${(area * 100).round()}%',
+          onChangeStart: (v) {
+            DanmakuConfig.setVisualPreview(area: v, areaGuide: true);
+          },
+          onChangeEnd: _commitArea,
+          onChangeCancel: () {
+            final v = _draftArea;
+            if (v != null) {
+              _commitArea(v);
+            } else {
+              DanmakuConfig.areaGuideActive.value = false;
+            }
+          },
         ),
         _hint(
           '弹幕从画面「顶部往下」能占用的高度比例（对齐 某视频站）。'
@@ -3712,7 +3848,11 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog>
     double max,
     ValueChanged<double> onChanged,
     String readout,
-  ) {
+  {
+    ValueChanged<double>? onChangeStart,
+    ValueChanged<double>? onChangeEnd,
+    VoidCallback? onChangeCancel,
+  }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: Sp.x2),
       child: Row(
@@ -3733,6 +3873,9 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog>
               min: min,
               max: max,
               onChanged: onChanged,
+              onChangeStart: onChangeStart,
+              onChangeEnd: onChangeEnd,
+              onChangeCancel: onChangeCancel,
             ),
           ),
           SizedBox(

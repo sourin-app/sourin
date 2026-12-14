@@ -75,6 +75,15 @@ const int kDanmakuMaxTextPainters = 3000;
 /// 探针帧记录上限（超过就停止追加，只置一个截断标志）
 const int kDanmakuMaxProbeFrames = 6000;
 
+/// 窗口化排布向前预取秒数（降低正常播放时的重排频次）
+const double kDanmakuWindowLookaheadSeconds = 45.0;
+
+/// 距窗口末尾不足该秒数时平滑推进下一个时间窗口
+const double kDanmakuWindowRefillMarginSeconds = 10.0;
+
+/// 文本宽度测量缓存上限
+const int kDanmakuMaxWidthCacheEntries = 4000;
+
 /// `BoxFit.contain` 的矩形；[aspect] 拿不到时返回 null（= 不画）
 ///
 /// ⚠️ 与描边层（player_page.dart 里那段 `LayoutBuilder`）**必须一致** ——
@@ -173,6 +182,12 @@ final List<DanmakuFrameSample> debugDanmakuFrames = <DanmakuFrameSample>[];
 /// 采样是否因为超过上限而停止追加
 bool debugDanmakuFramesTruncated = false;
 
+/// 探针：轨道重排总次数（供性能回归测试验证视觉变更零重排）
+int debugDanmakuLayoutBuilds = 0;
+
+/// 探针：文本排版缓存非空清空次数（供性能回归测试验证调参零清缓存）
+int debugDanmakuTextCacheClears = 0;
+
 /// 清零探针读数（每次实测前调一次，否则会读到上一轮的累积值）
 void debugDanmakuResetProbeStats() {
   debugDanmakuLastStats = null;
@@ -181,6 +196,8 @@ void debugDanmakuResetProbeStats() {
   debugDanmakuMaxOverlapPairs = 0;
   debugDanmakuFrames.clear();
   debugDanmakuFramesTruncated = false;
+  debugDanmakuLayoutBuilds = 0;
+  debugDanmakuTextCacheClears = 0;
 }
 
 // -----------------------------------------------------------------------
@@ -295,6 +312,9 @@ class _TextCache {
   int get length => _map.length;
 
   void clear() {
+    if (_map.isNotEmpty) {
+      debugDanmakuTextCacheClears++;
+    }
     for (final t in _map.values) {
       t.dispose();
     }
@@ -305,11 +325,9 @@ class _TextCache {
     required String text,
     required double fontSize,
     required Color color,
-    required double opacity,
   }) {
-    final a = (opacity * 100).round() / 100;
     final key = '$text\u0001${fontSize.toStringAsFixed(2)}'
-        '\u0001${color.toARGB32()}\u0001$a';
+        '\u0001${color.toARGB32()}';
     final hit = _map[key];
     if (hit != null) return hit;
 
@@ -320,7 +338,7 @@ class _TextCache {
       text: TextSpan(
         text: text,
         style: TextStyle(
-          color: color.withValues(alpha: a),
+          color: color,
           fontSize: fontSize,
           fontWeight: FontWeight.w600,
         ),
@@ -338,7 +356,7 @@ class _TextCache {
             ..style = PaintingStyle.stroke
             ..strokeWidth = strokeW
             ..strokeJoin = StrokeJoin.round
-            ..color = Colors.black.withValues(alpha: a * 0.85),
+            ..color = Colors.black.withValues(alpha: 0.85),
         ),
       ),
       textDirection: TextDirection.ltr,
@@ -449,6 +467,8 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
   final ValueNotifier<int> _repaint = ValueNotifier<int>(0);
 
   final _TextCache _cache = _TextCache();
+  final Map<String, double> _widthCache = <String, double>{};
+  double _widthCacheFontSize = -1;
 
   /// 本地时钟的锚点：`_anchorPos` 秒对应 `_anchorWall` 这个本地时刻
   double _anchorPos = 0;
@@ -462,6 +482,16 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
 
   /// 排版缓存键（任一变化都要重排）
   List<Object?>? _layoutKey;
+  Size? _lastCanvasSize;
+  double _windowSafeStart = double.infinity;
+  double _windowSafeEnd = double.negativeInfinity;
+  bool _windowCoversAll = false;
+
+  /// 引导遮罩监听源（缓存实例避免 build 时反复分配 Listenable.merge）
+  late final Listenable _areaGuideListenable = Listenable.merge(<Listenable>[
+    DanmakuConfig.areaGuideActive,
+    DanmakuConfig.visualRevision,
+  ]);
 
   /// 被跟踪的那条滚动弹幕在 `_index.sorted` 里的下标（探针用，-1 = 没有）
   int _tracked = -1;
@@ -474,6 +504,8 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     _anchorPos = widget.position.inMicroseconds / 1e6;
     _anchorWall = _sw.elapsedMicroseconds / 1e6;
     _t = _anchorPos;
+    DanmakuConfig.visualRevision.addListener(_onVisualRevision);
+    DanmakuConfig.layoutRevision.addListener(_onLayoutRevision);
   }
 
   @override
@@ -506,11 +538,29 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
 
   @override
   void dispose() {
+    DanmakuConfig.visualRevision.removeListener(_onVisualRevision);
+    DanmakuConfig.layoutRevision.removeListener(_onLayoutRevision);
     if (_tickerActive) _ticker.stop();
     _ticker.dispose();
     _cache.clear();
+    _widthCache.clear();
     _repaint.dispose();
     super.dispose();
+  }
+
+  void _onVisualRevision() {
+    if (!mounted) return;
+    _repaint.value++;
+  }
+
+  void _onLayoutRevision() {
+    if (!mounted) return;
+    final canvas = _lastCanvasSize;
+    if (widget.enabled && canvas != null) {
+      _ensureLayout(canvas);
+      _syncTicker();
+    }
+    _repaint.value++;
   }
 
   double _computeT() {
@@ -522,16 +572,18 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
   void _onTick(Duration _) {
     if (!mounted) return;
     _t = _computeT();
+    final canvas = _lastCanvasSize;
+    if (widget.enabled && canvas != null && _needsWindowRefresh(_t)) {
+      _ensureLayout(canvas, forceWindowRefresh: true);
+    }
     // ★ 只标脏绘制，不 setState（整页重建的代价在播放页里非常贵）
     _repaint.value++;
   }
 
   void _syncTicker() {
-    final idx = _index;
     final want = widget.enabled &&
         widget.playing &&
-        idx != null &&
-        idx.length > 0;
+        widget.comments.isNotEmpty;
     if (want == _tickerActive) return;
     _tickerActive = want;
     if (want) {
@@ -542,25 +594,66 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     }
   }
 
-  /// 排版时用的文本测量（**必须与绘制时同一套度量**）
-  ///
-  /// 测量用白色 + 全不透明：文本宽度与颜色/透明度无关，
-  /// 但把它固定下来能让缓存键与绘制时的缓存键分开（少一次哈希冲突的可能）。
+  /// 排版时用的文本宽度测量（单次轻量测量 + 独立缓存，不污染绘制缓存）
   double _measure(String text, double fontSize) {
-    return _cache
-        .get(
-          text: text,
+    if ((_widthCacheFontSize - fontSize).abs() > 0.001) {
+      _widthCache.clear();
+      _widthCacheFontSize = fontSize;
+    }
+    final hit = _widthCache[text];
+    if (hit != null) return hit;
+    if (_widthCache.length >= kDanmakuMaxWidthCacheEntries) {
+      _widthCache.clear();
+    }
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          color: DanmakuTextColors.body,
           fontSize: fontSize,
-          color: const Color(0xFFFFFFFF),
-          opacity: 1,
-        )
-        .width;
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    final w = tp.width;
+    tp.dispose();
+    _widthCache[text] = w;
+    return w;
   }
 
-  void _ensureLayout(Size canvas) {
-    final fontSize = kDanmakuBaseFontSize * widget.fontScale;
+  bool _needsWindowRefresh(double t) {
+    if (_layout == null) return true;
+    if (_windowCoversAll) return false;
+    return t < _windowSafeStart || t > _windowSafeEnd;
+  }
+
+  static bool _passesTextFilter(DanmakuComment c) {
+    final words = DanmakuConfig.blockWords;
+    if (words.isEmpty) return true;
+    if (DanmakuConfig.blockRegex) {
+      for (final w in words) {
+        try {
+          if (RegExp(w).hasMatch(c.text)) return false;
+        } catch (_) {}
+      }
+      return true;
+    }
+    for (final w in words) {
+      if (c.text.contains(w)) return false;
+    }
+    return true;
+  }
+
+  void _ensureLayout(Size canvas, {bool forceWindowRefresh = false}) {
+    _lastCanvasSize = canvas;
+    final effectiveFontScale =
+        DanmakuConfig.previewFontScale ?? widget.fontScale;
+    final effectiveSpeed = DanmakuConfig.previewSpeed ?? widget.speed;
+    final fontSize = kDanmakuBaseFontSize * effectiveFontScale;
     // 秒/屏 → px/s（画宽越宽，同样"几秒走完"就越快）
-    final pxPerSecond = canvas.width / math.max(widget.speed, 0.1);
+    final pxPerSecond = canvas.width / math.max(effectiveSpeed, 0.1);
     final key = <Object?>[
       canvas.width,
       canvas.height,
@@ -569,56 +662,21 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
       widget.area,
       widget.comments.length,
       identityHashCode(widget.comments),
-      // ★ 屏蔽规则也必须进 key（下面紧接着就是拿规则过滤 comments）。
-      //   少了这几项，用户勾掉"顶部弹幕"或加一条屏蔽词之后 _sameKey 会命中
-      //   旧 key 直接 return ⇒ 该消失的弹幕还留在屏幕上（"改了没反应"）。
-      //   规则读的是全局偏好，只能靠"值进 key"让重排发生。
-      DanmakuConfig.showScroll,
-      DanmakuConfig.showTop,
-      DanmakuConfig.showBottom,
-      DanmakuConfig.blockScroll,
-      DanmakuConfig.blockTop,
-      DanmakuConfig.blockBottom,
       DanmakuConfig.blockRegex,
       DanmakuConfig.blockWords.join('\u0001'),
-      // ★ 2026-10-11：「只显示彩色」也必须进 key —— 少了它，开/关这枚开关时
-      //   _sameKey 命中旧 key 直接 return ⇒ 白色弹幕该消失没消失（"改了没反应"）。
-      DanmakuConfig.colorOnly,
     ];
     final old = _layoutKey;
-    if (old != null && _sameKey(old, key)) return;
+    final sameKey = old != null && _sameKey(old, key);
+    if (sameKey && !forceWindowRefresh && !_needsWindowRefresh(_t)) return;
     _layoutKey = key;
-    /*
-     * ★★★ 2026-10-09：**在这里**过一遍用户设置的屏蔽规则。
-     *
-     * # 为什么放在这一层，而不是让调用方先过滤
-     * ```text
-     * 调用方（player_page）把 `_danmakuComments` 原样传进来，那个列表
-     * 同时被别的几处读（条数统计、面板读数、探针）。
-     * 若在调用方过滤，那些读数会跟着变 —— 用户会看到「明明有 1200 条，
-     * 面板说 800 条」，那是**读数撒谎**。
-     * 屏蔽只该影响"画什么"，不该影响"有几条"。
-     * ```
-     *
-     * # 过滤规则（全部来自 DanmakuConfig，纯函数可单测）
-     * ```text
-     * 滚动/顶部/底部各自的显示开关、屏蔽类型、屏蔽词（含正则模式）。
-     * ```
-     *
-     * ⚠️ 过滤后的列表进 `DanmakuTrackAllocator.layout` —— 轨道是按
-     *    **可见的那批**排的。这是对的：被屏蔽的弹幕不该占轨道。
-     */
-    final visible = <DanmakuComment>[
-      for (final c in widget.comments)
-        if (DanmakuConfig.shouldShow(
-          mode: c.mode,
-          text: c.text,
-          color: c.color,
-        ))
-          c,
-    ];
-    final l = DanmakuTrackAllocator.layout(
-      comments: visible,
+
+    final lookback = math.max(15.0, effectiveSpeed * 2.0);
+    final winStart = _t - lookback;
+    final winEnd = _t + kDanmakuWindowLookaheadSeconds;
+    final l = DanmakuTrackAllocator.layoutWindow(
+      comments: widget.comments,
+      windowStart: winStart,
+      windowEnd: winEnd,
       canvasWidth: canvas.width,
       canvasHeight: canvas.height,
       fontSize: fontSize,
@@ -628,10 +686,28 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
       fixedSeconds: kDanmakuFixedSeconds,
       gap: kDanmakuGap,
       measure: _measure,
+      filter: _passesTextFilter,
     );
+    debugDanmakuLayoutBuilds++;
     _layout = l;
     _index = _LayoutIndex(l.placements);
-    _cache.clear();
+    if (widget.comments.isEmpty) {
+      _windowCoversAll = true;
+      _windowSafeStart = double.negativeInfinity;
+      _windowSafeEnd = double.infinity;
+    } else {
+      final firstT = widget.comments.first.time;
+      final lastT = widget.comments.last.time;
+      final coversStart = firstT >= winStart;
+      final coversEnd = lastT <= winEnd;
+      _windowCoversAll = coversStart && coversEnd;
+      _windowSafeStart = coversStart
+          ? double.negativeInfinity
+          : (_t - lookback * 0.5);
+      _windowSafeEnd = coversEnd
+          ? double.infinity
+          : (winEnd - kDanmakuWindowRefillMarginSeconds);
+    }
     _tracked = -1;
     for (var i = 0; i < l.placements.length; i++) {
       if (!l.placements[i].fixed) {
@@ -678,7 +754,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
         if (!widget.enabled ||
             index == null ||
             layout == null ||
-            index.length == 0) {
+            widget.comments.isEmpty) {
           return _overlayScaffold(rect, const SizedBox.shrink());
         }
 
@@ -688,12 +764,14 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
             child: CustomPaint(
               size: Size(rect.width, rect.height),
               painter: _DanmakuPainter(
-                layout: layout,
-                index: index,
+                layoutProvider: () => _layout,
+                indexProvider: () => _index,
+                trackedProvider: () => _tracked,
                 clock: () => _t,
-                opacity: widget.opacity,
+                opacityProvider: () =>
+                    DanmakuConfig.previewOpacity ?? widget.opacity,
+                areaProvider: () => DanmakuConfig.previewArea ?? widget.area,
                 cache: _cache,
-                tracked: _tracked,
                 repaint: _repaint,
               ),
             ),
@@ -732,9 +810,12 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
           top: rect.top,
           width: rect.width,
           height: rect.height,
-          child: DanmakuAreaGuide(
-            visible: widget.areaGuide,
-            area: widget.area,
+          child: ListenableBuilder(
+            listenable: _areaGuideListenable,
+            builder: (context, _) => DanmakuAreaGuide(
+              visible: widget.areaGuide || DanmakuConfig.areaGuideActive.value,
+              area: DanmakuConfig.previewArea ?? widget.area,
+            ),
           ),
         ),
       ],
@@ -912,31 +993,67 @@ class _AreaGuidePainter extends CustomPainter {
 
 class _DanmakuPainter extends CustomPainter {
   _DanmakuPainter({
-    required this.layout,
-    required this.index,
+    required this.layoutProvider,
+    required this.indexProvider,
+    required this.trackedProvider,
     required this.clock,
-    required this.opacity,
+    required this.opacityProvider,
+    required this.areaProvider,
     required this.cache,
-    required this.tracked,
     required Listenable repaint,
   }) : super(repaint: repaint);
 
-  final DanmakuLayout layout;
-  final _LayoutIndex index;
+  final DanmakuLayout? Function() layoutProvider;
+  final _LayoutIndex? Function() indexProvider;
+  final int Function() trackedProvider;
 
   /// 读当前时刻（由宿主 State 维护，见文件头的时钟推导）
   final double Function() clock;
 
-  final double opacity;
+  final double Function() opacityProvider;
+  final double Function() areaProvider;
   final _TextCache cache;
 
-  /// 被跟踪的滚动弹幕下标（探针用）
-  final int tracked;
+  static bool _passesVisualFilter(
+    DanmakuPlacement p,
+    double lineHeight,
+    double maxBottom,
+  ) {
+    if (p.laneTop + lineHeight > maxBottom + 0.001) return false;
+    final c = p.comment;
+    if (DanmakuConfig.colorOnly && DanmakuConfig.isWhiteColor(c.color)) {
+      return false;
+    }
+    return DanmakuConfig.shouldShow(
+      mode: c.mode,
+      text: c.text,
+      color: c.color,
+    );
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
+    final layout = layoutProvider();
+    final index = indexProvider();
+    if (layout == null || index == null) return;
+
     final t = clock();
-    final vis = index.visibleAt(t);
+    final effectiveArea = areaProvider().clamp(0.05, 1.0);
+    final maxBottom = math.max(
+      layout.canvasHeight * effectiveArea,
+      layout.lineHeight,
+    );
+    final rawVis = index.visibleAt(t);
+    final vis = <DanmakuPlacement>[
+      for (final p in rawVis)
+        if (_passesVisualFilter(p, layout.lineHeight, maxBottom)) p,
+    ];
+    var activePlaced = 0;
+    for (final p in layout.placements) {
+      if (_passesVisualFilter(p, layout.lineHeight, maxBottom)) {
+        activePlaced++;
+      }
+    }
 
     /*
      * ★ 逐帧相交检测（**与单测同一判据**，但这里跑的是真实渲染路径）
@@ -954,10 +1071,12 @@ class _DanmakuPainter extends CustomPainter {
       boxes.add(b);
     }
 
+    final tracked = trackedProvider();
     double? trackedLeft;
     if (tracked >= 0 && tracked < index.length) {
       final p = index.sorted[tracked];
-      if (p.visibleAt(t)) {
+      if (p.visibleAt(t) &&
+          _passesVisualFilter(p, layout.lineHeight, maxBottom)) {
         trackedLeft = p.boxAt(t, layout.canvasWidth, layout.lineHeight).left;
       }
     }
@@ -971,7 +1090,7 @@ class _DanmakuPainter extends CustomPainter {
     }
     debugDanmakuLastStats = DanmakuRenderStats(
       laneCount: layout.laneCount,
-      placed: layout.length,
+      placed: activePlaced,
       dropped: layout.dropped,
       visible: vis.length,
       time: t,
@@ -994,6 +1113,16 @@ class _DanmakuPainter extends CustomPainter {
     }
 
     // 先画所有描边、再画所有填充 —— 否则后画的那条描边会压住前一条的字
+    if (vis.isEmpty) return;
+    final effectiveOpacity = opacityProvider().clamp(0.0, 1.0);
+    final useLayer = effectiveOpacity < 0.999;
+    if (useLayer) {
+      canvas.saveLayer(
+        Rect.fromLTWH(0, 0, size.width, size.height),
+        Paint()
+          ..color = Color.fromARGB((effectiveOpacity * 255).round(), 0, 0, 0),
+      );
+    }
     for (final p in vis) {
       final left = p.boxAt(t, layout.canvasWidth, layout.lineHeight).left;
       cache
@@ -1001,7 +1130,6 @@ class _DanmakuPainter extends CustomPainter {
             text: p.comment.text,
             fontSize: p.fontSize,
             color: Color(0xFF000000 | p.comment.color),
-            opacity: opacity,
           )
           .stroke
           .paint(canvas, Offset(left, p.laneTop));
@@ -1013,14 +1141,15 @@ class _DanmakuPainter extends CustomPainter {
             text: p.comment.text,
             fontSize: p.fontSize,
             color: Color(0xFF000000 | p.comment.color),
-            opacity: opacity,
           )
           .fill
           .paint(canvas, Offset(left, p.laneTop));
     }
+    if (useLayer) {
+      canvas.restore();
+    }
   }
 
   @override
-  bool shouldRepaint(_DanmakuPainter old) =>
-      old.layout != layout || old.opacity != opacity || old.index != index;
+  bool shouldRepaint(_DanmakuPainter old) => true;
 }

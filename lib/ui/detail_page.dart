@@ -37,6 +37,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as dart_ui show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
@@ -1080,7 +1081,7 @@ class _DetailPageState extends State<DetailPage> {
   @visibleForTesting
   void debugSetDetail(MediaDetail d, {List<Episode>? episodes}) {
     setState(() {
-      _detail = d;
+      _detail = widget.isLocalFile ? d : _withPreservedCover(d);
       _loading = false;
       _error = null;
       if (episodes != null) _episodes = episodes;
@@ -1651,6 +1652,13 @@ class _DetailPageState extends State<DetailPage> {
   @override
   void initState() {
     super.initState();
+    if (!widget.isLocalFile && (widget.fallbackCover?.trim().isNotEmpty ?? false)) {
+      WorkCoverCache.remember(
+        provider: widget.provider,
+        id: widget.id,
+        cover: widget.fallbackCover,
+      );
+    }
     final entry = widget.entrySnapshot;
     if (entry != null && entry.matches(widget.provider, widget.id)) {
       _entrySnapshot = entry;
@@ -1730,6 +1738,106 @@ class _DetailPageState extends State<DetailPage> {
     // ★ 自己创建的控制器要自己释放（否则热重载/反复进页会泄漏）
     _epsCtrl.dispose();
     super.dispose();
+  }
+
+  MediaDetail _copyDetailWithCover(MediaDetail d, String cover) => MediaDetail(
+    id: d.id,
+    title: d.title,
+    cover: cover,
+    description: d.description,
+    year: d.year,
+    area: d.area,
+    kind: d.kind,
+    badges: d.badges,
+    directors: d.directors,
+    actors: d.actors,
+    sources: d.sources,
+    episodes: d.episodes,
+    meta: d.meta,
+  );
+
+  MediaDetail _withPreservedCover(MediaDetail d) {
+    final resolved = WorkCoverCache.firstNonEmpty([
+      d.cover,
+      widget.fallbackCover,
+      WorkCoverCache.lookup(
+        provider: widget.provider,
+        id: widget.id,
+        title: d.title,
+      ),
+    ]);
+    if (resolved == null) return d;
+    WorkCoverCache.remember(
+      provider: widget.provider,
+      id: widget.id,
+      title: d.title,
+      cover: resolved,
+    );
+    if ((d.cover ?? '').trim().isNotEmpty) return d;
+    return _copyDetailWithCover(d, resolved);
+  }
+
+  Future<String?> _backfillOnlineCoverFromRecords({
+    required String title,
+    required List<Favorite> favorites,
+    required List<Favorite> following,
+    Progress? progress,
+  }) async {
+    final wantKey = '${widget.provider}:${widget.id}';
+    final wantTitle = _normalizeTitle(title);
+
+    String? matchProgress(Progress? p) {
+      if (p == null) return null;
+      final c = WorkCoverCache.firstNonEmpty([p.cover]);
+      if (c == null) return null;
+      if (p.key == wantKey) return c;
+      if (wantTitle.isNotEmpty && _normalizeTitle(p.title) == wantTitle) {
+        return c;
+      }
+      return null;
+    }
+
+    final fromProgress = matchProgress(progress);
+    if (fromProgress != null) return fromProgress;
+
+    for (final list in [favorites, following]) {
+      for (final f in list) {
+        final c = WorkCoverCache.firstNonEmpty([f.cover]);
+        if (c == null) continue;
+        if (f.key == wantKey) return c;
+      }
+    }
+    if (wantTitle.isNotEmpty) {
+      for (final list in [favorites, following]) {
+        for (final f in list) {
+          final c = WorkCoverCache.firstNonEmpty([f.cover]);
+          if (c == null) continue;
+          if (_normalizeTitle(f.title) == wantTitle) return c;
+        }
+      }
+    }
+
+    try {
+      final history = await SourinApi.listHistory(limit: 100);
+      for (final h in history) {
+        final c = WorkCoverCache.firstNonEmpty([h.cover]);
+        if (c == null) continue;
+        if (h.key == wantKey ||
+            (h.provider == widget.provider && h.nativeId == widget.id)) {
+          return c;
+        }
+      }
+      if (wantTitle.isNotEmpty) {
+        for (final h in history) {
+          final c = WorkCoverCache.firstNonEmpty([h.cover]);
+          if (c == null) continue;
+          if (_normalizeTitle(h.title) == wantTitle) return c;
+        }
+      }
+    } catch (_) {
+      // Best-effort cover recovery; ignore unsupported test fixtures or IO errors.
+    }
+    return null;
   }
 
   // ══════════════════════════════════════════════════════════════════════
@@ -2223,9 +2331,10 @@ class _DetailPageState extends State<DetailPage> {
       final progressFuture = SourinApi.getProgress(widget.provider, widget.id);
       final progressEpoch = _progressEpoch;
       unawaited(progressFuture.catchError((Object _) => null));
-      final d = entry?.detail ??
+      final rawDetail = entry?.detail ??
           await SourinApi.getDetail(widget.provider, widget.id);
       if (!mounted) return;
+      final d = _withPreservedCover(rawDetail);
       setState(() {
         _detail = d;
       });
@@ -2329,6 +2438,29 @@ class _DetailPageState extends State<DetailPage> {
       final r = await progressFuture;
       if (mounted && progressEpoch == _progressEpoch && _progressEpoch == 0) {
         setState(() => _resume = r);
+      }
+
+      if (mounted && (_detail?.cover ?? '').trim().isEmpty) {
+        final recovered = await _backfillOnlineCoverFromRecords(
+          title: _detail?.title ?? d.title,
+          favorites: lists[0],
+          following: lists[1],
+          progress: r,
+        );
+        if (mounted &&
+            recovered != null &&
+            _detail != null &&
+            (_detail!.cover ?? '').trim().isEmpty) {
+          final patched = _copyDetailWithCover(_detail!, recovered);
+          WorkCoverCache.remember(
+            provider: widget.provider,
+            id: widget.id,
+            title: patched.title,
+            cover: recovered,
+          );
+          setState(() => _detail = patched);
+          widget.onLoaded?.call(patched);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -3027,6 +3159,17 @@ class _DetailPageState extends State<DetailPage> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final ambientCover = WorkCoverCache.firstNonEmpty([
+      _detail?.cover,
+      widget.fallbackCover,
+      if (_detail != null)
+        WorkCoverCache.lookup(
+          provider: widget.provider,
+          id: widget.id,
+          title: _detail!.title,
+        ),
+    ]);
 
     /*
      * ★ task-58：合并页里**不画 Scaffold/SafeArea**
@@ -3040,6 +3183,19 @@ class _DetailPageState extends State<DetailPage> {
      */
     final content = Stack(
       children: [
+        if (!_loading && _error == null && _detail != null)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: widget.compactHeader ? 210 : 280,
+            child: _buildAmbientBackdrop(
+              context,
+              colors: colors,
+              isDark: isDark,
+              cover: ambientCover,
+            ),
+          ),
         if (_loading)
           const Center(child: AppLoading())
         else if (_error != null)
@@ -3110,6 +3266,91 @@ class _DetailPageState extends State<DetailPage> {
     return AppScaffold(
       backgroundColor: colors.surface,
       child: SafeArea(child: content),
+    );
+  }
+
+  Widget _buildAmbientBackdrop(
+    BuildContext context, {
+    required ColorScheme colors,
+    required bool isDark,
+    required String? cover,
+  }) {
+    final hasCover = cover != null && cover.isNotEmpty;
+    final blurH = widget.compactHeader ? 210.0 : 280.0;
+
+    return IgnorePointer(
+      child: KeyedSubtree(
+        key: const ValueKey<String>('detail-ambient-backdrop'),
+        child: ClipRect(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (hasCover)
+                Opacity(
+                  opacity: isDark ? 0.34 : 0.20,
+                  child: ImageFiltered(
+                    imageFilter: dart_ui.ImageFilter.blur(
+                      sigmaX: 24,
+                      sigmaY: 24,
+                    ),
+                    child: _Cover._isLocalCover(cover)
+                        ? Image.file(
+                            File(cover),
+                            fit: BoxFit.cover,
+                            cacheHeight: coverDecodeHeightFor(
+                              context,
+                              layoutWidth: 480,
+                              layoutHeight: blurH,
+                            ),
+                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          )
+                        : coverImage(
+                            context,
+                            url: cover,
+                            layoutWidth: 480,
+                            layoutHeight: blurH,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          ),
+                  ),
+                )
+              else
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      stops: const [0.0, 0.55, 1.0],
+                      colors: [
+                        colors.surfaceContainerHighest.withValues(
+                          alpha: isDark ? 0.44 : 0.58,
+                        ),
+                        colors.surfaceContainerHigh.withValues(
+                          alpha: isDark ? 0.18 : 0.28,
+                        ),
+                        colors.surface,
+                      ],
+                    ),
+                  ),
+                ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    stops: const [0.0, 0.58, 1.0],
+                    colors: [
+                      colors.surface.withValues(alpha: isDark ? 0.42 : 0.60),
+                      colors.surface.withValues(alpha: isDark ? 0.80 : 0.88),
+                      colors.surface,
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -4566,28 +4807,44 @@ class _Cover extends StatelessWidget {
       width: width,
       child: AspectRatio(
         aspectRatio: AppMetrics.posterAspect,
-        child: ClipRRect(
-          borderRadius: Radii.rLg,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              // 占位底色 —— 前景色 5%（task-37，见
-              // `AppColors.posterPlaceholderAlpha` 的说明）
-              Container(
-                color: colors.onSurface.withValues(
-                  alpha: AppColors.posterPlaceholderAlpha,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: Radii.rLg,
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(
+                  alpha: Theme.of(context).brightness == Brightness.dark
+                      ? 0.32
+                      : 0.12,
                 ),
+                blurRadius: 14,
+                offset: const Offset(0, 6),
               ),
-              if (effectivePrimary != null)
-                buildCoverLayer(
-                  effectivePrimary,
-                  fallback: secondaryFallback != null
-                      ? buildCoverLayer(secondaryFallback)
-                      : null,
-                )
-              else
-                initialPlaceholder(),
             ],
+          ),
+          child: ClipRRect(
+            borderRadius: Radii.rLg,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // 占位底色 —— 前景色 5%（task-37，见
+                // `AppColors.posterPlaceholderAlpha` 的说明）
+                Container(
+                  color: colors.onSurface.withValues(
+                    alpha: AppColors.posterPlaceholderAlpha,
+                  ),
+                ),
+                if (effectivePrimary != null)
+                  buildCoverLayer(
+                    effectivePrimary,
+                    fallback: secondaryFallback != null
+                        ? buildCoverLayer(secondaryFallback)
+                        : null,
+                  )
+                else
+                  initialPlaceholder(),
+              ],
+            ),
           ),
         ),
       ),

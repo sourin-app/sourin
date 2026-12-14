@@ -5954,6 +5954,7 @@ class PlaybackErrorText {
   /// User-visible text and log exports; classification reads the raw error.
   static String forDisplay(String raw, {bool assumeLoopbackProxy = true}) {
     var text = stripHostErrorNoise(raw);
+    text = _sanitizeUpstreamSourceLinkError(text);
     if (assumeLoopbackProxy) text = hideInternalUrls(text);
     text = text.replaceAll(_remoteOpenFailure, '无法打开播放地址');
     text = text.replaceAllMapped(
@@ -6254,6 +6255,71 @@ class PlaybackErrorText {
         text.contains('播放解析');
   }
 
+  static bool _isUpstreamSourceLinkFailure(String lower, String text) {
+    if (text.contains('源站网盘链接已失效') ||
+        text.contains('未提供可点网盘链接') ||
+        text.contains('未解出可点链接') ||
+        text.contains('没解出可点链接') ||
+        text.contains('网盘链接已失效') ||
+        text.contains('源站链接已失效') ||
+        text.contains('分享链接已失效')) {
+      return true;
+    }
+    if (lower.contains('check-links')) {
+      return true;
+    }
+    return false;
+  }
+
+  static String? _diskTypeDisplayName(String lower) {
+    if (lower.contains('quark') || lower.contains('夸克')) return '夸克网盘';
+    if (lower.contains('baidu') || lower.contains('百度')) return '百度网盘';
+    if (lower.contains('uc')) return 'UC网盘';
+    if (lower.contains('ali') || lower.contains('阿里')) return '阿里云盘';
+    if (lower.contains('115')) return '115网盘';
+    if (lower.contains('123')) return '123云盘';
+    if (lower.contains('tianyi') || lower.contains('天翼')) return '天翼云盘';
+    if (lower.contains('xunlei') || lower.contains('迅雷')) return '迅雷云盘';
+    return null;
+  }
+
+  static String _sanitizeUpstreamSourceLinkError(String text) {
+    final lower = text.toLowerCase();
+    if (!_isUpstreamSourceLinkFailure(lower, text)) return text;
+
+    if (text.contains('未提供可点网盘链接')) {
+      return '源站未提供可用的网盘播放链接，请换源或重新搜索该片';
+    }
+
+    final hasRawJson = text.contains('{') && text.contains('}');
+    if (text.startsWith('源站网盘链接已失效或无法解析') && !hasRawJson) {
+      return text;
+    }
+
+    if (lower.contains('check-links') || hasRawJson) {
+      final disk = _diskTypeDisplayName(lower);
+      String? reason;
+      final summaryMatch = RegExp(
+        r'"(?:summary|message|reason|error)"\s*:\s*"([^"]+)"',
+        caseSensitive: false,
+      ).firstMatch(text);
+      final rawSummary = summaryMatch?.group(1)?.trim() ?? '';
+      if (rawSummary.isNotEmpty &&
+          !rawSummary.startsWith('{') &&
+          rawSummary.length <= 40) {
+        reason = rawSummary;
+      }
+      if (disk != null && reason != null) {
+        return '源站网盘链接已失效或无法解析（$disk：$reason）';
+      }
+      if (disk != null) {
+        return '源站网盘链接已失效或无法解析（$disk）';
+      }
+      return '源站网盘链接已失效或无法解析';
+    }
+    return text;
+  }
+
   static PlaybackFailure classify(
     Object? error, {
     String? kindHint,
@@ -6415,6 +6481,19 @@ class PlaybackErrorText {
       return PlaybackFailure(
         kind: PlaybackFailureKind.parserFailure,
         detail: display,
+      );
+    }
+
+    if (_isUpstreamSourceLinkFailure(lower, text) &&
+        !lower.contains('会员') &&
+        !lower.contains('vip') &&
+        !lower.contains('权限') &&
+        !lower.contains('需要登录')) {
+      return PlaybackFailure(
+        kind: PlaybackFailureKind.remoteMediaFailure,
+        detail: display,
+        canRetry: false,
+        canSwitchSource: true,
       );
     }
 
@@ -7355,4 +7434,105 @@ class SourceAvailabilityResult {
       catalogOnly: catalogOnly,
     );
   }
+}
+
+/// In-memory work cover registry shared across detail, media, and player views
+/// so an empty source detail response never overwrites or loses a known cover.
+class WorkCoverCache {
+  const WorkCoverCache._();
+
+  static const int _maxEntries = 512;
+  static final Map<String, String> _byKey = <String, String>{};
+  static final Map<String, String> _byTitle = <String, String>{};
+
+  static String? firstNonEmpty(Iterable<String?> candidates) {
+    for (final raw in candidates) {
+      final trimmed = raw?.trim() ?? '';
+      if (trimmed.isNotEmpty) return trimmed;
+    }
+    return null;
+  }
+
+  static String normalizeTitle(String raw) => raw
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'[\s《》「」『』【】\[\]()（）:：·\-_—]+'), '');
+
+  static void _putBounded(Map<String, String> map, String key, String value) {
+    map.remove(key);
+    map[key] = value;
+    while (map.length > _maxEntries) {
+      map.remove(map.keys.first);
+    }
+  }
+
+  static void remember({
+    String? provider,
+    String? id,
+    String? title,
+    String? cover,
+  }) {
+    final clean = cover?.trim() ?? '';
+    if (clean.isEmpty) return;
+    final p = provider?.trim() ?? '';
+    final i = id?.trim() ?? '';
+    if (p.isNotEmpty && i.isNotEmpty) {
+      _putBounded(_byKey, '$p:$i', clean);
+    }
+    final norm = normalizeTitle(title ?? '');
+    if (norm.isNotEmpty) {
+      _putBounded(_byTitle, norm, clean);
+    }
+  }
+
+  static String? lookup({String? provider, String? id, String? title}) {
+    final p = provider?.trim() ?? '';
+    final i = id?.trim() ?? '';
+    if (p.isNotEmpty && i.isNotEmpty) {
+      final hit = _byKey['$p:$i'];
+      if (hit != null && hit.isNotEmpty) return hit;
+    }
+    final norm = normalizeTitle(title ?? '');
+    if (norm.isNotEmpty) {
+      final hit = _byTitle[norm];
+      if (hit != null && hit.isNotEmpty) return hit;
+    }
+    return null;
+  }
+
+  @visibleForTesting
+  static void debugClear() {
+    _byKey.clear();
+    _byTitle.clear();
+  }
+}
+
+/// Formats the error overlay context label when a cross-source switch fails
+/// without leaving the previous source, so the user sees which target source
+/// actually failed even while the top bar still shows the retained source.
+String formatSwitchFailureContext({
+  required String targetProviderName,
+  required String workTitle,
+  String? currentProviderName,
+  String? episodeTitle,
+  String? lineFlag,
+}) {
+  final target = targetProviderName.trim();
+  final current = currentProviderName?.trim() ?? '';
+  final title = workTitle.trim();
+  final ep = episodeTitle?.trim() ?? '';
+  final flag = lineFlag?.trim() ?? '';
+
+  final sourceNote = target.isEmpty
+      ? ''
+      : (current.isNotEmpty && current != target
+            ? '切换至「$target」失败（当前仍为「$current」）'
+            : '切换至「$target」失败');
+
+  return [
+    if (sourceNote.isNotEmpty) sourceNote,
+    if (title.isNotEmpty) title,
+    if (ep.isNotEmpty) ep,
+    if (flag.isNotEmpty) flag,
+  ].join(' · ');
 }

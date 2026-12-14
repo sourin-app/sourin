@@ -2935,7 +2935,23 @@ class _PlayerPageState extends State<PlayerPage>
   String? get _effectiveCover =>
       _nonEmptyCover(_cover) ??
       _nonEmptyCover(widget.cover) ??
-      _nonEmptyCover(widget.fallbackCover);
+      _nonEmptyCover(widget.fallbackCover) ??
+      WorkCoverCache.lookup(
+        provider: _provider,
+        id: _contentId,
+        title: _liveTitle,
+      );
+
+  void _rememberCover(String? cover, {String? provider, String? id, String? title}) {
+    final clean = _nonEmptyCover(cover);
+    if (clean == null) return;
+    WorkCoverCache.remember(
+      provider: provider ?? _provider,
+      id: id ?? _contentId,
+      title: title ?? _liveTitle,
+      cover: clean,
+    );
+  }
 
   /// 当前**站点**的显示名（task-32）
   ///
@@ -4637,7 +4653,19 @@ class _PlayerPageState extends State<PlayerPage>
      *    `implicit_this_reference_in_initializer`（实测 analyze 报过）。
      */
     _cover =
-        _nonEmptyCover(widget.cover) ?? _nonEmptyCover(widget.fallbackCover);
+        _nonEmptyCover(widget.cover) ??
+        _nonEmptyCover(widget.fallbackCover) ??
+        WorkCoverCache.lookup(
+          provider: widget.provider,
+          id: widget.id,
+          title: widget.title,
+        );
+    _rememberCover(
+      _cover,
+      provider: widget.provider,
+      id: widget.id,
+      title: widget.title,
+    );
     /*
      * ★ 把当前 state 登记给探针（2026-09-25）
      *
@@ -13800,7 +13828,17 @@ class _PlayerPageState extends State<PlayerPage>
         .where((episode) => episode.flag == currentEpisode.flag).toList();
     final lineIndex = currentLine.indexOf(currentEpisode);
 
-    _flash('正在切换到「${p.title}」…');
+    final targetName = (await providerDisplayName(p.provider)).trim();
+    if (!_isCurrentPlayResolve(generation)) return;
+    final resolvedTargetName = targetName.isEmpty ? p.provider : targetName;
+    if (p.provider != _provider) {
+      _attempt.contextLabel = [
+        '切换至「$resolvedTargetName」',
+        if (p.title.trim().isNotEmpty) p.title.trim(),
+      ].join(' · ');
+    }
+
+    _flash('正在切换到「$resolvedTargetName」…');
 
     try {
       /*
@@ -13907,17 +13945,30 @@ class _PlayerPageState extends State<PlayerPage>
           catalogueSource: srcCode,
           catalogue: eps,
         ),
+        targetProviderName: resolvedTargetName,
       );
     } catch (e) {
       if (!_isCurrentPlayResolve(generation)) return;
       _failAttempt();
+      if (p.provider != _provider) {
+        _attempt.contextLabel = formatSwitchFailureContext(
+          targetProviderName: resolvedTargetName,
+          workTitle: p.title,
+          currentProviderName: _providerName,
+        );
+      }
+      final displayErr = PlaybackErrorText.forDisplay(e.toString());
       setState(() {
         _error = e.toString();
         _errorKind = _kindOf(e);
         _errorLoginKind = e is SourinCoreException ? e.loginKind : null;
         _loading = false;
       });
-      _flash('换源失败：$e');
+      _flash(
+        p.provider != _provider
+            ? '切换至「$resolvedTargetName」失败：$displayErr'
+            : '换源失败：$displayErr',
+      );
     }
   }
 
@@ -14176,8 +14227,22 @@ class _PlayerPageState extends State<PlayerPage>
        *    把已经正确的标题**清成空串**。
        */
       if (req.title.isNotEmpty) _title = req.title;
-      final reqCover = _nonEmptyCover(req.cover);
-      if (reqCover != null) _cover = reqCover;
+      final reqCover =
+          _nonEmptyCover(req.cover) ??
+          WorkCoverCache.lookup(
+            provider: req.provider,
+            id: req.id,
+            title: req.title.isNotEmpty ? req.title : _liveTitle,
+          );
+      if (reqCover != null) {
+        _cover = reqCover;
+        _rememberCover(
+          reqCover,
+          provider: req.provider,
+          id: req.id,
+          title: req.title.isNotEmpty ? req.title : _liveTitle,
+        );
+      }
       _streams = [];
       _current = null;
       _skipMarker = null;
@@ -14366,6 +14431,9 @@ class _PlayerPageState extends State<PlayerPage>
       if (newTitle != null) _title = newTitle;
       if (newCover != null) _cover = newCover;
     });
+    if (newCover != null) {
+      _rememberCover(newCover, title: newTitle ?? _liveTitle);
+    }
     if (newCover != null && _sawFirstFrame) {
       unawaited(_backfillHistoryCoverIfMissing());
     }
@@ -15748,6 +15816,7 @@ class _PlayerPageState extends State<PlayerPage>
     PlaybackEntrySnapshot? sourceSnapshot,
     Duration? sourceResumePosition,
     Future<void> Function()? beforeSourceAdopt,
+    String? targetProviderName,
   }) async {
     if (!mounted || _playClosed) return;
     _clearInitialCachedIdentity();
@@ -15806,11 +15875,25 @@ class _PlayerPageState extends State<PlayerPage>
         );
         // Failure belongs to the pending source, while the accepted playback
         // state must stay unchanged until that source supplies playable media.
-        _attempt.contextLabel = [
-          sourceSnapshot.detail.title,
-          request.episodeTitle,
-          request.flag,
-        ].whereType<String>().where((s) => s.trim().isNotEmpty).join(' · ');
+        final targetLabel = (targetProviderName ?? '').trim().isNotEmpty
+            ? targetProviderName!.trim()
+            : provider;
+        _attempt.contextLabel = provider != _provider
+            ? formatSwitchFailureContext(
+                targetProviderName: targetLabel,
+                workTitle: sourceSnapshot.detail.title,
+                currentProviderName: _providerName,
+                episodeTitle: request.episodeTitle,
+                lineFlag: request.flag,
+              )
+            : [
+                sourceSnapshot.detail.title,
+                request.episodeTitle,
+                request.flag,
+              ]
+                  .whereType<String>()
+                  .where((s) => s.trim().isNotEmpty)
+                  .join(' · ');
       }
       // A source change must not borrow the old source's cached identity.
       final cached = provider == _provider && contentId == _contentId
@@ -15900,11 +15983,45 @@ class _PlayerPageState extends State<PlayerPage>
         _rewatchToken++;
       });
       if (sourceSnapshot != null) {
+        final preservedCover =
+            _nonEmptyCover(sourceSnapshot.detail.cover) ?? _effectiveCover;
+        _rememberCover(
+          preservedCover,
+          provider: sourceSnapshot.provider,
+          id: sourceSnapshot.id,
+          title: sourceSnapshot.detail.title,
+        );
         updateDisplayTitle(
           sourceSnapshot.detail.title,
-          cover: sourceSnapshot.detail.cover,
+          cover: preservedCover,
         );
-        widget.onSourceChanged?.call(sourceSnapshot, episodeId);
+        final effectiveSnapshot =
+            (_nonEmptyCover(sourceSnapshot.detail.cover) == null &&
+                preservedCover != null)
+            ? PlaybackEntrySnapshot(
+                provider: sourceSnapshot.provider,
+                id: sourceSnapshot.id,
+                detail: MediaDetail(
+                  id: sourceSnapshot.detail.id,
+                  title: sourceSnapshot.detail.title,
+                  cover: preservedCover,
+                  description: sourceSnapshot.detail.description,
+                  year: sourceSnapshot.detail.year,
+                  area: sourceSnapshot.detail.area,
+                  kind: sourceSnapshot.detail.kind,
+                  badges: sourceSnapshot.detail.badges,
+                  directors: sourceSnapshot.detail.directors,
+                  actors: sourceSnapshot.detail.actors,
+                  sources: sourceSnapshot.detail.sources,
+                  episodes: sourceSnapshot.detail.episodes,
+                  meta: sourceSnapshot.detail.meta,
+                ),
+                sourceCode: sourceSnapshot.sourceCode,
+                catalogueSource: sourceSnapshot.catalogueSource,
+                catalogue: sourceSnapshot.catalogue,
+              )
+            : sourceSnapshot;
+        widget.onSourceChanged?.call(effectiveSnapshot, episodeId);
       }
       // ★★★ T1b 接线①：换源后同样预检（新源的线路是新的）
       _armPanPrecheck(list);

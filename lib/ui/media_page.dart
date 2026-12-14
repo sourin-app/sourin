@@ -92,7 +92,7 @@ import 'app_scaffold.dart';
 import '../core/app_log.dart' show AppLog;
 import '../core/download_queue.dart' show DownloadQueue, DownloadTask;
 import '../core/models.dart' show Episode, MediaDetail;
-import '../core/sourin_api.dart' show Progress, SourinApi;
+import '../core/sourin_api.dart' show Progress, SourinApi, WorkCoverCache;
 import '../core/playback_resume.dart' show CachedPlaybackIdentity;
 import '../core/playback_entry_snapshot.dart';
 // ★ task-12 缺陷 A：右侧按**磁盘状态**判（扫盘结果 + 本地会话组织）
@@ -324,17 +324,63 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
   late String _provider = widget.provider;
   late String _contentId = widget.id;
   late PlaybackEntrySnapshot? _entrySnapshot = widget.entrySnapshot;
+  late String? _resolvedCover = WorkCoverCache.firstNonEmpty([
+    widget.cover,
+    widget.entrySnapshot?.detail.cover,
+    WorkCoverCache.lookup(
+      provider: widget.provider,
+      id: widget.id,
+      title: widget.title,
+    ),
+  ]);
+
+  String? get _effectiveCover => WorkCoverCache.firstNonEmpty([
+    _resolvedCover,
+    widget.cover,
+    WorkCoverCache.lookup(
+      provider: _provider,
+      id: _contentId,
+      title: _detailTitle ?? widget.title,
+    ),
+  ]);
+
+  void _rememberCover(
+    String? cover, {
+    String? provider,
+    String? id,
+    String? title,
+  }) {
+    final clean = WorkCoverCache.firstNonEmpty([cover]);
+    if (clean == null) return;
+    WorkCoverCache.remember(
+      provider: provider ?? _provider,
+      id: id ?? _contentId,
+      title: title ?? _detailTitle ?? widget.title,
+      cover: clean,
+    );
+  }
 
   void _onPlayerSourceChanged(
     PlaybackEntrySnapshot snapshot,
     String? episodeId,
   ) {
     if (!mounted) return;
+    final preservedCover = WorkCoverCache.firstNonEmpty([
+      snapshot.detail.cover,
+      _effectiveCover,
+    ]);
+    _rememberCover(
+      preservedCover,
+      provider: snapshot.provider,
+      id: snapshot.id,
+      title: snapshot.detail.title,
+    );
     setState(() {
       _provider = snapshot.provider;
       _contentId = snapshot.id;
       _entrySnapshot = snapshot;
       _detailTitle = snapshot.detail.title;
+      if (preservedCover != null) _resolvedCover = preservedCover;
       _currentEpisodeId = episodeId;
     });
   }
@@ -870,7 +916,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
       provider: provider,
       id: id,
       title: widget.title,
-      cover: widget.cover,
+      cover: _effectiveCover,
       resumeFrom: effectiveResume,
     ));
 
@@ -951,10 +997,16 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
      * ```
      * 而本方法手里**正好**有 `d.cover` ⇒ 一次送达（理由见 `MediaSession` 的文档）。
      */
-    final resolvedCover =
-        (d.cover != null && d.cover!.trim().isNotEmpty)
-        ? d.cover
-        : widget.cover;
+    final resolvedCover = WorkCoverCache.firstNonEmpty([
+      d.cover,
+      _effectiveCover,
+    ]);
+    _rememberCover(
+      resolvedCover,
+      provider: _provider,
+      id: _contentId,
+      title: d.title,
+    );
     _session?.updateDisplayTitle(d.title, cover: resolvedCover);
 
     /*
@@ -988,8 +1040,13 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
      * ```
      * ⚠️ setState：_detailTitleForDownloads 参与 build，改了必须重建一次。
      */
-    if (mounted && _detailTitle != d.title) {
-      setState(() => _detailTitle = d.title);
+    final coverChanged =
+        resolvedCover != null && resolvedCover != _resolvedCover;
+    if (mounted && (_detailTitle != d.title || coverChanged)) {
+      setState(() {
+        _detailTitle = d.title;
+        if (coverChanged) _resolvedCover = resolvedCover;
+      });
     }
   }
 
@@ -1663,8 +1720,8 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
       provider: _provider,
       id: _contentId,
       title: widget.title,
-      cover: widget.cover,
-      fallbackCover: widget.cover,
+      cover: _effectiveCover,
+      fallbackCover: _effectiveCover,
       episodeId: widget.episodeId,
       episodeTitle: widget.episodeTitle,
       initialCachedIdentity: widget.initialCachedIdentity,
@@ -1782,8 +1839,8 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
        */
       localFile: _resolvedLocalPath,
       localTitle: widget.title,
-      localCover: widget.cover,
-      fallbackCover: widget.cover,
+      localCover: _effectiveCover,
+      fallbackCover: _effectiveCover,
       localMeta: widget.localMeta,
       localEpisodeCount: _resolvedLocalPath == null ? 0 : _localEpisodeRefs.length,
       localEpisodes: _resolvedLocalPath == null

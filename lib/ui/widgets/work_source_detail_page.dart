@@ -962,7 +962,24 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       detail.cover,
       candidate.cover,
       widget.item.cover,
+      _matchedHistory?.cover,
+      _matchedProgress?.cover,
+      WorkCoverCache.lookup(
+        provider: candidate.provider,
+        id: candidate.mediaId,
+        title: detail.title.trim().isNotEmpty
+            ? detail.title.trim()
+            : candidate.title,
+      ),
     ]);
+    WorkCoverCache.remember(
+      provider: candidate.provider,
+      id: candidate.mediaId,
+      title: detail.title.trim().isNotEmpty
+          ? detail.title.trim()
+          : candidate.title,
+      cover: resolvedCover,
+    );
     final patchedDetail = ensureDetailCover(detail, resolvedCover);
 
     widget.onPlayEpisode(
@@ -1070,11 +1087,27 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   }
 
   String? get _effectiveCover {
-    final detailCover = _selectedDetail?.cover?.trim();
-    if (detailCover != null && detailCover.isNotEmpty) return detailCover;
-    final itemCover = widget.item.cover?.trim();
-    if (itemCover != null && itemCover.isNotEmpty) return itemCover;
-    return _selectedCandidate?.cover;
+    final resolved = firstNonEmptyCover([
+      _selectedDetail?.cover,
+      widget.item.cover,
+      _selectedCandidate?.cover,
+      _matchedHistory?.cover,
+      _matchedProgress?.cover,
+      WorkCoverCache.lookup(
+        provider: _selectedCandidate?.provider ?? widget.preferProvider,
+        id: _selectedCandidate?.mediaId ?? widget.item.id,
+        title: _effectiveTitle,
+      ),
+    ]);
+    if (resolved != null) {
+      WorkCoverCache.remember(
+        provider: _selectedCandidate?.provider ?? widget.preferProvider,
+        id: _selectedCandidate?.mediaId ?? widget.item.id,
+        title: _effectiveTitle,
+        cover: resolved,
+      );
+    }
+    return resolved;
   }
 
   List<String> get _metaTags {
@@ -1211,42 +1244,70 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
 
     return Stack(
       children: [
-        if (cover.isNotEmpty)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: ClipRect(
-                child: Opacity(
-                  opacity: isDark ? 0.34 : 0.20,
-                  child: ImageFiltered(
-                    imageFilter: dart_ui.ImageFilter.blur(
-                      sigmaX: 26,
-                      sigmaY: 26,
-                    ),
-                    child: coverImage(
-                      context,
-                      url: cover,
-                      layoutWidth: 960,
-                      layoutHeight: 360,
-                      fit: BoxFit.cover,
-                      preferHighRes: true,
-                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
         Positioned.fill(
           child: IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    colors.surface.withValues(alpha: isDark ? 0.45 : 0.62),
-                    colors.surface.withValues(alpha: isDark ? 0.80 : 0.86),
-                    colors.surface,
+            child: KeyedSubtree(
+              key: const ValueKey<String>('work-detail-ambient-backdrop'),
+              child: ClipRect(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (cover.isNotEmpty)
+                      Opacity(
+                        opacity: isDark ? 0.36 : 0.22,
+                        child: ImageFiltered(
+                          imageFilter: dart_ui.ImageFilter.blur(
+                            sigmaX: 26,
+                            sigmaY: 26,
+                          ),
+                          child: coverImage(
+                            context,
+                            url: cover,
+                            layoutWidth: 960,
+                            layoutHeight: 360,
+                            fit: BoxFit.cover,
+                            preferHighRes: true,
+                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          ),
+                        ),
+                      )
+                    else
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            stops: const [0.0, 0.55, 1.0],
+                            colors: [
+                              colors.surfaceContainerHighest.withValues(
+                                alpha: isDark ? 0.48 : 0.62,
+                              ),
+                              colors.surfaceContainerHigh.withValues(
+                                alpha: isDark ? 0.20 : 0.30,
+                              ),
+                              colors.surface,
+                            ],
+                          ),
+                        ),
+                      ),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          stops: const [0.0, 0.58, 1.0],
+                          colors: [
+                            colors.surface.withValues(
+                              alpha: isDark ? 0.42 : 0.60,
+                            ),
+                            colors.surface.withValues(
+                              alpha: isDark ? 0.80 : 0.88,
+                            ),
+                            colors.surface,
+                          ],
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -1356,11 +1417,23 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       ),
     );
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(8),
-      child: SizedBox(
-        width: width,
-        height: height,
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.34 : 0.14),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: SizedBox(
+          width: width,
+          height: height,
         child: url.isEmpty
             ? placeholder()
             : coverImage(
@@ -1385,6 +1458,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                   return placeholder();
                 },
               ),
+        ),
       ),
     );
   }

@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' hide Page;
 import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/core/home_mode.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
@@ -21,9 +22,11 @@ Widget _host(Widget child) {
 void main() {
   setUp(() {
     UiPrefs.debugResetForTest();
+    HomeModeStore.resetForTest(HomeLayoutMode.classic);
     homeListCache.clear();
   });
   tearDown(() {
+    HomeModeStore.resetForTest();
     SourinCore.debugCallAsyncTransport = null;
     SourinApi.debugHomeFetcher = null;
     SourinApi.debugSetListFetchers();

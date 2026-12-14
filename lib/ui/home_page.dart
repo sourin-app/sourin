@@ -1237,7 +1237,7 @@ class HomePageState extends State<HomePage> {
   /// ```
   /// ⇒ 按源分表，语义上根本不可能串台。
   final Map<String, Set<String>> _loadedBy = <String, Set<String>>{};
-  final Set<String> _cinemaFavoriteIds = <String>{};
+  List<HistoryEntry> _cinemaHistory = const <HistoryEntry>[];
 
   bool _loading = true;
   String? _error;
@@ -1606,6 +1606,9 @@ class HomePageState extends State<HomePage> {
 
   void _onHomeModeChanged() {
     if (_disposed) return;
+    if (HomeModeStore.current.value == HomeLayoutMode.cinema) {
+      unawaited(_refreshCinemaHistory());
+    }
     if (mounted) setState(() {});
   }
 
@@ -1925,6 +1928,9 @@ class HomePageState extends State<HomePage> {
      */
     if (reason != 'source-switch') {
       unawaited(_shelfKey.currentState?.load() ?? Future.value());
+      if (HomeModeStore.current.value == HomeLayoutMode.cinema) {
+        unawaited(_refreshCinemaHistory());
+      }
     }
     unawaited(SourceOriginRegistry.refresh());
     var providersLoaded = false;
@@ -2915,41 +2921,13 @@ class HomePageState extends State<HomePage> {
     widget.onOpenDetail?.call(provider, id);
   }
 
-  Future<void> _toggleCinemaFavorite(MediaItem item) async {
-    final (provider, rawId) = _splitKey(item.id);
-    final effectiveProvider = provider.isNotEmpty
-        ? provider
-        : (item.provider?.trim().isNotEmpty == true
-              ? item.provider!.trim()
-              : _currentSource);
-    final mediaId = rawId.trim().isNotEmpty ? rawId.trim() : item.id.trim();
-    if (effectiveProvider.isEmpty || mediaId.isEmpty) return;
-    final wasFav = _cinemaFavoriteIds.contains(item.id);
-    setState(() {
-      if (wasFav) {
-        _cinemaFavoriteIds.remove(item.id);
-      } else {
-        _cinemaFavoriteIds.add(item.id);
-      }
-    });
+  Future<void> _refreshCinemaHistory() async {
     try {
-      await SourinApi.setFavorite(
-        effectiveProvider,
-        mediaId,
-        on: !wasFav,
-        title: item.title,
-        cover: item.cover,
-      );
-      unawaited(_shelfKey.currentState?.load() ?? Future<void>.value());
-    } catch (_) {
+      final entries = await SourinApi.listHistory(limit: 50);
       if (!mounted || _disposed) return;
-      setState(() {
-        if (wasFav) {
-          _cinemaFavoriteIds.add(item.id);
-        } else {
-          _cinemaFavoriteIds.remove(item.id);
-        }
-      });
+      setState(() => _cinemaHistory = entries);
+    } catch (_) {
+      // Ignore when history store is unavailable (e.g. headless widget tests).
     }
   }
 
@@ -3114,10 +3092,7 @@ class HomePageState extends State<HomePage> {
         onRefresh: _refreshCurrentSource,
         onPickSourceAndPlay: _openCinemaPickSource,
         fetchHeroBackdrop: widget.fetchHeroBackdrop,
-        heroActionLabel:
-            HomeClickActionStore.current.value == HomeClickAction.detail
-            ? '查看详情'
-            : '立即播放',
+        watchHistory: _cinemaHistory,
         discoveryNotice: SourceDiscoveryEntry(
           noticeOnly: true,
           onSourcesChanged: () =>
@@ -3140,8 +3115,6 @@ class HomePageState extends State<HomePage> {
         emptyState: showEmpty ? _buildEmptyState() : null,
         isTv: widget.isTv,
         scrollController: _scrollController,
-        favoriteIds: _cinemaFavoriteIds,
-        onToggleFavorite: _toggleCinemaFavorite,
       );
     }
 

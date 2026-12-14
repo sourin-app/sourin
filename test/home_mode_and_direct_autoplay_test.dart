@@ -50,9 +50,9 @@ void main() {
 
   group('1. UiPrefs.homeMode / homeClickAction 与 Store 持久化', () {
     test('首页布局仅两档、兼容旧 direct 映射与默认不落盘垃圾键', () {
-      expect(UiPrefs.homeMode, 'classic');
       expect(UiPrefs.get(UiPrefs.homeModeKey), isNull);
-      expect(HomeModeStore.current.value, HomeLayoutMode.classic);
+      expect(HomeModeStore.defaultMode, HomeLayoutMode.cinema);
+      expect(HomeModeStore.current.value, HomeLayoutMode.cinema);
       expect(HomeLayoutMode.values, const [
         HomeLayoutMode.classic,
         HomeLayoutMode.cinema,
@@ -69,61 +69,57 @@ void main() {
       expect(HomeLayoutMode.parse('direct'), HomeLayoutMode.classic);
       expect(HomeLayoutMode.parse('  direct  '), HomeLayoutMode.classic);
       expect(HomeLayoutMode.fromName('direct'), HomeLayoutMode.classic);
-      expect(HomeLayoutMode.parse(''), HomeLayoutMode.classic);
-      expect(HomeLayoutMode.parse(null), HomeLayoutMode.classic);
-      expect(HomeLayoutMode.parse('unknown_mode'), HomeLayoutMode.classic);
+      expect(HomeLayoutMode.parse(''), HomeLayoutMode.cinema);
+      expect(HomeLayoutMode.parse(null), HomeLayoutMode.cinema);
+      expect(HomeLayoutMode.parse('unknown_mode'), HomeLayoutMode.cinema);
 
       var notifications = 0;
       void listener() => notifications++;
       HomeModeStore.current.addListener(listener);
       addTearDown(() => HomeModeStore.current.removeListener(listener));
 
-      HomeModeStore.set(HomeLayoutMode.cinema);
-      expect(HomeModeStore.current.value, HomeLayoutMode.cinema);
-      expect(UiPrefs.homeMode, 'cinema');
-      expect(UiPrefs.get(UiPrefs.homeModeKey), 'cinema');
+      HomeModeStore.set(HomeLayoutMode.classic);
+      expect(HomeModeStore.current.value, HomeLayoutMode.classic);
+      expect(UiPrefs.get(UiPrefs.homeModeKey), 'classic');
       expect(notifications, 1);
 
       // 重复设置同一模式保持幂等，不重复通知
-      HomeModeStore.set(HomeLayoutMode.cinema);
+      HomeModeStore.set(HomeLayoutMode.classic);
       expect(notifications, 1);
 
-      // 切回 classic 清除存储键，不留默认垃圾键
-      HomeModeStore.set(HomeLayoutMode.classic);
-      expect(HomeModeStore.current.value, HomeLayoutMode.classic);
-      expect(UiPrefs.homeMode, 'classic');
+      // 切回默认 cinema 清除存储键，不留默认垃圾键
+      HomeModeStore.set(HomeLayoutMode.cinema);
+      expect(HomeModeStore.current.value, HomeLayoutMode.cinema);
       expect(UiPrefs.get(UiPrefs.homeModeKey), isNull);
       expect(notifications, 2);
-
-      UiPrefs.setHomeMode('   ');
-      expect(UiPrefs.get(UiPrefs.homeModeKey), isNull);
     });
 
     test('HomeClickActionStore 持久化与默认值清理', () async {
-      expect(UiPrefs.homeClickAction, 'autoPlay');
       expect(UiPrefs.get(UiPrefs.homeClickActionKey), isNull);
-      expect(HomeClickActionStore.current.value, HomeClickAction.autoPlay);
+      expect(HomeClickActionStore.defaultAction, HomeClickAction.detail);
+      expect(HomeClickActionStore.current.value, HomeClickAction.detail);
 
       expect(HomeClickAction.parse('autoPlay'), HomeClickAction.autoPlay);
       expect(HomeClickAction.parse('detail'), HomeClickAction.detail);
-      expect(HomeClickAction.parse('unknown'), HomeClickAction.autoPlay);
+      expect(HomeClickAction.parse(''), HomeClickAction.detail);
+      expect(HomeClickAction.parse(null), HomeClickAction.detail);
+      expect(HomeClickAction.parse('unknown'), HomeClickAction.detail);
 
       var notifications = 0;
       void listener() => notifications++;
       HomeClickActionStore.current.addListener(listener);
       addTearDown(() => HomeClickActionStore.current.removeListener(listener));
 
-      HomeClickActionStore.set(HomeClickAction.detail);
-      expect(HomeClickActionStore.current.value, HomeClickAction.detail);
-      expect(UiPrefs.homeClickAction, 'detail');
-      expect(UiPrefs.get(UiPrefs.homeClickActionKey), 'detail');
-      expect(notifications, 1);
-
-      HomeClickActionStore.set(HomeClickAction.detail);
+      HomeClickActionStore.set(HomeClickAction.autoPlay);
+      expect(HomeClickActionStore.current.value, HomeClickAction.autoPlay);
+      expect(UiPrefs.get(UiPrefs.homeClickActionKey), 'autoPlay');
       expect(notifications, 1);
 
       HomeClickActionStore.set(HomeClickAction.autoPlay);
-      expect(HomeClickActionStore.current.value, HomeClickAction.autoPlay);
+      expect(notifications, 1);
+
+      HomeClickActionStore.set(HomeClickAction.detail);
+      expect(HomeClickActionStore.current.value, HomeClickAction.detail);
       expect(UiPrefs.get(UiPrefs.homeClickActionKey), isNull);
       expect(notifications, 2);
     });
@@ -139,19 +135,19 @@ void main() {
       });
 
       await UiPrefs.load(tempDir.path);
-      HomeModeStore.set(HomeLayoutMode.cinema);
-      HomeClickActionStore.set(HomeClickAction.detail);
+      HomeModeStore.set(HomeLayoutMode.classic);
+      HomeClickActionStore.set(HomeClickAction.autoPlay);
       await UiPrefs.flush();
 
       UiPrefs.debugResetForTest();
-      HomeModeStore.resetForTest(HomeLayoutMode.classic);
-      HomeClickActionStore.resetForTest(HomeClickAction.autoPlay);
+      HomeModeStore.resetForTest(HomeLayoutMode.cinema);
+      HomeClickActionStore.resetForTest(HomeClickAction.detail);
 
       await UiPrefs.load(tempDir.path);
       HomeModeStore.syncFromPrefs();
       HomeClickActionStore.syncFromPrefs();
-      expect(HomeModeStore.current.value, HomeLayoutMode.cinema);
-      expect(HomeClickActionStore.current.value, HomeClickAction.detail);
+      expect(HomeModeStore.current.value, HomeLayoutMode.classic);
+      expect(HomeClickActionStore.current.value, HomeClickAction.autoPlay);
 
       // 历史旧值 'direct' 映射到 classic + autoPlay
       UiPrefs.set(UiPrefs.homeModeKey, 'direct');
@@ -161,10 +157,10 @@ void main() {
       expect(HomeModeStore.current.value, HomeLayoutMode.classic);
       expect(HomeClickActionStore.current.value, HomeClickAction.autoPlay);
 
-      // 写入未知值时回退到 classic
+      // 写入未知值时回退到默认 cinema
       UiPrefs.set(UiPrefs.homeModeKey, 'corrupted-layout');
       HomeModeStore.syncFromPrefs();
-      expect(HomeModeStore.current.value, HomeLayoutMode.classic);
+      expect(HomeModeStore.current.value, HomeLayoutMode.cinema);
     });
   });
 
@@ -1354,10 +1350,10 @@ void main() {
       expect(find.text('点击作品行为'), findsOneWidget);
       expect(find.text(HomeLayoutMode.classic.label), findsOneWidget);
       expect(find.text(HomeLayoutMode.cinema.label), findsOneWidget);
-      expect(find.text(HomeLayoutMode.classic.description), findsOneWidget);
+      expect(find.text(HomeLayoutMode.cinema.description), findsOneWidget);
       expect(find.text(HomeClickAction.autoPlay.label), findsOneWidget);
       expect(find.text(HomeClickAction.detail.label), findsOneWidget);
-      expect(find.text(HomeClickAction.autoPlay.description), findsOneWidget);
+      expect(find.text(HomeClickAction.detail.description), findsOneWidget);
 
       final descText = tester.widget<Text>(
         find.byKey(const ValueKey<String>('settings-home-mode-description')),
@@ -1369,37 +1365,12 @@ void main() {
             .widget<SettingsGesturePill>(
               find.widgetWithText(
                 SettingsGesturePill,
-                HomeLayoutMode.classic.label,
+                HomeLayoutMode.cinema.label,
               ),
             )
             .selected,
         isTrue,
       );
-      expect(
-        tester
-            .widget<SettingsGesturePill>(
-              find.widgetWithText(
-                SettingsGesturePill,
-                HomeClickAction.autoPlay.label,
-              ),
-            )
-            .selected,
-        isTrue,
-      );
-
-      // 切换到影院大图
-      await tester.tap(find.text(HomeLayoutMode.cinema.label));
-      await tester.pumpAndSettle();
-      expect(HomeModeStore.current.value, HomeLayoutMode.cinema);
-      expect(UiPrefs.homeMode, 'cinema');
-      expect(find.text(HomeLayoutMode.cinema.description), findsOneWidget);
-
-      // 切换点击作品行为为进入影视详情页
-      await tester.tap(find.text(HomeClickAction.detail.label));
-      await tester.pumpAndSettle();
-      expect(HomeClickActionStore.current.value, HomeClickAction.detail);
-      expect(UiPrefs.homeClickAction, 'detail');
-      expect(find.text(HomeClickAction.detail.description), findsOneWidget);
       expect(
         tester
             .widget<SettingsGesturePill>(
@@ -1412,23 +1383,47 @@ void main() {
         isTrue,
       );
 
-      // 切回经典布局与直接进入播放页
+      // 切换到经典布局
       await tester.tap(find.text(HomeLayoutMode.classic.label));
       await tester.pumpAndSettle();
+      expect(HomeModeStore.current.value, HomeLayoutMode.classic);
+      expect(UiPrefs.get(UiPrefs.homeModeKey), 'classic');
+      expect(find.text(HomeLayoutMode.classic.description), findsOneWidget);
+
+      // 切换点击作品行为为直接进入播放页
       await tester.tap(find.text(HomeClickAction.autoPlay.label));
       await tester.pumpAndSettle();
-      expect(HomeModeStore.current.value, HomeLayoutMode.classic);
-      expect(UiPrefs.homeMode, 'classic');
-      expect(UiPrefs.get(UiPrefs.homeModeKey), isNull);
       expect(HomeClickActionStore.current.value, HomeClickAction.autoPlay);
+      expect(UiPrefs.get(UiPrefs.homeClickActionKey), 'autoPlay');
+      expect(find.text(HomeClickAction.autoPlay.description), findsOneWidget);
+      expect(
+        tester
+            .widget<SettingsGesturePill>(
+              find.widgetWithText(
+                SettingsGesturePill,
+                HomeClickAction.autoPlay.label,
+              ),
+            )
+            .selected,
+        isTrue,
+      );
+
+      // 切回默认影院大图与进入影视详情页
+      await tester.tap(find.text(HomeLayoutMode.cinema.label));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(HomeClickAction.detail.label));
+      await tester.pumpAndSettle();
+      expect(HomeModeStore.current.value, HomeLayoutMode.cinema);
+      expect(UiPrefs.get(UiPrefs.homeModeKey), isNull);
+      expect(HomeClickActionStore.current.value, HomeClickAction.detail);
       expect(UiPrefs.get(UiPrefs.homeClickActionKey), isNull);
 
       // 外部修改 Store 时面板实时同步
-      HomeModeStore.set(HomeLayoutMode.cinema);
-      HomeClickActionStore.set(HomeClickAction.detail);
+      HomeModeStore.set(HomeLayoutMode.classic);
+      HomeClickActionStore.set(HomeClickAction.autoPlay);
       await tester.pumpAndSettle();
-      expect(find.text(HomeLayoutMode.cinema.description), findsOneWidget);
-      expect(find.text(HomeClickAction.detail.description), findsOneWidget);
+      expect(find.text(HomeLayoutMode.classic.description), findsOneWidget);
+      expect(find.text(HomeClickAction.autoPlay.description), findsOneWidget);
       // 冲刷 UiPrefs 300ms 延迟落盘定时器，避免遗留 pending timer
       await tester.pump(const Duration(milliseconds: 350));
       expect(tester.takeException(), isNull);

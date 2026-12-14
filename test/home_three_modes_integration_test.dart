@@ -247,6 +247,9 @@ void main() {
     await _boundedPump(tester);
 
     // 1) 模式 0（经典详情）：豆瓣卡片走自动寻源，普通源卡片走详情页
+    expect(HomeModeStore.current.value, HomeLayoutMode.cinema);
+    HomeModeStore.set(HomeLayoutMode.classic);
+    await _boundedPump(tester);
     expect(HomeModeStore.current.value, HomeLayoutMode.classic);
     expect(find.byType(HomeCinemaView), findsNothing);
     expect(
@@ -275,16 +278,16 @@ void main() {
     await _boundedPump(tester);
 
     expect(HomeModeStore.current.value, HomeLayoutMode.cinema);
-    expect(UiPrefs.homeMode, 'cinema');
+    expect(UiPrefs.get(UiPrefs.homeModeKey), isNull);
     expect(find.byType(HomeCinemaView), findsOneWidget);
     expect(
       find.byKey(const ValueKey<String>('home-cinema-hero')),
       findsOneWidget,
     );
 
-    // 点击焦点大图「选源播放」-> 触发选源回调并携带当前普通源 preferProvider
+    // 点击焦点大图任意位置 -> 触发选源回调并携带当前普通源 preferProvider
     await tester.tap(
-      find.byKey(const ValueKey<String>('home-cinema-hero-play')),
+      find.byKey(const ValueKey<String>('home-cinema-hero')),
     );
     await tester.pump();
     expect(cinemaPickCalls.length, 1);
@@ -293,15 +296,18 @@ void main() {
     expect(cinemaPickCalls.single.$3, '影视甲');
     expect(detailCalls.length, 1);
 
-    // 切回豆瓣榜单，点焦点「选源播放」-> 不强制 preferProvider（因豆瓣为 catalogOnly）
+    // 切回豆瓣榜单，点焦点大图 -> 不强制 preferProvider（因豆瓣为 catalogOnly）
     homeKey.currentState!.debugSwitchSource('csp-douban');
     await _boundedPump(tester);
     await tester.tap(
-      find.byKey(const ValueKey<String>('home-cinema-hero-play')),
+      find.byKey(const ValueKey<String>('home-cinema-hero')),
     );
     await tester.pump();
     expect(cinemaPickCalls.length, 2);
-    expect(cinemaPickCalls.last.$1.title, '沙丘2');
+    expect(
+      const {'沙丘2', '星际穿越', '漫长的季节'},
+      contains(cinemaPickCalls.last.$1.title),
+    );
     expect(cinemaPickCalls.last.$2, isNull);
 
     // 3) 切回经典模式，并验证 onWorkTap 统一点击行为路由与目录放行
@@ -342,11 +348,11 @@ void main() {
 
     debugHomeSourcePickerSearchRunner = (kw, onEvent) async {
       onEvent(
-        const SearchStreamEvent(
+        SearchStreamEvent(
           kind: SearchEventKind.hit,
           provider: 'csp-beta',
           providerName: '影视乙',
-          items: [MediaItem(id: 'csp-beta:b9', title: '沙丘2')],
+          items: [MediaItem(id: 'csp-beta:b9', title: kw)],
         ),
       );
       onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
@@ -431,13 +437,12 @@ void main() {
     );
     await _boundedPump(tester);
 
-    // 模式 1：点焦点大图「选源播放」-> 弹出选源面板 -> 点「直接播放」直达播放器
+    // 模式 1：点击焦点大图 -> 弹出选源面板 -> 点「直接播放」直达播放器
     await tester.tap(
-      find.byKey(const ValueKey<String>('home-cinema-hero-play')),
+      find.byKey(const ValueKey<String>('home-cinema-hero')),
     );
     await tester.pumpAndSettle();
     expect(find.text('选择播放源'), findsOneWidget);
-    expect(find.text('《沙丘2》'), findsOneWidget);
     expect(find.text('影视乙'), findsAtLeastNWidgets(1));
     await tester.tap(find.text('直接播放'));
     await tester.pumpAndSettle();

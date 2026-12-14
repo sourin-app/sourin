@@ -24,14 +24,14 @@ enum HomeClickAction {
   static HomeClickAction parse(String? raw) => switch (raw?.trim()) {
     'autoPlay' || 'auto_play' || 'autoplay' => HomeClickAction.autoPlay,
     'detail' => HomeClickAction.detail,
-    _ => HomeClickAction.autoPlay,
+    _ => HomeClickAction.detail,
   };
 
   static HomeClickAction fromName(String? raw) => parse(raw);
 }
 
 abstract final class HomeClickActionStore {
-  static const HomeClickAction defaultAction = HomeClickAction.autoPlay;
+  static const HomeClickAction defaultAction = HomeClickAction.detail;
 
   static final ValueNotifier<HomeClickAction> current =
       ValueNotifier<HomeClickAction>(_readPref());
@@ -40,7 +40,7 @@ abstract final class HomeClickActionStore {
     final stored = UiPrefs.get(UiPrefs.homeClickActionKey);
     if (stored == null) {
       // Legacy 'direct' home mode maps to classic layout + autoPlay action.
-      if (UiPrefs.homeMode.trim() == 'direct') {
+      if (UiPrefs.get(UiPrefs.homeModeKey)?.trim() == 'direct') {
         return HomeClickAction.autoPlay;
       }
       return defaultAction;
@@ -48,8 +48,16 @@ abstract final class HomeClickActionStore {
     return HomeClickAction.parse(stored);
   }
 
+  static void _writePref(HomeClickAction action) {
+    if (action == defaultAction) {
+      UiPrefs.remove(UiPrefs.homeClickActionKey);
+    } else {
+      UiPrefs.set(UiPrefs.homeClickActionKey, action.name);
+    }
+  }
+
   static void set(HomeClickAction action) {
-    UiPrefs.setHomeClickAction(action.name);
+    _writePref(action);
     if (current.value == action) return;
     current.value = action;
   }
@@ -60,7 +68,7 @@ abstract final class HomeClickActionStore {
 
   @visibleForTesting
   static void resetForTest([HomeClickAction action = defaultAction]) {
-    UiPrefs.setHomeClickAction(action.name);
+    _writePref(action);
     current.value = action;
   }
 }

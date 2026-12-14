@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart' hide Page;
 
 import 'package:sourin_spike/core/douban_autoplay_resolver.dart';
 import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/core/home_mode.dart';
 import 'package:sourin_spike/core/source_origin_display.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
@@ -65,6 +66,7 @@ Future<void> _boundedPump(WidgetTester tester, {int frames = 6}) async {
 void main() {
   setUp(() {
     UiPrefs.debugResetForTest();
+    HomeModeStore.resetForTest(HomeLayoutMode.classic);
     homeListCache.clear();
     SourceOriginRegistry.debugReset();
     SourceAvailabilityStore.clear();
@@ -73,6 +75,7 @@ void main() {
   });
 
   tearDown(() {
+    HomeModeStore.resetForTest();
     SourinCore.debugCallAsyncTransport = null;
     SourinApi.debugHomeFetcher = null;
     SourinApi.debugSetListFetchers();

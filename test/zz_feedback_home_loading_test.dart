@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart' hide Page;
 import 'package:sourin_spike/core/device.dart';
 import 'package:sourin_spike/core/disk_cache.dart';
 import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/core/home_mode.dart';
 import 'package:sourin_spike/core/source_discovery.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
@@ -105,6 +106,9 @@ Future<void> home(
 }
 
 void main() {
+  setUp(() => HomeModeStore.resetForTest(HomeLayoutMode.classic));
+  tearDown(HomeModeStore.resetForTest);
+
   testWidgets(
     'initial local registry failure retries without a selected source',
     (tester) async {

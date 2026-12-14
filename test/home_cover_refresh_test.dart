@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' hide Page;
 import 'package:sourin_spike/core/sourin_api.dart';
+import 'package:sourin_spike/core/home_mode.dart';
 import 'package:sourin_spike/ui/widgets/poster_card.dart';
 
 import 'zz_feedback_home_loading_test.dart' as fixture;
@@ -13,6 +14,9 @@ import 'zz_feedback_home_loading_test.dart' as fixture;
 class _RealHttp extends HttpOverrides {}
 
 void main() {
+  setUp(() => HomeModeStore.resetForTest(HomeLayoutMode.classic));
+  tearDown(HomeModeStore.resetForTest);
+
   for (final recoverOnRefresh in [true, false]) {
     testWidgets(
       'home refresh retries failed covers and keeps successful images (recover=$recoverOnRefresh)',

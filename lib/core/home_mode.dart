@@ -26,22 +26,34 @@ enum HomeLayoutMode {
     'cinema' => HomeLayoutMode.cinema,
     // Legacy 'direct' layout mode is retired and maps to classic.
     'direct' => HomeLayoutMode.classic,
-    _ => HomeLayoutMode.classic,
+    _ => HomeLayoutMode.cinema,
   };
 
   static HomeLayoutMode fromName(String? raw) => parse(raw);
 }
 
 abstract final class HomeModeStore {
-  static const HomeLayoutMode defaultMode = HomeLayoutMode.classic;
+  static const HomeLayoutMode defaultMode = HomeLayoutMode.cinema;
 
   static final ValueNotifier<HomeLayoutMode> current =
       ValueNotifier<HomeLayoutMode>(_readPref());
 
-  static HomeLayoutMode _readPref() => HomeLayoutMode.parse(UiPrefs.homeMode);
+  static HomeLayoutMode _readPref() {
+    final stored = UiPrefs.get(UiPrefs.homeModeKey);
+    if (stored == null) return defaultMode;
+    return HomeLayoutMode.parse(stored);
+  }
+
+  static void _writePref(HomeLayoutMode mode) {
+    if (mode == defaultMode) {
+      UiPrefs.remove(UiPrefs.homeModeKey);
+    } else {
+      UiPrefs.set(UiPrefs.homeModeKey, mode.name);
+    }
+  }
 
   static void set(HomeLayoutMode mode) {
-    UiPrefs.setHomeMode(mode.name);
+    _writePref(mode);
     if (current.value == mode) return;
     current.value = mode;
   }
@@ -52,7 +64,7 @@ abstract final class HomeModeStore {
 
   @visibleForTesting
   static void resetForTest([HomeLayoutMode mode = defaultMode]) {
-    UiPrefs.setHomeMode(mode.name);
+    _writePref(mode);
     current.value = mode;
   }
 }

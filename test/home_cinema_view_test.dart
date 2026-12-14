@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -32,6 +33,12 @@ const _secHotSeries = Section(
   source: SectionSource(type: 'category', categoryId: 'series'),
 );
 
+const _secHotAnime = Section(
+  id: 'hot-anime',
+  title: '热门动漫',
+  source: SectionSource(type: 'category', categoryId: 'anime'),
+);
+
 const _secCustomLive = Section(
   id: 'custom-live',
   title: '正在直播',
@@ -48,7 +55,7 @@ const _groups = <ProviderGroup>[
   ProviderGroup(
     provider: 'douban',
     providerName: '豆瓣推荐',
-    sections: [_secHotMovies, _secHotSeries, _secCustomLive],
+    sections: [_secHotMovies, _secHotSeries, _secHotAnime, _secCustomLive],
   ),
   ProviderGroup(
     provider: 'srca',
@@ -84,6 +91,15 @@ const _series1 = MediaItem(
   badges: ['8.7 分'],
 );
 
+const _anime1 = MediaItem(
+  id: 'douban:a1',
+  title: '灵笼二',
+  year: '2026',
+  note: '更新至 12 话',
+  category: '动画',
+  badges: ['9.0 分'],
+);
+
 const _srcaItem1 = MediaItem(
   id: 'srca:n1',
   title: '深海迷航',
@@ -96,6 +112,7 @@ const _srcaItem1 = MediaItem(
 final _itemsByKey = <String, List<MediaItem>>{
   'douban::hot-movies': const [_movie1, _movie2],
   'douban::hot-series': const [_series1],
+  'douban::hot-anime': const [_anime1],
   'srca::srca-new': const [_srcaItem1],
 };
 
@@ -149,8 +166,8 @@ void main() {
                   onRefresh: () async {},
                   onPickSourceAndPlay: (_) {},
                   onBrowse: (_, __, ___) {},
-                  onToggleFavorite: (_) {},
-                  favoriteIds: const {'douban:m1'},
+                  autoRotateInterval: Duration.zero,
+                  random: math.Random(7),
                   modeSwitchButton: const SizedBox(
                     width: 36,
                     height: 36,
@@ -168,20 +185,25 @@ void main() {
               find.byKey(const ValueKey('home-cinema-cat-bar')),
               findsOneWidget,
             );
-            expect(
-              find.byKey(const ValueKey('home-cinema-hero-play')),
-              findsOneWidget,
-            );
+            // Simplified hero: no play button, favorite button, counter, or prev/next arrows.
+            expect(find.byKey(const ValueKey('home-cinema-hero-play')), findsNothing);
+            expect(find.byKey(const ValueKey('home-cinema-hero-fav')), findsNothing);
+            expect(find.byKey(const ValueKey('home-cinema-hero-prev')), findsNothing);
+            expect(find.byKey(const ValueKey('home-cinema-hero-next')), findsNothing);
+            expect(find.textContaining(' / '), findsNothing);
             // Custom section must be skipped from category bar and content.
             expect(find.text('正在直播'), findsNothing);
-            // Hero leaves room on first viewport for category bar below.
+            // Elevated hero height while leaving room for category bar below.
             final heroRect = t.getRect(
               find.byKey(const ValueKey('home-cinema-hero')),
             );
             final catRect = t.getRect(
               find.byKey(const ValueKey('home-cinema-cat-bar')),
             );
-            expect(heroRect.height, inInclusiveRange(290.0, 520.0));
+            final expectedHeight = vp.size.width <= 720
+                ? (vp.size.height * 0.46).clamp(320.0, 440.0)
+                : (vp.size.height * 0.56).clamp(440.0, 620.0);
+            expect(heroRect.height, closeTo(expectedHeight, 0.5));
             expect(catRect.bottom, lessThan(vp.size.height));
           },
         );
@@ -190,7 +212,7 @@ void main() {
   });
 
   testWidgets(
-    'hero shows first item by default and switches immediately on poster hover',
+    'hovering lower poster cards does not switch the top cinema hero',
     (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = const Size(1280, 900);
@@ -208,46 +230,44 @@ void main() {
             onSelectSource: (_) {},
             onRefresh: () async {},
             onPickSourceAndPlay: (_) {},
+            autoRotateInterval: Duration.zero,
+            random: math.Random(1),
           ),
         ),
       );
       await t.pumpAndSettle();
 
       final heroFinder = find.byKey(const ValueKey('home-cinema-hero'));
-      expect(
-        find.descendant(of: heroFinder, matching: find.text('流浪地球三')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: heroFinder, matching: find.text('1 / 3')),
-        findsOneWidget,
-      );
+      final initialTitle = <String>['流浪地球三', '长安三万里', '繁花似锦', '灵笼二']
+          .firstWhere(
+            (title) => find
+                .descendant(of: heroFinder, matching: find.text(title))
+                .evaluate()
+                .isNotEmpty,
+          );
 
-      final secondPoster = find.byKey(
-        const ValueKey('home-cinema-poster-hot-movies-douban:m2'),
-      );
-      expect(secondPoster, findsOneWidget);
+      final targetPosterKey = initialTitle == '长安三万里'
+          ? const ValueKey('home-cinema-poster-hot-movies-douban:m1')
+          : const ValueKey('home-cinema-poster-hot-movies-douban:m2');
+      final targetPoster = find.byKey(targetPosterKey);
+      expect(targetPoster, findsOneWidget);
 
       final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: Offset.zero);
       addTearDown(mouse.removePointer);
       await t.pump();
-      await mouse.moveTo(t.getCenter(secondPoster));
+      await mouse.moveTo(t.getCenter(targetPoster));
       await t.pumpAndSettle();
 
       expect(
-        find.descendant(of: heroFinder, matching: find.text('长安三万里')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: heroFinder, matching: find.text('2 / 3')),
+        find.descendant(of: heroFinder, matching: find.text(initialTitle)),
         findsOneWidget,
       );
     },
   );
 
   testWidgets(
-    'hero play button and poster card tap both invoke onPickSourceAndPlay',
+    'tapping anywhere on the hero stage and poster card both invoke onPickSourceAndPlay',
     (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = const Size(1280, 900);
@@ -266,21 +286,24 @@ void main() {
             onSelectSource: (_) {},
             onRefresh: () async {},
             onPickSourceAndPlay: picked.add,
+            autoRotateInterval: Duration.zero,
+            random: math.Random(1),
           ),
         ),
       );
       await t.pumpAndSettle();
 
-      await t.tap(find.byKey(const ValueKey('home-cinema-hero-play')));
+      await t.tap(find.byKey(const ValueKey('home-cinema-hero')));
       await t.pump();
-      expect(picked.map((e) => e.id), ['douban:m1']);
+      expect(picked.length, 1);
 
       final secondPoster = find.byKey(
         const ValueKey('home-cinema-poster-hot-movies-douban:m2'),
       );
       await t.tap(secondPoster);
       await t.pump();
-      expect(picked.map((e) => e.id), ['douban:m1', 'douban:m2']);
+      expect(picked.length, 2);
+      expect(picked.last.id, 'douban:m2');
     },
   );
 
@@ -347,17 +370,15 @@ void main() {
   );
 
   testWidgets(
-    'source switch, browse all, and hero favorite button invoke callbacks',
+    'browse all and refresh buttons invoke callbacks without top source bar',
     (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = const Size(1280, 900);
       addTearDown(t.view.reset);
 
       var currentSource = 'douban';
-      final favoriteIds = <String>{};
       final selectedSources = <String>[];
       final browseCalls = <({String provider, String title, String type})>[];
-      final toggledFavorites = <String>[];
       var refreshCount = 0;
 
       late StateSetter hostSetState;
@@ -373,7 +394,7 @@ void main() {
                 groups: _groups,
                 itemsOf: _defaultItemsOf,
                 isSectionLoading: (_, __) => false,
-                favoriteIds: Set<String>.from(favoriteIds),
+                autoRotateInterval: Duration.zero,
                 onSelectSource: (id) {
                   selectedSources.add(id);
                   hostSetState(() => currentSource = id);
@@ -389,34 +410,12 @@ void main() {
                     type: src.type,
                   ));
                 },
-                onToggleFavorite: (item) {
-                  toggledFavorites.add(item.id);
-                  hostSetState(() {
-                    if (!favoriteIds.add(item.id)) {
-                      favoriteIds.remove(item.id);
-                    }
-                  });
-                },
               );
             },
           ),
         ),
       );
       await t.pumpAndSettle();
-
-      // Favorite toggle on hero.
-      final favBtn = find.byKey(const ValueKey('home-cinema-hero-fav'));
-      expect(
-        find.descendant(of: favBtn, matching: find.byIcon(AppIcons.star_border)),
-        findsOneWidget,
-      );
-      await t.tap(favBtn);
-      await t.pumpAndSettle();
-      expect(toggledFavorites, ['douban:m1']);
-      expect(
-        find.descendant(of: favBtn, matching: find.byIcon(AppIcons.star)),
-        findsOneWidget,
-      );
 
       // Browse all button on first section.
       await t.tap(find.byKey(const ValueKey('home-cinema-browse-hot-movies')));
@@ -435,6 +434,204 @@ void main() {
       expect(selectedSources, isEmpty);
       final heroFinder = find.byKey(const ValueKey('home-cinema-hero'));
       expect(heroFinder, findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'rotates silently across >8 multi-category items without cap and loops from start',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 900);
+      addTearDown(t.view.reset);
+
+      final manyItems = <String, List<MediaItem>>{
+        'douban::hot-movies': [
+          for (var i = 1; i <= 5; i++)
+            MediaItem(id: 'douban:m$i', title: '电影作品$i', year: '2026'),
+        ],
+        'douban::hot-series': [
+          for (var i = 1; i <= 4; i++)
+            MediaItem(id: 'douban:s$i', title: '剧集作品$i', year: '2026'),
+        ],
+        'douban::hot-anime': [
+          for (var i = 1; i <= 3; i++)
+            MediaItem(id: 'douban:a$i', title: '动漫作品$i', year: '2026'),
+        ],
+      };
+      final allTitles = manyItems.values.expand((l) => l.map((e) => e.title)).toList();
+      expect(allTitles.length, 12);
+
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: HomeCinemaView(
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: _groups,
+            itemsOf: (p, s) => manyItems['$p::$s'] ?? const <MediaItem>[],
+            isSectionLoading: (_, __) => false,
+            onRefresh: () async {},
+            onPickSourceAndPlay: (_) {},
+            autoRotateInterval: const Duration(seconds: 8),
+            random: math.Random(42),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      final heroFinder = find.byKey(const ValueKey('home-cinema-hero'));
+      String currentHeroTitle() => allTitles.firstWhere(
+            (title) => find
+                .descendant(of: heroFinder, matching: find.text(title))
+                .evaluate()
+                .isNotEmpty,
+          );
+
+      final sequence = <String>[currentHeroTitle()];
+      for (var step = 0; step < 12; step++) {
+        await t.pump(const Duration(seconds: 8));
+        await t.pumpAndSettle();
+        sequence.add(currentHeroTitle());
+      }
+
+      // First 12 entries cover all 12 items (exceeds old cap of 8) across all 3 categories.
+      expect(sequence.take(12).toSet(), allTitles.toSet());
+      // 13th entry loops back to the start of the round.
+      expect(sequence[12], sequence[0]);
+    },
+  );
+
+  testWidgets(
+    'prioritizes valid watch history categories, excludes watched title and catalog/disabled sources, and merges incremental items',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 900);
+      addTearDown(t.view.reset);
+
+      final itemsByKey = <String, List<MediaItem>>{
+        'douban::hot-movies': const [
+          MediaItem(id: 'douban:m1', title: '流浪地球三', year: '2026'),
+          MediaItem(id: 'douban:m2', title: '长安三万里', year: '2025'),
+        ],
+        'douban::hot-series': const [
+          MediaItem(id: 'douban:s1', title: '繁花似锦', year: '2026'),
+          MediaItem(id: 'douban:s2', title: '三体剧版', year: '2025'),
+        ],
+        'douban::hot-anime': const [
+          MediaItem(id: 'douban:a1', title: '灵笼二', year: '2026'),
+        ],
+      };
+
+      // Valid history from enabled non-catalog source 'srca':
+      // 1) movie '流浪地球三' (matches hot-movies and should be excluded itself)
+      // 2) series episode '第3集' (matches hot-series)
+      // Invalid entries (disabled source & catalogOnly douban) must be ignored (so hot-anime is excluded).
+      const history = <HistoryEntry>[
+        HistoryEntry(
+          key: 'srca:m1',
+          provider: 'srca',
+          nativeId: 'm1',
+          title: '流浪地球三',
+          episodeTitle: '正片',
+        ),
+        HistoryEntry(
+          key: 'srca:s9',
+          provider: 'srca',
+          nativeId: 's9',
+          title: '庆余年',
+          episodeTitle: '第3集',
+        ),
+        HistoryEntry(
+          key: 'disabled-src:a9',
+          provider: 'disabled-src',
+          nativeId: 'a9',
+          title: '鬼灭之刃动漫',
+          episodeTitle: '第1话',
+        ),
+        HistoryEntry(
+          key: 'douban:a1',
+          provider: 'douban',
+          nativeId: 'a1',
+          title: '灵笼二',
+          episodeTitle: '动漫第2话',
+        ),
+      ];
+
+      var revision = 0;
+      late StateSetter hostSetState;
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: StatefulBuilder(
+            builder: (context, setState) {
+              hostSetState = setState;
+              return HomeCinemaView(
+                key: const ValueKey('cinema-history-test'),
+                enabledSources: _sources,
+                currentSource: 'douban',
+                groups: _groups,
+                itemsOf: (p, s) => itemsByKey['$p::$s'] ?? const <MediaItem>[],
+                isSectionLoading: (_, __) => revision < 0,
+                watchHistory: history,
+                onRefresh: () async {},
+                onPickSourceAndPlay: (_) {},
+                autoRotateInterval: const Duration(seconds: 8),
+                random: math.Random(11),
+              );
+            },
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      final heroFinder = find.byKey(const ValueKey('home-cinema-hero'));
+      final allKnownTitles = ['流浪地球三', '长安三万里', '繁花似锦', '三体剧版', '灵笼二', '新增热剧'];
+      String currentHeroTitle() => allKnownTitles.firstWhere(
+            (title) => find
+                .descendant(of: heroFinder, matching: find.text(title))
+                .evaluate()
+                .isNotEmpty,
+          );
+
+      // Recommendation label must indicate history-based category recommendation.
+      final labelWidget = t.widget<Text>(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-cinema-hero-recommend-label')),
+          matching: find.byType(Text),
+        ),
+      );
+      expect(labelWidget.data, startsWith('观影推荐 · '));
+
+      final seenFirstRound = <String>{currentHeroTitle()};
+      for (var i = 0; i < 2; i++) {
+        await t.pump(const Duration(seconds: 8));
+        await t.pumpAndSettle();
+        seenFirstRound.add(currentHeroTitle());
+      }
+
+      // Only matched categories (hot-movies + hot-series) excluding watched '流浪地球三' and unmatched '灵笼二'.
+      expect(seenFirstRound, {'长安三万里', '繁花似锦', '三体剧版'});
+
+      // Incrementally arrive a new item in hot-series; it must be merged into unplayed queue without interrupting current item.
+      final beforeMerge = currentHeroTitle();
+      hostSetState(() {
+        revision++;
+        itemsByKey['douban::hot-series'] = const [
+          MediaItem(id: 'douban:s1', title: '繁花似锦', year: '2026'),
+          MediaItem(id: 'douban:s2', title: '三体剧版', year: '2025'),
+          MediaItem(id: 'douban:s3', title: '新增热剧', year: '2026'),
+        ];
+      });
+      await t.pumpAndSettle();
+      expect(currentHeroTitle(), beforeMerge);
+
+      final seenAfterMerge = <String>{beforeMerge};
+      for (var i = 0; i < 4; i++) {
+        await t.pump(const Duration(seconds: 8));
+        await t.pumpAndSettle();
+        seenAfterMerge.add(currentHeroTitle());
+      }
+      expect(seenAfterMerge, contains('新增热剧'));
     },
   );
 }

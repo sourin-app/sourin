@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart' hide Page;
 import 'package:sourin_spike/core/device.dart';
 import 'package:sourin_spike/core/disk_cache.dart';
 import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/core/home_mode.dart';
 import 'package:sourin_spike/core/source_discovery.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
@@ -222,6 +223,9 @@ void _expectNoNativeFailures(WidgetTester tester, _HomeFixture fixture) {
 }
 
 void main() {
+  setUp(() => HomeModeStore.resetForTest(HomeLayoutMode.classic));
+  tearDown(HomeModeStore.resetForTest);
+
   testWidgets('冷缓存首个目录返回后加载真实分区且不读取缺失快照', (tester) async {
     final fixture = _HomeFixture();
     await _mountHome(tester, fixture, seedCache: false);

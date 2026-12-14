@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart' hide Page;
 import 'package:sourin_spike/core/device.dart';
 import 'package:sourin_spike/core/disk_cache.dart';
 import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/core/home_mode.dart';
 import 'package:sourin_spike/core/source_discovery.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
@@ -148,6 +149,9 @@ Future<void> _mount(
 }
 
 void main() {
+  setUp(() => HomeModeStore.resetForTest(HomeLayoutMode.classic));
+  tearDown(HomeModeStore.resetForTest);
+
   for (final width in [1280.0, 360.0]) {
     for (final scale in [1.0, 1.6]) {
       testWidgets('saved rail omits empty subtitle space at $width / $scale', (

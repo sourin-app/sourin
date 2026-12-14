@@ -177,12 +177,11 @@ void main() {
       }
 
       Future<void> openProviders(int count) async {
-        final button = find.descendant(
-          of: row(firstId),
-          matching: find.text('提供方 $count/2'),
-        );
-        await tester.ensureVisible(button);
-        await tester.tap(button);
+        final more = find.byKey(const ValueKey('source-more-$firstId'));
+        await tester.ensureVisible(more);
+        await tester.tap(more);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('提供方 $count/2'));
         await tester.pumpAndSettle();
         expect(find.byType(SourceProvidersDialog), findsOneWidget);
         expect(choice(firstId), findsOneWidget);

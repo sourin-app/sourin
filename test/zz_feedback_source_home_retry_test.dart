@@ -8,6 +8,7 @@ import 'package:sourin_spike/core/device.dart';
 import 'package:sourin_spike/core/disk_cache.dart';
 import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/home_failure_retry.dart';
+import 'package:sourin_spike/core/home_mode.dart';
 import 'package:sourin_spike/core/snapshot_cover_codec.dart';
 import 'package:sourin_spike/core/source_discovery.dart';
 import 'package:sourin_spike/core/source_health.dart';
@@ -18,7 +19,6 @@ import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/home_page.dart';
 import 'package:sourin_spike/ui/settings/source_manager_page.dart';
 import 'package:sourin_spike/ui/webhome/webhome_store.dart';
-import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 import 'package:sourin_spike/ui/widgets/my_shelf.dart';
 
 // Component regression only: this transport exercises production Dart/FFI
@@ -198,6 +198,7 @@ void main() {
     DiskCache.debugResetForTest(scratch.path);
     await SourceHealthStore.instance.load();
     UiPrefs.debugResetForTest({UiPrefs.homeSourceKey: _target});
+    HomeModeStore.resetForTest(HomeLayoutMode.classic);
     SourceDiscoveryService.current.value = null;
     homeListCache.clear();
     Device.overrideKind(DeviceKind.desktop);
@@ -210,6 +211,7 @@ void main() {
     SourinCore.debugCallAsyncTransport = backend.call;
   });
   tearDown(() async {
+    HomeModeStore.resetForTest();
     for (final call in backend.calls.where(
       (call) => call.command == 'get_list' || call.command == 'get_rank',
     )) {
@@ -421,13 +423,21 @@ void main() {
           : Future.value(_reply(_target, tag, data: {'items': <Object>[]}));
       harnessKey.currentState!.sources();
       await _frames(tester);
-      final action = find.byKey(const ValueKey('source-retry-home-$_target'));
-      expect(action, findsOneWidget);
+      final more = find.byKey(const ValueKey('source-more-$_target'));
+      expect(more, findsOneWidget);
       try {
+        await tester.tap(more);
+        await _frames(tester);
+        final action = find.text('重试首页失败项');
+        expect(action, findsOneWidget);
         await tester.tap(action);
         await _frames(tester);
         expect(backend.count('get_list', 'bad'), badCalls + 1);
-        expect(tester.widget<ui.TextButton>(action).onPressed, isNull);
+        await tester.tap(more);
+        await _frames(tester);
+        expect(find.text('正在重试首页失败项…'), findsOneWidget);
+        await tester.tapAt(const Offset(4, 4));
+        await _frames(tester);
         final duplicate = await homeKey.currentState!
             .retryFailedSectionsFromSourceCard(_target);
         expect(duplicate.status, HomeFailureRetryStatus.busy);

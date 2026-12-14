@@ -1030,20 +1030,17 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
           : '最近请求已完成 · ${tvboxShortTime(checked.millisecondsSinceEpoch ~/ 1000)}';
       return Padding(
         key: ValueKey('source-last-request-${provider.id}'),
-        padding: const EdgeInsets.only(top: Sp.x2),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              text,
-              style: TextStyle(fontSize: FontSizes.cap, color: color),
-            ),
-            if (checked != null)
-              ui.TextButton(
-                onPressed: () => _showRequestDetails(provider),
-                child: const Text('请求详情'),
-              ),
-          ],
+        padding: const EdgeInsets.only(top: Sp.x1),
+        child: Text(
+          text,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: FontSizes.cap,
+            color: color,
+            height: 1.35,
+            letterSpacing: 0,
+          ),
         ),
       );
     },
@@ -1132,6 +1129,32 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     );
   }
 
+  Widget _sourceKindIcon(ProviderManifest provider, {required bool isCatalogOnly}) {
+    final colors = Theme.of(context).colorScheme;
+    final icon = switch (provider.kind) {
+      'm3u_live' => AppIcons.live_tv_outlined,
+      'js' => AppIcons.code,
+      'http' => AppIcons.dns_outlined,
+      'local' => AppIcons.folder_outlined,
+      _ => isCatalogOnly
+          ? AppIcons.movie_outlined
+          : (provider.capabilities.live && !provider.capabilities.vod)
+              ? AppIcons.live_tv_outlined
+              : AppIcons.extension_outlined,
+    };
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(Radii.xs),
+      ),
+      child: SizedBox(
+        width: 28,
+        height: 28,
+        child: Icon(icon, size: 15, color: colors.onSurfaceVariant),
+      ),
+    );
+  }
+
   Widget _sourceRow(ProviderManifest provider, {bool stretch = false}) {
     final origin = _originOf(provider.id);
     final group = _groupOf(provider.id);
@@ -1145,13 +1168,16 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                   parent.relatedProviderIds.contains(provider.id),
             ) ??
             false);
+    final hasSubscriptionUpdate =
+        origin != null && isTvboxSubscriptionOrigin(origin);
+    final colors = Theme.of(context).colorScheme;
     return Padding(
       key: ValueKey('managed-source-row-${provider.id}'),
-      padding: const EdgeInsets.only(bottom: Sp.x3),
+      padding: const EdgeInsets.only(bottom: Sp.x2),
       child: miuix.MiuixCard(
         key: ValueKey('managed-source-${provider.id}'),
         child: Padding(
-          padding: const EdgeInsets.all(Sp.x3),
+          padding: const EdgeInsets.fromLTRB(Sp.x3, Sp.x3, Sp.x3, Sp.x2),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1159,6 +1185,14 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: _sourceKindIcon(
+                      provider,
+                      isCatalogOnly: isCatalogOnly,
+                    ),
+                  ),
+                  const SizedBox(width: Sp.x2),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1198,24 +1232,6 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                             }),
                     ),
                   ),
-                  AppMenuButton<String>(
-                    tooltip: '源操作',
-                    items: [
-                      if (isDemo)
-                        const AppMenuItem(value: 'view-demo', label: '查看源码'),
-                      const AppMenuItem(value: 'remark', label: '编辑备注'),
-                      const AppMenuItem(value: 'remove', label: '移除源'),
-                    ],
-                    onSelected: (value) {
-                      if (value == 'view-demo') {
-                        unawaited(_openDemoSourceViewer(provider));
-                      } else if (value == 'remark') {
-                        unawaited(_editRemark(provider));
-                      } else if (value == 'remove') {
-                        unawaited(_run(() => widget.onRemoveProvider(provider)));
-                      }
-                    },
-                  ),
                 ],
               ),
               ValueListenableBuilder<int>(
@@ -1228,17 +1244,18 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                     child: Text(
                       '备注：$remark',
                       key: ValueKey('source-remark-${provider.id}'),
-                      maxLines: 2,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: FontSizes.cap,
-                        color: Theme.of(context).colorScheme.primary,
+                        color: colors.primary,
+                        letterSpacing: 0,
                       ),
                     ),
                   );
                 },
               ),
-              const SizedBox(height: Sp.x1),
+              const SizedBox(height: Sp.x2),
               ValueListenableBuilder<DiscoverySnapshot?>(
                 valueListenable: SourceDiscoveryService.current,
                 builder: (context, snapshot, _) {
@@ -1264,9 +1281,11 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                     children: [
                       Text(
                         '$originText · $status$live',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: FontSizes.sm,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          fontSize: FontSizes.cap,
+                          color: colors.onSurfaceVariant,
                           letterSpacing: 0,
                         ),
                       ),
@@ -1274,11 +1293,11 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                         Text(
                           '提供推荐榜单与片单浏览，点击影片后将自动匹配可用播放源',
                           key: ValueKey('source-catalog-hint-${provider.id}'),
-                          maxLines: 2,
+                          maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: FontSizes.cap,
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            color: colors.onSurfaceVariant,
                             letterSpacing: 0,
                           ),
                         ),
@@ -1286,11 +1305,11 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                         Text(
                           '示例插件仅供查看源码参考，不可启用或编辑保存',
                           key: ValueKey('source-demo-hint-${provider.id}'),
-                          maxLines: 2,
+                          maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: FontSizes.cap,
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            color: colors.onSurfaceVariant,
                             letterSpacing: 0,
                           ),
                         ),
@@ -1300,18 +1319,24 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                           key: ValueKey(
                             'source-follows-subscription-${provider.id}',
                           ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: FontSizes.cap,
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            color: colors.onSurfaceVariant,
+                            letterSpacing: 0,
                           ),
                         ),
                       if (discovered != null)
                         Text(
                           _githubOriginDescription(discovered),
                           key: ValueKey('source-github-origin-${provider.id}'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: FontSizes.cap,
-                            color: Theme.of(context).colorScheme.primary,
+                            color: colors.primary,
+                            letterSpacing: 0,
                           ),
                         ),
                     ],
@@ -1319,9 +1344,18 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                 },
               ),
               if (!provider.working && provider.brokenReason != null)
-                Text(
-                  provider.brokenReason!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                Padding(
+                  padding: const EdgeInsets.only(top: Sp.x1),
+                  child: Text(
+                    provider.brokenReason!,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: FontSizes.cap,
+                      color: colors.error,
+                      letterSpacing: 0,
+                    ),
+                  ),
                 ),
               if (origin != null) _originUpdateStatus(origin),
               _sourceHealth(provider),
@@ -1337,84 +1371,174 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                   }
                   return Padding(
                     key: ValueKey('source-home-retry-result-${provider.id}'),
-                    padding: const EdgeInsets.only(top: Sp.x2),
-                    child: Text(result.message,
-                      style: const TextStyle(fontSize: FontSizes.cap)),
+                    padding: const EdgeInsets.only(top: Sp.x1),
+                    child: Text(
+                      result.message,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: FontSizes.cap),
+                    ),
                   );
                 },
               ),
               if (stretch) const Spacer(),
-              Wrap(
-                spacing: Sp.x2,
-                runSpacing: Sp.x1,
-                children: [
-                  if (isDemo)
-                    ui.OutlinedButton.icon(
-                      key: ValueKey('source-view-demo-${provider.id}'),
-                      onPressed: _busy
-                          ? null
-                          : () => _openDemoSourceViewer(provider),
-                      icon: const Icon(AppIcons.code, size: 16),
-                      label: const Text('查看源码'),
-                    )
-                  else
-                    ui.OutlinedButton(
-                      key: ValueKey('source-configure-${provider.id}'),
-                      onPressed: _busy
-                          ? null
-                          : () async {
-                              await widget.onConfigureProvider(provider);
-                              if (mounted) await _load();
-                            },
-                      child: const Text('配置'),
+              Padding(
+                padding: const EdgeInsets.only(top: Sp.x2),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border(
+                      top: BorderSide(
+                        color: colors.outlineVariant.withValues(alpha: 0.55),
+                      ),
                     ),
-                  ui.TextButton(
-                    key: ValueKey('source-remark-edit-${provider.id}'),
-                    onPressed: _busy ? null : () => _editRemark(provider),
-                    child: const Text('备注'),
                   ),
-                  if (!isDemo &&
-                      !isCatalogOnly &&
-                      widget.onRetryHomeFailures != null &&
-                      provider.capabilities.vod)
-                    ui.TextButton(
-                      key: ValueKey('source-retry-home-${provider.id}'),
-                      onPressed: _busy || _retryingHomeSource != null
-                          ? null
-                          : () => _retryHomeFailures(provider),
-                      child: Text(_retryingHomeSource == provider.id
-                          ? '正在重试首页失败项…'
-                          : '重试首页失败项'),
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: Sp.x2),
+                    child: Row(
+                      children: [
+                        if (isDemo)
+                          _CompactSourceActionButton(
+                            key: ValueKey('source-view-demo-${provider.id}'),
+                            icon: AppIcons.code,
+                            label: '查看源码',
+                            outlined: true,
+                            onPressed: _busy
+                                ? null
+                                : () => _openDemoSourceViewer(provider),
+                          )
+                        else
+                          _CompactSourceActionButton(
+                            key: ValueKey('source-configure-${provider.id}'),
+                            icon: AppIcons.tune,
+                            label: '配置',
+                            outlined: true,
+                            onPressed: _busy
+                                ? null
+                                : () async {
+                                    await widget.onConfigureProvider(provider);
+                                    if (mounted) await _load();
+                                  },
+                          ),
+                        const SizedBox(width: Sp.x2),
+                        if (hasSubscriptionUpdate)
+                          _CompactSourceActionButton(
+                            key: ValueKey('source-update-origin-${provider.id}'),
+                            icon: AppIcons.refresh,
+                            label: '更新聚合源',
+                            onPressed: _busy ? null : () => _updateOrigin(origin),
+                          )
+                        else
+                          _CompactSourceActionButton(
+                            key: ValueKey('source-remark-edit-${provider.id}'),
+                            icon: AppIcons.edit_outlined,
+                            label: '备注',
+                            onPressed: _busy ? null : () => _editRemark(provider),
+                          ),
+                        const Spacer(),
+                        ListenableBuilder(
+                          listenable: SourceHealthStore.instance,
+                          builder: (context, _) {
+                            final checked = SourceHealthStore.instance
+                                .snapshot(provider.id)
+                                .lastCheckedAt;
+                            return SizedBox(
+                              width: 30,
+                              height: 28,
+                              child: AppMenuButton<String>(
+                                key: ValueKey('source-more-${provider.id}'),
+                                tooltip: '源操作',
+                                icon: AppIcons.more_horiz,
+                                iconSize: 18,
+                                items: [
+                                  if (isDemo)
+                                    const AppMenuItem(
+                                      value: 'view-demo',
+                                      label: '查看源码',
+                                    ),
+                                  const AppMenuItem(
+                                    value: 'remark',
+                                    label: '编辑备注',
+                                  ),
+                                  if (checked != null)
+                                    const AppMenuItem(
+                                      value: 'request-details',
+                                      label: '请求详情',
+                                    ),
+                                  if (!isDemo &&
+                                      !isCatalogOnly &&
+                                      widget.onRetryHomeFailures != null &&
+                                      provider.capabilities.vod)
+                                    AppMenuItem(
+                                      value: 'retry-home',
+                                      label: _retryingHomeSource == provider.id
+                                          ? '正在重试首页失败项…'
+                                          : '重试首页失败项',
+                                      enabled: !_busy && _retryingHomeSource == null,
+                                    ),
+                                  if (origin != null)
+                                    AppMenuItem(
+                                      value: 'edit-origin',
+                                      label: origin.backupUrls.isEmpty
+                                          ? '主地址与备用地址'
+                                          : '地址 · ${origin.backupUrls.length} 个备用',
+                                      enabled: !_busy,
+                                    ),
+                                  if (group != null)
+                                    AppMenuItem(
+                                      value: 'select-providers',
+                                      label:
+                                          '提供方 ${group.selectedProviderIds.length}/${group.providerIds.length}',
+                                      enabled: !_busy,
+                                    ),
+                                  if (!isDemo &&
+                                      (provider.kind == 'js' ||
+                                          provider.kind == 'http'))
+                                    AppMenuItem(
+                                      value: 'edit-provider',
+                                      label: provider.kind == 'js'
+                                          ? '编辑 JS'
+                                          : '编辑 HTTP',
+                                      enabled: !_busy,
+                                    ),
+                                  const AppMenuItem(
+                                    value: 'remove',
+                                    label: '移除源',
+                                    danger: true,
+                                  ),
+                                ],
+                                onSelected: (value) {
+                                  if (value == 'view-demo') {
+                                    unawaited(_openDemoSourceViewer(provider));
+                                  } else if (value == 'remark') {
+                                    unawaited(_editRemark(provider));
+                                  } else if (value == 'request-details') {
+                                    unawaited(_showRequestDetails(provider));
+                                  } else if (value == 'retry-home') {
+                                    unawaited(_retryHomeFailures(provider));
+                                  } else if (value == 'edit-origin' &&
+                                      origin != null) {
+                                    unawaited(_editOrigin(origin));
+                                  } else if (value == 'select-providers' &&
+                                      group != null) {
+                                    unawaited(_selectProviders(group));
+                                  } else if (value == 'edit-provider') {
+                                    unawaited(
+                                      _run(() => widget.onEditProvider(provider)),
+                                    );
+                                  } else if (value == 'remove') {
+                                    unawaited(
+                                      _run(() => widget.onRemoveProvider(provider)),
+                                    );
+                                  }
+                                },
+                              ),
+                            );
+                          },
+                        ),
+                      ],
                     ),
-                  if (origin != null && isTvboxSubscriptionOrigin(origin))
-                    ui.TextButton(
-                      onPressed: _busy ? null : () => _updateOrigin(origin),
-                      child: const Text('更新聚合源'),
-                    ),
-                  if (origin != null)
-                    ui.TextButton(
-                      onPressed: _busy ? null : () => _editOrigin(origin),
-                      child: Text(
-                        origin.backupUrls.isEmpty
-                            ? '主地址与备用地址'
-                            : '地址 · ${origin.backupUrls.length} 个备用',
-                      ),
-                    ),
-                  if (group != null)
-                    ui.TextButton(
-                      onPressed: _busy ? null : () => _selectProviders(group),
-                      child: Text(
-                        '提供方 ${group.selectedProviderIds.length}/${group.providerIds.length}',
-                      ),
-                    ),
-                  if (!isDemo && (provider.kind == 'js' || provider.kind == 'http'))
-                    ui.TextButton(
-                      onPressed: _busy
-                          ? null
-                          : () => _run(() => widget.onEditProvider(provider)),
-                      child: Text(provider.kind == 'js' ? '编辑 JS' : '编辑 HTTP'),
-                    ),
-                ],
+                  ),
+                ),
               ),
             ],
           ),
@@ -2351,6 +2475,89 @@ class _GroupedCardsRowEntry extends _GroupedListEntry {
   @override
   Key get listKey =>
       ValueKey('managed-group-row-$groupKey-${providers.first.id}');
+}
+
+class _CompactSourceActionButton extends StatelessWidget {
+  const _CompactSourceActionButton({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+    this.outlined = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+  final bool outlined;
+
+  static const double _height = 28;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final baseColors = miuix.MiuixButtonDefaults.buttonColors(context);
+    final buttonColors = outlined
+        ? miuix.MiuixButtonColors(
+            color: colors.surfaceContainerLow,
+            disabledColor: baseColors.disabledColor,
+            contentColor: colors.onSurface,
+            disabledContentColor: baseColors.disabledContentColor,
+          )
+        : miuix.MiuixButtonColors(
+            color: colors.surfaceContainerHighest.withValues(alpha: 0.6),
+            disabledColor: baseColors.disabledColor,
+            contentColor: colors.onSurfaceVariant,
+            disabledContentColor: baseColors.disabledContentColor,
+          );
+    return DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: ShapeDecoration(
+        shape: miuix.MiuixSquircleBorder(
+          cornerRadius: Radii.xs,
+          side: outlined
+              ? BorderSide(color: colors.outlineVariant.withValues(alpha: 0.9))
+              : BorderSide.none,
+        ),
+      ),
+      child: miuix.MiuixButton(
+        onPressed: onPressed,
+        minWidth: 0,
+        minHeight: _height,
+        cornerRadius: Radii.xs,
+        insideMargin: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+        colors: buttonColors,
+        child: Center(
+          widthFactor: 1,
+          heightFactor: 1,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 13),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                maxLines: 1,
+                softWrap: false,
+                textHeightBehavior: const TextHeightBehavior(
+                  applyHeightToFirstAscent: false,
+                  applyHeightToLastDescent: false,
+                  leadingDistribution: TextLeadingDistribution.even,
+                ),
+                style: const TextStyle(
+                  fontSize: FontSizes.cap,
+                  height: 1.0,
+                  fontWeight: FontWeight.w500,
+                  leadingDistribution: TextLeadingDistribution.even,
+                  letterSpacing: 0,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 enum _SourceMetaTone { neutral, info, success, warning, danger }

@@ -44,6 +44,8 @@ void main() {
       for (final platform in <TargetPlatform>[
         TargetPlatform.windows,
         TargetPlatform.linux,
+        TargetPlatform.macOS,
+        TargetPlatform.iOS,
       ]) {
         final b = t.builders[platform];
         expect(

@@ -120,6 +120,12 @@ PageTransitionsTheme buildPageTransitionsTheme() {
       TargetPlatform.fuchsia: SourinPageTransitionsBuilder(
         backgroundColor: Colors.transparent,
       ),
+      TargetPlatform.macOS: SourinPageTransitionsBuilder(
+        backgroundColor: Colors.transparent,
+      ),
+      TargetPlatform.iOS: SourinPageTransitionsBuilder(
+        backgroundColor: Colors.transparent,
+      ),
     },
   );
 }

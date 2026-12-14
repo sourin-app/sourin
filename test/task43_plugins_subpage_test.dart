@@ -482,7 +482,9 @@ void main() {
           final key = GlobalKey<SettingsPageState>();
           await _mount(tester, data, key, onChanged: () => changes++);
           await _openSources(tester);
-          await tester.tap(find.text('提供方 2/2').first);
+          await tester.tap(find.byKey(const ValueKey('source-more-a')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('提供方 2/2'));
           await tester.pumpAndSettle();
           await tester.tap(
             find.byKey(const ValueKey('source-provider-choice-a')),
@@ -563,6 +565,8 @@ void main() {
             await _mount(tester, data, key, onChanged: () => changes++);
             await _openSources(tester);
             if (action == 'address') {
+              await tester.tap(find.byKey(const ValueKey('source-more-js-a')));
+              await tester.pumpAndSettle();
               await tester.tap(find.text('主地址与备用地址'));
             } else {
               await tester.tap(find.text(action == 'js' ? '安装 JS' : '添加直播'));

@@ -573,9 +573,19 @@ void main() {
         findsNothing,
       );
       expect(
-        find.byKey(const ValueKey('source-retry-home-vod-main')),
+        find.byKey(const ValueKey('source-more-csp-douban')),
         findsOneWidget,
       );
+      await tester.tap(find.byKey(const ValueKey('source-more-csp-douban')));
+      await tester.pumpAndSettle();
+      expect(find.text('重试首页失败项'), findsNothing);
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('source-more-vod-main')));
+      await tester.pumpAndSettle();
+      expect(find.text('重试首页失败项'), findsOneWidget);
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
 
       final speedBtn = tester.widget<PluginSpeedTestAllButton>(
         find.byType(PluginSpeedTestAllButton),

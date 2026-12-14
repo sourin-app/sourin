@@ -198,7 +198,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('managed-source-a')), findsOneWidget);
       expect(find.byKey(const ValueKey('managed-source-b')), findsOneWidget);
-      await tester.tap(find.text('提供方 2/2').first);
+      await tester.tap(find.byKey(const ValueKey('source-more-a')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('提供方 2/2'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('全部关闭'));
       await tester.tap(find.text('保存'));
@@ -218,7 +220,13 @@ void main() {
             .value,
         isFalse,
       );
-      expect(find.text('提供方 0/2'), findsNWidgets(2));
+      for (final id in ['a', 'b']) {
+        await tester.tap(find.byKey(ValueKey('source-more-$id')));
+        await tester.pumpAndSettle();
+        expect(find.text('提供方 0/2'), findsOneWidget);
+        await tester.tapAt(const Offset(4, 4));
+        await tester.pumpAndSettle();
+      }
       expect(
         tester
             .widget<PluginSpeedTestAllButton>(
@@ -540,10 +548,9 @@ void main() {
         ('local-js', 'js-origin'),
         ('live', 'live-origin'),
       ]) {
-        final row = find.byKey(ValueKey('managed-source-$provider'));
-        await tester.tap(
-          find.descendant(of: row, matching: find.text('主地址与备用地址')),
-        );
+        await tester.tap(find.byKey(ValueKey('source-more-$provider')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('主地址与备用地址'));
         await tester.pumpAndSettle();
         final dialog = tester.widget<SourceAddressDialog>(
           find.byType(SourceAddressDialog),

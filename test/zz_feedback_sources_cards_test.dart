@@ -461,6 +461,8 @@ void main() {
     'existing URL save sends expected ID and both independent fields',
     (tester) async {
       final b = await _mount(tester, settings: true, count: 1);
+      await tester.tap(find.byKey(const ValueKey('source-more-feedback-card-0')));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('编辑 JS'));
       await tester.pumpAndSettle();
       expect(find.byType(PluginEditDialogBody), findsOneWidget);

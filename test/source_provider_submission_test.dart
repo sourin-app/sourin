@@ -112,12 +112,9 @@ void main() {
         bool chosen(String id) =>
             tester.widget<miuix.MiuixSwitchPreference>(choice(id)).value;
         Future<void> openProviders(int count) async {
-          await tester.tap(
-            find.descendant(
-              of: find.byKey(const ValueKey('managed-source-a')),
-              matching: find.text('提供方 $count/2'),
-            ),
-          );
+          await tester.tap(find.byKey(const ValueKey('source-more-a')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('提供方 $count/2'));
           await tester.pumpAndSettle();
           expect(find.byType(SourceProvidersDialog), findsOneWidget);
           expect(choice('other'), findsNothing);

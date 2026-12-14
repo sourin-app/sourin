@@ -160,6 +160,11 @@ Future<void> _mount(WidgetTester tester, _Backend backend) async {
 }
 
 Future<void> _open(WidgetTester tester) async {
+  final more = find.byKey(const ValueKey('source-more-$_id'));
+  expect(more, findsOneWidget);
+  await tester.ensureVisible(more);
+  await tester.tap(more);
+  await tester.pumpAndSettle();
   final edit = find.text('编辑 JS');
   expect(edit, findsOneWidget);
   await tester.ensureVisible(edit);

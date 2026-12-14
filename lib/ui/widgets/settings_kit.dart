@@ -370,26 +370,69 @@ class SettingsGesturePill extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
 
+  static const double _pillHeight = 36;
+
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final borderColor = selected
+        ? colors.primary
+        : colors.outlineVariant.withValues(alpha: 0.72);
     return Semantics(
       selected: selected,
       child: Shortcuts(
         shortcuts: const {
           SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
         },
-        child: miuix.MiuixButton(
-          onPressed: onTap,
-          minHeight: Sp.x10,
-          cornerRadius: Radii.md,
-          insideMargin: const EdgeInsets.symmetric(
-            horizontal: Sp.x4,
-            vertical: Sp.x2,
+        child: DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: ShapeDecoration(
+            shape: miuix.MiuixSquircleBorder(
+              cornerRadius: Radii.sm,
+              side: BorderSide(color: borderColor, width: 1),
+            ),
           ),
-          colors: selected
-              ? miuix.MiuixButtonDefaults.buttonColorsPrimary(context)
-              : miuix.MiuixButtonDefaults.buttonColors(context),
-          child: Text(text, style: const TextStyle(fontSize: FontSizes.sm)),
+          child: miuix.MiuixButton(
+            onPressed: onTap,
+            minWidth: 0,
+            minHeight: _pillHeight,
+            cornerRadius: Radii.sm,
+            insideMargin: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 0,
+            ),
+            colors: selected
+                ? miuix.MiuixButtonDefaults.buttonColorsPrimary(context)
+                : miuix.MiuixButtonDefaults.buttonColors(context),
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: Text(
+                text,
+                maxLines: 1,
+                softWrap: false,
+                textAlign: TextAlign.center,
+                textHeightBehavior: const TextHeightBehavior(
+                  applyHeightToFirstAscent: false,
+                  applyHeightToLastDescent: false,
+                  leadingDistribution: TextLeadingDistribution.even,
+                ),
+                strutStyle: const StrutStyle(
+                  fontSize: FontSizes.sm,
+                  height: 1.0,
+                  forceStrutHeight: true,
+                  leadingDistribution: TextLeadingDistribution.even,
+                ),
+                style: TextStyle(
+                  fontSize: FontSizes.sm,
+                  height: 1.0,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  leadingDistribution: TextLeadingDistribution.even,
+                  letterSpacing: 0,
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );

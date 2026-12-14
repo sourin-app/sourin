@@ -111,6 +111,8 @@ void main() {
             )
             .first,
       );
+      await tester.ensureVisible(preview);
+      await tester.pumpAndSettle();
 
       Future<void> visitAndReturn() async {
         await tester.tap(preview, kind: PointerDeviceKind.mouse);
@@ -179,6 +181,8 @@ void main() {
               )
               .first,
         );
+        await tester.ensureVisible(preview);
+        await tester.pumpAndSettle();
         await tester.tap(preview, kind: PointerDeviceKind.mouse);
         // Pump the intermediate frames too: the observer retries during route
         // entry, not only after the page has settled.
@@ -417,6 +421,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       for (var attempt = 0; attempt < 2; attempt++) {
+        await tester.tap(find.byKey(const ValueKey('source-more-navigation-sample')));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('请求详情'));
         await tester.pumpAndSettle();
         expect(_focusInsideDialog(), isTrue);
@@ -426,7 +432,7 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
         expect(find.text('样本源 · 请求记录'), findsNothing);
-        expect(find.text('请求详情'), findsOneWidget);
+        expect(find.byKey(const ValueKey('source-more-navigation-sample')), findsOneWidget);
       }
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());

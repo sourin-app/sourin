@@ -100,9 +100,17 @@ class _SettingsMotionPanelState extends State<SettingsMotionPanel>
                       child: Center(
                         child: Text(
                           style.label,
+                          textHeightBehavior: const TextHeightBehavior(
+                            applyHeightToFirstAscent: false,
+                            applyHeightToLastDescent: false,
+                            leadingDistribution: TextLeadingDistribution.even,
+                          ),
                           style: TextStyle(
                             color: colors.onPrimaryContainer,
                             fontSize: FontSizes.lg,
+                            height: 1.0,
+                            leadingDistribution: TextLeadingDistribution.even,
+                            letterSpacing: 0,
                           ),
                         ),
                       ),
@@ -112,7 +120,7 @@ class _SettingsMotionPanelState extends State<SettingsMotionPanel>
               ),
               const SizedBox(height: Sp.x3),
               Wrap(
-                spacing: Sp.x3,
+                spacing: Sp.x2,
                 runSpacing: Sp.x2,
                 children: [
                   SettingsGesturePill(

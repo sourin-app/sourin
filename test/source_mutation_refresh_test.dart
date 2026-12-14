@@ -199,6 +199,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(sources.notifications, 0, reason: 'paste cancellation');
 
+    await tester.tap(find.byKey(const ValueKey('source-more-local-js')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('编辑 JS'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('取消'));
@@ -266,6 +268,8 @@ void main() {
             if (action.startsWith('install')) {
               await _menu(tester, '粘贴 JS 源码');
             } else {
+              await tester.tap(find.byKey(const ValueKey('source-more-local-js')));
+              await tester.pumpAndSettle();
               await tester.tap(find.text('编辑 JS'));
               await tester.pumpAndSettle();
             }

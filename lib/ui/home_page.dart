@@ -2939,6 +2939,8 @@ class HomePageState extends State<HomePage> {
       tooltip: '首页模式：${mode.label}',
       icon: AppIcons.tune,
       iconSize: 18,
+      showFocusBorder: false,
+      subtleCircle: true,
       items: [
         for (final m in HomeLayoutMode.values)
           AppMenuItem<HomeLayoutMode>(
@@ -3557,6 +3559,7 @@ class _StickySourceBar extends SliverPersistentHeaderDelegate {
                   ui.IconButton(
                     key: const ValueKey('home-refresh-current-source'),
                     tooltip: '刷新当前源',
+                    showFocusBorder: false,
                     onPressed: refreshing ? null : onRefresh,
                     icon: refreshing
                         ? const AppInlineSpinner()

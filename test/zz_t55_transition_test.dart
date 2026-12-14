@@ -276,13 +276,14 @@ void main() {
           PageTransitionStyleStore.defaultStyle,
           reason: '★ 初始必须是默认值（= 现状观感）');
 
-      PageTransitionStyleStore.set(PageTransitionStyle.zoom);
+      PageTransitionStyleStore.set(PageTransitionStyle.slideRight);
 
-      expect(PageTransitionStyleStore.current.value, PageTransitionStyle.zoom,
+      expect(
+          PageTransitionStyleStore.current.value, PageTransitionStyle.slideRight,
           reason: '★★ notifier 必须立刻变（这是"立刻生效"的机制）');
       expect(
         UiPrefs.get(PageTransitionStyleStore.prefKey),
-        PageTransitionStyle.zoom.name,
+        PageTransitionStyle.slideRight.name,
         reason: '★★ 必须写进 UiPrefs（否则重启后丢失）—— '
             '★ 用 `name` 而不是 index（index 会在枚举顺序变化时错位）',
       );

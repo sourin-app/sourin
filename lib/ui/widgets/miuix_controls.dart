@@ -217,11 +217,13 @@ class _ControlFocus extends StatefulWidget {
     this.onFocusChange,
     this.onHover,
     this.onLongPress,
+    this.showFocusBorder = true,
   });
   final Widget child;
   final VoidCallback? onActivate, onLongPress;
   final FocusNode? focusNode;
   final bool autofocus;
+  final bool showFocusBorder;
   final ValueChanged<bool>? onFocusChange, onHover;
   @override
   State<_ControlFocus> createState() => _ControlFocusState();
@@ -257,7 +259,7 @@ class _ControlFocusState extends State<_ControlFocus> {
       position: DecorationPosition.foreground,
       decoration: BoxDecoration(
         borderRadius: Radii.rMd,
-        border: highlight
+        border: (widget.showFocusBorder && highlight)
             ? Border.all(
                 color: miuix.MiuixTheme.of(context).colors.primary,
                 width: 2,
@@ -549,6 +551,7 @@ class IconButton extends StatelessWidget {
     this.selectedIcon,
     this.enableFeedback = true,
     this.filled = false,
+    this.showFocusBorder = true,
   });
   const IconButton.filled({
     super.key,
@@ -571,6 +574,7 @@ class IconButton extends StatelessWidget {
     this.isSelected,
     this.selectedIcon,
     this.enableFeedback = true,
+    this.showFocusBorder = true,
   }) : filled = true;
   final VoidCallback? onPressed;
   final Widget icon;
@@ -581,7 +585,7 @@ class IconButton extends StatelessWidget {
   final BoxConstraints? constraints;
   final ButtonStyle? style;
   final FocusNode? focusNode;
-  final bool autofocus, enableFeedback, filled;
+  final bool autofocus, enableFeedback, filled, showFocusBorder;
   final VisualDensity? visualDensity;
   final AlignmentGeometry alignment;
   final bool? isSelected;
@@ -660,6 +664,7 @@ class IconButton extends StatelessWidget {
       onActivate: onPressed,
       focusNode: focusNode,
       autofocus: autofocus,
+      showFocusBorder: showFocusBorder,
       child: body,
     );
     if (tooltip != null) {

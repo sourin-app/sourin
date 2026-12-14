@@ -432,48 +432,85 @@ class AppMenuButton<T> extends StatelessWidget {
     this.tooltip,
     this.icon,
     this.iconSize = 17,
+    this.showFocusBorder = true,
+    this.subtleCircle = false,
   });
   final List<AppMenuItem<T>> items;
   final ValueChanged<T> onSelected;
   final String? tooltip;
   final IconData? icon;
   final double iconSize;
+  final bool showFocusBorder;
+  final bool subtleCircle;
 
   @override
   Widget build(BuildContext context) => Builder(
-    builder: (buttonContext) => ui.IconButton(
-      tooltip: tooltip ?? '更多操作',
-      padding: EdgeInsets.zero,
-      icon: Icon(
-        icon ?? AppIcons.more_vert,
-        size: iconSize,
-        color: Theme.of(context).colorScheme.onSurfaceVariant,
-      ),
-      onPressed: items.isEmpty
-          ? null
-          : () async {
-              final button = buttonContext.findRenderObject() as RenderBox?;
-              final overlay =
-                  Navigator.of(
-                        buttonContext,
-                        rootNavigator: true,
-                      ).overlay?.context.findRenderObject()
-                      as RenderBox?;
-              if (button == null || overlay == null || !button.hasSize) return;
-              final top = button.localToGlobal(
-                Offset(0, button.size.height),
-                ancestor: overlay,
-              );
-              final result = await showAppMenu<T>(
-                context: buttonContext,
-                position: RelativeRect.fromRect(
-                  Rect.fromLTWH(top.dx, top.dy, button.size.width, 0),
-                  Offset.zero & overlay.size,
+    builder: (buttonContext) {
+      Future<void> openMenu() async {
+        final button = buttonContext.findRenderObject() as RenderBox?;
+        final overlay =
+            Navigator.of(
+                  buttonContext,
+                  rootNavigator: true,
+                ).overlay?.context.findRenderObject()
+                as RenderBox?;
+        if (button == null || overlay == null || !button.hasSize) return;
+        final top = button.localToGlobal(
+          Offset(0, button.size.height),
+          ancestor: overlay,
+        );
+        final result = await showAppMenu<T>(
+          context: buttonContext,
+          position: RelativeRect.fromRect(
+            Rect.fromLTWH(top.dx, top.dy, button.size.width, 0),
+            Offset.zero & overlay.size,
+          ),
+          items: items,
+        );
+        if (result != null && buttonContext.mounted) onSelected(result);
+      }
+
+      if (subtleCircle) {
+        final colors = Theme.of(buttonContext).colorScheme;
+        final isDark = colors.brightness == Brightness.dark;
+        final bg = (isDark ? const Color(0xFF1C1D21) : const Color(0xFFFFFFFF))
+            .withValues(alpha: isDark ? 0.72 : 0.86);
+        return ui.Tooltip(
+          message: tooltip ?? '更多操作',
+          child: SizedBox(
+            width: 36,
+            height: 36,
+            child: Material(
+              color: bg,
+              shape: const CircleBorder(),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: items.isEmpty ? null : openMenu,
+                customBorder: const CircleBorder(),
+                child: Center(
+                  child: Icon(
+                    icon ?? AppIcons.more_vert,
+                    size: iconSize,
+                    color: colors.onSurfaceVariant,
+                  ),
                 ),
-                items: items,
-              );
-              if (result != null && buttonContext.mounted) onSelected(result);
-            },
-    ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      return ui.IconButton(
+        tooltip: tooltip ?? '更多操作',
+        padding: EdgeInsets.zero,
+        showFocusBorder: showFocusBorder,
+        icon: Icon(
+          icon ?? AppIcons.more_vert,
+          size: iconSize,
+          color: Theme.of(buttonContext).colorScheme.onSurfaceVariant,
+        ),
+        onPressed: items.isEmpty ? null : openMenu,
+      );
+    },
   );
 }

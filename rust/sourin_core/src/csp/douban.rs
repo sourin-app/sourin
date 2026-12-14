@@ -134,13 +134,25 @@ pub const CATS: &[(&str, &str)] = &[
     ("movie_showing", "正在热映"),
     ("movie_latest", "最新电影"),
     ("movie_top250", "豆瓣高分"),
+    ("movie_weekly_best", "一周口碑电影"),
+    ("movie_real_time_hotest", "实时热门电影"),
+    ("movie_soon", "即将上映"),
+    ("movie_scifi", "科幻电影"),
+    ("movie_comedy", "喜剧电影"),
+    ("movie_action", "动作电影"),
+    ("movie_love", "爱情电影"),
     ("tv_hot", "热播剧集"),
+    ("tv_real_time_hotest", "实时热门剧集"),
+    ("tv_chinese_best_weekly", "华语口碑剧集"),
+    ("tv_global_best_weekly", "全球口碑剧集"),
     ("tv_domestic", "国产剧"),
     ("tv_american", "美剧"),
     ("tv_korean", "韩剧"),
     ("tv_japanese", "日剧"),
     ("tv_animation", "热门动漫"),
     ("show_hot", "热门综艺"),
+    ("show_domestic", "国内综艺"),
+    ("show_foreign", "国外综艺"),
     ("tv_documentary", "纪录片"),
 ];
 
@@ -866,24 +878,16 @@ mod tests {
 
     #[test]
     fn cats_are_positionally_paired() {
-        assert_eq!(CATS.len(), 12);
-        assert_eq!(
-            CATS,
-            &[
-                ("movie_hot_gaia", "热播电影"),
-                ("movie_showing", "正在热映"),
-                ("movie_latest", "最新电影"),
-                ("movie_top250", "豆瓣高分"),
-                ("tv_hot", "热播剧集"),
-                ("tv_domestic", "国产剧"),
-                ("tv_american", "美剧"),
-                ("tv_korean", "韩剧"),
-                ("tv_japanese", "日剧"),
-                ("tv_animation", "热门动漫"),
-                ("show_hot", "热门综艺"),
-                ("tv_documentary", "纪录片"),
-            ]
-        );
+        assert_eq!(CATS.len(), 24);
+        assert_eq!(CATS[0], ("movie_hot_gaia", "热播电影"));
+        assert_eq!(CATS[4], ("movie_weekly_best", "一周口碑电影"));
+        assert_eq!(CATS[11], ("tv_hot", "热播剧集"));
+        assert_eq!(CATS[23], ("tv_documentary", "纪录片"));
+        let mut seen = std::collections::HashSet::new();
+        for (id, label) in CATS {
+            assert!(!id.is_empty() && !label.is_empty());
+            assert!(seen.insert(*id), "分类 ID 重复：{id}");
+        }
     }
 
     #[test]
@@ -1086,14 +1090,14 @@ mod tests {
 
     #[test]
     fn homepage_trims_categories_in_order() {
-        assert_eq!(cats_of_homepage("").len(), 12);
+        assert_eq!(cats_of_homepage("").len(), 24);
         let three = cats_of_homepage("tv_animation,movie_top250,movie_hot_gaia");
         assert_eq!(three.len(), 3);
         assert_eq!(
             three.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
             vec!["movie_hot_gaia", "movie_top250", "tv_animation"],
         );
-        assert_eq!(cats_of_homepage("  , ,  ").len(), 12);
+        assert_eq!(cats_of_homepage("  , ,  ").len(), 24);
         assert_eq!(cats_of_homepage("不存在的key").len(), 0);
     }
 

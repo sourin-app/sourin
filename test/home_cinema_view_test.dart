@@ -185,11 +185,14 @@ void main() {
               find.byKey(const ValueKey('home-cinema-cat-bar')),
               findsOneWidget,
             );
-            // Simplified hero: no play button, favorite button, counter, or prev/next arrows.
+            // Simplified hero: no play button, favorite button, or counter;
+            // hover-only prev/next + progress controls stay hidden until hovered.
             expect(find.byKey(const ValueKey('home-cinema-hero-play')), findsNothing);
             expect(find.byKey(const ValueKey('home-cinema-hero-fav')), findsNothing);
-            expect(find.byKey(const ValueKey('home-cinema-hero-prev')), findsNothing);
-            expect(find.byKey(const ValueKey('home-cinema-hero-next')), findsNothing);
+            final hoverControls = t.widget<AnimatedOpacity>(
+              find.byKey(const ValueKey('home-cinema-hero-hover-controls')),
+            );
+            expect(hoverControls.opacity, 0.0);
             expect(find.textContaining(' / '), findsNothing);
             // Custom section must be skipped from category bar and content.
             expect(find.text('正在直播'), findsNothing);

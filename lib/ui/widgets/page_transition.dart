@@ -89,10 +89,10 @@ extension PageTransitionStyleLabel on PageTransitionStyle {
 
   /// 一句话说明（设置页副标题，帮用户理解选了什么）
   String get hint => switch (this) {
-        PageTransitionStyle.slideRight => '从右侧轻轻滑入（默认）',
+        PageTransitionStyle.slideRight => '从右侧轻轻滑入',
         PageTransitionStyle.fade => '原地淡入，没有位移',
         PageTransitionStyle.slideUp => '从下方滑入',
-        PageTransitionStyle.zoom => '由小变大',
+        PageTransitionStyle.zoom => '由小变大（默认）',
         PageTransitionStyle.fadeUp => '轻轻上浮并淡入',
         PageTransitionStyle.none => '直接切换，不做动画',
       };
@@ -133,8 +133,8 @@ abstract final class PageTransitionStyleStore {
     return defaultStyle;
   }
 
-  /// ★ 默认值 = `slideRight`（= 本项目**既有**观感）
-  static const PageTransitionStyle defaultStyle = PageTransitionStyle.slideRight;
+  /// 默认页面切换风格：缩放动画
+  static const PageTransitionStyle defaultStyle = PageTransitionStyle.zoom;
 
   /// 用户在设置页选了新的风格 ⇒ **立刻生效** + 持久化
   static void set(PageTransitionStyle s) {

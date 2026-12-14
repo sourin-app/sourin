@@ -411,8 +411,9 @@ impl AppState {
          * ```
          */
         let mut builtin_csp = 0usize;
+        let allow_dev_builtins = dev_builtin_sources_enabled(&data_dir);
         for class in crate::csp::implemented_classes() {
-            if class != crate::csp::douban::Douban::CLASS {
+            if !allow_dev_builtins && class != crate::csp::douban::Douban::CLASS {
                 continue;
             }
             let api = format!("csp_{class}");
@@ -937,6 +938,19 @@ impl AppState {
 /// 「我要能看到代码怎么写的」—— 放在用户能打开、能改、能自己写的位置。
 pub fn plugins_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join("plugins")
+}
+
+/// 开发阶段本地测试源开关：存在 `<dataDir>/.dev-enable-builtin-sources` 或
+/// 环境变量 `SOURIN_DEV_BUILTIN_SOURCES=1` 时，保留内置 CSP 测试源供本地调试。
+fn dev_builtin_sources_enabled(data_dir: &std::path::Path) -> bool {
+    if std::env::var("SOURIN_DEV_BUILTIN_SOURCES")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
+        return true;
+    }
+    data_dir.join(".dev-enable-builtin-sources").exists()
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1466,6 +1480,21 @@ mod tests {
             .collect();
         assert_eq!(csp_ids2, vec!["csp-douban"]);
         assert!(!ids2.iter().any(|id| id == "demo"), "残留 demo.js 应被忽略：{ids2:?}");
+
+        // 写入开发阶段本地标志文件后，应保留内置 CSP 测试源
+        std::fs::write(dir.join(".dev-enable-builtin-sources"), b"1\n").unwrap();
+        let st3 = AppState::bootstrap(dir.clone()).await.expect("dev builtin bootstrap");
+        let csp_ids3: Vec<String> = st3
+            .registry
+            .manifests()
+            .into_iter()
+            .map(|m| m.id)
+            .filter(|id| id.starts_with("csp-"))
+            .collect();
+        assert!(
+            csp_ids3.len() > 1 && csp_ids3.iter().any(|id| id == "csp-douban"),
+            "开启本地开发标志后应暴露内置测试源：{csp_ids3:?}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

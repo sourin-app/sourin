@@ -20,7 +20,8 @@ import 'source_origin_badge.dart';
 import 'source_pan_badge.dart';
 
 const String _kAllCategoryId = '__all__';
-const Duration _kDefaultHeroRotateInterval = Duration(seconds: 9);
+const Duration _kDefaultHeroRotateInterval = Duration(seconds: 30);
+const Duration _kHeroTransitionDuration = Duration(milliseconds: 480);
 final RegExp _kDigitsOnly = RegExp(r'^\d+$');
 final RegExp _kTitleNormalizePattern = RegExp(r'[\s·•:：\-—_（）()\[\]【】《》]+');
 final RegExp _kEpisodePattern = RegExp(
@@ -120,8 +121,11 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
   final List<_HeroCandidate> _heroQueue = <_HeroCandidate>[];
   final Set<String> _heroQueueIds = <String>{};
   int _heroQueueIndex = 0;
+  int _heroTransitionDirection = 1;
   bool _heroFromHistory = false;
   Timer? _rotateTimer;
+  DateTime _rotateStartedAt = DateTime.now();
+  int _rotateEpoch = 0;
   final Map<String, String?> _backdropByItemId = <String, String?>{};
   final Set<String> _backdropInFlight = <String>{};
 
@@ -159,9 +163,23 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
     super.dispose();
   }
 
+  void _stepHero(int delta) {
+    if (_heroQueue.length <= 1) return;
+    final len = _heroQueue.length;
+    setState(() {
+      _heroTransitionDirection = delta >= 0 ? 1 : -1;
+      _heroQueueIndex = (_heroQueueIndex + delta) % len;
+      if (_heroQueueIndex < 0) _heroQueueIndex += len;
+      _rotateStartedAt = DateTime.now();
+      _rotateEpoch++;
+    });
+    _restartRotateTimer();
+  }
+
   void _restartRotateTimer() {
     _rotateTimer?.cancel();
     _rotateTimer = null;
+    _rotateStartedAt = DateTime.now();
     _syncRotateTimer();
   }
 
@@ -172,10 +190,14 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
       return;
     }
     if (_rotateTimer != null && _rotateTimer!.isActive) return;
+    _rotateStartedAt = DateTime.now();
     _rotateTimer = Timer.periodic(widget.autoRotateInterval, (_) {
       if (!mounted || _heroQueue.length <= 1) return;
       setState(() {
+        _heroTransitionDirection = 1;
         _heroQueueIndex = (_heroQueueIndex + 1) % _heroQueue.length;
+        _rotateStartedAt = DateTime.now();
+        _rotateEpoch++;
       });
     });
   }
@@ -556,6 +578,11 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
 
     if (activeHero != null) {
       _ensureHeroBackdrop(activeHero);
+      if (_heroQueue.length > 1) {
+        final nextHero =
+            _heroQueue[(_heroQueueIndex + 1) % _heroQueue.length].item;
+        _ensureHeroBackdrop(nextHero);
+      }
     }
 
     final effectiveCategoryId = sections.any(
@@ -592,6 +619,13 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
             isCatalogRank: sourceBadge.isCatalogRank,
             fromHistory: activeEntry!.fromHistory,
             onTap: () => widget.onPickSourceAndPlay(activeHero),
+            canNavigate: _heroQueue.length > 1,
+            onPrevious: () => _stepHero(-1),
+            onNext: () => _stepHero(1),
+            transitionDirection: _heroTransitionDirection,
+            rotateInterval: widget.autoRotateInterval,
+            rotateStartedAt: _rotateStartedAt,
+            rotateEpoch: _rotateEpoch,
           ),
         ),
       SliverToBoxAdapter(
@@ -894,6 +928,13 @@ class _CinemaHeroStage extends StatefulWidget {
     required this.isCatalogRank,
     required this.fromHistory,
     required this.onTap,
+    required this.canNavigate,
+    required this.onPrevious,
+    required this.onNext,
+    required this.transitionDirection,
+    required this.rotateInterval,
+    required this.rotateStartedAt,
+    required this.rotateEpoch,
   });
 
   final MediaItem hero;
@@ -903,13 +944,117 @@ class _CinemaHeroStage extends StatefulWidget {
   final bool isCatalogRank;
   final bool fromHistory;
   final VoidCallback onTap;
+  final bool canNavigate;
+  final VoidCallback onPrevious;
+  final VoidCallback onNext;
+  final int transitionDirection;
+  final Duration rotateInterval;
+  final DateTime rotateStartedAt;
+  final int rotateEpoch;
 
   @override
   State<_CinemaHeroStage> createState() => _CinemaHeroStageState();
 }
 
-class _CinemaHeroStageState extends State<_CinemaHeroStage> {
+class _CinemaHeroStageState extends State<_CinemaHeroStage>
+    with SingleTickerProviderStateMixin {
   bool _hovered = false;
+  double _dragDeltaX = 0;
+  late final AnimationController _hoverProgressController;
+
+  @override
+  void initState() {
+    super.initState();
+    _hoverProgressController = AnimationController(
+      vsync: this,
+      duration: widget.rotateInterval > Duration.zero
+          ? widget.rotateInterval
+          : _kDefaultHeroRotateInterval,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _CinemaHeroStage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_hovered &&
+        (oldWidget.rotateEpoch != widget.rotateEpoch ||
+            oldWidget.rotateInterval != widget.rotateInterval ||
+            oldWidget.rotateStartedAt != widget.rotateStartedAt)) {
+      _syncHoverProgress();
+    }
+  }
+
+  @override
+  void dispose() {
+    _hoverProgressController.dispose();
+    super.dispose();
+  }
+
+  void _syncHoverProgress() {
+    if (!_hovered || !widget.canNavigate || widget.rotateInterval <= Duration.zero) {
+      _hoverProgressController.stop();
+      return;
+    }
+    final totalMs = widget.rotateInterval.inMilliseconds;
+    final elapsedMs = DateTime.now().difference(widget.rotateStartedAt).inMilliseconds;
+    final initial = (elapsedMs / totalMs).clamp(0.0, 1.0);
+    _hoverProgressController.duration = widget.rotateInterval;
+    _hoverProgressController.forward(from: initial);
+  }
+
+  void _setHovered(bool value) {
+    if (_hovered == value) return;
+    setState(() => _hovered = value);
+    _syncHoverProgress();
+  }
+
+  Widget _heroSlideFadeTransition(
+    Widget child,
+    Animation<double> animation,
+  ) {
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    final isIncoming =
+        child.key == ValueKey('hero-cover:${widget.hero.id}') ||
+        child.key == ValueKey('hero-meta:${widget.hero.id}') ||
+        child.key == ValueKey('home-cinema-hero-side-poster:${widget.hero.id}');
+    final beginDx = isIncoming ? 0.035 * widget.transitionDirection : 0.0;
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: Offset(beginDx, 0),
+          end: Offset.zero,
+        ).animate(curved),
+        child: child,
+      ),
+    );
+  }
+
+  void _handleHorizontalDragStart(DragStartDetails _) {
+    _dragDeltaX = 0;
+  }
+
+  void _handleHorizontalDragUpdate(DragUpdateDetails details) {
+    _dragDeltaX += details.delta.dx;
+  }
+
+  void _handleHorizontalDragEnd(DragEndDetails details) {
+    if (!widget.canNavigate) {
+      _dragDeltaX = 0;
+      return;
+    }
+    final velocity = details.primaryVelocity ?? 0;
+    if (velocity <= -180 || _dragDeltaX <= -48) {
+      widget.onNext();
+    } else if (velocity >= 180 || _dragDeltaX >= 48) {
+      widget.onPrevious();
+    }
+    _dragDeltaX = 0;
+  }
 
   List<String> _extraBadges() {
     final hero = widget.hero;
@@ -964,11 +1109,17 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage> {
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
+      onEnter: (_) => _setHovered(true),
+      onExit: (_) => _setHovered(false),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
+        onHorizontalDragStart:
+            widget.canNavigate ? _handleHorizontalDragStart : null,
+        onHorizontalDragUpdate:
+            widget.canNavigate ? _handleHorizontalDragUpdate : null,
+        onHorizontalDragEnd:
+            widget.canNavigate ? _handleHorizontalDragEnd : null,
         child: SizedBox(
           width: double.infinity,
           height: heroHeight,
@@ -992,30 +1143,22 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage> {
                   fit: StackFit.expand,
                   children: [
                     AnimatedSwitcher(
-                      duration: Motion.base,
-                      switchInCurve: Motion.easeOut,
-                      switchOutCurve: Curves.easeIn,
+                      duration: _kHeroTransitionDuration,
+                      transitionBuilder: _heroSlideFadeTransition,
+                      layoutBuilder: (currentChild, previousChildren) => Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ...previousChildren,
+                          if (currentChild != null) currentChild,
+                        ],
+                      ),
                       child: SizedBox.expand(
-                        key: ValueKey(
-                          'hero-cover:${hero.id}:${hasWideBackdrop ? resolvedBackdrop : (coverUrl ?? '')}',
-                        ),
-                        child: hasWideBackdrop
-                            ? coverImage(
-                                context,
-                                url: resolvedBackdrop,
-                                layoutWidth: stageWidth,
-                                layoutHeight: heroHeight,
-                                fit: BoxFit.cover,
-                                alignment: const Alignment(0, -0.25),
-                                preferHighRes: true,
-                                errorBuilder: (_, __, ___) =>
-                                    _HeroFallbackBackdrop(
-                                  isDark: isDark,
-                                  primary: colors.primary,
-                                ),
-                              )
-                            : (coverUrl != null && coverUrl.isNotEmpty)
-                            ? ImageFiltered(
+                        key: ValueKey('hero-cover:${hero.id}'),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            if (coverUrl != null && coverUrl.isNotEmpty)
+                              ImageFiltered(
                                 imageFilter: ui_fx.ImageFilter.blur(
                                   sigmaX: 28,
                                   sigmaY: 28,
@@ -1036,10 +1179,31 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage> {
                                   ),
                                 ),
                               )
-                            : _HeroFallbackBackdrop(
+                            else
+                              _HeroFallbackBackdrop(
                                 isDark: isDark,
                                 primary: colors.primary,
                               ),
+                            AnimatedOpacity(
+                              opacity: hasWideBackdrop ? 1.0 : 0.0,
+                              duration: const Duration(milliseconds: 320),
+                              curve: Curves.easeOut,
+                              child: hasWideBackdrop
+                                  ? coverImage(
+                                      context,
+                                      url: resolvedBackdrop,
+                                      layoutWidth: stageWidth,
+                                      layoutHeight: heroHeight,
+                                      fit: BoxFit.cover,
+                                      alignment: const Alignment(0, -0.25),
+                                      preferHighRes: true,
+                                      errorBuilder: (_, __, ___) =>
+                                          const SizedBox.shrink(),
+                                    )
+                                  : const SizedBox.shrink(),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                     // Subtle hover highlight to reinforce full-stage clickability.
@@ -1108,9 +1272,8 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage> {
                                 constraints:
                                     const BoxConstraints(maxWidth: 620),
                                 child: AnimatedSwitcher(
-                                  duration: Motion.base,
-                                  switchInCurve: Motion.easeOut,
-                                  switchOutCurve: Curves.easeIn,
+                                  duration: _kHeroTransitionDuration,
+                                  transitionBuilder: _heroSlideFadeTransition,
                                   layoutBuilder: (currentChild, previousChildren) =>
                                       Stack(
                                     alignment: Alignment.bottomLeft,
@@ -1198,9 +1361,8 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage> {
                           if (showSidePoster) ...[
                             const SizedBox(width: Sp.x6),
                             AnimatedSwitcher(
-                              duration: Motion.base,
-                              switchInCurve: Motion.easeOut,
-                              switchOutCurve: Curves.easeIn,
+                              duration: _kHeroTransitionDuration,
+                              transitionBuilder: _heroSlideFadeTransition,
                               child: Container(
                                 key: ValueKey(
                                   'home-cinema-hero-side-poster:${hero.id}',
@@ -1244,6 +1406,26 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage> {
                         ],
                       ),
                     ),
+                    if (widget.canNavigate)
+                      Positioned(
+                        right: contentInset.right,
+                        bottom: Sp.x4,
+                        child: IgnorePointer(
+                          ignoring: !_hovered,
+                          child: AnimatedOpacity(
+                            key: const ValueKey('home-cinema-hero-hover-controls'),
+                            opacity: _hovered ? 1.0 : 0.0,
+                            duration: const Duration(milliseconds: 180),
+                            curve: Curves.easeOut,
+                            child: _HeroHoverControls(
+                              isDark: isDark,
+                              progressListenable: _hoverProgressController,
+                              onPrevious: widget.onPrevious,
+                              onNext: widget.onNext,
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 );
               },
@@ -1359,8 +1541,7 @@ class _CinemaRefreshButton extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final isDark = colors.brightness == Brightness.dark;
     final bg = (isDark ? const Color(0xFF1C1D21) : const Color(0xFFFFFFFF))
-        .withValues(alpha: isDark ? 0.78 : 0.88);
-    final border = colors.outlineVariant.withValues(alpha: isDark ? 0.40 : 0.70);
+        .withValues(alpha: isDark ? 0.72 : 0.86);
 
     return ui.Tooltip(
       message: '刷新',
@@ -1369,7 +1550,7 @@ class _CinemaRefreshButton extends StatelessWidget {
         height: 36,
         child: Material(
           color: bg,
-          shape: CircleBorder(side: BorderSide(color: border)),
+          shape: const CircleBorder(),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onTap,
@@ -1382,6 +1563,123 @@ class _CinemaRefreshButton extends StatelessWidget {
                       size: 18,
                       color: colors.onSurfaceVariant,
                     ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HeroHoverControls extends StatelessWidget {
+  const _HeroHoverControls({
+    required this.isDark,
+    required this.progressListenable,
+    required this.onPrevious,
+    required this.onNext,
+  });
+
+  final bool isDark;
+  final Animation<double> progressListenable;
+  final VoidCallback onPrevious;
+  final VoidCallback onNext;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final surface = (isDark ? const Color(0xFF121318) : const Color(0xFFFFFFFF))
+        .withValues(alpha: isDark ? 0.62 : 0.82);
+    final trackColor = (isDark ? Colors.white : Colors.black)
+        .withValues(alpha: isDark ? 0.22 : 0.14);
+    final fillColor =
+        isDark ? Colors.white.withValues(alpha: 0.90) : colors.primary;
+    final iconColor = colors.onSurface;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: surface,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 72,
+            height: 3,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: AnimatedBuilder(
+                animation: progressListenable,
+                builder: (context, _) {
+                  final value = progressListenable.value.clamp(0.0, 1.0);
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ColoredBox(color: trackColor),
+                      FractionallySizedBox(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: value,
+                        child: ColoredBox(color: fillColor),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          _HeroStepButton(
+            key: const ValueKey('home-cinema-hero-prev'),
+            tooltip: '上一部',
+            icon: AppIcons.chevron_left,
+            color: iconColor,
+            onTap: onPrevious,
+          ),
+          const SizedBox(width: 2),
+          _HeroStepButton(
+            key: const ValueKey('home-cinema-hero-next'),
+            tooltip: '下一部',
+            icon: AppIcons.chevron_right,
+            color: iconColor,
+            onTap: onNext,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HeroStepButton extends StatelessWidget {
+  const _HeroStepButton({
+    super.key,
+    required this.tooltip,
+    required this.icon,
+    required this.color,
+    required this.onTap,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return ui.Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: SizedBox(
+            width: 26,
+            height: 26,
+            child: Center(
+              child: Icon(icon, size: 17, color: color),
             ),
           ),
         ),

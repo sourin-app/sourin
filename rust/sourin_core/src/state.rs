@@ -183,9 +183,9 @@ impl AppState {
          * # 三个必须做的动作（缺一个用户就看不到源）
          *
          * ```text
-         * 1. seed_demo_plugin   首次启动释放 demo.js（默认停用）
-         * 2. 扫描插件目录        加载所有 .js
-         * 3. 应用停用状态        ★ 必须在【注册完之后】——
+         * 1. 清理历史遗留插件     移除旧版内置直播插件并忽略残留 demo.js
+         * 2. 扫描插件目录         加载用户自己的 .js 插件
+         * 3. 应用停用状态         ★ 必须在【注册完之后】——
          *                       早于注册的话，注册会把 enabled 重置回 true
          * ```
          *
@@ -197,7 +197,6 @@ impl AppState {
          * 我们本身就是 async，直接 await 即可，**不需要 block_on**）。
          */
         let plugin_dir = plugins_dir(&data_dir);
-        seed_demo_plugin(&data_dir);
         /*
          * ★★★ 清理历史遗留的「某旧版直播插件」文件（迁移，task-34/48 时代的遗留）
          *
@@ -215,9 +214,14 @@ impl AppState {
         remove_legacy_live_plugin(&data_dir);
         let (js_plugins, js_bad) =
             crate::plugins::load_plugins_hydrated(&plugin_dir, Some(proxy.clone())).await;
-        let js_count = js_plugins.len();
+        let mut js_count = 0usize;
         for p in js_plugins {
+            if crate::provider::MediaProvider::manifest(&p).id == crate::registry::DEMO_PROVIDER_ID {
+                log::info!("已忽略历史残留的内置示例插件 demo.js");
+                continue;
+            }
             registry.register(Arc::new(p));
+            js_count += 1;
         }
         if js_count > 0 {
             log::info!("已注册 {js_count} 个 JS 插件");
@@ -408,6 +412,9 @@ impl AppState {
          */
         let mut builtin_csp = 0usize;
         for class in crate::csp::implemented_classes() {
+            if class != crate::csp::douban::Douban::CLASS {
+                continue;
+            }
             let api = format!("csp_{class}");
             if imported_csp_apis.contains(&api) {
                 continue;
@@ -470,7 +477,6 @@ impl AppState {
         if !crate::source_catalog::migrate_legacy_solo(&registry, &data_dir, &persisted)? {
             crate::provider_migration::run_once(&data_dir, &registry.manifests());
         }
-        ensure_demo_disabled(&data_dir);
 
         let disabled = crate::commands::load_disabled(&data_dir);
         let mut restored = 0usize;
@@ -931,71 +937,6 @@ impl AppState {
 /// 「我要能看到代码怎么写的」—— 放在用户能打开、能改、能自己写的位置。
 pub fn plugins_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join("plugins")
-}
-
-/// 随程序发布的示例插件源码
-///
-/// ⚠️ 用 `include_str!` 编进二进制（而不是运行时读文件）——
-///    这样即使用户把 exe 单独拷走，示例也还在。
-const DEMO_PLUGIN_SRC: &str = include_str!("../plugins/demo.js");
-
-/// 首次启动时把随程序发布的 demo 释放到插件目录（**默认停用**）
-///
-/// 只在**文件不存在**时写 —— 用户可能改过 demo 拿它当模板，
-/// 不能每次启动都覆盖掉。想恢复原样删掉文件重启即可。
-///
-/// # ★ 为什么默认停用（Owner 要求）
-///
-/// 原话：「示例源默认应该关闭，不要打开，给人示例看就行了」
-///
-/// 它的定位是**给人看怎么写插件的模板**，不是一个内容源：
-/// ```text
-/// · 它返回的是假数据，混在首页里会让人以为"这个源怎么都是示例"
-/// · 首页的源切换条会多出一个没有实际内容的项
-/// · 真要用它当模板的人，会自己去插件目录看源码
-/// ```
-/// 所以：**装但不开**。用户想体验就在设置页手动启用。
-///
-/// # ⚠️ 一个已踩过的坑（原版注释里记录）
-///
-/// 第一版把停用逻辑写在「刚写完文件」的分支里，而 `demo.js`
-/// 在旧版本就已经释放过了 → `path.exists()` 命中 → 直接 return
-/// → **停用逻辑根本没执行**（实测 `enabled: true`）。
-///
-/// 所以两件事必须分开：文件该不该写是一回事，「默认停用」是另一回事。
-fn seed_demo_plugin(data_dir: &std::path::Path) {
-    let dir = plugins_dir(data_dir);
-    let path = dir.join("demo.js");
-
-    if path.exists() {
-        // ★ 文件已存在也要确保停用状态（见上面那个坑）
-        ensure_demo_disabled(data_dir);
-        return;
-    }
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        log::warn!("创建插件目录失败 {:?}: {e}", dir);
-        return;
-    }
-    match std::fs::write(&path, DEMO_PLUGIN_SRC) {
-        Ok(()) => {
-            log::info!("已释放示例插件到 {:?}（默认停用）", path);
-            ensure_demo_disabled(data_dir);
-        }
-        Err(e) => log::warn!("写入示例插件失败: {e}"),
-    }
-}
-
-/// 每次启动均确保示例源 `demo` 保持在停用名单中（示例源仅供查看，不可启用）。
-fn ensure_demo_disabled(data_dir: &std::path::Path) {
-    let mut list = crate::commands::load_disabled(data_dir);
-    if !list.iter().any(|x| x == crate::registry::DEMO_PROVIDER_ID) {
-        list.push(crate::registry::DEMO_PROVIDER_ID.to_string());
-        if let Err(e) = crate::commands::save_disabled(data_dir, &list) {
-            log::warn!("写入示例插件的停用状态失败: {e}");
-            return;
-        }
-        log::info!("示例插件已强制保持停用状态（仅供查看源码）");
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1479,6 +1420,52 @@ mod tests {
 
         let st = AppState::bootstrap(dir.clone()).await;
         assert!(st.is_ok(), "清单损坏时启动必须仍然成功");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bootstrap_only_exposes_douban_and_ignores_legacy_demo() {
+        let dir = tmp_dir("only-douban");
+        let st = AppState::bootstrap(dir.clone()).await.expect("fresh bootstrap");
+        assert!(
+            !plugins_dir(&dir).join("demo.js").exists(),
+            "全新启动不应再释放 demo.js"
+        );
+        let ids: Vec<String> = st
+            .registry
+            .manifests()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        let csp_ids: Vec<&str> = ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| id.starts_with("csp-"))
+            .collect();
+        assert_eq!(csp_ids, vec!["csp-douban"]);
+        assert!(!ids.iter().any(|id| id == "demo"), "不应暴露 demo 源：{ids:?}");
+        drop(st);
+
+        // 模拟旧数据目录中已残留 demo.js
+        let pdir = plugins_dir(&dir);
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(pdir.join("demo.js"), include_str!("../plugins/demo.js")).unwrap();
+
+        let st2 = AppState::bootstrap(dir.clone()).await.expect("legacy demo bootstrap");
+        let ids2: Vec<String> = st2
+            .registry
+            .manifests()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        let csp_ids2: Vec<&str> = ids2
+            .iter()
+            .map(String::as_str)
+            .filter(|id| id.starts_with("csp-"))
+            .collect();
+        assert_eq!(csp_ids2, vec!["csp-douban"]);
+        assert!(!ids2.iter().any(|id| id == "demo"), "残留 demo.js 应被忽略：{ids2:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

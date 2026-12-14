@@ -278,38 +278,19 @@ globalThis.plugin = {
     let start_json: serde_json::Value = serde_json::from_str(&start_out).unwrap();
     assert_eq!(start_json["ok"], true, "sourin_start failed: {start_out}");
 
-    // ── Task 1: demo permanently disabled & read-only, source remains readable ──
+    // ── Task 1: fresh bootstrap exposes only Douban builtin, no demo.js ──
     let providers = ffi_call("list_providers", serde_json::json!({}));
     let list = providers.as_array().expect("list_providers array");
-    let demo = list
+    assert!(
+        !list.iter().any(|p| p["id"] == "demo"),
+        "demo must not be exposed on fresh bootstrap: {list:?}"
+    );
+    let builtin_csps: Vec<&str> = list
         .iter()
-        .find(|p| p["id"] == "demo")
-        .expect("demo must exist in list_providers");
-    assert_eq!(demo["enabled"], false, "demo must be disabled by default");
-    assert_eq!(
-        ffi_call("get_provider_enabled", serde_json::json!({ "id": "demo" })),
-        serde_json::json!(false)
-    );
-    let enable_demo = ffi_call(
-        "set_provider_enabled",
-        serde_json::json!({ "id": "demo", "enabled": true }),
-    );
-    assert!(
-        enable_demo["error"]
-            .as_str()
-            .unwrap_or("")
-            .contains("示例源仅供查看，无法启用"),
-        "enabling demo must be rejected: {enable_demo}"
-    );
-    assert_eq!(
-        ffi_call("get_provider_enabled", serde_json::json!({ "id": "demo" })),
-        serde_json::json!(false)
-    );
-    let demo_src = ffi_call("read_plugin", serde_json::json!({ "file": "demo.js" }));
-    assert!(
-        demo_src.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false),
-        "demo.js source must remain readable: {demo_src}"
-    );
+        .filter_map(|p| p["id"].as_str())
+        .filter(|id| id.starts_with("csp-"))
+        .collect();
+    assert_eq!(builtin_csps, vec!["csp-douban"]);
 
     // ── Task 2: csp-douban exposes catalog_only=true and defaults to first position ──
     assert_eq!(
@@ -451,7 +432,7 @@ globalThis.plugin = {
         .unwrap_or_else(|| panic!("expected array from check_sources_availability: {check_res}"));
     assert_eq!(rows.len(), 6);
     assert_eq!(rows[0]["id"], "demo");
-    assert_eq!(rows[0]["status"], "demo_readonly");
+    assert_eq!(rows[0]["status"], "unavailable");
     assert_eq!(rows[0]["reachable"], false);
     assert_eq!(rows[0]["enabled"], false);
     assert_eq!(rows[0]["latencyMs"], 0);
@@ -585,11 +566,23 @@ globalThis.plugin = {
 #[tokio::test]
 async fn stage1_bootstrap_restart_invariants() {
     let dir = fresh_temp_dir("restart-invariants");
+    let plugins_dir = dir.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("custom_peer.js"),
+        r#"// @id custom_peer
+// @name Custom Peer
+const plugin = {
+  capabilities: { vod: true, search: false },
+  home: async () => ({ categories: [], items: [] }),
+};
+"#,
+    )
+    .unwrap();
     let state1 = AppState::bootstrap(dir.clone()).await.unwrap();
 
-    // Task 1: demo disabled on first boot.
-    assert!(!commands::get_provider_enabled(&state1, "demo").unwrap());
-    assert!(commands_provider::set_enabled_persisted(&state1, "demo", true).is_err());
+    // Task 1: demo is not seeded or registered on first boot.
+    assert!(!plugins_dir.join("demo.js").exists());
 
     // Task 2: csp-douban defaults to index 0 without provider-order.json.
     let default_order = commands::get_provider_order(&state1).unwrap();
@@ -597,6 +590,7 @@ async fn stage1_bootstrap_restart_invariants() {
     let manifests1 = commands::list_providers(&state1).unwrap();
     assert_eq!(manifests1[0].id, "csp-douban");
     assert!(manifests1[0].capabilities.catalog_only);
+    assert!(!manifests1.iter().any(|m| m.id == "demo"));
 
     // Pick another visible provider and move it ahead of csp-douban.
     let other_id = manifests1
@@ -615,21 +609,20 @@ async fn stage1_bootstrap_restart_invariants() {
 
     drop(state1);
 
-    // Tamper with disabled-providers.json and .demo-seeded before restart.
-    std::fs::write(dir.join("disabled-providers.json"), b"[]").unwrap();
-    std::fs::write(dir.join(".demo-seeded"), b"1").unwrap();
+    // Plant a legacy demo.js in the existing data directory before restart.
+    std::fs::write(
+        plugins_dir.join("demo.js"),
+        include_str!("../plugins/demo.js"),
+    )
+    .unwrap();
 
     let state2 = AppState::bootstrap(dir.clone()).await.unwrap();
 
-    // Task 1 restart invariant: demo stays disabled both in memory and persisted on disk.
-    assert!(!commands::get_provider_enabled(&state2, "demo").unwrap());
+    // Task 1 restart invariant: legacy demo.js is ignored and never exposed.
     let manifests2 = commands::list_providers(&state2).unwrap();
-    let demo2 = manifests2.iter().find(|m| m.id == "demo").unwrap();
-    assert_eq!(demo2.enabled, Some(false));
-    let disabled_after = commands::load_disabled(&dir);
     assert!(
-        disabled_after.iter().any(|id| id == "demo"),
-        "restart must re-persist demo in disabled-providers.json: {disabled_after:?}"
+        !manifests2.iter().any(|m| m.id == "demo"),
+        "legacy demo.js must stay ignored after restart: {manifests2:?}"
     );
 
     // Task 2 restart invariant: saved custom order survives restart without being overwritten by default.

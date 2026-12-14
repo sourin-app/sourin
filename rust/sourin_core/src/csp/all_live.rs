@@ -707,6 +707,33 @@ fn sign_huya_stream_url_at(raw_url: &str, best_rate: i64, uid: u64, now_ms: u64)
     parsed.to_string()
 }
 
+/// 虎牙仅有码率、无 `sDisplayName` 时的清晰度兜底档位
+fn huya_quality_tier(bitrate: i64) -> &'static str {
+    if bitrate >= 6000 {
+        "1080P 原画"
+    } else if bitrate >= 3500 {
+        "1080P"
+    } else if bitrate >= 1800 {
+        "720P"
+    } else if bitrate >= 800 {
+        "540P"
+    } else {
+        "480P"
+    }
+}
+
+/// 规范化虎牙线路标签：优先保留上游 `sDisplayName`（如 `蓝光8M`、`超清`）与码率，
+/// 并在尾部保留协议/CDN 标识供前端去重和统一清晰度映射。
+fn format_huya_line_label(fmt: &str, cdn: &str, bitrate: i64, display_name: Option<&str>) -> String {
+    let name = display_name.map(str::trim).filter(|s| !s.is_empty());
+    match (name, bitrate > 0) {
+        (Some(n), true) => format!("{n} · {bitrate}kbps · {fmt}-{cdn}"),
+        (Some(n), false) => format!("{n} · {fmt}-{cdn}"),
+        (None, true) => format!("{} · {bitrate}kbps · {fmt}-{cdn}", huya_quality_tier(bitrate)),
+        (None, false) => format!("{fmt}-{cdn}"),
+    }
+}
+
 /// 平台A详情 → (标题, 平台/昵称, 线路列表)
 ///
 /// 线路来源：`data.stream.{hls,flv}` 的 `multiLine[].url`，
@@ -733,15 +760,19 @@ pub fn parse_platform_a_detail(v: &Value) -> Result<(String, Option<String>, Vec
         if obj.is_empty() {
             continue;
         }
-        let best = obj
+        let (best, best_name) = obj
             .get("rateArray")
             .and_then(|a| a.as_array())
             .and_then(|a| {
                 a.iter()
-                    .filter_map(|r| r.get("iBitRate").and_then(|b| b.as_i64()))
-                    .max()
+                    .filter_map(|r| {
+                        let bitrate = r.get("iBitRate").and_then(|b| b.as_i64())?;
+                        let display_name = s_of(r, "sDisplayName");
+                        Some((bitrate, display_name))
+                    })
+                    .max_by_key(|(bitrate, _)| *bitrate)
             })
-            .unwrap_or(0);
+            .unwrap_or((0, None));
         let Some(lines) = obj.get("multiLine").and_then(|a| a.as_array()) else { continue };
         for (i, l) in lines.iter().enumerate() {
             let Some(url) = s_of(l, "url") else { continue };
@@ -750,7 +781,8 @@ pub fn parse_platform_a_detail(v: &Value) -> Result<(String, Option<String>, Vec
             }
             let cdn = s_of(l, "cdnType").unwrap_or_else(|| format!("线路{}", i + 1));
             let url = sign_huya_stream_url(&url, best);
-            eps.push((format!("{fmt}-{cdn}（{best}kbps）"), url));
+            let label = format_huya_line_label(fmt, &cdn, best, best_name.as_deref());
+            eps.push((label, url));
         }
     }
     Ok((title, who, eps))
@@ -1007,8 +1039,9 @@ mod tests {
         let provider = CspProvider::for_test("all-live-fixture", Arc::new(site), "");
         let lines = provider.live_stream("hu\u{79}a@10188").await.unwrap();
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].label.as_deref(), Some("hls-AL（8000kbps）"));
-        assert!(lines[1].label.as_deref().is_some_and(|label| label.starts_with("flv-TX")));
+        assert_eq!(lines[0].label.as_deref(), Some("蓝光8M · 8000kbps · hls-AL"));
+        assert_eq!(lines[0].quality.as_deref(), Some("蓝光8M · 8000kbps · hls-AL"));
+        assert_eq!(lines[1].label.as_deref(), Some("flv-TX"));
     }
 
     #[tokio::test]
@@ -1125,13 +1158,35 @@ mod tests {
         assert_eq!(title, "不做茄子");
         assert_eq!(who.as_deref(), Some("DANK1NG · CS2"));
         assert_eq!(eps.len(), 1, "夹具里只有 hls 的 1 个 CDN（flv 空）");
-        assert!(eps[0].0.starts_with("hls-AL"), "线路名要带格式与 CDN：{}", eps[0].0);
+        assert_eq!(
+            eps[0].0,
+            "蓝光8M · 8000kbps · hls-AL",
+            "线路名应保留清晰度名、码率与格式/CDN 标识：{}",
+            eps[0].0
+        );
         assert!(
             eps[0].1.contains("ratio=8000"),
             "★ 要按最高档码率替换 ratio=2000：{}",
             eps[0].1
         );
         assert!(!eps[0].1.contains("ratio=2000"));
+    }
+
+    #[test]
+    fn format_huya_line_label_preserves_display_name_and_bitrate() {
+        assert_eq!(
+            format_huya_line_label("hls", "AL", 8000, Some("蓝光8M")),
+            "蓝光8M · 8000kbps · hls-AL"
+        );
+        assert_eq!(
+            format_huya_line_label("flv", "TX", 0, Some("超清")),
+            "超清 · flv-TX"
+        );
+        assert_eq!(
+            format_huya_line_label("hls", "HW", 4000, None),
+            "1080P · 4000kbps · hls-HW"
+        );
+        assert_eq!(format_huya_line_label("flv", "TX", 0, None), "flv-TX");
     }
 
     #[test]

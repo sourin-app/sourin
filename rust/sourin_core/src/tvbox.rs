@@ -10236,8 +10236,8 @@ mod t1042_contract_fixes {
             let st = AppState::bootstrap(dir.clone()).await.expect("bootstrap");
             let before = js_files(&dir);
             assert!(
-                before.iter().any(|f| f == "demo.js"),
-                "★ 前置：内置 demo.js 必须已在（否则 before/after 都空 ⇒ 本门禁空转）：{before:?}"
+                before.is_empty(),
+                "★ 前置：全新启动不应再释放内置 demo.js：{before:?}"
             );
             let res = import_tvbox_config(&st, &sub_url).await.expect("导入");
             drop(st);
@@ -10300,11 +10300,10 @@ mod t1042_contract_fixes {
             .expect("写 meta");
 
             let st = AppState::bootstrap(dir.clone()).await.expect("bootstrap");
-            // ★ 快照取在 bootstrap **之后**（理由同 ①+a：bootstrap 会释放内置 demo.js）
             let before = js_files(&dir);
             assert!(
-                before.iter().any(|f| f == "demo.js"),
-                "★ 前置：内置 demo.js 必须已在（否则本门禁空转）：{before:?}"
+                before.is_empty(),
+                "★ 前置：全新启动不应再释放内置 demo.js：{before:?}"
             );
             let upd = update_tvbox_source(&st, "tvbox0", true, false)
                 .await
@@ -10399,8 +10398,8 @@ mod t1042_contract_fixes {
 
             let before = js_files(&dir);
             assert!(
-                before.iter().any(|f| f == "conv.js") && before.iter().any(|f| f == "demo.js"),
-                "★ 前置：conv.js 与内置 demo.js 都要在（否则本门禁空转）：{before:?}"
+                before == vec!["conv.js".to_string()],
+                "★ 前置：仅应存在迁移插件 conv.js：{before:?}"
             );
             let res = restore_tvbox_js(&st, "conv.js").await.expect("还原");
             let after = js_files(&dir);
@@ -10421,11 +10420,7 @@ mod t1042_contract_fixes {
                     crate::model::PersistedProvider::Tvbox { api: a, .. } if a == &api)),
                 "清单里必须有同 api 的 tvbox 直连源：{persisted:?}"
             );
-            assert_eq!(
-                before.iter().filter(|f| f.as_str() == "demo.js").count(),
-                after.iter().filter(|f| f.as_str() == "demo.js").count(),
-                "内置 demo.js 不该被这次还原动到"
-            );
+            assert!(after.is_empty(), "还原后不应残留任何 js 文件：{after:?}");
             let _ = id;
             let _ = std::fs::remove_dir_all(&dir);
         }

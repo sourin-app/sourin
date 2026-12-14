@@ -487,8 +487,19 @@ pub fn parse_check_links(v: &serde_json::Value) -> Result<Vec<CspPlay>, String> 
 
     let mut plays = Vec::new();
     for row in results {
-        let Some(url) = row.get("url").and_then(|u| u.as_str()).filter(|s| !s.is_empty()) else {
-            continue; // 没有解出 url ⇒ 这条不可点（不塞假链接）
+        let resolved_url = row
+            .get("url")
+            .and_then(|u| u.as_str())
+            .map(str::trim)
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .or_else(|| {
+                row.get("normalized_url")
+                    .and_then(|u| u.as_str())
+                    .map(str::trim)
+                    .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            });
+        let Some(url) = resolved_url else {
+            continue; // 没有解出可用 http(s) 链接 ⇒ 这条不可点（不塞假链接）
         };
         let disk = row.get("disk_type").and_then(|d| d.as_str()).unwrap_or("网盘");
         let label_name = disk_label(disk);
@@ -509,17 +520,31 @@ pub fn parse_check_links(v: &serde_json::Value) -> Result<Vec<CspPlay>, String> 
     }
 
     /*
-     * ★ 反空真 ①：**results 非空但一条 url 都没有** ⇒ 结构变了（我们的问题）
-     * ★ 与"results 本来就是空"区分开：后者是**上游没解出**（合法结果，
-     *   例如它也可能因为缓存冷/链接被删而给空）—— 那种情况返回 Err 也不合适，
-     *   但**静默给空线路**同样不行 ⇒ 交给调用方按"空线路"处理。
+     * results 非空但无任何有效 http(s) 链接（含上游仅返回 state/summary/enc_share_url
+     * 或链接已失效的场景）：返回清晰、结构化的源站失效错误，不输出裸 JSON。
      */
     if plays.is_empty() && !results.is_empty() {
-        return Err(format!(
-            "check-links 有 {} 条结果但都缺 url ⇒ 上游字段结构可能变了：{}",
-            results.len(),
-            truncate(&results[0].to_string(), 200)
-        ));
+        let mut labels = Vec::new();
+        for row in results {
+            let disk = row.get("disk_type").and_then(|d| d.as_str()).unwrap_or("");
+            let name = disk_label(disk);
+            if !labels.contains(&name) {
+                labels.push(name);
+            }
+        }
+        let disk_desc = if labels.is_empty() {
+            "网盘".to_string()
+        } else {
+            labels.join("、")
+        };
+        let reason = results
+            .iter()
+            .filter_map(|row| row.get("summary").and_then(|s| s.as_str()).map(str::trim))
+            .find(|s| !s.is_empty() && *s != "链接有效");
+        return match reason {
+            Some(r) => Err(format!("源站网盘链接已失效或无法解析（{disk_desc}：{r}）")),
+            None => Err(format!("源站网盘链接已失效或无法解析（{disk_desc}）")),
+        };
     }
     Ok(plays)
 }
@@ -924,11 +949,33 @@ mod tests {
     }
 
     #[test]
-    /// ★ 反空真 ③：results 非空却都缺 url ⇒ 报错
+    /// results 非空但缺 url 时，优先使用合法 http(s) 的 normalized_url 兜底
+    fn check_links_falls_back_to_normalized_url() {
+        let payload = j(r#"{"success":true,"results":[
+            {"disk_type":"quark","normalized_url":"https://pan.quark.cn/s/abc123","state":"ok","summary":"链接有效"}
+        ]}"#);
+        let plays = parse_check_links(&payload).expect("合法 normalized_url 应可兜底");
+        assert_eq!(plays.len(), 1);
+        assert_eq!(plays[0].url, "https://pan.quark.cn/s/abc123");
+        assert_eq!(plays[0].label.as_deref(), Some("夸克网盘·链接有效"));
+    }
+
+    #[test]
+    /// results 非空但既无 url 也无合法 normalized_url ⇒ 返回结构化源站失效错误，不含裸 JSON
     fn check_links_with_results_but_no_url_is_error() {
-        let bad = j(r#"{"success":true,"results":[{"disk_type":"quark","state":"ok"}]}"#);
+        let bad = j(r#"{"success":true,"results":[
+            {"disk_type":"quark","state":"ok","summary":"链接有效","enc_share_url":"YgnciU9NhbqNUW3Kc_wDCOE"}
+        ]}"#);
         let err = parse_check_links(&bad).unwrap_err();
-        assert!(err.contains("结构可能变了"), "{err}");
+        assert_eq!(err, "源站网盘链接已失效或无法解析（夸克网盘）");
+        assert!(!err.contains('{'), "不应输出裸 JSON：{err}");
+        assert!(!err.contains("结构可能变了"), "不应误报结构变更：{err}");
+
+        let expired = j(r#"{"success":true,"results":[
+            {"disk_type":"baidu","state":"invalid","summary":"链接已失效"}
+        ]}"#);
+        let err2 = parse_check_links(&expired).unwrap_err();
+        assert_eq!(err2, "源站网盘链接已失效或无法解析（百度网盘：链接已失效）");
     }
 
     #[test]

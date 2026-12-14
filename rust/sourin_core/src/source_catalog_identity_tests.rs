@@ -227,11 +227,9 @@ async fn bootstrap_repairs_saved_origins_and_edits_updates_and_restart_stay_isol
 
     let state = AppState::bootstrap(dir.clone()).await.unwrap();
     let repaired = load(&dir);
-    // Bootstrap also installs the shipped demo.js. It must remain an
-    // independent local origin, alongside all repaired fixture identities.
     assert_provider_groups(&repaired, &[
         &["local-alpha"], &["local-beta"], &["remote-alpha"], &["remote-beta"],
-        &["local-tv-a"], &["local-tv-b"], &["remote-tv-a", "remote-tv-b"], &["demo"],
+        &["local-tv-a"], &["local-tv-b"], &["remote-tv-a", "remote-tv-b"],
     ]);
     assert_eq!(source(&repaired, "remote-tv-a").provider_ids.len(), 2);
     assert_eq!(source(&repaired, "local-beta").name, "local-beta");
@@ -278,7 +276,7 @@ async fn catalog_read_and_mutation_repair_saved_groups_and_failed_save_keeps_ori
     std::fs::remove_dir(dir.join("source-catalog.json.tmp")).unwrap();
     let value = command_get(&state).unwrap();
     let displayed: SourceCatalog = serde_json::from_value(value).unwrap();
-    assert_provider_groups(&displayed, &[&["alpha"], &["beta"], &["demo"]]);
+    assert_provider_groups(&displayed, &[&["alpha"], &["beta"]]);
     assert_eq!(load(&dir).origins, displayed.origins);
     save(&dir, &old).unwrap();
     command_set_origin(&state, &serde_json::json!({

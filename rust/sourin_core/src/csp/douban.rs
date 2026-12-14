@@ -117,6 +117,7 @@ pub const COVER_REFERER: &str = "https://m.douban.com/";
 pub const COVER_UA: &str = MSG_UA;
 
 const API: &str = "https://m.douban.com/rexxar/api/v2";
+pub const PAGE_SIZE: u32 = 50;
 
 const LIST_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const LIST_CACHE_MAX_ENTRIES: usize = 256;
@@ -129,24 +130,33 @@ const BACKDROP_CACHE_MAX_ENTRIES: usize = 512;
 
 /// 默认分类（均为 m.douban.com 实测稳定 HTTP 200 的 subject_collection 集合）
 pub const CATS: &[(&str, &str)] = &[
-    ("movie_hot", "热播电影"),
-    ("tv_hot", "热播剧集"),
-    ("show_hot", "热播综艺"),
-    ("tv_animation", "热门动漫"),
+    ("movie_hot_gaia", "热播电影"),
+    ("movie_showing", "正在热映"),
+    ("movie_latest", "最新电影"),
     ("movie_top250", "豆瓣高分"),
-    ("tv_chinese_best_weekly", "华语口碑"),
-    ("tv_global_best_weekly", "全球口碑"),
+    ("tv_hot", "热播剧集"),
+    ("tv_domestic", "国产剧"),
+    ("tv_american", "美剧"),
+    ("tv_korean", "韩剧"),
+    ("tv_japanese", "日剧"),
+    ("tv_animation", "热门动漫"),
+    ("show_hot", "热门综艺"),
+    ("tv_documentary", "纪录片"),
 ];
 
 /// 旧分类 ID 到新 subject_collection ID 的兼容映射
 pub fn legacy_collection_id(tid: &str) -> Option<&'static str> {
     match tid {
         "hot_gaia" => Some("movie_hot_gaia"),
+        "movie_hot" => Some("movie_hot"),
         "anime_hot" => Some("tv_animation"),
-        "movie" => Some("movie_hot"),
+        "movie" => Some("movie_hot_gaia"),
         "tv" => Some("tv_hot"),
         "rank_list_movie" => Some("movie_top250"),
         "rank_list_tv" => Some("tv_chinese_best_weekly"),
+        "tv_chinese_best_weekly" => Some("tv_chinese_best_weekly"),
+        "tv_global_best_weekly" => Some("tv_global_best_weekly"),
+        "tv_variety_show" => Some("tv_variety_show"),
         _ => None,
     }
 }
@@ -168,10 +178,10 @@ pub fn request_of(tid: &str, page: u32, tag: &str) -> Option<(String, &'static s
     if !known {
         return None;
     }
-    let start = page.saturating_sub(1) * 20;
+    let start = page.saturating_sub(1) * PAGE_SIZE;
     let v = collection_value(tid, tag);
     let url = format!(
-        "{API}/subject_collection/{}/items?start={start}&count=20",
+        "{API}/subject_collection/{}/items?start={start}&count={PAGE_SIZE}",
         urlencoding::encode(&v)
     );
     Some((url, "subject_collection_items"))
@@ -179,7 +189,20 @@ pub fn request_of(tid: &str, page: u32, tag: &str) -> Option<(String, &'static s
 
 /// 首页预取 URL（与首分类保持一致以复用进程级缓存）
 pub fn home_prefetch_url() -> String {
-    format!("{API}/subject_collection/movie_hot/items?start=0&count=20")
+    format!("{API}/subject_collection/movie_hot_gaia/items?start=0&count={PAGE_SIZE}")
+}
+
+/// 从豆瓣分页响应中提取 `total` 并计算 `page_count`
+pub fn pagination_of(v: &Value, page_size: u32) -> (Option<u32>, Option<u64>) {
+    let total = v.get("total").and_then(|t| t.as_u64());
+    let page_count = match (total, page_size as u64) {
+        (Some(0), ps) if ps > 0 => Some(0),
+        (Some(total), ps) if ps > 0 => {
+            Some(((total + ps - 1) / ps).min(u32::MAX as u64) as u32)
+        }
+        _ => None,
+    };
+    (page_count, total)
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -755,7 +778,6 @@ impl CspSite for Douban {
         let categories = cats_of_homepage(&Self::home_page_of(ext));
         let items = match self.get_json_cached(&home_prefetch_url()).await {
             Ok(v) => items_of(&v, "subject_collection_items", "首页预取")
-                .map(|l| l.into_iter().take(20).collect())
                 .unwrap_or_default(),
             Err(_) => Vec::new(),
         };
@@ -776,12 +798,12 @@ impl CspSite for Douban {
         })?;
         let v = self.get_json_cached(&url).await?;
         let items = items_of(&v, key, &format!("分类 {tid} 第 {page} 页"))?;
+        let (page_count, total) = pagination_of(&v, PAGE_SIZE);
         Ok(CspList {
             items,
             page,
-            // 豆瓣这三类接口**不给总页数/total**（实测响应里没有）⇒ 如实 None，不编
-            page_count: None,
-            total: None,
+            page_count,
+            total,
         })
     }
 
@@ -844,34 +866,39 @@ mod tests {
 
     #[test]
     fn cats_are_positionally_paired() {
-        assert_eq!(CATS.len(), 7);
+        assert_eq!(CATS.len(), 12);
         assert_eq!(
             CATS,
             &[
-                ("movie_hot", "热播电影"),
-                ("tv_hot", "热播剧集"),
-                ("show_hot", "热播综艺"),
-                ("tv_animation", "热门动漫"),
+                ("movie_hot_gaia", "热播电影"),
+                ("movie_showing", "正在热映"),
+                ("movie_latest", "最新电影"),
                 ("movie_top250", "豆瓣高分"),
-                ("tv_chinese_best_weekly", "华语口碑"),
-                ("tv_global_best_weekly", "全球口碑"),
+                ("tv_hot", "热播剧集"),
+                ("tv_domestic", "国产剧"),
+                ("tv_american", "美剧"),
+                ("tv_korean", "韩剧"),
+                ("tv_japanese", "日剧"),
+                ("tv_animation", "热门动漫"),
+                ("show_hot", "热门综艺"),
+                ("tv_documentary", "纪录片"),
             ]
         );
     }
 
     #[test]
     fn request_shape_matches_live_readings() {
-        let (u, k) = request_of("movie_hot", 1, "").unwrap();
+        let (u, k) = request_of("movie_hot_gaia", 1, "").unwrap();
         assert_eq!(
             u,
-            "https://m.douban.com/rexxar/api/v2/subject_collection/movie_hot/items?start=0&count=20"
+            "https://m.douban.com/rexxar/api/v2/subject_collection/movie_hot_gaia/items?start=0&count=50"
         );
         assert_eq!(k, "subject_collection_items");
         assert!(!u.contains("apikey="), "m.douban.com 接口无需 apikey：{u}");
 
         let (u2, k2) = request_of("tv_hot", 1, "").unwrap();
         assert!(
-            u2.contains("https://m.douban.com/rexxar/api/v2/subject_collection/tv_hot/items?start=0&count=20"),
+            u2.contains("https://m.douban.com/rexxar/api/v2/subject_collection/tv_hot/items?start=0&count=50"),
             "{u2}"
         );
         assert_eq!(k2, "subject_collection_items");
@@ -879,15 +906,19 @@ mod tests {
         // 旧分类 ID 兼容映射
         for (legacy, target) in [
             ("hot_gaia", "movie_hot_gaia"),
+            ("movie_hot", "movie_hot"),
             ("anime_hot", "tv_animation"),
-            ("movie", "movie_hot"),
+            ("movie", "movie_hot_gaia"),
             ("tv", "tv_hot"),
             ("rank_list_movie", "movie_top250"),
             ("rank_list_tv", "tv_chinese_best_weekly"),
+            ("tv_chinese_best_weekly", "tv_chinese_best_weekly"),
+            ("tv_global_best_weekly", "tv_global_best_weekly"),
+            ("tv_variety_show", "tv_variety_show"),
         ] {
             let (url, key) = request_of(legacy, 1, "").unwrap();
             assert!(
-                url.contains(&format!("/subject_collection/{target}/items?start=0&count=20")),
+                url.contains(&format!("/subject_collection/{target}/items?start=0&count=50")),
                 "{legacy} -> {url}"
             );
             assert_eq!(key, "subject_collection_items");
@@ -896,18 +927,33 @@ mod tests {
         let (u5b, _) = request_of("rank_list_tv", 1, "tv_chinese_best_weekly").unwrap();
         assert!(u5b.contains("/subject_collection/tv_chinese_best_weekly/items?"), "{u5b}");
 
-        // 分页：start = (page-1)*20
+        // 分页：start = (page-1)*50
         let (u6, _) = request_of("hot_gaia", 3, "").unwrap();
-        assert!(u6.contains("start=40&count=20"), "{u6}");
+        assert!(u6.contains("start=100&count=50"), "{u6}");
 
         // 未知分类 ⇒ None
         assert!(request_of("不存在", 1, "").is_none());
 
-        // 首页预取走 m.douban.com movie_hot
+        // 首页预取走 m.douban.com movie_hot_gaia
         assert_eq!(
             home_prefetch_url(),
-            "https://m.douban.com/rexxar/api/v2/subject_collection/movie_hot/items?start=0&count=20"
+            "https://m.douban.com/rexxar/api/v2/subject_collection/movie_hot_gaia/items?start=0&count=50"
         );
+    }
+
+    #[test]
+    fn pagination_parses_total_and_computes_page_count() {
+        let v: Value = serde_json::from_str(r#"{"total": 353, "count": 50}"#).unwrap();
+        assert_eq!(pagination_of(&v, PAGE_SIZE), (Some(8), Some(353)));
+
+        let exact: Value = serde_json::from_str(r#"{"total": 250}"#).unwrap();
+        assert_eq!(pagination_of(&exact, PAGE_SIZE), (Some(5), Some(250)));
+
+        let zero: Value = serde_json::from_str(r#"{"total": 0}"#).unwrap();
+        assert_eq!(pagination_of(&zero, PAGE_SIZE), (Some(0), Some(0)));
+
+        let missing: Value = serde_json::from_str(r#"{"subject_collection_items": []}"#).unwrap();
+        assert_eq!(pagination_of(&missing, PAGE_SIZE), (None, None));
     }
 
     #[test]
@@ -1040,26 +1086,27 @@ mod tests {
 
     #[test]
     fn homepage_trims_categories_in_order() {
-        assert_eq!(cats_of_homepage("").len(), 7);
-        let three = cats_of_homepage("tv_animation,movie_top250,movie_hot");
+        assert_eq!(cats_of_homepage("").len(), 12);
+        let three = cats_of_homepage("tv_animation,movie_top250,movie_hot_gaia");
         assert_eq!(three.len(), 3);
         assert_eq!(
             three.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
-            vec!["movie_hot", "tv_animation", "movie_top250"],
+            vec!["movie_hot_gaia", "movie_top250", "tv_animation"],
         );
-        assert_eq!(cats_of_homepage("  , ,  ").len(), 7);
+        assert_eq!(cats_of_homepage("  , ,  ").len(), 12);
         assert_eq!(cats_of_homepage("不存在的key").len(), 0);
     }
 
     #[test]
     fn collection_defaults_per_category() {
+        assert_eq!(collection_value("movie_hot_gaia", ""), "movie_hot_gaia");
         assert_eq!(collection_value("movie_hot", ""), "movie_hot");
         assert_eq!(collection_value("tv_hot", ""), "tv_hot");
         assert_eq!(collection_value("show_hot", ""), "show_hot");
         assert_eq!(collection_value("tv_animation", ""), "tv_animation");
         assert_eq!(collection_value("hot_gaia", ""), "movie_hot_gaia");
         assert_eq!(collection_value("anime_hot", ""), "tv_animation");
-        assert_eq!(collection_value("movie", ""), "movie_hot");
+        assert_eq!(collection_value("movie", ""), "movie_hot_gaia");
         assert_eq!(collection_value("tv", ""), "tv_hot");
         assert_eq!(collection_value("rank_list_movie", ""), "movie_top250");
         assert_eq!(collection_value("rank_list_tv", ""), "tv_chinese_best_weekly");
@@ -1222,7 +1269,7 @@ mod tests {
             home.items.len(),
             home.items.first().map(|i| i.title.clone()).unwrap_or_default()
         );
-        assert_eq!(home.categories.len(), 7);
+        assert_eq!(home.categories.len(), 12);
         let mut ok = 0;
         for c in &home.categories {
             match s.list(&c.id, 1, "").await {

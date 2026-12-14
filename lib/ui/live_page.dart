@@ -86,6 +86,8 @@ import '../core/app_log.dart';
 //      re-export 了它（analyze 会报 unnecessary_import）
 import '../core/sourin_api.dart';
 import '../core/live_stream_loader.dart';
+import '../core/provider_display.dart';
+import '../core/source_origin_display.dart';
 import '../core/stream_prepare.dart';
 import '../core/ui_prefs.dart';
 // ★ 为 `ShellScope` / `AppTab`（task-42 的双来源门控）——
@@ -114,6 +116,7 @@ import 'widgets/app_loading.dart';
 import 'widgets/live_embedded_player.dart';
 import 'widgets/motion_prefs.dart';
 import 'widgets/overlay_motion.dart' show showAppDialog;
+import 'widgets/source_origin_badge.dart';
 import '../design/icons/app_icons.dart';
 
 /// Observes the production roundtrip without equating pop with restoration.
@@ -895,6 +898,7 @@ class LivePageState extends State<LivePage> {
   void initState() {
     super.initState();
     widget.visible?.addListener(_onVisibilityChanged);
+    unawaited(SourceOriginRegistry.refresh());
     /*
      * ★★★ 注册**硬件键盘** handler（task-42 的真正修法）
      *
@@ -3875,8 +3879,22 @@ class LivePageState extends State<LivePage> {
             LiveQualityOption(value: s.url, label: s.displayName),
       ],
       onQualityChanged: (o) {
-        final picked = _streams.where((s) => s.url == o.value).firstOrNull;
-        if (picked == null || picked.url == _stream?.url) return;
+        final picked = _streams
+                .where(
+                  (s) =>
+                      s.isPlayable &&
+                      s.url == o.value &&
+                      s.displayName == o.label,
+                )
+                .firstOrNull ??
+            _streams
+                .where((s) => s.isPlayable && s.url == o.value)
+                .firstOrNull;
+        if (picked == null ||
+            (picked.url == _stream?.url &&
+                picked.displayName == _stream?.displayName)) {
+          return;
+        }
         debugPrint('[LIVE] 切清晰度：${picked.displayName}');
         _selectLiveLine(picked);
       },
@@ -4291,7 +4309,7 @@ class LivePageState extends State<LivePage> {
   /// ```
   Widget _buildListHeader() {
     return Padding(
-      padding: const EdgeInsets.only(bottom: Sp.x2),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
       child: LiveSearchField(
         controller: _searchCtrl,
         query: _searchQuery,
@@ -6751,6 +6769,14 @@ class _ChannelTileState extends State<_ChannelTile> {
     final palette = miuix.MiuixTheme.of(context).colors;
     final channel = widget.channel;
     final active = widget.active;
+    final rawTag = widget.tag?.trim() ?? '';
+    final displaySource = rawTag.isEmpty
+        ? null
+        : chineseSourceNameFor(rawTag, providerId: widget.provider);
+    final platformGroup = channel.group?.trim() ?? '';
+    final showPlatformGroup = platformGroup.isNotEmpty &&
+        platformGroup != displaySource &&
+        platformGroup != rawTag;
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: Semantics(
@@ -6793,18 +6819,49 @@ class _ChannelTileState extends State<_ChannelTile> {
                 ),
                 const SizedBox(width: Sp.x3),
                 Expanded(
-                  child: Text(
-                    channel.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: FontSizes.sm,
-                      fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                      color: active ? palette.primary : palette.onSurface,
-                    ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        channel.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: FontSizes.sm,
+                          fontWeight:
+                              active ? FontWeight.w600 : FontWeight.w400,
+                          color: active ? palette.primary : palette.onSurface,
+                        ),
+                      ),
+                      if (showPlatformGroup)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            platformGroup,
+                            key: ValueKey(
+                              'live-channel-platform-${widget.provider}-${channel.id}',
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: palette.onSurfaceVariantSummary,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
-                if (widget.tag?.isNotEmpty ?? false) ...[
+                Padding(
+                  padding: const EdgeInsets.only(left: Sp.x1),
+                  child: SourceOriginBadge.forProvider(
+                    widget.provider,
+                    compact: true,
+                    maxWidth: 72,
+                  ),
+                ),
+                if (displaySource != null && displaySource.isNotEmpty) ...[
                   const SizedBox(width: Sp.x2),
                   miuix.MiuixBadge(
                     containerColor: palette.surfaceContainerHigh,
@@ -6812,7 +6869,7 @@ class _ChannelTileState extends State<_ChannelTile> {
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 64),
                       child: Text(
-                        widget.tag!,
+                        displaySource,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -7235,14 +7292,17 @@ class LiveSearchField extends StatelessWidget {
                   fontSize: FontSizes.sm,
                   color: colors.onSurfaceVariant,
                 ),
-                prefixIcon: Icon(
-                  AppIcons.search,
-                  size: 18,
-                  color: colors.onSurfaceVariant,
+                prefixIcon: Padding(
+                  padding: const EdgeInsets.only(left: 10, right: 6),
+                  child: Icon(
+                    AppIcons.search,
+                    size: 18,
+                    color: colors.onSurfaceVariant,
+                  ),
                 ),
                 prefixIconConstraints: const BoxConstraints(
-                  minWidth: 36,
-                  minHeight: 36,
+                  minWidth: 34,
+                  minHeight: 34,
                 ),
                 suffixIcon: searching
                     ? ui.IconButton(

@@ -57,6 +57,7 @@ import '../core/ffi.dart';
 import '../core/provider_display.dart';
 import '../core/sourin_api.dart';
 import '../core/source_discovery.dart';
+import '../core/media_badge_formatter.dart';
 import '../core/source_health.dart';
 import '../core/source_origin_display.dart';
 import '../core/title_match.dart';
@@ -1590,23 +1591,19 @@ class _ResultGroup extends StatelessWidget {
                     ),
                   ),
                   itemCount: group.items.length,
-                  itemBuilder: (_, i) => PosterCard(
-                    title: group.items[i].title,
-                    cover: group.items[i].cover,
-                    subtitle:
-                        PosterCard.releaseStatusFor(
-                              note: group.items[i].note,
-                            ) ==
-                            null
-                        ? group.items[i].note
-                        : null,
-                    releaseStatus: PosterCard.releaseStatusFor(
-                      note: group.items[i].note,
-                    ),
-                    width: Layout.cellWidthFor(band, cols),
-                    titleLines: 1,
-                    onTap: () => onOpen(group.items[i]),
-                  ),
+                  itemBuilder: (_, i) {
+                    final item = group.items[i];
+                    final statusBadge = formatMediaStatusBadge(item);
+                    return PosterCard(
+                      title: item.title,
+                      cover: item.cover,
+                      subtitle: statusBadge == null ? item.note : null,
+                      releaseStatus: statusBadge,
+                      width: Layout.cellWidthFor(band, cols),
+                      titleLines: 1,
+                      onTap: () => onOpen(item),
+                    );
+                  },
                 ),
               ),
             ],

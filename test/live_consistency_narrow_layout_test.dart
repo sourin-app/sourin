@@ -1,7 +1,16 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sourin_spike/core/disk_cache.dart';
+import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/core/source_origin_display.dart';
+import 'package:sourin_spike/core/sourin_api.dart';
+import 'package:sourin_spike/core/ui_prefs.dart';
+import 'package:sourin_spike/ui/app_scaffold.dart';
+import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/live_page.dart';
 import 'package:sourin_spike/ui/widgets/live_embedded_player.dart';
 import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
+import 'package:sourin_spike/ui/widgets/source_origin_badge.dart';
 
 /// 第 16/17 项的布局守卫：内嵌直播控制条在窄窗口下不许把控件挤出可视区。
 ///
@@ -72,4 +81,98 @@ void main() {
       },
     );
   }
+
+  testWidgets('live page right panel search field has outer padding and channel tile shows origin badge & platform', (
+    tester,
+  ) async {
+    final prevSkip = debugSkipPlayerCreation;
+    final prevGroupsFetcher = LivePageState.debugLiveGroupsFetcher;
+    debugSkipPlayerCreation = true;
+    DiskCache.debugResetForTest(null);
+    UiPrefs.debugResetForTest(<String, String>{});
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1200, 720);
+    addTearDown(() {
+      debugSkipPlayerCreation = prevSkip;
+      LivePageState.debugLiveGroupsFetcher = prevGroupsFetcher;
+      DiskCache.debugResetForTest(null);
+      UiPrefs.debugResetForTest(<String, String>{});
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    SourceOriginRegistry.debugSetCatalog(
+      const SourceCatalog(
+        origins: [
+          SourceOrigin(
+            id: 'sub_demo',
+            name: '示例订阅',
+            kind: 'tvbox',
+            primaryUrl: 'https://example.com/demo.json',
+            providerIds: ['agg_live_src'],
+          ),
+        ],
+      ),
+    );
+    LivePageState.debugLiveGroupsFetcher = () async => const <LiveGroup>[
+      LiveGroup(
+        provider: 'agg_live_src',
+        providerName: '综合直播源',
+        channels: <LiveChannel>[
+          LiveChannel(
+            id: 'ch-100',
+            name: '体育高清频道',
+            group: '赛事专区',
+          ),
+        ],
+      ),
+    ];
+    final previous = SourinCore.debugCallAsyncTransport;
+    SourinCore.debugCallAsyncTransport = (command, _) async => switch (command) {
+      'get_live_stream' => <dynamic>[
+        {
+          'url': 'https://live.example.com/100.m3u8',
+          'kind': 'hls',
+          'label': '高清',
+          'is_playable': true,
+        },
+      ],
+      'source_catalog_get' => <String, dynamic>{'origins': [], 'groups': []},
+      _ => <dynamic>[],
+    };
+    addTearDown(() {
+      SourinCore.debugCallAsyncTransport = previous;
+      SourceOriginRegistry.debugReset();
+    });
+
+    final theme = AppTheme.themeFor(Brightness.light);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        builder: (_, child) => AppThemeHost(data: theme, child: child!),
+        home: const Scaffold(body: LivePage()),
+      ),
+    );
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    final searchField = find.byKey(const ValueKey('live-search-field'));
+    expect(searchField, findsOneWidget);
+    final searchRect = tester.getRect(searchField);
+    // Search box should not be flush against the right edge of the window.
+    expect(searchRect.right, lessThan(1200 - 8));
+
+    expect(find.text('体育高清频道'), findsWidgets);
+    expect(
+      find.byKey(const ValueKey('live-channel-platform-agg_live_src-ch-100')),
+      findsOneWidget,
+    );
+    expect(find.byType(SourceOriginBadge), findsWidgets);
+    expect(find.text('示例订阅'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
 }

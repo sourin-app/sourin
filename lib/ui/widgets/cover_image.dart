@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+
+import '../../core/cover_disk_cache.dart';
 
 final _doubanImageHost = RegExp(r'^img[0-9]*\.(?:doubanio|douban)\.com$');
 const _doubanCoverHeaders = <String, String>{
@@ -13,6 +16,11 @@ const _doubanCoverHeaders = <String, String>{
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
 };
+
+/// Maximum concurrent cover image downloads per remote host.
+const int kCoverHostConcurrencyLimit = 6;
+
+final _doubanRawSegment = RegExp(r'(^|/)raw(/|$)');
 
 /// Upgrades Douban thumbnail poster paths (`s/m/l_ratio_poster`) to `raw`
 /// original resolution for large hero banners while preserving non-Douban URLs.
@@ -35,6 +43,78 @@ String upgradeDoubanCoverUrl(String url) {
     }
   }
   return trimmed;
+}
+
+/// Builds the Douban cover fallback chain (`raw -> l_ratio_poster -> m_ratio_poster`).
+/// Non-Douban URLs return a single-element list.
+List<String> doubanCoverFallbackUrls(String url) {
+  final trimmed = url.trim();
+  if (trimmed.isEmpty) return const <String>[];
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      !_doubanImageHost.hasMatch(uri.host)) {
+    return <String>[trimmed];
+  }
+  final chain = <String>[trimmed];
+  void addUnique(String candidate) {
+    if (candidate.isNotEmpty && !chain.contains(candidate)) {
+      chain.add(candidate);
+    }
+  }
+
+  if (_doubanRawSegment.hasMatch(uri.path)) {
+    addUnique(trimmed.replaceFirst('/raw/', '/l_ratio_poster/'));
+    addUnique(trimmed.replaceFirst('/raw/', '/m_ratio_poster/'));
+  } else if (trimmed.contains('l_ratio_poster')) {
+    addUnique(trimmed.replaceFirst('l_ratio_poster', 'm_ratio_poster'));
+  }
+  return chain;
+}
+
+class _HostBucket {
+  int inFlight = 0;
+  final Queue<Completer<void>> waiters = Queue<Completer<void>>();
+}
+
+/// Per-host bounded concurrency limiter to avoid CDN rate limiting.
+class CoverHostConcurrencyLimiter {
+  CoverHostConcurrencyLimiter({this.maxPerHost = kCoverHostConcurrencyLimit})
+    : assert(maxPerHost > 0);
+
+  static final CoverHostConcurrencyLimiter shared =
+      CoverHostConcurrencyLimiter();
+
+  final int maxPerHost;
+  final Map<String, _HostBucket> _buckets = <String, _HostBucket>{};
+
+  Future<T> run<T>(String host, Future<T> Function() action) async {
+    final key = host.toLowerCase();
+    final bucket = _buckets.putIfAbsent(key, _HostBucket.new);
+    if (bucket.inFlight >= maxPerHost) {
+      final waiter = Completer<void>();
+      bucket.waiters.addLast(waiter);
+      await waiter.future;
+    }
+    bucket.inFlight++;
+    try {
+      return await action();
+    } finally {
+      bucket.inFlight--;
+      if (bucket.waiters.isNotEmpty) {
+        bucket.waiters.removeFirst().complete();
+      } else if (bucket.inFlight == 0) {
+        _buckets.remove(key);
+      }
+    }
+  }
+
+  @visibleForTesting
+  int inFlightForHost(String host) => _buckets[host.toLowerCase()]?.inFlight ?? 0;
+
+  @visibleForTesting
+  int queuedForHost(String host) =>
+      _buckets[host.toLowerCase()]?.waiters.length ?? 0;
 }
 Map<String, String>? _coverHeaders(String url) {
   final uri = Uri.tryParse(url);
@@ -172,9 +252,73 @@ class _CoverNetworkImage extends ImageProvider<NetworkImage>
     StreamController<ImageChunkEvent> chunks,
   ) async {
     try {
-      final uri = Uri.base.resolve(key.url);
+      if (CoverDiskCache.instance.isEnabled) {
+        final cachedBytes = await CoverDiskCache.instance.get(key.url);
+        if (cachedBytes != null && cachedBytes.isNotEmpty) {
+          final cachedBuffer = await ui.ImmutableBuffer.fromUint8List(
+            cachedBytes,
+          );
+          try {
+            if (cachedBytes.length <= 4096) {
+              await _rejectTransparentSentinel(cachedBuffer);
+            }
+            return await decode(cachedBuffer);
+          } catch (_) {
+            cachedBuffer.dispose();
+            unawaited(CoverDiskCache.instance.remove(key.url));
+          }
+        }
+      }
+
+      final candidates = doubanCoverFallbackUrls(key.url);
+      final urls = candidates.isEmpty ? <String>[key.url] : candidates;
+      Object? lastError;
+      StackTrace? lastStack;
+
+      for (final candidateUrl in urls) {
+        try {
+          final bytes = await _downloadCandidate(candidateUrl, chunks);
+          final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+          try {
+            // Real posters do not need an additional pixel decode. Tiny CDN
+            // sentinels are small responses; inspect their intrinsic size before
+            // ResizeImage can turn a large, valid poster into a small thumbnail.
+            if (bytes.length <= 4096) await _rejectTransparentSentinel(buffer);
+            final codec = await decode(buffer);
+            if (CoverDiskCache.instance.isEnabled) {
+              unawaited(CoverDiskCache.instance.put(key.url, bytes));
+            }
+            return codec;
+          } catch (_) {
+            buffer.dispose();
+            rethrow;
+          }
+        } catch (error, stack) {
+          lastError = error;
+          lastStack = stack;
+        }
+      }
+      Error.throwWithStackTrace(
+        lastError ?? StateError('Cover image download failed'),
+        lastStack ?? StackTrace.current,
+      );
+    } catch (_) {
+      scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
+      rethrow;
+    } finally {
+      unawaited(chunks.close());
+    }
+  }
+
+  Future<Uint8List> _downloadCandidate(
+    String candidateUrl,
+    StreamController<ImageChunkEvent> chunks,
+  ) async {
+    final uri = Uri.base.resolve(candidateUrl);
+    final reqHeaders = _coverHeaders(candidateUrl);
+    return CoverHostConcurrencyLimiter.shared.run(uri.host, () async {
       final request = await _open(uri);
-      headers?.forEach((name, value) => request.headers.set(name, value));
+      reqHeaders?.forEach((name, value) => request.headers.set(name, value));
       final response = await request.close().timeout(
         _networkWait,
         onTimeout: () {
@@ -196,23 +340,8 @@ class _CoverNetworkImage extends ImageProvider<NetworkImage>
       }
       final bytes = await _readResponse(response, chunks);
       if (bytes.isEmpty) throw StateError('Cover image response is empty');
-      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-      try {
-        // Real posters do not need an additional pixel decode. Tiny CDN
-        // sentinels are small responses; inspect their intrinsic size before
-        // ResizeImage can turn a large, valid poster into a small thumbnail.
-        if (bytes.length <= 4096) await _rejectTransparentSentinel(buffer);
-      } catch (_) {
-        buffer.dispose();
-        rethrow;
-      }
-      return await decode(buffer);
-    } catch (_) {
-      scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
-      rethrow;
-    } finally {
-      unawaited(chunks.close());
-    }
+      return bytes;
+    });
   }
 
   @override
@@ -438,6 +567,7 @@ Image coverImage(
   required String url,
   required double layoutWidth,
   BoxFit? fit,
+  AlignmentGeometry alignment = Alignment.center,
   ImageFrameBuilder? frameBuilder,
   ImageLoadingBuilder? loadingBuilder,
   ImageErrorWidgetBuilder? errorBuilder,
@@ -470,6 +600,7 @@ Image coverImage(
         _CoverNetworkImage(effectiveUrl),
       ),
       fit: fit,
+      alignment: alignment,
       frameBuilder: frameBuilder,
       loadingBuilder: loadingBuilder,
       errorBuilder: errorBuilder,
@@ -479,6 +610,7 @@ Image coverImage(
   return Image.network(
     effectiveUrl,
     fit: fit,
+    alignment: alignment,
     cacheWidth: cacheWidth,
     cacheHeight: cacheHeight,
     frameBuilder: frameBuilder,

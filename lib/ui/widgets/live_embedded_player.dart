@@ -614,6 +614,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
    * ```
    */
   bool _controlsVisible = true;
+  bool _qualityMenuOpen = false;
   Timer? _hideTimer;
 
   /// 无交互多久后收起控件（只影响观感，不影响判据）
@@ -634,6 +635,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
   /// 起一个**一次性**隐藏计时（已卸载/已 dispose 则什么都不做）
   void _armHideTimer() {
     _hideTimer?.cancel();
+    if (_qualityMenuOpen) return;
     _hideTimer = Timer(_controlsHideDelay, () {
       if (!mounted || _disposed) return;
       /*
@@ -647,9 +649,22 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
         debugPrint('[LIVE] 暂停中 ⇒ 控件不自动收起');
         return;
       }
+      if (_qualityMenuOpen) return;
       if (!_controlsVisible) return;
       setState(() => _controlsVisible = false);
     });
+  }
+
+  void _onQualityMenuOpenChanged(bool open) {
+    _qualityMenuOpen = open;
+    if (open) {
+      _hideTimer?.cancel();
+      if (!_controlsVisible && mounted) {
+        setState(() => _controlsVisible = true);
+      }
+    } else if (mounted && !_disposed) {
+      _armHideTimer();
+    }
   }
 
   /// 控件层的"可见 + 可点"包装（见 [_controlsVisible] 的长注释）
@@ -2806,11 +2821,16 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
       for (final o in widget.qualityOptions)
         if (o.selectable) o,
     ];
+    final streamUrl = widget.stream?.url;
+    final streamLabel = widget.stream?.displayName;
     final currentQuality = selectableQuality.firstWhere(
-      (o) => o.value == widget.stream?.url,
-      orElse: () => selectableQuality.isEmpty
-          ? const LiveQualityOption(value: '', label: '')
-          : selectableQuality.first,
+      (o) => o.value == streamUrl && o.label == streamLabel,
+      orElse: () => selectableQuality.firstWhere(
+        (o) => o.value == streamUrl,
+        orElse: () => selectableQuality.isEmpty
+            ? const LiveQualityOption(value: '', label: '')
+            : selectableQuality.first,
+      ),
     );
 
     /*
@@ -3064,6 +3084,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
                       qualityOptions: selectableQuality,
                       currentQuality: currentQuality,
                       onQualityChanged: widget.onQualityChanged,
+                      onQualityMenuOpenChanged: _onQualityMenuOpenChanged,
                     ),
                   ),
                 ),
@@ -3278,6 +3299,7 @@ class _EmbedBar extends StatelessWidget {
     required this.qualityOptions,
     required this.currentQuality,
     required this.onQualityChanged,
+    this.onQualityMenuOpenChanged,
   });
 
   final bool playing;
@@ -3305,6 +3327,7 @@ class _EmbedBar extends StatelessWidget {
   final LiveQualityOption currentQuality;
 
   final ValueChanged<LiveQualityOption>? onQualityChanged;
+  final ValueChanged<bool>? onQualityMenuOpenChanged;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -3382,12 +3405,13 @@ class _EmbedBar extends StatelessWidget {
              * ★ 关键：`qualityOptions` 传进来时**已经筛过**（见 build 顶部），
              *   所以这里只需要判 `length >= 2` ⇒ 不够就不画。
              */
-        if (qualityOptions.length >= 2) ...[
+        if (qualityOptions.isNotEmpty) ...[
           const SizedBox(width: Sp.x2),
           _LiveQualityButton(
             options: qualityOptions,
             current: currentQuality,
             onPick: (o) => onQualityChanged?.call(o),
+            onMenuOpenChanged: onQualityMenuOpenChanged,
           ),
         ],
       ],
@@ -3447,11 +3471,13 @@ class _LiveQualityButton extends StatefulWidget {
     required this.options,
     required this.current,
     required this.onPick,
+    this.onMenuOpenChanged,
   });
 
   final List<LiveQualityOption> options;
   final LiveQualityOption current;
   final ValueChanged<LiveQualityOption> onPick;
+  final ValueChanged<bool>? onMenuOpenChanged;
 
   @override
   State<_LiveQualityButton> createState() => _LiveQualityButtonState();
@@ -3475,10 +3501,16 @@ class _LiveQualityButtonState extends State<_LiveQualityButton> {
             as RenderBox?;
     if (box == null || overlay == null) return;
     final choices = List<LiveQualityOption>.of(widget.options);
-    final selectedIndex = choices.indexWhere(
-      (o) => o.value == widget.current.value,
+    var selectedIndex = choices.indexWhere(
+      (o) =>
+          o.value == widget.current.value && o.label == widget.current.label,
     );
+    if (selectedIndex < 0) {
+      selectedIndex = choices.indexWhere((o) => o.value == widget.current.value);
+    }
+    final isSingle = choices.length == 1;
     _menuOpen = true;
+    widget.onMenuOpenChanged?.call(true);
     _focus.requestFocus();
     try {
       final selected = await showAppMenu<int>(
@@ -3503,21 +3535,46 @@ class _LiveQualityButtonState extends State<_LiveQualityButton> {
                   ),
                   const SizedBox(width: 4),
                   Flexible(
-                    child: Text(
-                      option.label,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: FontSizes.cap),
-                    ),
+                    child: isSingle
+                        ? Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                option.label.isEmpty ? '默认清晰度' : option.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: FontSizes.cap),
+                              ),
+                              const Text(
+                                '当前唯一清晰度',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: Colors.grey,
+                                ),
+                              ),
+                            ],
+                          )
+                        : Text(
+                            option.label,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: FontSizes.cap),
+                          ),
                   ),
                 ],
               ),
             ),
         ],
       );
-      if (mounted && selected != null) widget.onPick(choices[selected]);
+      if (mounted && selected != null && !isSingle) {
+        widget.onPick(choices[selected]);
+      }
     } finally {
       _menuOpen = false;
+      widget.onMenuOpenChanged?.call(false);
       if (mounted) _focus.requestFocus();
     }
   }
@@ -3525,7 +3582,9 @@ class _LiveQualityButtonState extends State<_LiveQualityButton> {
   @override
   Widget build(BuildContext context) => Builder(
     builder: (anchor) => ui.Tooltip(
-      message: '清晰度',
+      message: widget.options.length == 1
+          ? '清晰度（${widget.current.label.isEmpty ? '默认' : widget.current.label}）'
+          : '清晰度',
       child: AppInkWell(
         focusNode: _focus,
         onTap: () => _showMenu(anchor),

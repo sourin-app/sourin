@@ -36,6 +36,7 @@
 //   "某一路源在某个窗口下上下黑了多少像素"属于片源属性，必须真机看。
 // ```
 
+import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -223,6 +224,122 @@ void main() {
           reason: '★ $tag 下静音按钮不可命中');
     });
   }
+
+  group('清晰度按钮交互（单清晰度提示与多清晰度切换）', () {
+    late bool previousSkipPlayerCreation;
+
+    setUp(() {
+      previousSkipPlayerCreation = debugSkipPlayerCreation;
+      debugSkipPlayerCreation = true;
+    });
+
+    tearDown(() {
+      debugSkipPlayerCreation = previousSkipPlayerCreation;
+    });
+
+    Future<void> pumpMenu(WidgetTester t) async {
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      await t.pump();
+      await t.pump();
+    }
+
+    testWidgets('多清晰度时点击 HQ 弹出列表并触发 onQualityChanged', (t) async {
+      t.view.devicePixelRatio = 1.0;
+      t.view.physicalSize = const Size(640, 360);
+      addTearDown(() {
+        t.view.resetPhysicalSize();
+        t.view.resetDevicePixelRatio();
+      });
+
+      LiveQualityOption? picked;
+      const options = <LiveQualityOption>[
+        LiveQualityOption(value: 'https://live.example.com/hd.m3u8', label: '超清'),
+        LiveQualityOption(value: 'https://live.example.com/sd.m3u8', label: '高清'),
+      ];
+
+      await t.pumpWidget(
+        _host(
+          LiveEmbeddedPlayer(
+            stream: null,
+            title: '多清晰度测试',
+            qualityOptions: options,
+            onQualityChanged: (o) => picked = o,
+          ),
+        ),
+      );
+      await t.pump();
+
+      final hqBtn = find.byIcon(AppIcons.high_quality);
+      expect(hqBtn, findsOneWidget);
+      await t.tap(hqBtn);
+      await pumpMenu(t);
+
+      final secondOpt = find.byKey(
+        const ValueKey('live-quality-opt-1-https://live.example.com/sd.m3u8'),
+      );
+      expect(secondOpt, findsOneWidget);
+      await t.tap(
+        find.ancestor(
+          of: secondOpt,
+          matching: find.byType(miuix.MiuixBasicComponent),
+        ),
+      );
+      await pumpMenu(t);
+
+      expect(picked?.value, 'https://live.example.com/sd.m3u8');
+      expect(picked?.label, '高清');
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pump();
+    });
+
+    testWidgets('单清晰度时 HQ 按钮可见且点击显示当前清晰度说明', (t) async {
+      t.view.devicePixelRatio = 1.0;
+      t.view.physicalSize = const Size(640, 360);
+      addTearDown(() {
+        t.view.resetPhysicalSize();
+        t.view.resetDevicePixelRatio();
+      });
+
+      var pickCalls = 0;
+      const options = <LiveQualityOption>[
+        LiveQualityOption(value: 'https://live.example.com/orig.m3u8', label: '原画'),
+      ];
+
+      await t.pumpWidget(
+        _host(
+          LiveEmbeddedPlayer(
+            stream: null,
+            title: '单清晰度测试',
+            qualityOptions: options,
+            onQualityChanged: (_) => pickCalls++,
+          ),
+        ),
+      );
+      await t.pump();
+
+      final hqBtn = find.byIcon(AppIcons.high_quality);
+      expect(hqBtn, findsOneWidget);
+      await t.tap(hqBtn);
+      await pumpMenu(t);
+
+      expect(find.text('原画'), findsOneWidget);
+      expect(find.text('当前唯一清晰度'), findsOneWidget);
+      await t.tap(
+        find.ancestor(
+          of: find.text('原画'),
+          matching: find.byType(miuix.MiuixBasicComponent),
+        ),
+      );
+      await pumpMenu(t);
+
+      expect(pickCalls, 0);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pump();
+    });
+  });
 }
 
 /// `outer` 是否完整包含 `inner`（容差 0.6px，抗浮点抖动）

@@ -164,7 +164,7 @@ void main() {
       expect(formatLineDuration(600), '10:00');
     });
 
-    test('lineDurationKey：label 优先、quality 兜底、两者皆空留空尾巴', () {
+    test('lineDurationKey：label 优先、quality 兜底、两者皆空回退脱敏 URL', () {
       const a = StreamCandidate(url: 'u', label: '子站A · 线路1');
       expect(
         lineDurationKey(provider: 'tvbox_agg', contentId: 'x', s: a),
@@ -172,9 +172,19 @@ void main() {
       );
       const b = StreamCandidate(url: 'u', quality: '高清');
       expect(lineDurationKey(provider: 'p', contentId: 'i', s: b), 'p:i:高清');
-      const c = StreamCandidate(url: 'u');
-      expect(lineDurationKey(provider: 'p', contentId: 'i', s: c), 'p:i:',
-          reason: '空尾巴 = 认不出线路；_recordLineDuration 对它不记不读');
+      const c = StreamCandidate(
+        url: 'https://cdn.example.com/vod/ep1.m3u8?token=secret#frag',
+      );
+      expect(
+        lineDurationKey(provider: 'p', contentId: 'i', s: c),
+        'p:i:url:cdn.example.com/vod/ep1.m3u8',
+        reason: '无标签无清晰度时应使用脱敏 URL host+path 兜底，不再以空后缀跳过缓存',
+      );
+      const emptyUrl = StreamCandidate(url: '');
+      expect(
+        lineDurationKey(provider: 'p', contentId: 'i', s: emptyUrl),
+        'p:i:',
+      );
     });
 
     test('pickDefaultPlayable：跳过样片；全是样片保原序取第一条；空列表 null', () {

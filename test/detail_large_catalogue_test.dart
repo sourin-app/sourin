@@ -416,18 +416,26 @@ void main() {
   ) async {
     try {
       await mount(tester);
+      final grid = tester.widget<GridView>(find.byType(GridView));
+      final delegate =
+          grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+      expect(delegate.crossAxisCount, 2);
+      const steps = 60;
+      final targetEpisode = 2 + steps * delegate.crossAxisCount;
       Focus.of(tester.element(find.text(_title(2)))).requestFocus();
       await tester.pump();
-      for (var n = 0; n < 60; n++) {
+      for (var n = 0; n < steps; n++) {
         expect(moveFocus(NavDir.down), isTrue, reason: 'down ${n + 1}');
         await tester.pumpAndSettle();
       }
-      expect(find.text(_title(62)).hitTestable(), findsOneWidget);
+      expect(find.text(_title(targetEpisode)).hitTestable(), findsOneWidget);
       expect(
-        Focus.of(tester.element(find.text(_title(62)))).hasPrimaryFocus,
+        Focus.of(
+          tester.element(find.text(_title(targetEpisode))),
+        ).hasPrimaryFocus,
         isTrue,
       );
-      for (var n = 0; n < 60; n++) {
+      for (var n = 0; n < steps; n++) {
         expect(moveFocus(NavDir.up), isTrue, reason: 'up ${n + 1}');
         await tester.pumpAndSettle();
       }

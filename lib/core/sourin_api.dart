@@ -1232,22 +1232,45 @@ class SourinApi {
     rejectReplacedConfiguration: true,
   );
 
-  static Future<Map<String, ({int height, bool declared, int latencyMs})>>
+  static Future<Map<String, ({int height, bool declared, int latencyMs, bool failed})>>
   probeLineQualities(String provider, String id, Map<String, String> lines) async {
     final result = jmap(await SourinCore.callAsync('probe_line_qualities', {
       'provider': provider,
       'id': id,
       'lines': lines,
     }));
-    return {
-      for (final entry in result.entries)
-        if (entry.value case {
-          'height': int height,
-          'declared': bool declared,
-          'latency_ms': int latency,
-        } when height > 0 && latency >= 0)
-          entry.key: (height: height, declared: declared, latencyMs: latency),
-    };
+    final out =
+        <String, ({int height, bool declared, int latencyMs, bool failed})>{};
+    for (final entry in result.entries) {
+      final value = entry.value;
+      if (value is! Map) continue;
+      final height = value['height'];
+      final declared = value['declared'];
+      final latency = value['latency_ms'];
+      final failed = value['failed'] == true;
+      if (height is! int ||
+          declared is! bool ||
+          latency is! int ||
+          latency < 0) {
+        continue;
+      }
+      if (failed) {
+        out[entry.key] = (
+          height: 0,
+          declared: false,
+          latencyMs: latency,
+          failed: true,
+        );
+      } else if (height > 0) {
+        out[entry.key] = (
+          height: height,
+          declared: declared,
+          latencyMs: latency,
+          failed: false,
+        );
+      }
+    }
+    return out;
   }
 
   /// 解析出**可直接播放的地址**（返回候选列表，不是一个）

@@ -508,37 +508,66 @@ String aggregateSourceTitle({String? note, String? label}) {
 /// 疑似样片的时长上界（**不含**）：`0 < d < 60s` 才算样片
 const int kSampleLineThresholdSeconds = 60;
 
+/// 同集时长对比的参考正片时长下界（秒）：只有同集存在 >= 300s 的候选时才启用相对短片对比
+const int kSampleReferenceMinSeconds = 300;
+
+/// 同集时长对比的相对短片比例上界（不含）：候选时长 < 参考正片时长的 20% 视为疑似试看
+const double kSampleRelativeRatio = 0.2;
+
 /// 线路时长缓存的 UiPrefs 键（JSON：{线路键: 秒}）
 const String kLineDurationPrefsKey = 'dsh.player.lineDurations';
 
 /// 缓存条目上限（防无限增长；超出按插入序淘汰最旧）
 const int kLineDurationCacheCap = 400;
 
-/// 判「这条线路是不是疑似样片」（纯函数）
+/// 判「这条线路是不是疑似样片/试看」（纯函数）
 ///
 /// ```text
 /// · null / ≤0  ⇒ 不是（没量过/量坏了不冤枉线路 —— 只按真实读数标注）
-/// · 0 < d < 60 ⇒ 是（Owner 指定判据）
-/// · ≥ 60       ⇒ 不是
+/// · 0 < d < 60 ⇒ 是（绝对短片阈值）
+/// · referenceDurationSeconds >= 300 && 0 < d < 300 && d < reference * 0.2
+///              ⇒ 是（同集相对短片/试看对比）
+/// · 其余       ⇒ 不是
 /// ```
 @visibleForTesting
-bool isSuspectedSampleLine(int? durationSeconds) =>
-    durationSeconds != null &&
-    durationSeconds > 0 &&
-    durationSeconds < kSampleLineThresholdSeconds;
+bool isSuspectedSampleLine(
+  int? durationSeconds, {
+  int? referenceDurationSeconds,
+}) {
+  if (durationSeconds == null || durationSeconds <= 0) return false;
+  if (durationSeconds < kSampleLineThresholdSeconds) return true;
+  if (referenceDurationSeconds != null &&
+      referenceDurationSeconds >= kSampleReferenceMinSeconds &&
+      durationSeconds < kSampleReferenceMinSeconds &&
+      durationSeconds < referenceDurationSeconds * kSampleRelativeRatio) {
+    return true;
+  }
+  return false;
+}
 
 /// 秒 → 「m:ss」（Owner 指定的标注格式：疑似样片 (0:20)）
 @visibleForTesting
 String formatLineDuration(int seconds) =>
     '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
 
+String _fallbackUrlDurationKey(String url) {
+  final trimmed = url.trim();
+  if (trimmed.isEmpty) return '';
+  final uri = Uri.tryParse(trimmed);
+  if (uri != null && uri.host.isNotEmpty) {
+    return 'url:${uri.host.toLowerCase()}${uri.path}';
+  }
+  final noQuery = trimmed.split('?').first.split('#').first;
+  return noQuery.isEmpty ? '' : 'url:$noQuery';
+}
+
 /// 一条线路在缓存里的键（纯函数）
 ///
 /// ```text
 /// label 优先（tvbox 聚合 = 「子源 · 线路」，Rust 侧稳定生成）
 /// ⇒ 无 label 退 quality（普通源的清晰度线）
-/// ⇒ 都空 ⇒ 空尾巴键 —— 调用方（_recordLineDuration）对空尾巴**不记**：
-///    认不出线路的读数落到哪条都可能是张冠李戴，宁缺勿错。
+/// ⇒ 两者均空 ⇒ 退脱敏后的 URL（host + path，剥离 query/token/fragment）
+/// ⇒ URL 也空 ⇒ 空尾巴键（不记缓存）
 /// ```
 @visibleForTesting
 String lineDurationKey({
@@ -548,31 +577,92 @@ String lineDurationKey({
 }) {
   final label = s.label?.trim() ?? '';
   final quality = s.quality?.trim() ?? '';
-  final id = label.isNotEmpty ? label : quality;
+  final id = label.isNotEmpty
+      ? label
+      : (quality.isNotEmpty ? quality : _fallbackUrlDurationKey(s.url));
   return '$provider:$contentId:$id';
 }
 
-/// 默认线路挑选（纯函数 —— 1.3 的核心判据）
+/// 候选有效时长解析（秒）：优先读取 Rust 前置探测的 `playlistTotalMs`，再回退缓存。
+@visibleForTesting
+int? effectiveLineDurationSeconds(
+  StreamCandidate s,
+  int? Function(StreamCandidate)? fallbackDurationOf,
+) {
+  final totalMs = s.playlistTotalMs;
+  if (totalMs != null && totalMs > 0) {
+    final sec = Duration(milliseconds: totalMs).inSeconds;
+    return sec > 0 ? sec : 1;
+  }
+  final cached = fallbackDurationOf?.call(s);
+  return (cached != null && cached > 0) ? cached : null;
+}
+
+/// 提取同集候选中已知的最大正片参考时长（秒，仅在 >= 300s 时有效）。
+@visibleForTesting
+int? referenceEpisodeDurationSeconds(
+  Iterable<StreamCandidate> candidates,
+  int? Function(StreamCandidate)? fallbackDurationOf,
+) {
+  int? maxSeconds;
+  for (final s in candidates) {
+    final d = effectiveLineDurationSeconds(s, fallbackDurationOf);
+    if (d == null || d <= 0) continue;
+    if (maxSeconds == null || d > maxSeconds) {
+      maxSeconds = d;
+    }
+  }
+  if (maxSeconds == null || maxSeconds < kSampleReferenceMinSeconds) {
+    return null;
+  }
+  return maxSeconds;
+}
+
+/// 默认线路挑选（纯函数 —— 前置时长读取 + 同集时长对比）
 ///
-/// # 语义（Owner 指定）
+/// # 语义
 /// ```text
 /// 输入 = 已过滤 isPlayable 的候选（原顺序）
-/// ① 第一条「不是疑似样片」的线路（没缓存读数的也算正常 —— 不冤枉没量过的）；
-/// ② 全都是疑似样片 ⇒ 返回第一条（保持原序，由抽屉统一标注，
-///    用户自己挑 —— 不许"全都异常就一个都不选"）。
+/// ① 优先读取 playlistTotalMs，回退 durationOf(s)，并计算同集参考正片时长；
+/// ② 挑选第一条「不是疑似样片/试看」的线路（未知时长的也算正常 —— 不冤枉没量过的）；
+/// ③ 全都是疑似样片 ⇒ 返回第一条（保持原序，由抽屉统一标注）。
 /// 输出 null = 没有可播候选（调用方走既有报错路径）。
 /// ```
-/// 注入点 [durationOf] 由调用方接 `_lineDurationCache` —— 纯函数本身不摸存储。
 @visibleForTesting
 StreamCandidate? pickDefaultPlayable(
   List<StreamCandidate> playable,
   int? Function(StreamCandidate) durationOf,
 ) {
   if (playable.isEmpty) return null;
+  final referenceSec = referenceEpisodeDurationSeconds(playable, durationOf);
   for (final s in playable) {
-    if (!isSuspectedSampleLine(durationOf(s))) return s;
+    final d = effectiveLineDurationSeconds(s, durationOf);
+    if (!isSuspectedSampleLine(d, referenceDurationSeconds: referenceSec)) {
+      return s;
+    }
   }
   return playable.first;
+}
+
+/// 起播后实测当前流为疑似试看/短片时，挑选下一条未尝试过的非短片候选。
+@visibleForTesting
+StreamCandidate? pickNextNonSampleCandidate({
+  required List<StreamCandidate> streams,
+  required StreamCandidate current,
+  required Set<String> triedUrls,
+  required int? Function(StreamCandidate) durationOf,
+}) {
+  final playable = streams.where((s) => s.isPlayable).toList();
+  if (playable.length <= 1) return null;
+  final referenceSec = referenceEpisodeDurationSeconds(playable, durationOf);
+  for (final s in playable) {
+    if (s.url == current.url || triedUrls.contains(s.url)) continue;
+    final d = effectiveLineDurationSeconds(s, durationOf);
+    if (!isSuspectedSampleLine(d, referenceDurationSeconds: referenceSec)) {
+      return s;
+    }
+  }
+  return null;
 }
 
 /// 候选「空 / 被摘」留痕的 key 上限（超出按插入序淘汰最旧）
@@ -1503,6 +1593,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// 认不出 ⇒ 不能走它，否则"点一下直接登录"断在半路）；`null` ⇒ 原面板兜底。
   /// 生命周期与 [_errorKind] 相同（同一批复位点同清）。
   String? _errorLoginKind;
+  StackTrace? _errorStackTrace;
 
   /// 直播只剩音频线路时的**非阻断提示**（不是错误）
   ///
@@ -2703,9 +2794,17 @@ class _PlayerPageState extends State<PlayerPage>
   /// suppresses automatic fallback so manual inspection of a line shows its error.
   bool _explicitUserFlagPick = false;
 
+  /// 每集最多自动跳过疑似试看/短片线路 1 次（防循环切换）。
+  bool _sampleAutoSwitchedForEpisode = false;
+
+  /// 本集已尝试过或已判定为短片的候选 URL。
+  final Set<String> _triedSampleUrlsForEpisode = <String>{};
+
   void _resetNonMediaAutoSkip() {
     _autoSkippedNonMediaFlags.clear();
     _explicitUserFlagPick = false;
+    _sampleAutoSwitchedForEpisode = false;
+    _triedSampleUrlsForEpisode.clear();
   }
 
   String? _nextAutoFallbackFlagForNonMedia() {
@@ -5537,14 +5636,59 @@ class _PlayerPageState extends State<PlayerPage>
     }
   }
 
+  int? _effectiveLineDuration(StreamCandidate s) =>
+      effectiveLineDurationSeconds(s, _cachedLineDuration);
+
+  int? _episodeReferenceDurationSeconds() =>
+      referenceEpisodeDurationSeconds(_streams, _cachedLineDuration);
+
   /// 抽屉行的样片标注（null = 不是样片/没读数）
   ///
-  /// ⚠️ 标注判据**只**认缓存读数 —— 正在播的这条即使 `_duration` 已经
-  /// 出来，也必须经过缓存（`_recordLineDuration` 先写）再读，
-  /// 判据只有一份，不在这里抄第二份。
+  /// 优先读取候选前置探测时长 `playlistTotalMs`，再回退缓存读数，并结合同集参考正片时长判定。
   String? _sampleBadgeFor(StreamCandidate s) {
-    final d = _cachedLineDuration(s);
-    return isSuspectedSampleLine(d) ? '疑似样片 (${formatLineDuration(d!)})' : null;
+    final d = _effectiveLineDuration(s);
+    final ref = _episodeReferenceDurationSeconds();
+    return isSuspectedSampleLine(d, referenceDurationSeconds: ref)
+        ? '疑似样片 (${formatLineDuration(d!)})'
+        : null;
+  }
+
+  void _maybeAutoSwitchFromSampleLine(
+    StreamCandidate? current,
+    Duration authoritative,
+  ) {
+    if (current == null ||
+        _isLive ||
+        widget.localPath != null ||
+        widget.pushedStream != null ||
+        _sampleAutoSwitchedForEpisode ||
+        _explicitUserFlagPick ||
+        authoritative <= Duration.zero) {
+      return;
+    }
+    final currentSec =
+        authoritative.inSeconds > 0 ? authoritative.inSeconds : 1;
+    final refSec = _episodeReferenceDurationSeconds();
+    if (!isSuspectedSampleLine(currentSec, referenceDurationSeconds: refSec)) {
+      return;
+    }
+    _triedSampleUrlsForEpisode.add(current.url);
+    final next = pickNextNonSampleCandidate(
+      streams: _streams,
+      current: current,
+      triedUrls: _triedSampleUrlsForEpisode,
+      durationOf: _cachedLineDuration,
+    );
+    if (next == null) return;
+    _sampleAutoSwitchedForEpisode = true;
+    _triedSampleUrlsForEpisode.add(next.url);
+    AppLog.write(
+      'PLAY',
+      '实测时长 ${currentSec}s 判定为疑似试看，自动切换候选：'
+      '${current.displayName} -> ${next.displayName}',
+    );
+    _flash('已跳过疑似试看片段');
+    unawaited(_startPlayback(next));
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -6535,6 +6679,7 @@ class _PlayerPageState extends State<PlayerPage>
       });
     }
     _publishPlaybackProgress();
+    _maybeAutoSwitchFromSampleLine(current, authoritative);
   }
 
   /// 中性事实日志的去重键（task-9：每条流只记一次 DISCONTINUITY 提示）
@@ -6884,10 +7029,127 @@ class _PlayerPageState extends State<PlayerPage>
     _errorKind = null;
     // ★ T9 连带修复：登录类别与错误同生命周期（不清会残留到下一次错误）
     _errorLoginKind = null;
+    _errorStackTrace = null;
     _playbackFailure = null;
     _startFailureProxyDiagnostic = null;
     _proxyDiagnosticToken++;
     _loading = loading;
+  }
+
+  String? _formatProxyDiagnostic(StreamProxyFailure? diagnostic) {
+    if (diagnostic == null) return null;
+    final parts = <String>[
+      'stage=${diagnostic.stage}',
+      'origin=${diagnostic.origin}',
+      if (diagnostic.status != null) 'status=${diagnostic.status}',
+      if (diagnostic.transport != null && diagnostic.transport!.isNotEmpty)
+        'transport=${diagnostic.transport}',
+      if (diagnostic.redirectedCrossHost) 'redirectedCrossHost=true',
+    ];
+    return parts.join(', ');
+  }
+
+  Future<void> _copyDiagnosticLog() async {
+    final refSec = _episodeReferenceDurationSeconds();
+    final candidates = <PlaybackDiagnosticCandidate>[
+      for (final s in _streams)
+        () {
+          final durSec = _effectiveLineDuration(s);
+          final isShort = isSuspectedSampleLine(
+            durSec,
+            referenceDurationSeconds: refSec,
+          );
+          final pan = _panStateFor(s);
+          final String? note;
+          if (!s.isPlayable) {
+            note = s.drmProtected ? 'DRM受保护' : '不可直接播放';
+          } else if (pan != null && pan.summary.isNotEmpty) {
+            note = pan.summary;
+          } else {
+            note = null;
+          }
+          return PlaybackDiagnosticCandidate(
+            label: s.label,
+            line: _selectedFlag,
+            quality: s.quality,
+            durationSec: durSec,
+            isShortClip: isShort,
+            valid: s.isPlayable && (pan == null || pan.state != PanCheckState.bad),
+            note: note,
+            isCurrent: identical(s, _current) ||
+                (_current != null && s.url == _current!.url),
+          );
+        }(),
+    ];
+
+    final rawError = _error ?? _playbackFailure;
+    final classified = rawError == null
+        ? null
+        : PlaybackErrorText.classify(
+            rawError,
+            kindHint: _error != null ? _errorKind : null,
+            loginKind: _error != null ? _errorLoginKind : null,
+            hadCandidates: _streams.isNotEmpty,
+            elapsed: _error != null ? _startFailureElapsed : null,
+            networkTimeoutSeconds: _networkTimeoutSeconds,
+            proxyFailure: _error != null ? _startFailureProxyDiagnostic : null,
+            streamOrigin: _current?.streamOrigin,
+          );
+
+    final String failureStage;
+    if (_attempt.timeout != null) {
+      failureStage = '${_attempt.phase.name} (${_attempt.timeout!.headline})';
+    } else if (_playbackFailure != null && _error == null) {
+      failureStage = '播中中断 (${_attempt.phase.name})';
+    } else {
+      failureStage = _attempt.phase.name;
+    }
+
+    final episodeTitle = (_epIndex >= 0 && _epIndex < _episodes.length)
+        ? _episodes[_epIndex].title
+        : _unlistedEpisodeTitle;
+    final currentLine = _current?.displayName ?? _selectedFlag;
+    final errorKind = _errorKind ?? classified?.kind.name;
+    final proxyDiagnostic = _formatProxyDiagnostic(_startFailureProxyDiagnostic);
+
+    String report;
+    try {
+      report = await AppLog.buildPlaybackDiagnosticReportWithDiskLogs(
+        deviceKind: Device.kind.name,
+        mediaTitle: _title,
+        mediaId: _contentId,
+        episode: episodeTitle,
+        episodeIndex: _episodes.isNotEmpty ? _epIndex : null,
+        sourceName: _providerName ?? _provider,
+        sourceId: _provider,
+        currentLine: currentLine,
+        candidates: candidates,
+        failureStage: failureStage,
+        errorKind: errorKind,
+        rawError: rawError,
+        proxyDiagnostic: proxyDiagnostic,
+        stackTrace: _errorStackTrace,
+      );
+    } catch (_) {
+      report = AppLog.buildPlaybackDiagnosticReport(
+        deviceKind: Device.kind.name,
+        mediaTitle: _title,
+        mediaId: _contentId,
+        episode: episodeTitle,
+        episodeIndex: _episodes.isNotEmpty ? _epIndex : null,
+        sourceName: _providerName ?? _provider,
+        sourceId: _provider,
+        currentLine: currentLine,
+        candidates: candidates,
+        failureStage: failureStage,
+        errorKind: errorKind,
+        rawError: rawError,
+        proxyDiagnostic: proxyDiagnostic,
+        stackTrace: _errorStackTrace,
+      );
+    }
+    await Clipboard.setData(ClipboardData(text: report));
+    if (mounted) _flash('已复制诊断日志');
   }
 
   /// 「首个视频帧已出」的**唯一**处理点（`stream.width` 监听与探针共用）
@@ -7861,7 +8123,7 @@ class _PlayerPageState extends State<PlayerPage>
       await _startPlayback(first);
       if (!_isCurrentPlayResolve(generation)) return;
       await _loadSkipMarker();
-    } catch (e) {
+    } catch (e, st) {
       if (e is PlaybackAttemptCancelled) return;
       if (_isCurrentPlayResolve(generation) &&
           genAtLoadStart == _playSessionGen) {
@@ -7872,6 +8134,7 @@ class _PlayerPageState extends State<PlayerPage>
           _errorKind = _kindOf(e);
           // ★ T9 连带修复：登录类别同生命周期（不清 ⇒ 陈旧 loginKind 误分流窗口）
           _errorLoginKind = e is SourinCoreException ? e.loginKind : null;
+          _errorStackTrace = st;
           _loading = false;
           // ★ 全屏错误与非阻断横幅**不许同屏**（两条都是"出事了"）
           _playbackFailure = null;
@@ -9015,7 +9278,7 @@ class _PlayerPageState extends State<PlayerPage>
        * 会被复位。所以每次起播都要重设一遍，否则"第二集没字幕"。
        */
       unawaited(_applySubtitleStyle());
-    } catch (e) {
+    } catch (e, st) {
       if (_nativeOpenAttempt == attemptToken && !_nativeOpenCompleted) {
         _nativeOpenAttempt = null;
         _retireNativeOpen();
@@ -9031,6 +9294,7 @@ class _PlayerPageState extends State<PlayerPage>
           _errorKind = _kindOf(e);
           // ★ T9 连带修复：网盘登录类别同生命周期存下（_loginAndRetry 分流用）
           _errorLoginKind = e is SourinCoreException ? e.loginKind : null;
+          _errorStackTrace = st;
           _loading = false;
           // ★ 缺陷⑧：`open()` 抛异常同样要带耗时（归因才分得清"等太久"与"真打不开"）
           _startFailureElapsed = _elapsedSinceLoadStart();
@@ -20584,6 +20848,7 @@ class _PlayerPageState extends State<PlayerPage>
                         phaseHeadline: _attempt.timeout?.headline,
                         contextLabel: _attempt.contextLabel,
                         onSource: _openSwitchSource,
+                        onCopyDiagnostics: () => unawaited(_copyDiagnosticLog()),
                         onRetry: _retryCurrentAttempt,
                         onBack: () => unawaited(
                           _canRevertToLastPlayableSource
@@ -21508,6 +21773,7 @@ class _PlayerPageState extends State<PlayerPage>
                           _playbackFailure!,
                         ].where((s) => s.isNotEmpty).join(' · '),
                         onRetry: () => unawaited(_retryCurrentAttempt()),
+                        onCopyDiagnostics: () => unawaited(_copyDiagnosticLog()),
                       ),
 
                     /*
@@ -22465,6 +22731,7 @@ class _ErrorOverlay extends StatelessWidget {
     this.onLogin,
     this.onLines,
     this.onSource,
+    this.onCopyDiagnostics,
     this.phaseHeadline,
     this.contextLabel,
     this.failure,
@@ -22475,6 +22742,7 @@ class _ErrorOverlay extends StatelessWidget {
   final VoidCallback onBack;
   final VoidCallback? onLines;
   final VoidCallback? onSource;
+  final VoidCallback? onCopyDiagnostics;
   final String? phaseHeadline;
   final String? contextLabel;
 
@@ -22652,6 +22920,14 @@ class _ErrorOverlay extends StatelessWidget {
               ),
               const SizedBox(height: Sp.x3),
             ],
+            if (onCopyDiagnostics != null) ...[
+              ui.OutlinedButton.icon(
+                onPressed: onCopyDiagnostics,
+                icon: const Icon(AppIcons.copy_all, size: 18),
+                label: const Text('复制诊断日志'),
+              ),
+              const SizedBox(height: Sp.x3),
+            ],
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -22707,6 +22983,7 @@ class PlayerErrorCardForProbe extends StatelessWidget {
     required this.onRetry,
     required this.onBack,
     this.onLogin,
+    this.onCopyDiagnostics,
   });
 
   /// 归类后的失败（与生产完全同一个类型）
@@ -22718,6 +22995,7 @@ class PlayerErrorCardForProbe extends StatelessWidget {
   final VoidCallback onRetry;
   final VoidCallback onBack;
   final VoidCallback? onLogin;
+  final VoidCallback? onCopyDiagnostics;
 
   @override
   Widget build(BuildContext context) {
@@ -22738,6 +23016,7 @@ class PlayerErrorCardForProbe extends StatelessWidget {
       onRetry: onRetry,
       onBack: onBack,
       onLogin: onLogin,
+      onCopyDiagnostics: onCopyDiagnostics,
     );
   }
 }
@@ -23076,7 +23355,11 @@ class _VideoOutputDeadBanner extends StatelessWidget {
 /// ```
 /// 同一播放失败路径的 AppLog 也会脱敏，导出时不会重新暴露地址。
 class _PlaybackFailureBanner extends StatelessWidget {
-  const _PlaybackFailureBanner({required this.message, required this.onRetry});
+  const _PlaybackFailureBanner({
+    required this.message,
+    required this.onRetry,
+    this.onCopyDiagnostics,
+  });
 
   /// mpv / 插件的原始错误文案
   ///
@@ -23084,6 +23367,7 @@ class _PlaybackFailureBanner extends StatelessWidget {
   final String message;
 
   final VoidCallback onRetry;
+  final VoidCallback? onCopyDiagnostics;
 
   @override
   Widget build(BuildContext context) => Positioned(
@@ -23144,6 +23428,14 @@ class _PlaybackFailureBanner extends StatelessWidget {
               ),
             ),
             const SizedBox(width: Sp.x3),
+            if (onCopyDiagnostics != null) ...[
+              ui.OutlinedButton.icon(
+                onPressed: onCopyDiagnostics,
+                icon: const Icon(AppIcons.copy_all, size: 16),
+                label: const Text('复制诊断日志'),
+              ),
+              const SizedBox(width: Sp.x2),
+            ],
             ui.FilledButton(onPressed: onRetry, child: const Text('重试')),
           ],
         ),
@@ -23156,7 +23448,12 @@ class _PlaybackFailureBanner extends StatelessWidget {
 Widget playerPlaybackFailureBannerForProbe({
   required String message,
   required VoidCallback onRetry,
-}) => _PlaybackFailureBanner(message: message, onRetry: onRetry);
+  VoidCallback? onCopyDiagnostics,
+}) => _PlaybackFailureBanner(
+  message: message,
+  onRetry: onRetry,
+  onCopyDiagnostics: onCopyDiagnostics,
+);
 
 /// 交付实测用：读**真实渲染树**里播放器手势的挂载状态
 ///

@@ -109,7 +109,23 @@ typedef SearchHitGroup = ({
 List<SearchHitGroup> rankHitGroups(
   String keyword,
   List<SearchHitGroup> groups,
-) => stableRankDesc(groups, (g) => bestTitleScore(keyword, g.items));
+) {
+  final byTitle = stableRankDesc(groups, (g) => bestTitleScore(keyword, g.items));
+  final indexed = byTitle.indexed.toList();
+  indexed.sort((a, b) {
+    final scoreCmp = bestTitleScore(
+      keyword,
+      b.$2.items,
+    ).compareTo(bestTitleScore(keyword, a.$2.items));
+    if (scoreCmp != 0) return scoreCmp;
+    final keyA = _groupProvider(a.$2.provider, a.$2.items) ?? a.$2.provider;
+    final keyB = _groupProvider(b.$2.provider, b.$2.items) ?? b.$2.provider;
+    final qualityCmp = SourceQualityCache.compareWithAvailability(keyA, keyB);
+    if (qualityCmp != 0) return qualityCmp;
+    return a.$1.compareTo(b.$1);
+  });
+  return [for (final item in indexed) item.$2];
+}
 
 /// 从聚合条目的 id 里取出**子站 id**
 ///
@@ -1349,6 +1365,7 @@ class SearchPageState extends State<SearchPage> {
           padding: EdgeInsets.only(
             left: inset.left,
             right: inset.right,
+            top: Sp.x2,
             bottom: Sp.x4,
           ),
           sliver: SliverGrid(
@@ -1453,6 +1470,7 @@ class SearchPageState extends State<SearchPage> {
             padding: EdgeInsets.only(
               left: inset.left,
               right: inset.right,
+              top: Sp.x2,
               bottom: showHeader ? Sp.x6 : Sp.x4,
             ),
             sliver: SliverGrid(
@@ -1715,16 +1733,31 @@ List<AggregatedSearchWork> aggregateSearchHits(
   final works = <AggregatedSearchWork>[];
   for (final key in order) {
     final entries = buckets[key]!;
-    _HitEntry best = entries.first;
-    double bestScore = _entryPriorityScore(keyword, best.item);
-    for (var i = 1; i < entries.length; i++) {
-      final candidate = entries[i];
-      final score = _entryPriorityScore(keyword, candidate.item);
-      if (score > bestScore) {
-        best = candidate;
-        bestScore = score;
-      }
-    }
+    final rankedEntries = entries.indexed.toList()
+      ..sort((a, b) {
+        final scoreA = _entryPriorityScore(
+          keyword,
+          a.$2.item,
+          provider: a.$2.provider,
+        );
+        final scoreB = _entryPriorityScore(
+          keyword,
+          b.$2.item,
+          provider: b.$2.provider,
+        );
+        final cmp = scoreB.compareTo(scoreA);
+        if (cmp != 0) return cmp;
+        final keyA = _entryAvailabilityKey(a.$2.provider, a.$2.item.id);
+        final keyB = _entryAvailabilityKey(b.$2.provider, b.$2.item.id);
+        final qualityCmp = SourceQualityCache.compareWithAvailability(
+          keyA,
+          keyB,
+        );
+        if (qualityCmp != 0) return qualityCmp;
+        return a.$1.compareTo(b.$1);
+      });
+    final sortedEntries = [for (final item in rankedEntries) item.$2];
+    final _HitEntry best = sortedEntries.first;
 
     final seenSources = <String>{};
     final sourceNames = <String>[];
@@ -1736,7 +1769,7 @@ List<AggregatedSearchWork> aggregateSearchHits(
     }
 
     addSourceName(best.sourceName);
-    for (final e in entries) {
+    for (final e in sortedEntries) {
       addSourceName(e.sourceName);
     }
     final sourceCount = sourceNames.isEmpty ? 1 : sourceNames.length;
@@ -1828,7 +1861,7 @@ List<AggregatedSearchWork> aggregateSearchHits(
     }
 
     addHitEntry(best);
-    for (final e in entries) {
+    for (final e in sortedEntries) {
       addHitEntry(e);
     }
 
@@ -1858,13 +1891,38 @@ List<AggregatedSearchWork> aggregateSearchHits(
   );
 }
 
-double _entryPriorityScore(String keyword, MediaItem item) {
+String _entryAvailabilityKey(String provider, String itemId) {
+  if (provider == kTvboxAggregateId) {
+    final child = aggregateChildOf(itemId);
+    if (child != null && child.isNotEmpty) return child;
+  }
+  return provider;
+}
+
+double _entryPriorityScore(
+  String keyword,
+  MediaItem item, {
+  String? provider,
+}) {
   final similarity = titleSimilarity(keyword, item.title);
   final hasCover = WorkCoverCache.firstNonEmpty([item.cover]) != null;
   final hasStatus = formatMediaStatusBadge(item) != null;
   final hasNote = (item.note?.trim().isNotEmpty ?? false);
-  // 标题相似度为主键，其次优先有有效封面与状态元数据的条目。
+  double qualityBonus = 0.0;
+  if (provider != null && provider.trim().isNotEmpty) {
+    final availKey = _entryAvailabilityKey(provider, item.id);
+    if (SourceQualityCache.isMarkedInvalid(availKey)) {
+      qualityBonus = -50.0;
+    } else {
+      final rec = SourceQualityCache.of(availKey);
+      if (rec != null && rec.available && rec.qualityTier > 0) {
+        qualityBonus = rec.qualityTier * 2.0;
+      }
+    }
+  }
+  // 标题相似度为主键，其次优先可用高清晰度源、有效封面与状态元数据，无效源沉底。
   return similarity * 100 +
+      qualityBonus +
       (hasCover ? 1.0 : 0.0) +
       (hasStatus ? 0.2 : 0.0) +
       (hasNote ? 0.05 : 0.0);

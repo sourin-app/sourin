@@ -302,7 +302,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     final tierCmp =
         _similarityTier(b.similarity).compareTo(_similarityTier(a.similarity));
     if (tierCmp != 0) return tierCmp;
-    final availCmp = SourceAvailabilityStore.comparePriority(
+    final availCmp = SourceQualityCache.compareWithAvailability(
       a.availabilityKey,
       b.availabilityKey,
     );
@@ -1134,19 +1134,27 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     final bestReading = snapshot.readingOf(
       _probeFlagForLine(candidate, detail, bestLine),
     );
-    if (bestReading == null || bestReading.height <= 0) return;
+    if (bestReading == null || bestReading.failed || bestReading.height <= 0) {
+      return;
+    }
 
     final currentLine = _selectedLine;
     if (currentLine != null) {
       final currentReading = snapshot.readingOf(
         _probeFlagForLine(candidate, detail, currentLine),
       );
-      if (currentReading != null) {
-        final betterHeight = bestReading.height > currentReading.height;
+      if (currentReading != null && !currentReading.failed) {
+        final betterTier =
+            qualityTierForHeight(bestReading.height) >
+            qualityTierForHeight(currentReading.height);
+        final sameTierBetterHeight =
+            qualityTierForHeight(bestReading.height) ==
+                qualityTierForHeight(currentReading.height) &&
+            bestReading.height > currentReading.height;
         final sameHeightFaster =
             bestReading.height == currentReading.height &&
             bestReading.latencyMs < currentReading.latencyMs;
-        if (!betterHeight && !sameHeightFaster) return;
+        if (!betterTier && !sameTierBetterHeight && !sameHeightFaster) return;
       }
     }
 
@@ -1516,9 +1524,18 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   String get _synopsis => (_selectedDetail?.description ?? '').trim();
 
   String _statusSubtitleFor(_DetailSourceCandidate candidate) {
+    final cachedQuality = SourceQualityCache.of(candidate.availabilityKey);
+    if (cachedQuality != null && !cachedQuality.available) {
+      return '无效';
+    }
+    final qualityBadge = cachedQuality?.badgeLabel;
     final avail = SourceAvailabilityStore.of(candidate.availabilityKey);
     if (avail != null) {
       if (avail.status == SourceAvailabilityStatus.available) {
+        if (qualityBadge != null && avail.latencyMs != null) {
+          return '$qualityBadge · ${avail.latencyMs}ms';
+        }
+        if (qualityBadge != null) return qualityBadge;
         if (avail.latencyMs != null) return '${avail.latencyMs}ms';
         return '可用';
       }
@@ -1526,9 +1543,10 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         return '需登录';
       }
       if (avail.status == SourceAvailabilityStatus.unavailable) {
-        return '暂不可用';
+        return '无效';
       }
     }
+    if (qualityBadge != null) return qualityBadge;
     final note = candidate.note?.trim();
     if (note != null && note.isNotEmpty) return note;
     final cached = _detailCache[candidate.key];
@@ -2461,6 +2479,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     required bool selected,
     required ColorScheme colors,
   }) {
+    final isInvalid = quality == '无效';
     final label = line.count > 0 ? '${line.label} (${line.count})' : line.label;
     return Material(
       color: Colors.transparent,
@@ -2476,7 +2495,9 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
           decoration: BoxDecoration(
             color: selected
                 ? colors.primary
-                : colors.surfaceContainerHighest.withValues(alpha: 0.65),
+                : colors.surfaceContainerHighest.withValues(
+                    alpha: isInvalid ? 0.35 : 0.65,
+                  ),
             borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
@@ -2487,7 +2508,11 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
               fontSize: FontSizes.cap,
               fontWeight: selected ? FontWeights.semibold : FontWeights.regular,
               letterSpacing: 0,
-              color: selected ? colors.onPrimary : colors.onSurfaceVariant,
+              color: selected
+                  ? colors.onPrimary
+                  : colors.onSurfaceVariant.withValues(
+                      alpha: isInvalid ? 0.55 : 1.0,
+                    ),
             ),
           ),
         ),

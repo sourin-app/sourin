@@ -53,6 +53,7 @@ import '../core/sourin_api.dart';
 import '../core/ffi.dart' show userErrorText;
 import '../core/source_health.dart';
 import '../core/source_discovery.dart';
+import '../core/source_origin_display.dart';
 import '../core/ui_prefs.dart';
 import 'app_scaffold.dart';
 import 'home_page.dart' show kTvboxAggregateId;
@@ -86,7 +87,6 @@ import 'widgets/app_toast.dart';
 import 'widgets/app_menu.dart';
 import 'widgets/cover_image.dart';
 import 'widgets/detail_raw_meta.dart';
-import 'widgets/episode_wrap_layout.dart';
 import 'widgets/line_quality_builder.dart';
 // ★★★ 2026-10-30（现场反馈批次 1.1/1.2）：多线路选集的**公共判据**
 //   （与 `lib/ui/player/episode_panel.dart` 同一份 —— 两条渲染路径不许各写一份）。
@@ -324,6 +324,34 @@ const double kHeaderCompactMax = 300;
 /// **每部作品的页面高度都不同**，而用户抱怨的正是"剧集把页面撑得很长"。
 /// 固定值让**任何**作品的选集区都一样高 ⇒ 下面的区块位置可预期。
 const double kEpsViewportH = 148;
+
+const double kEpisodeGridCellHeight = 38;
+
+int episodeGridColumns(double maxWidth, List<Episode> episodes) {
+  if (!maxWidth.isFinite || maxWidth <= 0) return 4;
+  if (maxWidth < 140) return 1;
+  var totalUnits = 0.0;
+  final sampleCount = episodes.length > 60 ? 60 : episodes.length;
+  for (var i = 0; i < sampleCount; i++) {
+    final title = episodes[i].title.trim();
+    var units = 0.0;
+    for (final rune in title.runes) {
+      units += rune > 0x7f ? 1.0 : 0.55;
+    }
+    totalUnits += units;
+  }
+  final avgUnits = sampleCount == 0 ? 4.0 : totalUnits / sampleCount;
+  final double minCellWidth;
+  if (avgUnits <= 5.5) {
+    minCellWidth = 70;
+  } else if (avgUnits <= 9.5) {
+    minCellWidth = 96;
+  } else {
+    minCellWidth = 144;
+  }
+  final cols = ((maxWidth + Sp.x2) / (minCellWidth + Sp.x2)).floor();
+  return cols.clamp(2, 8);
+}
 
 /// 选集自动滚动：算出**该滚到哪个 offset**（纯函数，可独立测）
 ///
@@ -1250,6 +1278,8 @@ class _DetailPageState extends State<DetailPage> {
   //    高亮/滚动（_epKeys 按 id）、_currentEpisodeIndex（episodeIndex 落库
   //    用的全集下标）、下载全部集这些读数的语义**全部保持原样**。
   String? _browsedLineFlag;
+  bool _manualSourcePicked = false;
+  bool _manualLinePicked = false;
 
   String? get _currentLineFlag {
     if (_browsedLineFlag != null &&
@@ -1330,8 +1360,7 @@ class _DetailPageState extends State<DetailPage> {
   /// ⚠️ 必须**稳定复用**：每帧新建 `GlobalKey` 会让 Flutter
   ///    重新挂载整棵子树（闪烁 + 丢状态）。
   final Map<String, GlobalKey> _epKeys = <String, GlobalKey>{};
-  final _episodeLayoutCache = EpisodeWrapLayoutCache();
-  EpisodeWrapLayout? _episodeLayout;
+  int _episodeGridColumns = 4;
   Size? _episodeViewportSize;
 
   GlobalKey _epKeyFor(String id) => _epKeys.putIfAbsent(id, () => GlobalKey());
@@ -1381,21 +1410,28 @@ class _DetailPageState extends State<DetailPage> {
     final itemCtx = (local ? _localRowKeys[id] : _epKeys[id])?.currentContext;
     // A distant item has no RenderBox until the lazy grid brings it into view.
     // Its measured geometry provides the same independent-scroll target.
-    if (!local && itemCtx == null && _episodeLayout != null) {
+    if (!local && itemCtx == null && _episodeGridColumns > 0) {
       final index = _lineEpisodes.indexWhere((episode) => episode.id == id);
       if (index < 0) return;
-      final tile = _episodeLayout!.getGeometryForChildIndex(index);
+      final row = index ~/ _episodeGridColumns;
+      final tileOffset = row * (kEpisodeGridCellHeight + Sp.x2);
       final want = episodeScrollTarget(
-        itemDy: tile.scrollOffset - _epsCtrl.offset,
-        itemH: tile.mainAxisExtent,
+        itemDy: tileOffset - _epsCtrl.offset,
+        itemH: kEpisodeGridCellHeight,
         viewH: _epsCtrl.position.viewportDimension,
         currentOffset: _epsCtrl.offset,
         maxExtent: _epsCtrl.position.maxScrollExtent,
       );
       if (want != null) {
-        _epsCtrl.animateTo(want,
+        if (focusedEpisodeId != null) {
+          _epsCtrl.jumpTo(want);
+        } else {
+          _epsCtrl.animateTo(
+            want,
             duration: const Duration(milliseconds: 250),
-            curve: Curves.easeOutCubic);
+            curve: Curves.easeOutCubic,
+          );
+        }
       }
       return;
     }
@@ -1460,7 +1496,6 @@ class _DetailPageState extends State<DetailPage> {
   void _pruneEpisodeKeys() {
     final ids = _episodes.map((episode) => episode.id).toSet();
     _epKeys.removeWhere((id, _) => !ids.contains(id));
-    _episodeLayout = null;
   }
 
   /// ★ task-12 ⑤：本地模式解析出来的「来源」显示名
@@ -1685,6 +1720,10 @@ class _DetailPageState extends State<DetailPage> {
         old.id != widget.id ||
         old.fallbackCover != widget.fallbackCover) {
       _failedCoverUrls.clear();
+    }
+    if (old.provider != widget.provider || old.id != widget.id) {
+      _manualSourcePicked = false;
+      _manualLinePicked = false;
     }
     if (old.playbackProgress != widget.playbackProgress) {
       old.playbackProgress?.removeListener(_observePlaybackProgress);
@@ -2442,9 +2481,16 @@ class _DetailPageState extends State<DetailPage> {
         final catalogue = entry?.catalogueSource == preferredCode && entry?.catalogue != null
             ? entry!.catalogue
             : d.catalogueFromDetail(preferredCode);
+        final initialEpisodes = catalogue ?? d.episodes;
         setState(() {
           _activeSource = preferredCode;
-          _episodes = catalogue ?? d.episodes;
+          _episodes = initialEpisodes;
+          if (_browsedLineFlag == null &&
+              widget.currentEpisodeId == null &&
+              remembered.isNotEmpty &&
+              initialEpisodes.any((e) => e.flag == remembered)) {
+            _browsedLineFlag = remembered;
+          }
           if (catalogue != null) _pruneEpisodeKeys();
         });
         if (catalogue != null) {
@@ -2453,7 +2499,15 @@ class _DetailPageState extends State<DetailPage> {
           await _loadEpisodes(preferredCode);
         }
       } else {
-        setState(() => _episodes = d.episodes);
+        setState(() {
+          _episodes = d.episodes;
+          if (_browsedLineFlag == null &&
+              widget.currentEpisodeId == null &&
+              remembered.isNotEmpty &&
+              d.episodes.any((e) => e.flag == remembered)) {
+            _browsedLineFlag = remembered;
+          }
+        });
       }
 
       /*
@@ -2572,7 +2626,8 @@ class _DetailPageState extends State<DetailPage> {
     return false;
   }
 
-  Future<void> _pickSource(PlaySource s) async {
+  Future<void> _pickSource(PlaySource s, {bool userInitiated = true}) async {
+    if (userInitiated) _manualSourcePicked = true;
     if (_activeSource == s.code) return;
     final currentId = widget.currentEpisodeId ?? _resume?.episodeId ?? _activeEpisodeId;
     final catalogueMatches = _detail?.episodes.where((e) => e.id == currentId).toList() ?? const <Episode>[];
@@ -3964,11 +4019,103 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  void _handleSourceQualitySnapshot(LineQualitySnapshot snapshot) {
+    if (!mounted || _manualSourcePicked || _sourceNodes.length < 2) return;
+    final remembered = UiPrefs.sourcePref(widget.provider, widget.id).trim();
+    final hasValidRemembered =
+        remembered.isNotEmpty &&
+        _sourceNodes.any(
+          (s) => s.flattened.any((x) => x.code == remembered),
+        ) &&
+        !snapshot.isFailed(remembered);
+    if (hasValidRemembered) return;
+    final activeFailed = snapshot.isFailed(_activeSource);
+    if (!activeFailed &&
+        (widget.currentEpisodeId != null || !snapshot.hasMeasuredHeight)) {
+      return;
+    }
+    final sorted = snapshot.sorted(_sourceNodes, (s) => s.code);
+    final best = sorted.where((s) => !snapshot.isFailed(s.code)).firstOrNull;
+    if (best == null || best.code == _activeSource) return;
+    final bestReading = snapshot.readingOf(best.code);
+    if (!activeFailed) {
+      if (bestReading == null || bestReading.failed || bestReading.height <= 0) {
+        return;
+      }
+      final currentReading = snapshot.readingOf(_activeSource);
+      if (currentReading != null && !currentReading.failed) {
+        final betterTier =
+            qualityTierForHeight(bestReading.height) >
+            qualityTierForHeight(currentReading.height);
+        final sameHeightFaster =
+            bestReading.height == currentReading.height &&
+            bestReading.latencyMs < currentReading.latencyMs;
+        if (!betterTier && !sameHeightFaster) return;
+      }
+    }
+    unawaited(_pickSource(best, userInitiated: false));
+  }
+
+  void _handleLineQualitySnapshot(LineQualitySnapshot snapshot) {
+    if (!mounted || _manualLinePicked || _lineCount < 2) return;
+    final flags = <String>[
+      for (final flag
+          in _episodes
+              .map((e) => e.flag)
+              .whereType<String>()
+              .where((s) => s.isNotEmpty)
+              .toSet())
+        flag,
+    ];
+    if (flags.length < 2) return;
+    final currentFlag = effectiveFlag(_episodes, _currentLineFlag) ?? '';
+    final remembered = UiPrefs.sourcePref(widget.provider, widget.id).trim();
+    final hasValidRemembered =
+        remembered.isNotEmpty &&
+        flags.contains(remembered) &&
+        !snapshot.isFailed(remembered);
+    if (hasValidRemembered) {
+      if (widget.currentEpisodeId == null && currentFlag != remembered) {
+        setState(() => _browsedLineFlag = remembered);
+      }
+      return;
+    }
+    final currentFailed =
+        currentFlag.isNotEmpty && snapshot.isFailed(currentFlag);
+    if (!currentFailed &&
+        (widget.currentEpisodeId != null || !snapshot.hasMeasuredHeight)) {
+      return;
+    }
+    final sorted = snapshot.sorted(flags, (f) => f);
+    final bestFlag = sorted.where((f) => !snapshot.isFailed(f)).firstOrNull;
+    if (bestFlag == null || bestFlag == currentFlag) return;
+    if (!currentFailed) {
+      final bestReading = snapshot.readingOf(bestFlag);
+      if (bestReading == null || bestReading.failed || bestReading.height <= 0) {
+        return;
+      }
+      final currentReading = snapshot.readingOf(currentFlag);
+      if (currentReading != null && !currentReading.failed) {
+        final betterTier =
+            qualityTierForHeight(bestReading.height) >
+            qualityTierForHeight(currentReading.height);
+        final sameHeightFaster =
+            bestReading.height == currentReading.height &&
+            bestReading.latencyMs < currentReading.latencyMs;
+        if (!betterTier && !sameHeightFaster) return;
+      }
+    }
+    setState(() => _browsedLineFlag = bestFlag);
+    widget.onPickLine?.call(bestFlag);
+  }
+
   Widget _linePicker({
     required List<PlaySource> sources,
     required List<Episode> catalogue,
     required String active,
     required ValueChanged<PlaySource> onPick,
+    String? leadingLabel,
+    void Function(LineQualitySnapshot snapshot)? onSnapshot,
   }) {
     final id = widget.currentEpisodeId ?? _pickedEpisodeId ?? _resume?.episodeId;
     final current = id == null
@@ -3979,12 +4126,30 @@ class _DetailPageState extends State<DetailPage> {
       contentId: widget.id,
       episodes: catalogue,
       current: current,
-      builder: (context, quality) => DetailSourcePicker(
-        sources: quality.sorted(sources, (source) => source.code),
-        qualityLabel: quality.label,
-        active: active,
-        onPick: onPick,
-      ),
+      onSnapshot: onSnapshot,
+      builder: (context, quality) {
+        String? effectiveLabel(String code) {
+          final live = quality.label(code);
+          if (live != null) return live;
+          return SourceQualityCache.of(code)?.badgeLabel;
+        }
+
+        bool effectiveFailed(String code) {
+          if (quality.isFailed(code)) return true;
+          final cached = SourceQualityCache.of(code);
+          return cached != null && !cached.available;
+        }
+
+        final sortedSources = quality.sorted(sources, (source) => source.code);
+        return DetailSourcePicker(
+          sources: sortedSources,
+          qualityLabel: effectiveLabel,
+          isFailed: effectiveFailed,
+          leadingLabel: leadingLabel,
+          active: active,
+          onPick: onPick,
+        );
+      },
     );
   }
 
@@ -4119,17 +4284,17 @@ class _DetailPageState extends State<DetailPage> {
       //   本地文件不属于任何站点，"站内换线路"这件事在它身上没有意义
       //   （Owner 把"换源"归在"那些操作按钮不显示"里）。
       if (!widget.isLocalFile && _hasMultiSource) ...[
-        _BlockTitle(text: '播放源', compact: widget.compactHeader),
         _linePicker(
           sources: _sourceNodes,
           catalogue: d.episodes,
           active: _activeSource,
           onPick: _pickSource,
+          leadingLabel: '播放源',
+          onSnapshot: _handleSourceQualitySnapshot,
         ),
-        SizedBox(height: widget.compactHeader ? Sp.x2 : Sp.x6),
+        SizedBox(height: widget.compactHeader ? Sp.x2 : Sp.x4),
       ],
       if (!widget.isLocalFile && _lineCount > 1) ...[
-        _BlockTitle(text: '播放线路', compact: widget.compactHeader),
         _linePicker(
           catalogue: _episodes,
           sources: [
@@ -4146,12 +4311,18 @@ class _DetailPageState extends State<DetailPage> {
               ),
           ],
           active: effectiveFlag(_episodes, _currentLineFlag) ?? '',
+          leadingLabel: '播放线路',
+          onSnapshot: _handleLineQualitySnapshot,
           onPick: (line) {
-            setState(() => _browsedLineFlag = line.code);
+            setState(() {
+              _manualLinePicked = true;
+              _browsedLineFlag = line.code;
+            });
+            UiPrefs.setSourcePref(widget.provider, widget.id, line.code);
             widget.onPickLine?.call(line.code);
           },
         ),
-        SizedBox(height: widget.compactHeader ? Sp.x2 : Sp.x6),
+        SizedBox(height: widget.compactHeader ? Sp.x2 : Sp.x4),
       ],
     ];
   }
@@ -4485,41 +4656,40 @@ class _DetailPageState extends State<DetailPage> {
     return null;
   }
 
-  Widget _buildLazyEpisodes() {
+  Widget _buildEpisodeGrid(double maxWidth) {
     final episodes = _lineEpisodes;
     final active = _activeEpisodeId;
-    return LayoutBuilder(builder: (context, constraints) {
-      final layout = _episodeLayoutCache.layoutFor(
-        context,
-        constraints.maxWidth,
-        [for (final ep in episodes) (ep.title, ep.id == active)],
-      );
-      if (!identical(_episodeLayout, layout)) {
-        _episodeLayout = layout;
-        _scheduleEpisodeScroll();
-      }
-      return GridView.builder(
-        controller: _epsCtrl,
-        padding: EdgeInsets.zero,
-        clipBehavior: Clip.antiAlias,
-        gridDelegate: EpisodeWrapDelegate(layout),
-        itemCount: episodes.length,
-        itemBuilder: (context, index) {
-          final ep = episodes[index];
-          return KeyedSubtree(
-            key: _epKeyFor(ep.id),
-            child: _EpisodeButton(
-              title: ep.title,
-              active: active == ep.id,
-              played: _resume?.episodeId == ep.id,
-              onTap: () => _play(ep),
-              onKeyboardFocus: () =>
-                  _scrollEpisodesIntoView(focusedEpisodeId: ep.id),
-            ),
-          );
-        },
-      );
-    });
+    final cols = episodeGridColumns(maxWidth, episodes);
+    if (_episodeGridColumns != cols) {
+      _episodeGridColumns = cols;
+      _scheduleEpisodeScroll();
+    }
+    return GridView.builder(
+      controller: _epsCtrl,
+      padding: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: cols,
+        mainAxisSpacing: Sp.x2,
+        crossAxisSpacing: Sp.x2,
+        mainAxisExtent: kEpisodeGridCellHeight,
+      ),
+      itemCount: episodes.length,
+      itemBuilder: (context, index) {
+        final ep = episodes[index];
+        return KeyedSubtree(
+          key: _epKeyFor(ep.id),
+          child: _EpisodeButton(
+            title: ep.title,
+            active: active == ep.id,
+            played: _resume?.episodeId == ep.id,
+            onTap: () => _play(ep),
+            onKeyboardFocus: () =>
+                _scrollEpisodesIntoView(focusedEpisodeId: ep.id),
+          ),
+        );
+      },
+    );
   }
 
   /// `_buildBody` 里**选集那一段**（含标题）—— 高度由调用方按剩余空间给
@@ -4637,58 +4807,8 @@ class _DetailPageState extends State<DetailPage> {
                     _scheduleEpisodeScroll();
                   }
                   return Scrollbar(
-                  controller: _epsCtrl,
-                  // Small catalogues keep their existing Wrap; long lists only
-                  // construct the visible neighbourhood of pressable buttons.
-                  child: _lineEpisodes.length > 80
-                      ? _buildLazyEpisodes()
-                      : SingleChildScrollView(
-                    clipBehavior: Clip.antiAlias,
                     controller: _epsCtrl,
-                    child: Wrap(
-                      spacing: Sp.x2,
-                      runSpacing: Sp.x2,
-                      children: [
-                        /*
-                           * ★★★ 2026-10-30（现场反馈批次 1.1）：
-                           * 原来遍历 [_episodes]（全集）—— 多线路源（17 线路 × 27 集）
-                           * 会把 459 条全部平铺，「第01集」出现 17 次
-                           * （Owner 图5/图8）。改遍历 [_lineEpisodes]：只画
-                           * 播放器**正在播的那条线路**（判据与选集抽屉
-                           * PlayerEpisodePanel 同一份公共函数，
-                           * 见 ../widgets/episode_filter.dart）。
-                           * ⚠️ 高亮/滚动按 episode id 查 key 表，
-                           *    当前集必然属于本线路 ⇒ 两个行为都不受影响。
-                           */
-                        for (final ep in _lineEpisodes)
-                          KeyedSubtree(
-                            /*
-                               * ★ 每一集要有**稳定的 key** ——
-                               *   `_scrollEpisodesIntoView` 靠它拿到按钮的
-                               *   RenderBox 来算该滚多少。
-                               */
-                            key: _epKeyFor(ep.id),
-                            child: _EpisodeButton(
-                              title: ep.title,
-                              /*
-                                 * ★ 两个状态**语义不同，都要有**（Owner 要求）：
-                                 * ```text
-                                 * active  当前**选中**的那一集（默认上次观看的，否则第一集）
-                                 * played  曾经**看过**的那一集（区分"看过但没选中"）
-                                 * ```
-                                 * ⚠️ 不能只留 active：用户想看到"哪几集看过"这个信息。
-                                 *    也不能只留 played：没观看记录时整片灰着，像没选中。
-                                 */
-                              active: _activeEpisodeId == ep.id,
-                              played: _resume?.episodeId == ep.id,
-                              onTap: () => _play(ep),
-                              onKeyboardFocus: () =>
-                                  _scrollEpisodesIntoView(focusedEpisodeId: ep.id),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
+                    child: _buildEpisodeGrid(constraints.maxWidth),
                   );
                 }),
               ),
@@ -6414,30 +6534,38 @@ class _EpisodeButton extends StatelessWidget {
           onKeyboardFocus();
         }
       },
-      child: miuix.MiuixPressable(
-        onPressed: onTap,
-        borderRadius: Radii.rSm,
-        child: Container(
-          constraints: const BoxConstraints(minWidth: 64),
-          padding: const EdgeInsets.symmetric(horizontal: Sp.x3, vertical: Sp.x2),
-          decoration: BoxDecoration(
-            color: active ? colors.primary.withValues(alpha: 0.16) : null,
-            borderRadius: Radii.rSm,
-            border: Border.all(
-              color: active ? colors.primary : colors.outlineVariant,
-              width: active ? 2 : 1,
+      child: Tooltip(
+        message: title,
+        waitDuration: const Duration(milliseconds: 400),
+        child: miuix.MiuixPressable(
+          onPressed: onTap,
+          borderRadius: Radii.rSm,
+          child: Container(
+            width: double.infinity,
+            height: kEpisodeGridCellHeight,
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: Sp.x2),
+            decoration: BoxDecoration(
+              color: active ? colors.primary.withValues(alpha: 0.16) : null,
+              borderRadius: Radii.rSm,
+              border: Border.all(
+                color: active ? colors.primary : colors.outlineVariant,
+                width: 1.5,
+              ),
             ),
-          ),
-          child: Text(
-            title,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: FontSizes.sm,
-              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-              // 看过的用主色文字标出来（与"选中"的边框区分开）
-              color: active
-                  ? colors.primary
-                  : (played ? colors.primary : colors.onSurface),
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: FontSizes.sm,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                // 看过的用主色文字标出来（与"选中"的边框区分开）
+                color: active
+                    ? colors.primary
+                    : (played ? colors.primary : colors.onSurface),
+              ),
             ),
           ),
         ),

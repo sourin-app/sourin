@@ -741,9 +741,9 @@ void main() {
       expect(contentId, '901');
       expect(lines, {'R蓝光': 'ep-r-1', 'B超高清': 'ep-b-1', '高清4k': 'ep-4k-1'});
       return const {
-        'R蓝光': (height: 720, declared: false, latencyMs: 60),
-        'B超高清': (height: 1080, declared: false, latencyMs: 90),
-        '高清4k': (height: 2160, declared: false, latencyMs: 110),
+        'R蓝光': (height: 720, declared: false, latencyMs: 60, failed: false),
+        'B超高清': (height: 1080, declared: false, latencyMs: 90, failed: false),
+        '高清4k': (height: 2160, declared: false, latencyMs: 110, failed: false),
       };
     };
 
@@ -822,9 +822,9 @@ void main() {
     LineQualityBuilder.debugProbeRunner = (provider, contentId, lines) async {
       expect(lines.keys.toSet(), {'line1', 'line2', 'line3'});
       return const {
-        'line1': (height: 720, declared: false, latencyMs: 70),
-        'line2': (height: 1080, declared: false, latencyMs: 90),
-        'line3': (height: 2160, declared: false, latencyMs: 120),
+        'line1': (height: 720, declared: false, latencyMs: 70, failed: false),
+        'line2': (height: 1080, declared: false, latencyMs: 90, failed: false),
+        'line3': (height: 2160, declared: false, latencyMs: 120, failed: false),
       };
     };
 
@@ -932,9 +932,9 @@ void main() {
 
     // 探测结果返回 lineC 为 4K，不应抢走用户手动选中的 lineB
     probeCompleter.complete(const {
-      'lineA': (height: 720, declared: false, latencyMs: 80),
-      'lineB': (height: 1080, declared: false, latencyMs: 100),
-      'lineC': (height: 2160, declared: false, latencyMs: 60),
+      'lineA': (height: 720, declared: false, latencyMs: 80, failed: false),
+      'lineB': (height: 1080, declared: false, latencyMs: 100, failed: false),
+      'lineC': (height: 2160, declared: false, latencyMs: 60, failed: false),
     });
     await tester.pumpAndSettle();
 
@@ -953,8 +953,8 @@ void main() {
     tester,
   ) async {
     LineQualityBuilder.debugProbeRunner = (_, _, _) async => const {
-      'lineA': (height: 720, declared: false, latencyMs: 90),
-      'lineB': (height: 2160, declared: false, latencyMs: 50),
+      'lineA': (height: 720, declared: false, latencyMs: 90, failed: false),
+      'lineB': (height: 2160, declared: false, latencyMs: 50, failed: false),
     };
 
     final played = <DoubanAutoPlayMatch>[];

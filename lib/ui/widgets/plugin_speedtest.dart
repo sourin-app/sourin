@@ -173,6 +173,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_log.dart';
+import '../../core/source_origin_display.dart';
 /*
  * ⚠️ 不单独 import models.dart —— sourin_api.dart 已经把它整体 export
  *    出来了（那个文件的注释里写明了「调用方只需一次 import 就拿到
@@ -359,6 +360,7 @@ class PluginSpeedRun {
     this.url,
     this.error,
     this.note,
+    this.maxHeight = 0,
   });
 
   /// 完成时刻（本地时间）
@@ -395,6 +397,9 @@ class PluginSpeedRun {
   /// 量到了、但值得说明一句时的事实（如 这条流是加密的、已到 20 秒预算）
   final String? note;
 
+  /// 测速顺带识别到的最高清晰度像素高度（如 2160=4K、1080=1080P，0=未知）
+  final int maxHeight;
+
   double get mb => bytes / 1048576.0;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -409,6 +414,7 @@ class PluginSpeedRun {
     if (url != null) 'url': url,
     if (error != null) 'error': error,
     if (note != null) 'note': note,
+    if (maxHeight > 0) 'maxHeight': maxHeight,
   };
 
   static PluginSpeedRun? fromJson(Object? j) {
@@ -428,6 +434,7 @@ class PluginSpeedRun {
       url: j['url'] as String?,
       error: j['error'] as String?,
       note: j['note'] as String?,
+      maxHeight: (j['maxHeight'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -671,15 +678,16 @@ class PluginSpeedTestRunner {
     final t = token ?? SpeedTestCancelToken.registered();
     try {
       final budget = Stopwatch()..start();
+      PluginSpeedRun result;
       try {
-        return await _measure(pluginId, budget, t).timeout(
+        result = await _measure(pluginId, budget, t).timeout(
           _timeout,
           // 超时也要**如实**说明是多少秒的预算，不是一句"超时了"
           onTimeout: () =>
               throw _BudgetExceeded('超过 ${_timeout.inSeconds} 秒预算（还没读到可用分片）'),
         );
       } on _BudgetExceeded catch (e) {
-        return _fail(budget, e.message);
+        result = _fail(budget, e.message);
       } on Object catch (e) {
         /*
          * ★ 不吞错误 —— 把原文（含 SourinCoreException 的中文原因）带回去。
@@ -689,12 +697,51 @@ class PluginSpeedTestRunner {
          *   srcv「该内容需要大会员（当前是试看片段）」
          * 这两句本身就是用户要的答案，压成"测速失败"反而没用。
          */
-        return _fail(budget, _short(e));
+        result = _fail(budget, _short(e));
       }
+      _feedbackSourceQuality(pluginId, result, cancelled: t.isCancelled);
+      return result;
     } finally {
       // ★ 必须注销：否则全局表会攒死令牌（长期开设置页会泄漏）
       t.unregister();
     }
+  }
+
+  static void _feedbackSourceQuality(
+    String pluginId,
+    PluginSpeedRun result, {
+    required bool cancelled,
+  }) {
+    if (cancelled) return;
+    if (result.ok) {
+      SourceQualityCache.record(
+        pluginId,
+        maxHeight: result.maxHeight,
+        available: true,
+        latencyMs: result.ms,
+        speedMbPerSec: result.mbPerSec,
+      );
+      return;
+    }
+    final isEncryptedSkip =
+        result.error?.contains('AES-128') == true;
+    if (isEncryptedSkip) {
+      if (result.maxHeight > 0) {
+        SourceQualityCache.record(
+          pluginId,
+          maxHeight: result.maxHeight,
+          available: true,
+          latencyMs: result.ms,
+        );
+      }
+      return;
+    }
+    SourceQualityCache.record(
+      pluginId,
+      maxHeight: 0,
+      available: false,
+      latencyMs: result.ms,
+    );
   }
 
   static PluginSpeedRun _fail(Stopwatch budget, String reason) =>
@@ -724,7 +771,7 @@ class PluginSpeedTestRunner {
     SpeedTestCancelToken token,
   ) async {
     // ── ① 随机抽一部影片（跳掉不可播的，见 [_maxRebuildAttempts]）──
-    ({MediaItem item, StreamCandidate? cand})? sample;
+    ({MediaItem item, StreamCandidate? cand, int maxHeight})? sample;
     final tried = <String>[];
     var lastFail = '没有可用的影片（分类/列表都是空的）';
 
@@ -771,6 +818,7 @@ class PluginSpeedTestRunner {
 
     try {
       final playlist = await _openPlaylist(client, cand, budget);
+      final bestHeight = math.max(playlist.maxHeight, sample.maxHeight);
       if (playlist.segments.isEmpty) {
         /*
          * ★ 走到这里说明：HTTP 是通的、正文也像清单，但一个分片都没有。
@@ -788,6 +836,7 @@ class PluginSpeedTestRunner {
           sampleTitle: title,
           sampleId: sampleId,
           url: shownUrl,
+          maxHeight: bestHeight,
           error: playlist.encrypted
               ? '这条流是加密的（AES-128），当前版本不支持解密下载'
               : '播放列表里没有可下载的分片',
@@ -920,6 +969,7 @@ class PluginSpeedTestRunner {
         sampleId: sampleId,
         url: shownUrl,
         note: note,
+        maxHeight: bestHeight,
       );
     } finally {
       client.close(force: true);
@@ -930,7 +980,7 @@ class PluginSpeedTestRunner {
   ///
   /// 返回 null = 这个源（这次）根本没有可用内容。
   /// cand 为 null = 抽中的那一部解析不出可播地址（调用方会再抽一次）。
-  static Future<({MediaItem item, StreamCandidate? cand})?> _pickRandom(
+  static Future<({MediaItem item, StreamCandidate? cand, int maxHeight})?> _pickRandom(
     String pluginId,
   ) async {
     List<Category> cats = const [];
@@ -955,16 +1005,23 @@ class PluginSpeedTestRunner {
     try {
       final cands = await SourinApi.resolveStream(pluginId, item.id);
       StreamCandidate? first;
+      var maxHeight = parseQualityHeightFromText(item.note);
       for (final c in cands) {
         if (c.isPlayable) {
-          first = c;
-          break;
+          first ??= c;
+          maxHeight = math.max(
+            maxHeight,
+            math.max(
+              parseQualityHeightFromText(c.quality),
+              parseQualityHeightFromText(c.label),
+            ),
+          );
         }
       }
-      return (item: item, cand: first);
+      return (item: item, cand: first, maxHeight: maxHeight);
     } on Object {
       // 需要登录 / 需要大会员 —— 由调用方决定是再抽一次还是放弃
-      return (item: item, cand: null);
+      return (item: item, cand: null, maxHeight: 0);
     }
   }
 
@@ -996,6 +1053,7 @@ class PluginSpeedTestRunner {
     }
 
     var pl = _Playlist.parse(master.text);
+    final masterMaxHeight = pl.maxHeight;
     if (pl.variants.isNotEmpty) {
       final next = await _httpText(
         client,
@@ -1012,7 +1070,13 @@ class PluginSpeedTestRunner {
           '${_oneLine(next.text)}',
         );
       }
-      pl = _Playlist.parse(next.text);
+      final media = _Playlist.parse(next.text);
+      pl = _Playlist(
+        variants: media.variants,
+        segments: media.segments,
+        encrypted: media.encrypted,
+        maxHeight: math.max(masterMaxHeight, media.maxHeight),
+      );
     }
     return pl;
   }
@@ -1118,6 +1182,7 @@ class _Playlist {
     required this.variants,
     required this.segments,
     required this.encrypted,
+    this.maxHeight = 0,
   });
 
   /// 主列表里的子清单地址（非空 ⇒ 这是主列表，要下钻）
@@ -1128,6 +1193,14 @@ class _Playlist {
 
   /// 有 #EXT-X-KEY 且 METHOD 不是 NONE
   final bool encrypted;
+
+  /// 从 Master `#EXT-X-STREAM-INF` `RESOLUTION=` 提取的最高清晰度高度
+  final int maxHeight;
+
+  static final RegExp _streamInfRes = RegExp(
+    r'RESOLUTION\s*=\s*(\d+)\s*[xX]\s*(\d+)',
+    caseSensitive: false,
+  );
 
   /// # 为什么分片地址**原样取用、不做拼接**
   ///
@@ -1145,6 +1218,7 @@ class _Playlist {
     final variants = <String>[];
     final segments = <String>[];
     var encrypted = false;
+    var maxHeight = 0;
     var sawStreamInf = false;
     var pendingInf = false;
 
@@ -1153,6 +1227,15 @@ class _Playlist {
       if (line.isEmpty) continue;
       if (line.startsWith('#EXT-X-STREAM-INF')) {
         sawStreamInf = true;
+        final res = _streamInfRes.firstMatch(line);
+        if (res != null) {
+          final w = int.tryParse(res.group(1) ?? '') ?? 0;
+          final h = int.tryParse(res.group(2) ?? '') ?? 0;
+          maxHeight = math.max(
+            maxHeight,
+            normalizeVideoHeight(width: w, height: h),
+          );
+        }
         continue;
       }
       if (line.startsWith('#EXT-X-KEY')) {
@@ -1180,6 +1263,7 @@ class _Playlist {
       variants: variants,
       segments: segments,
       encrypted: encrypted,
+      maxHeight: maxHeight,
     );
   }
 }

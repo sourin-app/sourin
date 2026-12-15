@@ -37,6 +37,7 @@
 //    而不是"点开某一项才展开它的子层"。这里**照抄合并**——
 //    否则交互就与原版不一致了（原版没有"展开/收起"这个概念）。
 
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
@@ -46,7 +47,7 @@ import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'miuix_controls.dart' as ui;
 import '../tokens.dart';
 
-/// 线路选择器（支持任意深度嵌套）
+/// 线路选择器（支持任意深度嵌套，单行横向滑动 + 鼠标滚轮横滚 + 自动滚入选中项）
 class DetailSourcePicker extends StatelessWidget {
   const DetailSourcePicker({
     super.key,
@@ -54,6 +55,8 @@ class DetailSourcePicker extends StatelessWidget {
     required this.active,
     required this.onPick,
     this.qualityLabel,
+    this.isFailed,
+    this.leadingLabel,
   });
 
   /// 顶层线路
@@ -65,6 +68,8 @@ class DetailSourcePicker extends StatelessWidget {
   /// 用户点了某一项（可能是嵌套里的）
   final ValueChanged<PlaySource> onPick;
   final String? Function(String)? qualityLabel;
+  final bool Function(String)? isFailed;
+  final String? leadingLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -74,18 +79,22 @@ class DetailSourcePicker extends StatelessWidget {
       depth: 0,
       onPick: onPick,
       qualityLabel: qualityLabel,
+      isFailed: isFailed,
+      leadingLabel: leadingLabel,
     );
   }
 }
 
 /// 一层线路 + 它下面的所有层
-class _Level extends StatelessWidget {
+class _Level extends StatefulWidget {
   const _Level({
     required this.sources,
     required this.active,
     required this.depth,
     required this.onPick,
     required this.qualityLabel,
+    required this.isFailed,
+    required this.leadingLabel,
   });
 
   final List<PlaySource> sources;
@@ -93,47 +102,189 @@ class _Level extends StatelessWidget {
   final int depth;
   final ValueChanged<PlaySource> onPick;
   final String? Function(String)? qualityLabel;
+  final bool Function(String)? isFailed;
+  final String? leadingLabel;
+
+  @override
+  State<_Level> createState() => _LevelState();
+}
+
+class _LevelState extends State<_Level> {
+  final ScrollController _scrollCtrl = ScrollController();
+  final Map<String, GlobalKey> _itemKeys = <String, GlobalKey>{};
 
   /// 单选项的层**不渲染**（原版 `SourcePicker.vue:35`）
-  bool get _show => sources.length > 1;
+  bool get _show => widget.sources.length > 1;
 
   /// 收集所有子线路，合并成下一层（原版 `:38-44`）
-  List<PlaySource> get _children => [for (final s in sources) ...s.nested];
+  List<PlaySource> get _children => [
+    for (final s in widget.sources) ...s.nested,
+  ];
 
   /// 该项自己或其子树里含选中项（原版 `:49-52`）
   bool _containsActive(PlaySource s) {
-    if (s.code == active) return true;
+    if (s.code == widget.active) return true;
     return s.nested.any(_containsActive);
+  }
+
+  GlobalKey _keyFor(String code) =>
+      _itemKeys.putIfAbsent(code, () => GlobalKey(debugLabel: 'src:$code'));
+
+  bool _isItemFailed(String code, String? quality) {
+    if (widget.isFailed?.call(code) == true) return true;
+    return quality == '无效';
+  }
+
+  static bool _sourceOrderEqual(List<PlaySource> a, List<PlaySource> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].code != b[i].code) return false;
+    }
+    return true;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleScrollActiveIntoView(animate: false);
+  }
+
+  @override
+  void didUpdateWidget(covariant _Level oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final validCodes = {for (final s in widget.sources) s.code};
+    _itemKeys.removeWhere((code, _) => !validCodes.contains(code));
+    if (oldWidget.active != widget.active ||
+        !_sourceOrderEqual(oldWidget.sources, widget.sources)) {
+      _scheduleScrollActiveIntoView(animate: true);
+    }
+  }
+
+  void _scheduleScrollActiveIntoView({required bool animate}) {
+    if (!_show) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      PlaySource? activeSource;
+      for (final s in widget.sources) {
+        if (_containsActive(s)) {
+          activeSource = s;
+          break;
+        }
+      }
+      if (activeSource == null) return;
+      final ctx = _itemKeys[activeSource.code]?.currentContext;
+      if (ctx == null) return;
+      Scrollable.ensureVisible(
+        ctx,
+        alignment: 0.3,
+        duration: animate ? const Duration(milliseconds: 220) : Duration.zero,
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  void _handlePointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || !_scrollCtrl.hasClients) return;
+    final delta = event.scrollDelta.dy != 0
+        ? event.scrollDelta.dy
+        : event.scrollDelta.dx;
+    if (delta == 0) return;
+    final max = _scrollCtrl.position.maxScrollExtent;
+    if (max <= 0) return;
+    final target = (_scrollCtrl.offset + delta).clamp(0.0, max);
+    if ((target - _scrollCtrl.offset).abs() >= 0.5) {
+      _scrollCtrl.jumpTo(target);
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final children = _children;
+    final colors = Theme.of(context).colorScheme;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (_show)
           Padding(
-            // 非首层缩进，让"层级"看得见（原版靠 CSS 的 `.src-level` 间距区分）
             padding: EdgeInsets.only(
-              left: AppMetrics.contentPadding + depth * Sp.x4,
+              left: AppMetrics.contentPadding + widget.depth * Sp.x4,
               right: AppMetrics.contentPadding,
-              bottom: Sp.x3,
+              bottom: Sp.x2,
             ),
-            child: Wrap(
-              spacing: Sp.x2,
-              runSpacing: Sp.x2,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                for (final s in sources)
-                  _SourceButton(
-                    key: ValueKey(s.code),
-                    label: s.label,
-                    quality: qualityLabel?.call(s.code),
-                    count: s.count,
-                    active: _containsActive(s),
-                    onTap: () => onPick(s),
+                if (widget.depth == 0 &&
+                    widget.leadingLabel != null &&
+                    widget.leadingLabel!.isNotEmpty) ...[
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        widget.leadingLabel!,
+                        style: TextStyle(
+                          fontSize: FontSizes.sm,
+                          fontWeight: FontWeight.w600,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                      Text(
+                        ' :',
+                        style: TextStyle(
+                          fontSize: FontSizes.sm,
+                          fontWeight: FontWeight.w600,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ),
+                  const SizedBox(width: Sp.x2),
+                ],
+                Expanded(
+                  child: Listener(
+                    onPointerSignal: _handlePointerSignal,
+                    child: SingleChildScrollView(
+                      controller: _scrollCtrl,
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < widget.sources.length; i++) ...[
+                            if (i > 0) const SizedBox(width: Sp.x2),
+                            Builder(
+                              builder: (_) {
+                                final s = widget.sources[i];
+                                final quality = widget.qualityLabel?.call(
+                                  s.code,
+                                );
+                                final failed = _isItemFailed(s.code, quality);
+                                return KeyedSubtree(
+                                  key: _keyFor(s.code),
+                                  child: _SourceButton(
+                                    key: ValueKey(s.code),
+                                    label: s.label,
+                                    quality: quality,
+                                    failed: failed,
+                                    count: s.count,
+                                    active: _containsActive(s),
+                                    onTap: () => widget.onPick(s),
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -142,10 +293,12 @@ class _Level extends StatelessWidget {
         if (children.isNotEmpty)
           _Level(
             sources: children,
-            active: active,
-            depth: depth + 1,
-            onPick: onPick,
-            qualityLabel: qualityLabel,
+            active: widget.active,
+            depth: widget.depth + 1,
+            onPick: widget.onPick,
+            qualityLabel: widget.qualityLabel,
+            isFailed: widget.isFailed,
+            leadingLabel: null,
           ),
       ],
     );
@@ -158,6 +311,7 @@ class _SourceButton extends StatelessWidget {
     super.key,
     required this.label,
     required this.quality,
+    required this.failed,
     required this.count,
     required this.active,
     required this.onTap,
@@ -165,6 +319,7 @@ class _SourceButton extends StatelessWidget {
 
   final String label;
   final String? quality;
+  final bool failed;
   final int count;
   final bool active;
   final VoidCallback onTap;
@@ -172,7 +327,7 @@ class _SourceButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = miuix.MiuixTheme.of(context).colors;
-    return ConstrainedBox(
+    final button = ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 260),
       child: ui.ChoiceChip(
         selected: active,
@@ -185,7 +340,18 @@ class _SourceButton extends StatelessWidget {
             ),
             if (quality != null) ...[
               const SizedBox(width: Sp.x2),
-              Text(quality!, style: const TextStyle(fontSize: FontSizes.cap)),
+              Text(
+                quality!,
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  fontWeight: FontWeight.w600,
+                  color: failed
+                      ? (active
+                            ? colors.onPrimary.withValues(alpha: 0.8)
+                            : colors.onSurface.withValues(alpha: 0.6))
+                      : null,
+                ),
+              ),
             ],
             if (count > 0) ...[
               const SizedBox(width: Sp.x2),
@@ -207,5 +373,7 @@ class _SourceButton extends StatelessWidget {
         ),
       ),
     );
+    if (!failed || active) return button;
+    return Opacity(opacity: 0.55, child: button);
   }
 }

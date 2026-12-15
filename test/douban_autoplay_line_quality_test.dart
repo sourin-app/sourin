@@ -57,9 +57,9 @@ void main() {
         expect(contentId, '101');
         expect(current.id, 'ep-720');
         return const LineQualitySnapshot({
-          'R蓝光': (height: 720, declared: false, latencyMs: 60),
-          'B超高清': (height: 1080, declared: false, latencyMs: 80),
-          '高清4k': (height: 2160, declared: false, latencyMs: 120),
+          'R蓝光': (height: 720, declared: false, latencyMs: 60, failed: false),
+          'B超高清': (height: 1080, declared: false, latencyMs: 80, failed: false),
+          '高清4k': (height: 2160, declared: false, latencyMs: 120, failed: false),
         });
       },
       resolveRunner: (provider, episodeId, {req}) async {
@@ -117,8 +117,8 @@ void main() {
         required current,
         timeout,
       }) async => const LineQualitySnapshot({
-        '慢线': (height: 1080, declared: false, latencyMs: 320),
-        '快线': (height: 1080, declared: false, latencyMs: 45),
+        '慢线': (height: 1080, declared: false, latencyMs: 320, failed: false),
+        '快线': (height: 1080, declared: false, latencyMs: 45, failed: false),
       }),
       resolveRunner: (provider, episodeId, {req}) async => [
         StreamCandidate(url: 'https://cdn.example.com/$episodeId.m3u8'),
@@ -215,8 +215,8 @@ void main() {
         required current,
         timeout,
       }) async => const LineQualitySnapshot({
-        '线路1': (height: 720, declared: false, latencyMs: 80),
-        '线路4K': (height: 2160, declared: false, latencyMs: 60),
+        '线路1': (height: 720, declared: false, latencyMs: 80, failed: false),
+        '线路4K': (height: 2160, declared: false, latencyMs: 60, failed: false),
       }),
       resolveRunner: (provider, episodeId, {req}) async {
         resolvedIds.add(episodeId);
@@ -289,8 +289,8 @@ void main() {
           }) async {
             probeCalls++;
             return const LineQualitySnapshot({
-              '线路1': (height: 720, declared: false, latencyMs: 100),
-              '线路4K': (height: 2160, declared: false, latencyMs: 70),
+              '线路1': (height: 720, declared: false, latencyMs: 100, failed: false),
+              '线路4K': (height: 2160, declared: false, latencyMs: 70, failed: false),
             });
           },
           resolveRunner: (provider, episodeId, {req}) async => [
@@ -325,8 +325,8 @@ void main() {
     LineQualityBuilder.debugProbeRunner = (provider, contentId, lines) async {
       nativeProbeCalls++;
       return const {
-        '线路1': (height: 720, declared: false, latencyMs: 90),
-        '线路4K': (height: 2160, declared: false, latencyMs: 75),
+        '线路1': (height: 720, declared: false, latencyMs: 90, failed: false),
+        '线路4K': (height: 2160, declared: false, latencyMs: 75, failed: false),
       };
     };
 

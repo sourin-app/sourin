@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import '../../core/disk_cache.dart';
 import '../../core/ffi.dart';
 import '../../core/source_health.dart';
+import '../../core/source_origin_display.dart';
 import '../../core/sourin_api.dart';
 import '../player/episode_line_selection.dart';
 
@@ -15,7 +16,12 @@ typedef _Scope = ({
   String contentId,
 });
 typedef _Key = ({_Scope scope, String flag, String episodeId});
-typedef LineQualityReading = ({int height, bool declared, int latencyMs});
+typedef LineQualityReading = ({
+  int height,
+  bool declared,
+  int latencyMs,
+  bool failed,
+});
 typedef _Entry = ({
   LineQualityReading? reading,
   bool decoded,
@@ -36,16 +42,17 @@ class LineQualitySnapshot {
   LineQualityReading? readingOf(String flag) =>
       readings[flag] ?? readings[flag.trim()];
 
-  bool get hasMeasuredHeight => readings.values.any((r) => r.height > 0);
+  bool isFailed(String flag) => readingOf(flag)?.failed == true;
+
+  bool get hasMeasuredHeight =>
+      readings.values.any((r) => !r.failed && r.height > 0);
 
   String? label(String flag) {
     final value = readingOf(flag);
     if (value == null) return null;
-    final size = switch (value.height) {
-      2160 => '4K',
-      1440 => '2K',
-      final height => '${height}P',
-    };
+    if (value.failed) return '无效';
+    final size = qualitySizeLabel(value.height);
+    if (size == null) return null;
     return value.declared ? '最高 $size' : size;
   }
 
@@ -54,9 +61,22 @@ class LineQualitySnapshot {
     indexed.sort((a, b) {
       final left = readingOf(flagOf(a.$2));
       final right = readingOf(flagOf(b.$2));
-      final size = (right?.height ?? 0).compareTo(left?.height ?? 0);
+      final leftFailed = left?.failed == true;
+      final rightFailed = right?.failed == true;
+      if (leftFailed != rightFailed) {
+        return leftFailed ? 1 : -1;
+      }
+      final leftHeight = leftFailed ? 0 : (left?.height ?? 0);
+      final rightHeight = rightFailed ? 0 : (right?.height ?? 0);
+      final tierCmp = qualityTierForHeight(
+        rightHeight,
+      ).compareTo(qualityTierForHeight(leftHeight));
+      if (tierCmp != 0) return tierCmp;
+      final size = rightHeight.compareTo(leftHeight);
       if (size != 0) return size;
-      final latency = (left?.latencyMs ?? 0).compareTo(right?.latencyMs ?? 0);
+      final leftLat = left?.latencyMs ?? 0x7fffffff;
+      final rightLat = right?.latencyMs ?? 0x7fffffff;
+      final latency = leftLat.compareTo(rightLat);
       return latency != 0 ? latency : a.$1.compareTo(b.$1);
     });
     return [for (final item in indexed) item.$2];
@@ -98,6 +118,7 @@ class _LineCache extends ChangeNotifier {
       height: height,
       declared: false,
       latencyMs: prior?.reading?.latencyMs ?? 0x7fffffff,
+      failed: false,
     ), decoded: true);
     notifyListeners();
   }
@@ -109,7 +130,7 @@ class _LineCache extends ChangeNotifier {
 
   Future<void> request(List<_Key> keys) async {
     final runner = LineQualityBuilder.debugProbeRunner;
-    if (keys.length < 2 || (runner == null && !SourinCore.isLoaded)) return;
+    if (keys.isEmpty || (runner == null && !SourinCore.isLoaded)) return;
     final scope = keys.first.scope;
     final existingInFlight = <Future<void>>[];
     final batch = <_Key>[];
@@ -153,11 +174,12 @@ class _LineCache extends ChangeNotifier {
           final previous = _get(key);
           final result = results[key.flag];
           if (previous?.decoded == true) {
-            if (result != null) {
+            if (result != null && !result.failed) {
               _put(key, (
                 height: previous!.reading!.height,
                 declared: false,
                 latencyMs: result.latencyMs,
+                failed: false,
               ), decoded: true);
             }
           } else {
@@ -239,7 +261,7 @@ class LineQualityBuilder extends StatefulWidget {
         }
       }
     }
-    if (groups.length < 2) return const {};
+    if (groups.isEmpty) return const {};
 
     var currentFlag = current.flag?.trim() ?? '';
     var currentLine = currentFlag.isEmpty ? null : groups[currentFlag];
@@ -292,7 +314,7 @@ class LineQualityBuilder extends StatefulWidget {
       current: current,
       extraLineEpisodes: extraLineEpisodes,
     );
-    if (matched.length < 2) return const [];
+    if (matched.isEmpty) return const [];
     return [
       for (final entry in matched.entries)
         (scope: scope, flag: entry.key, episodeId: entry.value.id),
@@ -314,7 +336,7 @@ class LineQualityBuilder extends StatefulWidget {
       current: current,
       extraLineEpisodes: extraLineEpisodes,
     );
-    if (keys.length < 2) return const LineQualitySnapshot({});
+    if (keys.isEmpty) return const LineQualitySnapshot({});
     final future = _cache.request(keys);
     if (timeout != null) {
       try {
@@ -370,7 +392,7 @@ class _LineQualityBuilderState extends State<LineQualityBuilder> {
     final keys = snapshot.readings.keys.toList()..sort();
     return [
       for (final k in keys)
-        '$k:${snapshot.readings[k]!.height}:${snapshot.readings[k]!.declared}:${snapshot.readings[k]!.latencyMs}',
+        '$k:${snapshot.readings[k]!.height}:${snapshot.readings[k]!.declared}:${snapshot.readings[k]!.latencyMs}:${snapshot.readings[k]!.failed}',
     ].join('|');
   }
 
@@ -437,7 +459,7 @@ class _LineQualityBuilderState extends State<LineQualityBuilder> {
     _identity = nextIdentity;
     _keys = computedKeys;
     _lastNotifiedSignature = '';
-    if (_keys.length >= 2) {
+    if (_keys.isNotEmpty) {
       unawaited(LineQualityBuilder._cache.request(_keys));
       _notifySnapshotIfChanged(postFrame: true);
     }

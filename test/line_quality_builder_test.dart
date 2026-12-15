@@ -3,6 +3,9 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sourin_spike/core/models.dart';
+import 'package:sourin_spike/core/source_origin_display.dart';
+import 'package:sourin_spike/core/ui_prefs.dart';
+import 'package:sourin_spike/ui/detail_page.dart';
 import 'package:sourin_spike/ui/widgets/line_quality_builder.dart';
 
 void main() {
@@ -50,10 +53,10 @@ void main() {
 
   test('按分辨率、延迟与原次序展示，清单标注最高档', () {
     const quality = LineQualitySnapshot({
-      'a': (height: 720, declared: false, latencyMs: 90),
-      'b': (height: 2160, declared: true, latencyMs: 400),
-      'c': (height: 720, declared: false, latencyMs: 10),
-      'd': (height: 720, declared: false, latencyMs: 10),
+      'a': (height: 720, declared: false, latencyMs: 90, failed: false),
+      'b': (height: 2160, declared: true, latencyMs: 400, failed: false),
+      'c': (height: 720, declared: false, latencyMs: 10, failed: false),
+      'd': (height: 720, declared: false, latencyMs: 10, failed: false),
     });
     final original = ['u', 'a', 'v', 'c', 'd', 'b'];
     expect(quality.sorted(original, (s) => s), ['b', 'c', 'd', 'a', 'u', 'v']);
@@ -61,6 +64,102 @@ void main() {
     expect(quality.label('b'), '最高 4K');
     expect(quality.label('c'), '720P');
     expect(quality.label('u'), isNull);
+  });
+
+  test('failed 线路标为无效并沉底，任意 height >= 2160 均标 4K', () {
+    const quality = LineQualitySnapshot({
+      'dead': (height: 0, declared: false, latencyMs: 5, failed: true),
+      'hd': (height: 1080, declared: false, latencyMs: 50, failed: false),
+      'uhd': (height: 2176, declared: false, latencyMs: 120, failed: false),
+      'qhd': (height: 1440, declared: false, latencyMs: 40, failed: false),
+      'sd': (height: 540, declared: false, latencyMs: 20, failed: false),
+    });
+    expect(quality.isFailed('dead'), isTrue);
+    expect(quality.label('dead'), '无效');
+    expect(quality.label('uhd'), '4K');
+    expect(quality.label('qhd'), '2K');
+    expect(quality.label('hd'), '1080P');
+    expect(quality.label('sd'), '540P');
+    expect(
+      quality.sorted(['dead', 'unknown', 'sd', 'hd', 'qhd', 'uhd'], (s) => s),
+      ['uhd', 'qhd', 'hd', 'sd', 'unknown', 'dead'],
+    );
+  });
+
+  testWidgets('单线路源也允许探测并输出清晰度与无效态', (tester) async {
+    var probeCalls = 0;
+    LineQualityBuilder.debugProbeRunner = (provider, contentId, lines) async {
+      probeCalls++;
+      expect(lines, {'only': 'e1'});
+      return const {
+        'only': (height: 2160, declared: false, latencyMs: 65, failed: false),
+      };
+    };
+
+    const episodes = [Episode(id: 'e1', title: '第1集', flag: 'only')];
+    final snapshot = await LineQualityBuilder.probeSameEpisode(
+      provider: 'single-src',
+      contentId: '1',
+      episodes: episodes,
+      current: episodes.first,
+    );
+    expect(probeCalls, 1);
+    expect(snapshot.label('only'), '4K');
+
+    await tester.pumpWidget(
+      LineQualityBuilder(
+        provider: 'single-src',
+        contentId: '1',
+        episodes: episodes,
+        current: episodes.first,
+        builder: (_, quality) => Text(
+          quality.label('only') ?? '-',
+          textDirection: TextDirection.ltr,
+        ),
+      ),
+    );
+    expect(find.text('4K'), findsOneWidget);
+  });
+
+  test('SourceQualityCache 持久化 4K 优先与无效沉底，并支持宽银幕 4K 归一', () {
+    UiPrefs.debugResetForTest();
+    SourceQualityCache.debugReset();
+    SourceAvailabilityStore.clear();
+
+    expect(normalizeVideoHeight(width: 3840, height: 1600), 2160);
+    expect(parseQualityHeightFromText('3840x1600 HDR'), 2160);
+    expect(parseQualityHeightFromText('1080P 高清'), 1080);
+
+    SourceQualityCache.record('src-dead', maxHeight: 0, available: false, latencyMs: 20);
+    SourceQualityCache.record('src-1080', maxHeight: 1080, available: true, latencyMs: 30);
+    SourceQualityCache.record('src-4k', maxHeight: 2160, available: true, latencyMs: 80);
+
+    final ids = ['src-dead', 'src-unknown', 'src-1080', 'src-4k'];
+    ids.sort(SourceQualityCache.compareWithAvailability);
+    expect(ids, ['src-4k', 'src-1080', 'src-unknown', 'src-dead']);
+    expect(SourceQualityCache.of('src-4k')?.badgeLabel, '4K');
+    expect(SourceQualityCache.of('src-dead')?.badgeLabel, '无效');
+
+    SourceQualityCache.debugReset();
+    UiPrefs.debugResetForTest();
+  });
+
+  test('episodeGridColumns 根据宽度与集数标题长度自适应 4/3/2 列', () {
+    const shortEps = [
+      Episode(id: '1', title: '第1集'),
+      Episode(id: '2', title: '第100集'),
+    ];
+    const mediumEps = [
+      Episode(id: '1', title: '第01集 粤语配音'),
+      Episode(id: '2', title: '第02集 粤语配音'),
+    ];
+    const longEps = [
+      Episode(id: '1', title: '第01集 导演剪辑无删减加长典藏版'),
+      Episode(id: '2', title: '第02集 导演剪辑无删减加长典藏版'),
+    ];
+    expect(episodeGridColumns(340, shortEps), 4);
+    expect(episodeGridColumns(340, mediumEps), 3);
+    expect(episodeGridColumns(340, longEps), 2);
   });
 
   testWidgets('实播值跨页面复用，换集、换源与换作品隔离，不能猜测相邻集', (tester) async {
@@ -131,9 +230,9 @@ void main() {
       probeCalls++;
       lastProbedLines = Map<String, String>.from(lines);
       return const {
-        'R蓝光': (height: 720, declared: false, latencyMs: 120),
-        'B超高清': (height: 1080, declared: false, latencyMs: 80),
-        '高清4k': (height: 2160, declared: true, latencyMs: 95),
+        'R蓝光': (height: 720, declared: false, latencyMs: 120, failed: false),
+        'B超高清': (height: 1080, declared: false, latencyMs: 80, failed: false),
+        '高清4k': (height: 2160, declared: true, latencyMs: 95, failed: false),
       };
     };
 
@@ -234,8 +333,8 @@ void main() {
     expect(find.text('line1:-,line2:-'), findsOneWidget);
 
     completer.complete(const {
-      'line1': (height: 720, declared: false, latencyMs: 90),
-      'line2': (height: 2160, declared: false, latencyMs: 110),
+      'line1': (height: 720, declared: false, latencyMs: 90, failed: false),
+      'line2': (height: 2160, declared: false, latencyMs: 110, failed: false),
     });
     await tester.pumpAndSettle();
 

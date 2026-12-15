@@ -916,7 +916,7 @@ class DoubanAutoPlayResolver {
     final relevantA = a.similarity >= 0.30 ? 1 : 0;
     final relevantB = b.similarity >= 0.30 ? 1 : 0;
     if (relevantA != relevantB) return relevantB.compareTo(relevantA);
-    final availCmp = SourceAvailabilityStore.comparePriority(
+    final availCmp = SourceQualityCache.compareWithAvailability(
       a.availabilityKey,
       b.availabilityKey,
     );
@@ -1953,6 +1953,7 @@ class DoubanAutoPlayResolver {
                   bestFlag == null ? null : qualitySnapshot.readingOf(bestFlag);
               if (bestFlag != null &&
                   bestReading != null &&
+                  !bestReading.failed &&
                   bestReading.height > 0) {
                 final bestEpisode = sameEpisodeMap[bestFlag];
                 final origFlag = targetEpisode.flag?.trim() ?? '';
@@ -1960,7 +1961,12 @@ class DoubanAutoPlayResolver {
                     ? null
                     : qualitySnapshot.readingOf(origFlag);
                 final isBetter = origReading == null ||
-                    bestReading.height > origReading.height ||
+                    origReading.failed ||
+                    qualityTierForHeight(bestReading.height) >
+                        qualityTierForHeight(origReading.height) ||
+                    (qualityTierForHeight(bestReading.height) ==
+                            qualityTierForHeight(origReading.height) &&
+                        bestReading.height > origReading.height) ||
                     (bestReading.height == origReading.height &&
                         bestReading.latencyMs < origReading.latencyMs);
                 if (bestEpisode != null &&

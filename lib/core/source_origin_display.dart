@@ -1,7 +1,11 @@
+import 'dart:convert';
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart'
     show ValueNotifier, immutable, visibleForTesting;
 
 import 'sourin_api.dart';
+import 'ui_prefs.dart';
 
 const String kDefaultTvboxOriginName = 'TVBox 订阅';
 const int kSourceOriginPaletteSize = 8;
@@ -413,4 +417,246 @@ class SourceAvailabilityStore {
 
   static int comparePriority(String a, String b) =>
       availabilityPriorityOf(a).compareTo(availabilityPriorityOf(b));
+}
+
+int normalizeVideoHeight({int width = 0, int height = 0}) {
+  if (width >= 3800 || height >= 2160) return 2160;
+  if (width >= 2500 || height >= 1440) return 1440;
+  if (width >= 1900 || height >= 1080) return 1080;
+  if (width >= 1200 || height >= 720) return 720;
+  return height > 0 ? height : 0;
+}
+
+int qualityTierForHeight(int height) {
+  if (height >= 2160) return 5;
+  if (height >= 1440) return 4;
+  if (height >= 1080) return 3;
+  if (height >= 720) return 2;
+  if (height > 0) return 1;
+  return 0;
+}
+
+String? qualitySizeLabel(int height) {
+  if (height <= 0) return null;
+  if (height >= 2160) return '4K';
+  if (height >= 1440) return '2K';
+  if (height >= 1080) return '1080P';
+  if (height >= 720) return '720P';
+  return '${height}P';
+}
+
+final RegExp _resolutionPairPattern = RegExp(
+  r'(\d{3,4})\s*[xX×]\s*(\d{3,4})',
+);
+final RegExp _qualityTokenPattern = RegExp(
+  r'(?:4\s*k|2160\s*p?|uhd|2\s*k|1440\s*p?|1080\s*p?|fhd|720\s*p?|480\s*p?|360\s*p?)',
+  caseSensitive: false,
+);
+
+int parseQualityHeightFromText(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return 0;
+  var best = 0;
+  for (final m in _resolutionPairPattern.allMatches(raw)) {
+    final w = int.tryParse(m.group(1) ?? '') ?? 0;
+    final h = int.tryParse(m.group(2) ?? '') ?? 0;
+    best = math.max(best, normalizeVideoHeight(width: w, height: h));
+  }
+  for (final m in _qualityTokenPattern.allMatches(raw)) {
+    final token = (m.group(0) ?? '').toLowerCase().replaceAll(RegExp(r'\s+'), '');
+    final h = switch (token) {
+      '4k' || '2160' || '2160p' || 'uhd' => 2160,
+      '2k' || '1440' || '1440p' => 1440,
+      '1080' || '1080p' || 'fhd' => 1080,
+      '720' || '720p' => 720,
+      '480' || '480p' => 480,
+      '360' || '360p' => 360,
+      _ => 0,
+    };
+    best = math.max(best, h);
+  }
+  return best;
+}
+
+@immutable
+class SourceQualityRecord {
+  const SourceQualityRecord({
+    required this.providerId,
+    required this.maxHeight,
+    required this.available,
+    required this.updatedAtMs,
+    this.latencyMs,
+    this.speedMbPerSec,
+  });
+
+  final String providerId;
+  final int maxHeight;
+  final bool available;
+  final int updatedAtMs;
+  final int? latencyMs;
+  final double? speedMbPerSec;
+
+  bool isExpired(DateTime now, {Duration ttl = SourceQualityCache.defaultTtl}) =>
+      now.millisecondsSinceEpoch - updatedAtMs > ttl.inMilliseconds;
+
+  int get qualityTier => available ? qualityTierForHeight(maxHeight) : -1;
+
+  String? get badgeLabel => available ? qualitySizeLabel(maxHeight) : '无效';
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'h': maxHeight,
+    'ok': available,
+    'ts': updatedAtMs,
+    if (latencyMs != null) 'lat': latencyMs,
+    if (speedMbPerSec != null)
+      'spd': double.parse(speedMbPerSec!.toStringAsFixed(2)),
+  };
+
+  static SourceQualityRecord? fromJson(String providerId, Object? raw) {
+    if (raw is! Map) return null;
+    final ok = raw['ok'];
+    final ts = raw['ts'];
+    if (ok is! bool || ts is! int) return null;
+    final h = raw['h'] is num ? (raw['h'] as num).toInt() : 0;
+    final lat = raw['lat'] is num ? (raw['lat'] as num).toInt() : null;
+    final spd = raw['spd'] is num ? (raw['spd'] as num).toDouble() : null;
+    return SourceQualityRecord(
+      providerId: providerId,
+      maxHeight: h < 0 ? 0 : h,
+      available: ok,
+      updatedAtMs: ts,
+      latencyMs: lat,
+      speedMbPerSec: spd,
+    );
+  }
+}
+
+class SourceQualityCache {
+  SourceQualityCache._();
+
+  static const String prefsKey = 'dsh.source.quality.v1';
+  static const Duration defaultTtl = Duration(hours: 24);
+  static const int _maxEntries = 256;
+
+  static final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
+  static String? _loadedRaw;
+  static Map<String, SourceQualityRecord> _cache =
+      <String, SourceQualityRecord>{};
+
+  static void _ensureSynced() {
+    final raw = UiPrefs.get(prefsKey);
+    if (raw == _loadedRaw) return;
+    _loadedRaw = raw;
+    _cache = <String, SourceQualityRecord>{};
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final now = DateTime.now();
+      for (final entry in decoded.entries) {
+        final key = entry.key.toString().trim();
+        if (key.isEmpty) continue;
+        final rec = SourceQualityRecord.fromJson(key, entry.value);
+        if (rec != null && !rec.isExpired(now)) {
+          _cache[key] = rec;
+        }
+      }
+    } catch (_) {
+      _cache = <String, SourceQualityRecord>{};
+    }
+  }
+
+  static void _persist() {
+    if (_cache.length > _maxEntries) {
+      final sortedKeys = _cache.entries.toList()
+        ..sort((a, b) => b.value.updatedAtMs.compareTo(a.value.updatedAtMs));
+      _cache = <String, SourceQualityRecord>{
+        for (final e in sortedKeys.take(_maxEntries)) e.key: e.value,
+      };
+    }
+    final encoded = jsonEncode(<String, dynamic>{
+      for (final e in _cache.entries) e.key: e.value.toJson(),
+    });
+    _loadedRaw = encoded;
+    UiPrefs.set(prefsKey, encoded);
+  }
+
+  static SourceQualityRecord? of(String providerId, {DateTime? now}) {
+    final id = providerId.trim();
+    if (id.isEmpty) return null;
+    _ensureSynced();
+    final rec = _cache[id];
+    if (rec == null) return null;
+    if (rec.isExpired(now ?? DateTime.now())) {
+      _cache.remove(id);
+      return null;
+    }
+    return rec;
+  }
+
+  static void record(
+    String providerId, {
+    required int maxHeight,
+    required bool available,
+    int? latencyMs,
+    double? speedMbPerSec,
+    DateTime? now,
+  }) {
+    final id = providerId.trim();
+    if (id.isEmpty) return;
+    _ensureSynced();
+    final normalizedHeight = available
+        ? normalizeVideoHeight(height: maxHeight)
+        : 0;
+    _cache[id] = SourceQualityRecord(
+      providerId: id,
+      maxHeight: normalizedHeight,
+      available: available,
+      updatedAtMs: (now ?? DateTime.now()).millisecondsSinceEpoch,
+      latencyMs: latencyMs,
+      speedMbPerSec: speedMbPerSec,
+    );
+    _persist();
+    revision.value++;
+  }
+
+  static bool isMarkedInvalid(String providerId) {
+    final rec = of(providerId);
+    if (rec != null && !rec.available) return true;
+    final avail = SourceAvailabilityStore.of(providerId);
+    return avail?.status == SourceAvailabilityStatus.unavailable;
+  }
+
+  /// Unified cross-source comparator:
+  /// available (!invalid) > quality tier desc (4K > 2K > 1080P > 720P > SD > unknown)
+  /// > SourceAvailabilityStore priority (latency asc) > cached latency asc > invalid sink.
+  static int compareWithAvailability(String a, String b) {
+    final qa = of(a);
+    final qb = of(b);
+    final invalidA = isMarkedInvalid(a);
+    final invalidB = isMarkedInvalid(b);
+    if (invalidA != invalidB) {
+      return invalidA ? 1 : -1;
+    }
+    final tierA = (qa != null && qa.available) ? qa.qualityTier : 0;
+    final tierB = (qb != null && qb.available) ? qb.qualityTier : 0;
+    if (tierA != tierB) {
+      return tierB.compareTo(tierA);
+    }
+    final availCmp = SourceAvailabilityStore.comparePriority(a, b);
+    if (availCmp != 0) return availCmp;
+    if (qa?.latencyMs != null && qb?.latencyMs != null) {
+      final latCmp = qa!.latencyMs!.compareTo(qb!.latencyMs!);
+      if (latCmp != 0) return latCmp;
+    }
+    return 0;
+  }
+
+  @visibleForTesting
+  static void debugReset() {
+    _cache.clear();
+    _loadedRaw = null;
+    UiPrefs.remove(prefsKey);
+    revision.value++;
+  }
 }

@@ -49,6 +49,7 @@ import '../widgets/overlay_motion.dart';
 import '../../design/widgets/app_glass_dialog.dart';
 import '../widgets/settings_sub_page.dart';
 import '../../design/icons/app_icons.dart';
+import 'playback_cache_manage_page.dart';
 
 /// 数据管理页
 class DataManagePage extends StatefulWidget {
@@ -60,6 +61,7 @@ class DataManagePage extends StatefulWidget {
 
 /// 一个可管理项的**分类**（不绑定具体文件名）
 enum _Cat {
+  playbackCache('视频缓存', '播放时自动缓存的视频数据，可在上方「视频播放缓存」中按影片管理或清理。'),
   logs('运行日志', '排障用的历史日志。删掉不影响使用，下次运行会重新生成。'),
   backups('历史备份', '每次导出备份留下的快照。删掉不影响当前数据，但那些时点无法再恢复。'),
   homeCache('首页缓存', '首页内容的本地缓存。删掉后首次打开会重新拉取，稍慢。'),
@@ -147,6 +149,7 @@ class _DataManagePageState extends State<DataManagePage> {
   ///    `home-cache-<源标识>.json`，只按前缀匹配，不硬编码任何站名
   ///    （t98 站名门禁会扫本文件）。
   static _Cat? _categorize(String name) {
+    if (name == 'playback-cache-v1') return _Cat.playbackCache;
     if (name == 'logs') return _Cat.logs;
     if (name.startsWith('backup-')) return _Cat.backups;
     if (name.startsWith('home-cache-')) return _Cat.homeCache;
@@ -292,7 +295,7 @@ class _DataManagePageState extends State<DataManagePage> {
           : ListView(
               padding: const EdgeInsets.fromLTRB(Sp.x4, Sp.x2, Sp.x4, Sp.x8),
               children: [
-                const PlaybackDiskCacheSection(),
+                PlaybackDiskCacheSection(onChanged: _scan),
                 const SizedBox(height: Sp.x4),
                 _TotalCard(total: total, root: _root),
                 const SizedBox(height: Sp.x4),
@@ -512,7 +515,10 @@ class _ErrorView extends StatelessWidget {
 
 /// Reused by both settings routes; all deletion stays with the native owner.
 class PlaybackDiskCacheSection extends StatefulWidget {
-  const PlaybackDiskCacheSection({super.key});
+  const PlaybackDiskCacheSection({super.key, this.onChanged});
+
+  final VoidCallback? onChanged;
+
   @override
   State<PlaybackDiskCacheSection> createState() =>
       _PlaybackDiskCacheSectionState();
@@ -522,13 +528,9 @@ class _PlaybackDiskCacheSectionState extends State<PlaybackDiskCacheSection>
     with AutomaticKeepAliveClientMixin<PlaybackDiskCacheSection> {
   PlaybackCacheSnapshot? _snapshot;
   String? _cacheError;
-  String? _notice;
   bool _busy = false;
   int _generation = 0;
-  int _visible = 20;
 
-  // Dropping this large sliver child discards its rows and shrinks the list
-  // during a scroll. Preserve the snapshot and expanded count until page exit.
   @override
   bool get wantKeepAlive => true;
 
@@ -549,8 +551,9 @@ class _PlaybackDiskCacheSectionState extends State<PlaybackDiskCacheSection>
       if (!mounted || generation != _generation) return;
       setState(() => _snapshot = value);
     } catch (_) {
-      if (mounted && generation == _generation)
+      if (mounted && generation == _generation) {
         setState(() => _cacheError = '视频播放缓存暂不可用，请稍后重试');
+      }
     } finally {
       if (mounted && generation == _generation) setState(() => _busy = false);
     }
@@ -562,7 +565,6 @@ class _PlaybackDiskCacheSectionState extends State<PlaybackDiskCacheSection>
     setState(() {
       _busy = true;
       _cacheError = null;
-      _notice = null;
     });
     try {
       final value = await PlaybackDiskCache.configure(
@@ -571,23 +573,49 @@ class _PlaybackDiskCacheSectionState extends State<PlaybackDiskCacheSection>
       );
       if (!mounted || generation != _generation) return;
       setState(() => _snapshot = value);
+      widget.onChanged?.call();
     } catch (_) {
-      if (mounted && generation == _generation)
+      if (mounted && generation == _generation) {
         setState(() => _cacheError = '播放缓存设置暂未保存，请重试');
+      }
     } finally {
       if (mounted && generation == _generation) setState(() => _busy = false);
     }
   }
 
-  Future<void> _clear([PlaybackCacheEntry? entry]) async {
+  Future<void> _openManagePage() async {
+    final mutated = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => PlaybackCacheManagePage(
+          initialSnapshot: _snapshot,
+          onChanged: widget.onChanged,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    await _read();
+    if (mutated == true) {
+      widget.onChanged?.call();
+    }
+  }
+
+  Future<void> _clearAll() async {
     if (_busy) return;
+    final snapshot = _snapshot;
+    final groups = snapshot == null
+        ? const <PlaybackCacheMovieGroup>[]
+        : groupPlaybackCacheEntries(snapshot.entries);
+    final episodeCount = snapshot?.entries.length ?? 0;
+    final detail = snapshot == null
+        ? '清理全部视频播放缓存？'
+        : '将清理 ${groups.length} 部影片（$episodeCount 集）的本地缓存，预计释放 ${ClipDownloader.humanBytes(snapshot.diskBytes)}。';
+
     final confirmed = await showAppDialog<bool>(
       context: context,
       builder: (dialog) => AppDialogShell(
-        title: entry == null ? '清理视频播放缓存' : '清理此项播放缓存',
-        subtitle: '仅清理可重新获取的播放缓存，保留下载文件、历史和播放进度。正在使用的数据暂时保留。',
+        title: '清理全部缓存',
+        subtitle: '仅清理可重新获取的播放缓存，不影响下载文件、收藏、历史和播放进度。正在播放的缓存会暂时保留。',
         onClose: () => Navigator.of(dialog).pop(false),
-        child: Text(entry == null ? '清理全部已完成的闲置媒体块？' : _entryTitle(entry)),
         actions: Row(
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
@@ -602,6 +630,7 @@ class _PlaybackDiskCacheSectionState extends State<PlaybackDiskCacheSection>
             ),
           ],
         ),
+        child: Text(detail),
       ),
     );
     if (confirmed != true || !mounted || _busy) return;
@@ -609,50 +638,25 @@ class _PlaybackDiskCacheSectionState extends State<PlaybackDiskCacheSection>
     setState(() {
       _busy = true;
       _cacheError = null;
-      _notice = null;
     });
     try {
-      final result = await PlaybackDiskCache.clear(
-        contentKey: entry?.contentKey,
-      );
+      final result = await PlaybackDiskCache.clear();
       final value = await PlaybackDiskCache.stats();
       if (!mounted || generation != _generation) return;
-      setState(() {
-        _snapshot = value;
-        _notice =
-            '已释放 ${ClipDownloader.humanBytes(result.freedBytes)}'
-            '${result.skippedPinnedBlocks > 0 ? '，保留 ${result.skippedPinnedBlocks} 个使用中的媒体块' : ''}';
-      });
+      setState(() => _snapshot = value);
+      widget.onChanged?.call();
+      final suffix = result.skippedPinnedBlocks > 0 ? '，部分正在播放的缓存已保留' : '';
+      showAppToast(
+        context,
+        '已释放 ${ClipDownloader.humanBytes(result.freedBytes)}$suffix',
+      );
     } catch (_) {
-      if (mounted && generation == _generation)
+      if (mounted && generation == _generation) {
         setState(() => _cacheError = '播放缓存暂未完成清理，请稍后重试');
+      }
     } finally {
       if (mounted && generation == _generation) setState(() => _busy = false);
     }
-  }
-
-  String _entryTitle(PlaybackCacheEntry entry) =>
-      '${entry.title.isEmpty ? '未命名视频' : entry.title}'
-      '${entry.episodeTitle.isEmpty ? '' : ' · ${entry.episodeTitle}'}';
-  String _time(int milliseconds) {
-    final seconds = milliseconds ~/ 1000;
-    return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
-  }
-
-  String _ranges(PlaybackCacheEntry entry) {
-    final media = entry.ranges
-        .where((range) => range.kind != 'manifest')
-        .toList();
-    if (media.isEmpty) return '仅缓存清单，视频分片仍需联网';
-    final parts = media
-        .take(4)
-        .map((range) {
-          if (range.startMs != null && range.endMs != null)
-            return '${_time(range.startMs!)}–${_time(range.endMs!)}';
-          return '字节 ${range.startBytes}–${range.endBytesExclusive - 1}';
-        })
-        .join('；');
-    return '$parts${media.length > 4 ? '；另 ${media.length - 4} 块' : ''}';
   }
 
   @override
@@ -660,11 +664,19 @@ class _PlaybackDiskCacheSectionState extends State<PlaybackDiskCacheSection>
     super.build(context);
     final value = _snapshot;
     final colors = Theme.of(context).colorScheme;
+    final groups = value == null
+        ? const <PlaybackCacheMovieGroup>[]
+        : groupPlaybackCacheEntries(value.entries);
+    final episodeCount = value?.entries.length ?? 0;
+    final ratio = value != null && value.limitBytes > 0
+        ? (value.diskBytes / value.limitBytes).clamp(0.0, 1.0)
+        : 0.0;
+
     return SettingsBlock(
       title: '视频播放缓存',
       children: [
         Text(
-          '与会话缓冲、主动下载分开管理。只保存播放器已请求的媒体块，不主动下载整集。',
+          '自动缓存观看过的视频内容以提升再次播放速度，与离线下载分开管理。',
           style: TextStyle(
             fontSize: FontSizes.sm,
             color: colors.onSurfaceVariant,
@@ -674,7 +686,7 @@ class _PlaybackDiskCacheSectionState extends State<PlaybackDiskCacheSection>
           ui.SwitchListTile(
             key: const ValueKey('playback-cache-enabled'),
             title: const Text('跨重启保留播放缓存'),
-            subtitle: const Text('默认上限 5 GiB，可调整或关闭'),
+            subtitle: const Text('默认上限 5 GB，可调整或关闭'),
             value: value.enabled,
             onChanged: _busy
                 ? null
@@ -691,117 +703,102 @@ class _PlaybackDiskCacheSectionState extends State<PlaybackDiskCacheSection>
             child: ExcludeFocus(
               excluding: _busy,
               child: SettingsGestureChoice<int>(
-                label: '总容量上限',
+                label: '容量上限',
                 options: PlaybackDiskCache.limitGiBOptions
                     .map((n) => n * 1024 * 1024 * 1024)
                     .toList(growable: false),
                 value: value.limitBytes,
-                labelOf: (n) => '${n ~/ (1024 * 1024 * 1024)} GiB',
+                labelOf: (n) => '${n ~/ (1024 * 1024 * 1024)} GB',
                 onChanged: (n) {
                   if (!_busy) _configure(bytes: n);
                 },
               ),
             ),
           ),
-          const SizedBox(height: Sp.x3),
-          SettingsInfoRow(
-            label: '已用 / 上限',
-            value:
-                '${ClipDownloader.humanBytes(value.diskBytes)} / ${ClipDownloader.humanBytes(value.limitBytes)}',
-          ),
-          SettingsInfoRow(
-            label: '媒体块 / 索引',
-            value:
-                '${ClipDownloader.humanBytes(value.usedBytes)} / ${ClipDownloader.humanBytes(value.metadataBytes)}',
-          ),
-          SettingsInfoRow(
-            label: '使用中 / 写入预留',
-            value:
-                '${value.pinnedBlocks} 块 / ${ClipDownloader.humanBytes(value.reservedBytes)}',
-          ),
-          if (value.prefetchPaused)
-            const Text('使用中的缓存占满了可用空间，已暂停写入新的缓存，网络播放继续。'),
-          if (value.lastError != null) const Text('部分缓存需要重新校验，未验证的数据不会作为播放命中。'),
-          const SizedBox(height: Sp.x3),
-          Text(
-            '按首次入库顺序先进先出，读取不会延长保留时间；正在读写的块受保护。'
-            '首批支持明文点播 HLS 叶子清单和带强版本校验的 Range 文件；直播、受保护媒体及未覆盖类型仍走网络。'
-            '缓存时间区间仅在完整分片校验后显示，直链文件显示实际字节区间。',
-            style: TextStyle(
-              fontSize: FontSizes.cap,
-              color: colors.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: Sp.x3),
-          if (value.entries.isEmpty) const Text('尚无已完成的播放缓存'),
-          for (final entry in value.entries.take(_visible))
-            Padding(
-              key: ValueKey('playback-cache-entry-${entry.contentKey}'),
-              padding: const EdgeInsets.symmetric(vertical: Sp.x2),
-              child: Semantics(
-                container: true,
-                explicitChildNodes: true,
-                label: _entryTitle(entry),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ExcludeSemantics(
-                            child: Text(
-                              _entryTitle(entry),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: Sp.x2),
-                        ui.TextButton(
-                          key: ValueKey(
-                            'playback-cache-clear-${entry.contentKey}',
-                          ),
-                          onPressed: _busy ? null : () => _clear(entry),
-                          child: const Text('清理此项'),
-                        ),
-                      ],
-                    ),
-                    Text(
-                      '${ClipDownloader.humanBytes(entry.bytes)} · ${entry.blocks} 个媒体块',
-                    ),
-                    Text(
-                      _ranges(entry),
-                      style: TextStyle(
-                        fontSize: FontSizes.cap,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
+          const SizedBox(height: Sp.x4),
+          Wrap(
+            spacing: Sp.x3,
+            runSpacing: Sp.x1,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '已用 ${ClipDownloader.humanBytes(value.diskBytes)} / 上限 ${ClipDownloader.humanBytes(value.limitBytes)}',
+                style: TextStyle(
+                  fontSize: FontSizes.sm,
+                  fontWeight: FontWeight.w600,
+                  color: colors.onSurface,
                 ),
               ),
+              Text(
+                episodeCount == 0
+                    ? '暂无已缓存影片'
+                    : '已缓存 ${groups.length} 部影片（$episodeCount 集）',
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: Sp.x2),
+          ui.LinearProgressIndicator(
+            key: const ValueKey('playback-cache-usage-bar'),
+            value: ratio,
+            minHeight: 6,
+          ),
+          if (value.prefetchPaused) ...[
+            const SizedBox(height: Sp.x2),
+            Text(
+              '当前播放占满缓存空间，已暂停写入新缓存，不影响在线播放。',
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.onSurfaceVariant,
+              ),
             ),
-          if (value.entries.length > _visible)
-            ui.TextButton(
-              onPressed: () => setState(() => _visible += 20),
-              child: Text('查看更多（剩余 ${value.entries.length - _visible} 项）'),
+          ],
+          if (value.lastError != null) ...[
+            const SizedBox(height: Sp.x2),
+            Text(
+              '部分缓存需要重新校验，暂不参与加速播放。',
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.onSurfaceVariant,
+              ),
             ),
-          const SizedBox(height: Sp.x3),
-          ui.OutlinedButton(
-            key: const ValueKey('playback-cache-clear-all'),
-            onPressed: _busy || value.usedBytes == 0 ? null : () => _clear(),
-            child: const Text('清理全部播放缓存'),
+          ],
+          const SizedBox(height: Sp.x4),
+          Wrap(
+            spacing: Sp.x3,
+            runSpacing: Sp.x2,
+            children: [
+              ui.FilledButton(
+                key: const ValueKey('playback-cache-manage'),
+                onPressed: _busy ? null : _openManagePage,
+                child: const Text('管理缓存明细'),
+              ),
+              ui.OutlinedButton(
+                key: const ValueKey('playback-cache-clear-all'),
+                onPressed: _busy || (value.usedBytes == 0 && episodeCount == 0)
+                    ? null
+                    : _clearAll,
+                child: const Text('清理全部缓存'),
+              ),
+            ],
           ),
         ],
         if (_busy)
           const Padding(padding: EdgeInsets.all(Sp.x3), child: AppLoading()),
-        if (_cacheError != null)
+        if (_cacheError != null) ...[
+          const SizedBox(height: Sp.x2),
           Text(_cacheError!, style: TextStyle(color: colors.error)),
-        if (_notice != null) Text(_notice!),
-        ui.TextButton(
-          key: const ValueKey('playback-cache-refresh'),
-          onPressed: _busy ? null : _read,
-          child: Text(_snapshot == null ? '重试读取播放缓存' : '刷新播放缓存读数'),
-        ),
+          const SizedBox(height: Sp.x2),
+          ui.TextButton(
+            key: const ValueKey('playback-cache-refresh'),
+            onPressed: _busy ? null : _read,
+            child: const Text('重试读取播放缓存'),
+          ),
+        ],
       ],
     );
   }

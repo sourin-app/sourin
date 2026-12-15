@@ -133,6 +133,7 @@ import '../core/pip.dart';
 import '../core/player_gestures.dart';
 import '../core/playback_entry_snapshot.dart';
 import '../core/progress_origin.dart';
+import '../core/source_origin_display.dart' show normalizeVideoHeight;
 import '../core/sourin_api.dart';
 // ★ ②（2026-11-01）：候选「空 / 被摘」的留痕要读 `StreamPreparer` 的两个静态
 //   字段（它们**不在** `sourin_api.dart` 的导出链里 —— 那边只 export models.dart）。
@@ -828,6 +829,45 @@ String? formatVideoResolutionLabel({
   return (q != null && q.isNotEmpty) ? q : null;
 }
 
+bool shouldRecordLineQualityFailure({
+  required bool isLive,
+  required bool isLocalSession,
+  required bool isPushedStream,
+  Object? error,
+  String? errorText,
+  String? errorKind,
+  String? loginKind,
+}) {
+  if (isLive || isLocalSession || isPushedStream) return false;
+  if (error is PlaybackAttemptCancelled) return false;
+  final kind =
+      errorKind ??
+      (error is SourinCoreException && error.kind.isNotEmpty
+          ? error.kind
+          : null);
+  if (kind == 'unauthorized' ||
+      kind == 'source_changed' ||
+      kind == 'missing_episode') {
+    return false;
+  }
+  final resolvedLoginKind =
+      loginKind ?? (error is SourinCoreException ? error.loginKind : null);
+  if (resolvedLoginKind != null && resolvedLoginKind.trim().isNotEmpty) {
+    return false;
+  }
+  final text = (errorText ?? error?.toString() ?? '').trim();
+  if (text.isEmpty) return true;
+  final lower = text.toLowerCase();
+  if (lower.contains('unauthorized') ||
+      lower.contains('need_login') ||
+      text.contains('登录已失效') ||
+      text.contains('需要登录') ||
+      text.contains('请先登录')) {
+    return false;
+  }
+  return true;
+}
+
 /// 将字节/秒格式化为顶栏加载速度文案（如 `2.4 MB/s` / `480 KB/s`）。
 String? formatLoadSpeedLabel(double? bytesPerSecond) {
   if (bytesPerSecond == null || !bytesPerSecond.isFinite || bytesPerSecond <= 0) {
@@ -1468,6 +1508,7 @@ class _PlayerPageState extends State<PlayerPage>
       unawaited(_pollTransferProgress(token, session));
       final failure = _attempt.check(token, _attemptNow);
       if (failure == null) return;
+      final failedBeforeFirstFrame = !_sawFirstFrame;
       _attemptTimer?.cancel();
       _attemptTimer = null;
       _attemptTimeoutGeneration = _playGeneration;
@@ -1487,6 +1528,16 @@ class _PlayerPageState extends State<PlayerPage>
           _startFailureProxyDiagnostic = null;
         }
       });
+      if (failedBeforeFirstFrame &&
+          failure.phase != PlaybackAttemptPhase.details &&
+          (_attemptTarget == null ||
+              (_attemptTarget!.provider == _provider &&
+                  _attemptTarget!.contentId == _contentId))) {
+        _recordFailedLineQuality(
+          errorText: failure.toString(),
+          requireNativeOwner: failure.phase == PlaybackAttemptPhase.firstFrame,
+        );
+      }
       _attemptView.value++;
     });
   }
@@ -7008,14 +7059,81 @@ class _PlayerPageState extends State<PlayerPage>
     // may confirm a decoded size, even when a retry reuses the previous URL.
     final state = _player.state;
     final playlist = state.playlist;
-    if (state.height != height || (state.width ?? 0) <= 0 ||
+    final width = state.width ?? 0;
+    if (state.height != height || width <= 0 ||
         playlist.index < 0 || playlist.index >= playlist.medias.length ||
         !identical(playlist.medias[playlist.index], owner.media)) return;
+    final normalizedHeight = normalizeVideoHeight(
+      width: width,
+      height: height,
+    );
     LineQualityBuilder.recordDecoded(
       provider: _provider,
       contentId: _contentId,
       episode: episode,
-      height: height,
+      height: normalizedHeight,
+      width: width,
+    );
+  }
+
+  void _recordFailedLineQuality({
+    String? provider,
+    String? contentId,
+    Episode? episode,
+    Object? error,
+    String? errorText,
+    String? errorKind,
+    String? loginKind,
+    bool requireNativeOwner = false,
+  }) {
+    if (!mounted || _playClosed || AppPlayer.lifecycle.isClosing) return;
+    if (!shouldRecordLineQualityFailure(
+      isLive: _isLive,
+      isLocalSession: _isLocalSession,
+      isPushedStream: widget.pushedStream != null,
+      error: error,
+      errorText: errorText,
+      errorKind: errorKind,
+      loginKind: loginKind,
+    )) {
+      return;
+    }
+    final targetProvider = provider ?? _provider;
+    final targetContentId = contentId ?? _contentId;
+    Episode? targetEpisode = episode;
+    if (targetEpisode == null) {
+      if (_epIndex < 0 || _epIndex >= _episodes.length) return;
+      final current = _episodes[_epIndex];
+      final currentFlag = current.flag?.trim() ?? '';
+      if (currentFlag.isEmpty) return;
+      final selectedFlag = _selectedFlag?.trim();
+      if (selectedFlag != null &&
+          selectedFlag.isNotEmpty &&
+          currentFlag != selectedFlag) {
+        return;
+      }
+      if (requireNativeOwner) {
+        final owner = _nativeLineMedia;
+        if (owner != null) {
+          if (owner.session != _playSessionGen ||
+              owner.candidate != _candidateOpenGeneration ||
+              owner.flag?.trim() != currentFlag ||
+              (owner.episodeId != null && current.id != owner.episodeId)) {
+            return;
+          }
+        } else if (_nativeOpenAttempt != null &&
+            _nativeOpenAttempt != _attempt.token) {
+          return;
+        }
+      }
+      targetEpisode = current;
+    } else if ((targetEpisode.flag?.trim() ?? '').isEmpty) {
+      return;
+    }
+    LineQualityBuilder.recordFailed(
+      provider: targetProvider,
+      contentId: targetContentId,
+      episode: targetEpisode,
     );
   }
 
@@ -7505,6 +7623,10 @@ class _PlayerPageState extends State<PlayerPage>
       }
     });
     if (!had) {
+      _recordFailedLineQuality(
+        errorText: e,
+        requireNativeOwner: true,
+      );
       _enrichLoopbackOpenFailure(_attempt.token, e);
     }
     return had;
@@ -8002,10 +8124,14 @@ class _PlayerPageState extends State<PlayerPage>
       );
       if (first == null) {
         _failAttempt();
+        final message = list.isEmpty
+            ? '该内容没有可播放的地址'
+            : '所有线路都不可播（可能受 DRM 保护）';
         setState(() {
-          _error = list.isEmpty ? '该内容没有可播放的地址' : '所有线路都不可播（可能受 DRM 保护）';
+          _error = message;
           _loading = false;
         });
+        _recordFailedLineQuality(errorText: message);
         return;
       }
 
@@ -8128,17 +8254,24 @@ class _PlayerPageState extends State<PlayerPage>
       if (_isCurrentPlayResolve(generation) &&
           genAtLoadStart == _playSessionGen) {
         _failAttempt();
+        final errorKind = _kindOf(e);
+        final loginKind = e is SourinCoreException ? e.loginKind : null;
         setState(() {
           _error = e.toString();
           // ★ 结构化类别（能从 SourinCoreException 拿到就记下来）
-          _errorKind = _kindOf(e);
+          _errorKind = errorKind;
           // ★ T9 连带修复：登录类别同生命周期（不清 ⇒ 陈旧 loginKind 误分流窗口）
-          _errorLoginKind = e is SourinCoreException ? e.loginKind : null;
+          _errorLoginKind = loginKind;
           _errorStackTrace = st;
           _loading = false;
           // ★ 全屏错误与非阻断横幅**不许同屏**（两条都是"出事了"）
           _playbackFailure = null;
         });
+        _recordFailedLineQuality(
+          error: e,
+          errorKind: errorKind,
+          loginKind: loginKind,
+        );
       }
     }
   }
@@ -8769,6 +8902,7 @@ class _PlayerPageState extends State<PlayerPage>
         return;
       }
       if (precheck.error != null) {
+        _recordFailedLineQuality(errorText: precheck.error);
         final fallbackFlag = _nextAutoFallbackFlagForNonMedia();
         if (fallbackFlag != null) {
           AppLog.write(
@@ -9288,18 +9422,25 @@ class _PlayerPageState extends State<PlayerPage>
       }
       if (isCurrentOpen() && e is! PlaybackAttemptCancelled) {
         _failAttempt();
+        final errorKind = _kindOf(e);
+        final loginKind = e is SourinCoreException ? e.loginKind : null;
         setState(() {
           _error = e.toString();
           // ★ 结构化类别（能从 SourinCoreException 拿到就记下来）
-          _errorKind = _kindOf(e);
+          _errorKind = errorKind;
           // ★ T9 连带修复：网盘登录类别同生命周期存下（_loginAndRetry 分流用）
-          _errorLoginKind = e is SourinCoreException ? e.loginKind : null;
+          _errorLoginKind = loginKind;
           _errorStackTrace = st;
           _loading = false;
           // ★ 缺陷⑧：`open()` 抛异常同样要带耗时（归因才分得清"等太久"与"真打不开"）
           _startFailureElapsed = _elapsedSinceLoadStart();
           _startFailureProxyDiagnostic = null;
         });
+        _recordFailedLineQuality(
+          error: e,
+          errorKind: errorKind,
+          loginKind: loginKind,
+        );
         _enrichLoopbackOpenFailure(_attempt.token, e.toString());
       }
     } finally {
@@ -15960,10 +16101,12 @@ class _PlayerPageState extends State<PlayerPage>
       final first = list.where((s) => s.isPlayable).firstOrNull;
       if (first == null) {
         _failAttempt();
+        const message = '这一集没有可播放的地址';
         setState(() {
-          _error = '这一集没有可播放的地址';
+          _error = message;
           _loading = false;
         });
+        _recordFailedLineQuality(errorText: message);
         return;
       }
       await _startPlayback(first);
@@ -15973,14 +16116,21 @@ class _PlayerPageState extends State<PlayerPage>
       if (e is PlaybackAttemptCancelled) return;
       if (_isCurrentPlayResolve(generation) && token == _rewatchToken) {
         _failAttempt();
+        final errorKind = _kindOf(e);
+        final loginKind = e is SourinCoreException ? e.loginKind : null;
         setState(() {
           _error = e.toString();
           // ★ 结构化类别（能从 SourinCoreException 拿到就记下来）
-          _errorKind = _kindOf(e);
+          _errorKind = errorKind;
           // ★ T9 连带修复：登录类别同生命周期（不清 ⇒ 陈旧 loginKind 误分流窗口）
-          _errorLoginKind = e is SourinCoreException ? e.loginKind : null;
+          _errorLoginKind = loginKind;
           _loading = false;
         });
+        _recordFailedLineQuality(
+          error: e,
+          errorKind: errorKind,
+          loginKind: loginKind,
+        );
       }
     }
   }
@@ -16369,6 +16519,8 @@ class _PlayerPageState extends State<PlayerPage>
       // ★ T9 连带修复：登录类别同清（防陈旧 loginKind 误分流）
       _errorLoginKind = null;
     });
+    Episode? targetEpisode;
+    var adopted = false;
     try {
       final PlayRequest request;
       if (sourceSnapshot == null) {
@@ -16378,6 +16530,12 @@ class _PlayerPageState extends State<PlayerPage>
           episodeId: episodeId,
           selectedLine: false,
         );
+        if (provider == _provider && contentId == _contentId) {
+          final matches = _episodes.where((ep) => ep.id == request.episodeId);
+          targetEpisode =
+              matches.where((ep) => ep.flag == request.flag).firstOrNull ??
+              matches.firstOrNull;
+        }
       } else {
         // Resolve against the pending catalogue, without borrowing the old
         // episode's line/title/order or publishing the new selection early.
@@ -16387,6 +16545,7 @@ class _PlayerPageState extends State<PlayerPage>
         final episode =
             matches.where((ep) => ep.flag == sourceCode).firstOrNull ??
             matches.firstOrNull;
+        targetEpisode = episode;
         final line = catalogue.where((ep) => ep.flag == episode?.flag).toList();
         request = PlayRequest(
           sourceCode: sourceCode,
@@ -16444,10 +16603,19 @@ class _PlayerPageState extends State<PlayerPage>
       final first = list.where((s) => s.isPlayable).firstOrNull;
       if (first == null) {
         _failAttempt();
+        const message = '新源没有可播放的地址';
         setState(() {
-          _error = '新源没有可播放的地址';
+          _error = message;
           _loading = false;
         });
+        if (targetEpisode != null) {
+          _recordFailedLineQuality(
+            provider: provider,
+            contentId: contentId,
+            episode: targetEpisode,
+            errorText: message,
+          );
+        }
         return;
       }
 
@@ -16506,6 +16674,7 @@ class _PlayerPageState extends State<PlayerPage>
         // ★★★ CR #22 ⑥：换会话 ⇒ 作废在途的切集续播浮层（理由见 applySession 处）
         _rewatchToken++;
       });
+      adopted = true;
       if (sourceSnapshot != null) {
         final preservedCover =
             _nonEmptyCover(sourceSnapshot.detail.cover) ?? _effectiveCover;
@@ -16573,14 +16742,32 @@ class _PlayerPageState extends State<PlayerPage>
       if (e is PlaybackAttemptCancelled) return;
       if (_isCurrentPlayResolve(generation) && session == _playSessionGen) {
         _failAttempt();
+        final errorKind = _kindOf(e);
+        final loginKind = e is SourinCoreException ? e.loginKind : null;
         setState(() {
           _error = e.toString();
           // ★ 结构化类别（能从 SourinCoreException 拿到就记下来）
-          _errorKind = _kindOf(e);
+          _errorKind = errorKind;
           // ★ T9 连带修复：登录类别同生命周期（不清 ⇒ 陈旧 loginKind 误分流窗口）
-          _errorLoginKind = e is SourinCoreException ? e.loginKind : null;
+          _errorLoginKind = loginKind;
           _loading = false;
         });
+        if (adopted) {
+          _recordFailedLineQuality(
+            error: e,
+            errorKind: errorKind,
+            loginKind: loginKind,
+          );
+        } else if (targetEpisode != null) {
+          _recordFailedLineQuality(
+            provider: provider,
+            contentId: contentId,
+            episode: targetEpisode,
+            error: e,
+            errorKind: errorKind,
+            loginKind: loginKind,
+          );
+        }
       }
     }
   }

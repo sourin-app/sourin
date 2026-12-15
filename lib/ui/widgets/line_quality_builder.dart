@@ -113,12 +113,28 @@ class _LineCache extends ChangeNotifier {
 
   void recordDecoded(_Key key, int height) {
     final prior = _get(key);
-    if (prior?.decoded == true && prior?.reading?.height == height) return;
+    if (prior?.decoded == true &&
+        prior?.reading?.failed == false &&
+        prior?.reading?.height == height) {
+      return;
+    }
     _put(key, (
       height: height,
       declared: false,
       latencyMs: prior?.reading?.latencyMs ?? 0x7fffffff,
       failed: false,
+    ), decoded: true);
+    notifyListeners();
+  }
+
+  void recordFailed(_Key key) {
+    final prior = _get(key);
+    if (prior?.decoded == true && prior?.reading?.failed == true) return;
+    _put(key, (
+      height: 0,
+      declared: false,
+      latencyMs: prior?.reading?.latencyMs ?? 0x7fffffff,
+      failed: true,
     ), decoded: true);
     notifyListeners();
   }
@@ -174,9 +190,10 @@ class _LineCache extends ChangeNotifier {
           final previous = _get(key);
           final result = results[key.flag];
           if (previous?.decoded == true) {
+            if (previous!.reading?.failed == true) continue;
             if (result != null && !result.failed) {
               _put(key, (
-                height: previous!.reading!.height,
+                height: previous.reading!.height,
                 declared: false,
                 latencyMs: result.latencyMs,
                 failed: false,
@@ -355,6 +372,7 @@ class LineQualityBuilder extends StatefulWidget {
     required String contentId,
     required Episode episode,
     required int height,
+    int? width,
   }) {
     final flag = episode.flag?.trim() ?? '';
     if (height <= 0 ||
@@ -364,11 +382,35 @@ class LineQualityBuilder extends StatefulWidget {
         contentId.isEmpty) {
       return;
     }
+    final normalizedHeight = normalizeVideoHeight(
+      width: width ?? 0,
+      height: height,
+    );
+    if (normalizedHeight <= 0) return;
     _cache.recordDecoded((
       scope: _scope(provider, contentId),
       flag: flag,
       episodeId: episode.id,
-    ), height);
+    ), normalizedHeight);
+  }
+
+  static void recordFailed({
+    required String provider,
+    required String contentId,
+    required Episode episode,
+  }) {
+    final flag = episode.flag?.trim() ?? '';
+    if (flag.isEmpty ||
+        episode.id.isEmpty ||
+        provider.isEmpty ||
+        contentId.isEmpty) {
+      return;
+    }
+    _cache.recordFailed((
+      scope: _scope(provider, contentId),
+      flag: flag,
+      episodeId: episode.id,
+    ));
   }
 
   @override

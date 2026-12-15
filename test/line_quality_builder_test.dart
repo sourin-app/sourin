@@ -342,4 +342,127 @@ void main() {
     expect(snapshots, isNotEmpty);
     expect(snapshots.last.readingOf('line2')?.height, 2160);
   });
+
+  testWidgets('1920x800 宽银幕视频通过 recordDecoded 归一为 1080 并显示 1080P', (
+    tester,
+  ) async {
+    const episodes = [
+      Episode(id: 'w1', title: '正片', flag: 'widescreen'),
+      Episode(id: 'w2', title: '正片', flag: 'hd720'),
+    ];
+    final snapshots = <LineQualitySnapshot>[];
+    await tester.pumpWidget(
+      LineQualityBuilder(
+        provider: 'cinema-src',
+        contentId: 'movie-1920x800',
+        episodes: episodes,
+        current: episodes.first,
+        onSnapshot: snapshots.add,
+        builder: (_, quality) => Text(
+          quality
+              .sorted(['hd720', 'widescreen'], (f) => f)
+              .map((f) => '$f:${quality.label(f) ?? "-"}')
+              .join(','),
+          textDirection: TextDirection.ltr,
+        ),
+      ),
+    );
+
+    LineQualityBuilder.recordDecoded(
+      provider: 'cinema-src',
+      contentId: 'movie-1920x800',
+      episode: episodes[1],
+      height: 720,
+      width: 1280,
+    );
+    LineQualityBuilder.recordDecoded(
+      provider: 'cinema-src',
+      contentId: 'movie-1920x800',
+      episode: episodes[0],
+      height: 800,
+      width: 1920,
+    );
+    await tester.pump();
+
+    expect(snapshots, isNotEmpty);
+    expect(snapshots.last.readingOf('widescreen')?.height, 1080);
+    expect(snapshots.last.readingOf('widescreen')?.failed, isFalse);
+    expect(snapshots.last.label('widescreen'), '1080P');
+    expect(find.text('widescreen:1080P,hd720:720P'), findsOneWidget);
+  });
+
+  testWidgets('recordFailed 标记线路无效、立即触发更新并在 sorted 中沉底，且不被漏网探测覆写', (
+    tester,
+  ) async {
+    final probeCompleter = Completer<Map<String, LineQualityReading>>();
+    LineQualityBuilder.debugProbeRunner = (provider, contentId, lines) =>
+        probeCompleter.future;
+
+    const episodes = [
+      Episode(id: 'f1', title: '第1集', flag: 'broken'),
+      Episode(id: 'f2', title: '第1集', flag: 'normal'),
+      Episode(id: 'f3', title: '第1集', flag: 'unknown'),
+    ];
+    final snapshots = <LineQualitySnapshot>[];
+    await tester.pumpWidget(
+      LineQualityBuilder(
+        provider: 'vod-fail',
+        contentId: 'item-502',
+        episodes: episodes,
+        current: episodes.first,
+        onSnapshot: snapshots.add,
+        builder: (_, quality) => Text(
+          quality
+              .sorted(['broken', 'unknown', 'normal'], (f) => f)
+              .map((f) => '$f:${quality.label(f) ?? "-"}')
+              .join(','),
+          textDirection: TextDirection.ltr,
+        ),
+      ),
+    );
+
+    LineQualityBuilder.recordDecoded(
+      provider: 'vod-fail',
+      contentId: 'item-502',
+      episode: episodes[1],
+      height: 720,
+      width: 1280,
+    );
+    LineQualityBuilder.recordFailed(
+      provider: 'vod-fail',
+      contentId: 'item-502',
+      episode: episodes[0],
+    );
+    await tester.pump();
+
+    expect(snapshots.last.isFailed('broken'), isTrue);
+    expect(snapshots.last.readingOf('broken')?.failed, isTrue);
+    expect(snapshots.last.readingOf('broken')?.height, 0);
+    expect(snapshots.last.readingOf('broken')?.declared, isFalse);
+    expect(snapshots.last.label('broken'), '无效');
+    expect(find.text('normal:720P,unknown:-,broken:无效'), findsOneWidget);
+
+    probeCompleter.complete(const {
+      'broken': (height: 1080, declared: false, latencyMs: 40, failed: false),
+      'normal': (height: 720, declared: false, latencyMs: 60, failed: false),
+    });
+    await tester.pumpAndSettle();
+
+    expect(snapshots.last.isFailed('broken'), isTrue);
+    expect(snapshots.last.label('broken'), '无效');
+    expect(find.text('normal:720P,unknown:-,broken:无效'), findsOneWidget);
+
+    LineQualityBuilder.recordDecoded(
+      provider: 'vod-fail',
+      contentId: 'item-502',
+      episode: episodes[0],
+      height: 800,
+      width: 1920,
+    );
+    await tester.pump();
+
+    expect(snapshots.last.isFailed('broken'), isFalse);
+    expect(snapshots.last.readingOf('broken')?.height, 1080);
+    expect(find.text('broken:1080P,normal:720P,unknown:-'), findsOneWidget);
+  });
 }

@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/ui/player/playback_attempt_status.dart';
 import 'package:sourin_spike/ui/player_page.dart';
 
 void main() {
@@ -6,6 +8,7 @@ void main() {
     expect(formatVideoResolutionLabel(width: 3840, height: 2160), '4K');
     expect(formatVideoResolutionLabel(width: 2560, height: 1440), '2K');
     expect(formatVideoResolutionLabel(width: 1920, height: 1080), '1080P');
+    expect(formatVideoResolutionLabel(width: 1920, height: 800), '1080P');
     expect(formatVideoResolutionLabel(width: 1280, height: 720), '720P');
     expect(formatVideoResolutionLabel(width: 854, height: 480), '480P');
     expect(formatVideoResolutionLabel(width: 640, height: 360), '360P');
@@ -167,6 +170,109 @@ void main() {
         attemptContentId: 'vod-731',
         hasAttemptTarget: true,
         attemptLineKnown: false,
+      ),
+      isFalse,
+    );
+  });
+
+  test('shouldRecordLineQualityFailure filters non-line and auth errors', () {
+    expect(
+      shouldRecordLineQualityFailure(
+        isLive: false,
+        isLocalSession: false,
+        isPushedStream: false,
+        errorText: 'HTTP 502',
+      ),
+      isTrue,
+    );
+    expect(
+      shouldRecordLineQualityFailure(
+        isLive: false,
+        isLocalSession: false,
+        isPushedStream: false,
+        errorText: '该内容没有可播放的地址',
+      ),
+      isTrue,
+    );
+    expect(
+      shouldRecordLineQualityFailure(
+        isLive: false,
+        isLocalSession: false,
+        isPushedStream: false,
+        error: SourinCoreException('无法连接源站', 'network'),
+      ),
+      isTrue,
+    );
+    expect(
+      shouldRecordLineQualityFailure(
+        isLive: true,
+        isLocalSession: false,
+        isPushedStream: false,
+        errorText: 'HTTP 502',
+      ),
+      isFalse,
+    );
+    expect(
+      shouldRecordLineQualityFailure(
+        isLive: false,
+        isLocalSession: true,
+        isPushedStream: false,
+        errorText: 'Failed to open file',
+      ),
+      isFalse,
+    );
+    expect(
+      shouldRecordLineQualityFailure(
+        isLive: false,
+        isLocalSession: false,
+        isPushedStream: true,
+        errorText: 'HTTP 502',
+      ),
+      isFalse,
+    );
+    expect(
+      shouldRecordLineQualityFailure(
+        isLive: false,
+        isLocalSession: false,
+        isPushedStream: false,
+        error: const PlaybackAttemptCancelled(),
+      ),
+      isFalse,
+    );
+    expect(
+      shouldRecordLineQualityFailure(
+        isLive: false,
+        isLocalSession: false,
+        isPushedStream: false,
+        error: SourinCoreException('请先登录', 'unauthorized'),
+      ),
+      isFalse,
+    );
+    expect(
+      shouldRecordLineQualityFailure(
+        isLive: false,
+        isLocalSession: false,
+        isPushedStream: false,
+        error: SourinCoreException('NEED_LOGIN:quark', 'other', loginKind: 'quark'),
+      ),
+      isFalse,
+    );
+    expect(
+      shouldRecordLineQualityFailure(
+        isLive: false,
+        isLocalSession: false,
+        isPushedStream: false,
+        errorText: '登录已失效，请重新登录',
+      ),
+      isFalse,
+    );
+    expect(
+      shouldRecordLineQualityFailure(
+        isLive: false,
+        isLocalSession: false,
+        isPushedStream: false,
+        errorKind: 'missing_episode',
+        errorText: '这条线路没有当前集，请选择其他集',
       ),
       isFalse,
     );

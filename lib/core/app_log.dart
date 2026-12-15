@@ -36,11 +36,54 @@
 // 记录都在，即使还没到落盘时机（或落盘失败）也能导出。
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
 import 'clip_download.dart';
+
+/// 同集候选流的诊断摘要（用于 [AppLog.buildPlaybackDiagnosticReport]）。
+class PlaybackDiagnosticCandidate {
+  const PlaybackDiagnosticCandidate({
+    this.label,
+    this.line,
+    this.quality,
+    this.latencyMs,
+    this.durationSec,
+    this.isShortClip = false,
+    this.valid,
+    this.note,
+    this.isCurrent = false,
+  });
+
+  /// 候选展示名/标签（如聚合子源名、清晰度标签等）
+  final String? label;
+
+  /// 线路名称（可选，与 [label] 区分时一并展示）
+  final String? line;
+
+  /// 清晰度（如 1080p / 蓝光 / 高清）
+  final String? quality;
+
+  /// 测速或首包延迟（毫秒）
+  final int? latencyMs;
+
+  /// 已知时长（秒）
+  final int? durationSec;
+
+  /// 是否为短片/样片标记（如 duration < 60s）
+  final bool isShortClip;
+
+  /// 候选有效状态（true=有效，false=无效，null=未知/未检测）
+  final bool? valid;
+
+  /// 附加说明（例如预检失效原因；输出时统一脱敏）
+  final String? note;
+
+  /// 是否为当前选中候选
+  final bool isCurrent;
+}
 
 /// 一条日志。
 class LogLine {
@@ -79,6 +122,7 @@ class AppLog {
   static int _fileLines = 0;
   static File? _file;
   static Future<void>? _pending;
+  static Future<void>? _appendChain;
   static bool _enabled = true;
 
   /// 探针/测试用：暂停落盘（只看内存）
@@ -91,6 +135,8 @@ class AppLog {
     _lines.clear();
     _file = null;
     _fileLines = 0;
+    _pending = null;
+    _appendChain = null;
     // ★ 缓冲/定时器也必须一起清 —— 否则上一条用例攒的行会漏到下一条去
     _flushTimer?.cancel();
     _flushTimer = null;
@@ -108,16 +154,15 @@ class AppLog {
   //  脱敏
   // ======================================================================
 
-  /// 敏感键名（后面紧跟 = 或 : 的值一律换成 <已脱敏>）
+  /// 敏感键名（后面紧跟 = 或 : 的值一律换成 <已脱敏>，兼容 JSON 引号形式）
   ///
-  /// 覆盖：token / access_token / refresh_token / api_key / apikey /
-  /// secret / password / passwd / pwd / authorization / auth /
-  /// signature / sign / set-cookie / cookie。
+  /// 覆盖：*token / api_key / apikey / secret / password / passwd / pwd /
+  /// authorization / auth / signature / sign / set-cookie / cookie / x-*-auth/key/secret。
   static final RegExp _kvSecret = RegExp(
-    r'(token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|secret'
-    r'|password|passwd|pwd|authorization|auth|signature|sign'
-    r'|set-cookie|cookie)'
-    r'(\s*[=:]\s*)([^\s&,;]+)',
+    r'''\b(?:x-[a-z0-9_-]*(?:auth|token|key|cookie|secret)|[a-z0-9_-]*token'''
+    r'''|api[_-]?key|apikey|secret|password|passwd|pwd|authorization|auth'''
+    r'''|signature|sign|set-cookie|cookie)\b(["']?\s*[=:]\s*["']?)'''
+    r'''([^\s&,;"'}\]]+)''',
     caseSensitive: false,
   );
 
@@ -127,15 +172,21 @@ class AppLog {
     caseSensitive: false,
   );
 
+  /// 裸露的 JWT 三段式令牌（不依赖前缀键名）
+  static final RegExp _jwtToken = RegExp(
+    r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b',
+  );
+
   // Header values can contain spaces, commas and multiple cookies. Redact the
   // rest of that diagnostic line rather than stopping at the first delimiter.
   static final RegExp _credentialHeader = RegExp(
-    r'''\b(set-cookie|cookie|proxy-authorization|authorization|video-auth)\b["']?\s*(?:[=:]|,)\s*[^\r\n]*''',
+    r'''\b(set-cookie|cookie|proxy-authorization|authorization|video-auth)\b["']?\s*(?:[=:]|,)\s*[^\r\n]*'''
+    r'''|\b(x-[a-z0-9_-]*(?:auth|token|key|cookie|secret))\b["']?\s*(?::|,)\s*[^\r\n]*''',
     caseSensitive: false,
   );
 
   static final RegExp _networkUrl = RegExp(
-    r'(?:https?|rtmps?|rtsps?)://[^\s<>]+',
+    r'''(?:https?|wss?|rtmps?|rtsps?)://[^\s<>"']+''',
     caseSensitive: false,
   );
 
@@ -151,7 +202,8 @@ class AppLog {
     var n = 0;
     var out = s.replaceAllMapped(_credentialHeader, (m) {
       n++;
-      return '${m[1]}: <已脱敏>';
+      final name = m[1] ?? m[2] ?? 'credential';
+      return '$name: <已脱敏>';
     });
     out = out.replaceAllMapped(_networkUrl, (m) {
       n++;
@@ -163,11 +215,19 @@ class AppLog {
     });
     out = out.replaceAllMapped(_kvSecret, (m) {
       n++;
-      return '${m[1]}${m[2]}<已脱敏>';
+      final full = m[0]!;
+      final sep = m[1]!;
+      final val = m[2]!;
+      final key = full.substring(0, full.length - sep.length - val.length);
+      return '$key$sep<已脱敏>';
     });
     out = out.replaceAllMapped(_bearerToken, (m) {
       n++;
       return '${m[1]} <已脱敏>';
+    });
+    out = out.replaceAllMapped(_jwtToken, (_) {
+      n++;
+      return '<已脱敏>';
     });
     if (n > 0) redactedCount += n;
     return out;
@@ -203,8 +263,19 @@ class AppLog {
      */
     debugPrint('[$tag] ${line.text}');
     if (!_enabled) return;
+    // 串行化异步入队，确保调用 flush() 时能等待刚写入的行完成落盘
+    final prev = _appendChain;
+    final next = () async {
+      if (prev != null) {
+        try {
+          await prev;
+        } catch (_) {}
+      }
+      await _append(line);
+    }();
+    _appendChain = next;
     // 落盘失败只吞掉，不影响调用方
-    unawaited(_append(line).catchError((Object _) {}));
+    unawaited(next.catchError((Object _) {}));
   }
 
   /// 测试/探针用：把日志目录钉到别处（null = 不覆盖）
@@ -237,7 +308,7 @@ class AppLog {
   /// ⇒ 2026-10-26 已经发生过一次：那个文件少一行 import ⇒ 整批用例
   ///    "Failed to load"（全局测试配置的错误一次废掉一整批）。
   /// ```
-  static Future<String> logDir() async {
+  static Future<String> _resolveLogDirPath({bool ensureDir = true}) async {
     _warnIfUnisolated();
     /*
      * 优先级（自上而下）：
@@ -259,9 +330,11 @@ class AppLog {
             ? fromEnv
             : '${await ClipDownloader.dataDir()}${Platform.pathSeparator}logs');
     final d = Directory(chosen);
-    if (!await d.exists()) await d.create(recursive: true);
-    return d.path;
+    if (ensureDir && !await d.exists()) await d.create(recursive: true);
+    return d.absolute.path;
   }
+
+  static Future<String> logDir() => _resolveLogDirPath(ensureDir: true);
 
   /// 自检：**在 `flutter test` 里却没设隔离** ⇒ 往 stderr 喊一声
   ///
@@ -313,12 +386,19 @@ class AppLog {
     return '${t.year}-${p2(t.month)}-${p2(t.day)}';
   }
 
-  /// 今天的日志文件路径（不保证已存在）
-  static Future<File> todayFile() async {
-    final dir = await logDir();
-    return File('$dir${Platform.pathSeparator}'
-        'sourin-${_stamp(DateTime.now())}.log');
+  /// 当天日志文件的绝对路径（`sourin-YYYY-MM-DD.log`）。
+  ///
+  /// [ensureDir] 为 true（默认）时确保日志目录已存在；若当天日志文件尚未创建，
+  /// 仍返回其目标绝对路径（供「打开日志所在位置」在文件不存在时回退到父目录）。
+  static Future<String> currentLogFilePath({bool ensureDir = true}) async {
+    final dir = await _resolveLogDirPath(ensureDir: ensureDir);
+    return File(
+      '$dir${Platform.pathSeparator}sourin-${_stamp(DateTime.now())}.log',
+    ).absolute.path;
   }
+
+  /// 今天的日志文件路径（不保证已存在）
+  static Future<File> todayFile() async => File(await currentLogFilePath());
 
   // ══════════════════════════════════════════════════════════════════
   //  ★★★ 落盘合并（Owner「很多地方我感觉都卡卡的」）
@@ -373,8 +453,10 @@ class AppLog {
 
     // ★ 换日（或文件被删/换了）⇒ 先把上一批落盘，绝不跨文件混写
     final stamp = _stamp(line.at);
+    var targetFile = f;
     if (_bufOldest != null && _stamp(_bufOldest!) != stamp) {
-      await _flushBuffer(f);
+      await _flushBuffer(targetFile);
+      targetFile = _file = await todayFile();
     }
     _bufOldest ??= line.at;
 
@@ -384,7 +466,7 @@ class AppLog {
 
     // ★ 条数到了上限 ⇒ 立即落盘，不等窗口
     if (_bufLines >= _bufMaxLines) {
-      await _flushBuffer(f);
+      await _flushBuffer(targetFile);
       return;
     }
     /*
@@ -410,23 +492,44 @@ class AppLog {
     _flushTimer ??= Zone.root.createTimer(_flushInterval, () {
       where.run(() {
         _flushTimer = null;
-        unawaited(_flushBuffer(f).catchError((Object _) {}));
+        unawaited(_flushBuffer(targetFile).catchError((Object _) {}));
       });
     });
+  }
+
+  /// 立刻把内存待落盘缓冲刷新到当天日志文件。
+  ///
+  /// 供导出日志、打开日志所在位置及生成诊断报告前调用，确保磁盘文件包含最新 Dart 日志。
+  static Future<void> flush() async {
+    final appending = _appendChain;
+    if (appending != null) {
+      try {
+        await appending;
+      } catch (_) {}
+    }
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    if (_bufLines > 0) {
+      final f = _file ??= await todayFile();
+      await _flushBuffer(f, flushToDisk: true);
+      return;
+    }
+    final pending = _pending;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
   }
 
   /// 测试用：立刻把攒下的行落盘（不用等那个 1 秒窗口）
   ///
   /// 为什么需要：`AppLog` 现在是攒批写的，测试里「写完立刻读文件」会读到空的。
   @visibleForTesting
-  static Future<void> debugFlushNow() async {
-    final f = _file;
-    if (f == null) return;
-    await _flushBuffer(f);
-  }
+  static Future<void> debugFlushNow() => flush();
 
   /// 把攒下的行一次写出去，并串行化（多次并发会交错）
-  static Future<void> _flushBuffer(File f) async {
+  static Future<void> _flushBuffer(File f, {bool flushToDisk = false}) async {
     _flushTimer?.cancel();
     _flushTimer = null;
     if (_bufLines == 0) return;
@@ -446,7 +549,11 @@ class AppLog {
         } catch (_) {}
       }
       try {
-        await f.writeAsString(text, mode: FileMode.append, flush: false);
+        await f.writeAsString(
+          text,
+          mode: FileMode.append,
+          flush: flushToDisk,
+        );
         _fileLines += n;
       } catch (_) {}
     }();
@@ -456,18 +563,117 @@ class AppLog {
 
   /// 立刻把缓冲落盘（退出前 / 测试收尾用）
   @visibleForTesting
-  static Future<void> debugFlush() async {
-    final f = _file;
-    if (f == null) {
-      // 从没落过盘 ⇒ 缓冲里不该有东西；保险起见清掉定时器
-      _flushTimer?.cancel();
-      _flushTimer = null;
-      return;
+  static Future<void> debugFlush() => flush();
+
+  /// 默认从当天磁盘日志尾部读取的最大字节数（512 KB）。
+  static const int defaultDiskTailMaxBytes = 512 * 1024;
+
+  /// 默认纳入播放诊断报告的最近日志行数。
+  static const int defaultDiagnosticLogLines = 60;
+
+  /// 默认纳入播放诊断报告的堆栈最大行数。
+  static const int defaultDiagnosticStackLines = 20;
+
+  /// 读取当天合并磁盘日志尾部（先 flush Dart 缓冲，再读取磁盘尾部并统一经 [redact] 脱敏）。
+  ///
+  /// 磁盘文件包含 Dart 与 Rust 侧（`[PLAY]` / `[streamproxy]` / `[PAN]`）写入的全部记录；
+  /// 若磁盘日志尚不存在或读取失败，无缝回退到内存缓冲 [_lines]。
+  static Future<({List<String> lines, bool fromDisk, bool truncated})>
+      _readMergedTailLines({
+    required int maxTailLines,
+    required int maxTailBytes,
+  }) async {
+    if (maxTailLines <= 0) {
+      return (lines: const <String>[], fromDisk: false, truncated: false);
     }
-    await _flushBuffer(f);
+    try {
+      await flush();
+    } catch (_) {}
+
+    List<String>? diskLines;
+    var truncated = false;
+    try {
+      final path = await currentLogFilePath(ensureDir: false);
+      final f = File(path);
+      if (await f.exists()) {
+        final raf = await f.open(mode: FileMode.read);
+        try {
+          final length = await raf.length();
+          if (length > 0) {
+            final byBytes = maxTailBytes > 0 && length > maxTailBytes;
+            final start = byBytes ? length - maxTailBytes : 0;
+            if (byBytes) truncated = true;
+            await raf.setPosition(start);
+            final bytes = await raf.read(length - start);
+            var text = utf8.decode(bytes, allowMalformed: true);
+            if (byBytes) {
+              final nl = text.indexOf('\n');
+              if (nl >= 0 && nl + 1 < text.length) {
+                text = text.substring(nl + 1);
+              }
+            }
+            final rawLines = text.split(RegExp(r'\r?\n'));
+            if (rawLines.isNotEmpty && rawLines.last.isEmpty) {
+              rawLines.removeLast();
+            }
+            if (rawLines.length > maxTailLines) {
+              truncated = true;
+              diskLines = rawLines
+                  .sublist(rawLines.length - maxTailLines)
+                  .map(redact)
+                  .toList();
+            } else {
+              diskLines = rawLines.map(redact).toList();
+            }
+          }
+        } finally {
+          await raf.close();
+        }
+      }
+    } catch (_) {
+      diskLines = null;
+    }
+
+    if (diskLines == null || diskLines.isEmpty) {
+      final mem = _lines.map((l) => redact(l.text)).toList();
+      final memTruncated = mem.length > maxTailLines;
+      final out = memTruncated ? mem.sublist(mem.length - maxTailLines) : mem;
+      return (lines: out, fromDisk: false, truncated: memTruncated);
+    }
+
+    if (_lines.isNotEmpty) {
+      final lastMem = redact(_lines.last.text);
+      if (!diskLines.contains(lastMem)) {
+        final diskSet = diskLines.toSet();
+        for (final l in _lines) {
+          final text = redact(l.text);
+          if (!diskSet.contains(text)) {
+            diskLines.add(text);
+          }
+        }
+        if (diskLines.length > maxTailLines) {
+          truncated = true;
+          diskLines = diskLines.sublist(diskLines.length - maxTailLines);
+        }
+      }
+    }
+
+    return (lines: diskLines, fromDisk: true, truncated: truncated);
   }
 
-  /// 把内存里的全部日志拼成一段文本（导出/剪贴板用）。
+  /// 读取最近 [maxLines] 行合并后的 Dart + Rust 脱敏日志（磁盘失败自动回退内存缓冲）。
+  static Future<List<String>> readRecentLogLines({
+    int maxLines = defaultDiagnosticLogLines,
+    int maxBytes = defaultDiskTailMaxBytes,
+  }) async {
+    final result = await _readMergedTailLines(
+      maxTailLines: maxLines,
+      maxTailBytes: maxBytes,
+    );
+    return result.lines;
+  }
+
+  /// 把内存里的全部日志拼成一段文本（同步导出/兼容入口）。
   static String exportText({String? header}) {
     final b = StringBuffer();
     b.writeln(
@@ -475,17 +681,291 @@ class AppLog {
     b.writeln('内存条数：${_lines.length} / 上限 $maxLines');
     b.writeln('-' * 72);
     for (final l in _lines) {
-      b.writeln(l.text);
+      b.writeln(redact(l.text));
     }
     return b.toString();
   }
 
-  /// ★ ⑤ 的**真实生效路径**之一：把日志写成一个 .log 文件。
+  /// 先 flush 当前 Dart 缓冲，再读取当天磁盘日志尾部（含 Rust 侧写入的
+  /// `[PLAY]` / `[streamproxy]` / `[PAN]` 记录）并经 [redact] 脱敏后导出。
+  ///
+  /// 磁盘日志文件不存在或读取失败时，无缝回退到内存缓冲 [_lines]。
+  static Future<String> exportTextWithDiskLogs({
+    String? header,
+    int maxTailLines = maxLines,
+    int maxTailBytes = defaultDiskTailMaxBytes,
+  }) async {
+    final tail = await _readMergedTailLines(
+      maxTailLines: maxTailLines,
+      maxTailBytes: maxTailBytes,
+    );
+    final b = StringBuffer();
+    final hdr = header?.trimRight();
+    b.writeln(
+      (hdr != null && hdr.isNotEmpty)
+          ? hdr
+          : 'Sourin 播放器日志导出  ${DateTime.now().toIso8601String()}',
+    );
+    if (tail.fromDisk) {
+      final limitKb = maxTailBytes ~/ 1024;
+      b.writeln(
+        '日志条数：${tail.lines.length}（Dart+Rust 合并磁盘日志'
+        '${tail.truncated ? '，已截断至最近 $maxTailLines 行 / $limitKb KB' : ''}）',
+      );
+    } else {
+      b.writeln('内存条数：${tail.lines.length} / 上限 $maxLines（未读到磁盘日志，已回退内存缓冲）');
+    }
+    b.writeln('-' * 72);
+    for (final line in tail.lines) {
+      b.writeln(line);
+    }
+    return b.toString();
+  }
+
+  static String _defaultPlatformLabel() {
+    var os = Platform.operatingSystem;
+    try {
+      final ver = Platform.operatingSystemVersion.trim();
+      if (ver.isNotEmpty) os = '$os · $ver';
+    } catch (_) {}
+    return os;
+  }
+
+  static String _cleanField(String? value, {String fallback = '-'}) {
+    final trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) return fallback;
+    return redact(trimmed);
+  }
+
+  static String _formatCandidateSummary(
+    int index,
+    PlaybackDiagnosticCandidate candidate,
+  ) {
+    final line = candidate.line?.trim() ?? '';
+    final label = candidate.label?.trim() ?? '';
+    final String routeText;
+    if (line.isNotEmpty && label.isNotEmpty && line != label) {
+      routeText = redact('$line / $label');
+    } else if (label.isNotEmpty) {
+      routeText = redact(label);
+    } else if (line.isNotEmpty) {
+      routeText = redact(line);
+    } else {
+      routeText = '未命名';
+    }
+
+    final quality = _cleanField(candidate.quality);
+    final latency =
+        candidate.latencyMs != null ? '${candidate.latencyMs}ms' : '-';
+    final String duration;
+    if (candidate.durationSec != null) {
+      duration = candidate.isShortClip
+          ? '${candidate.durationSec}s(短片)'
+          : '${candidate.durationSec}s';
+    } else if (candidate.isShortClip) {
+      duration = '短片';
+    } else {
+      duration = '-';
+    }
+    final status = switch (candidate.valid) {
+      true => '有效',
+      false => '无效',
+      null => '未知',
+    };
+
+    final parts = <String>[
+      '线路/标签=$routeText',
+      '清晰度=$quality',
+      '延迟=$latency',
+      '时长=$duration',
+      '状态=$status',
+    ];
+    final note = candidate.note?.trim() ?? '';
+    if (note.isNotEmpty) {
+      parts.add('备注=${redact(note)}');
+    }
+    final prefix = candidate.isCurrent ? '[当前] ' : '';
+    return '${index + 1}. $prefix${parts.join(' | ')}';
+  }
+
+  /// 生成结构化播放诊断报告（纯文本，供播放器错误页一键复制）。
+  ///
+  /// 所有输入文本与日志行均经过 [redact] 严格脱敏，确保不泄露 URL、Header、
+  /// Token、Cookie、Authorization 或 JWT。
+  static String buildPlaybackDiagnosticReport({
+    DateTime? timestamp,
+    String? appVersion,
+    String? platform,
+    String? deviceKind,
+    String? mediaTitle,
+    String? mediaId,
+    String? episode,
+    int? episodeIndex,
+    String? sourceName,
+    String? sourceId,
+    String? currentLine,
+    List<PlaybackDiagnosticCandidate> candidates = const [],
+    String? failureStage,
+    String? errorKind,
+    String? rawError,
+    String? proxyDiagnostic,
+    Object? stackTrace,
+    int maxStackLines = defaultDiagnosticStackLines,
+    List<String>? recentLogs,
+    int maxRecentLogLines = defaultDiagnosticLogLines,
+  }) {
+    final now = timestamp ?? DateTime.now();
+    final b = StringBuffer();
+    b.writeln('=== Sourin 播放诊断报告 ===');
+    b.writeln('时间：${now.toIso8601String()}');
+    b.writeln('应用版本：${_cleanField(appVersion, fallback: '未提供')}');
+    b.writeln(
+      '运行平台：${_cleanField(platform, fallback: _defaultPlatformLabel())}',
+    );
+    final deviceText = deviceKind?.trim() ?? '';
+    if (deviceText.isNotEmpty) {
+      b.writeln('设备形态：${redact(deviceText)}');
+    }
+
+    b.writeln();
+    b.writeln('[播放上下文]');
+    final titleText = _cleanField(mediaTitle);
+    final idText = _cleanField(mediaId);
+    b.writeln('影片：$titleText（ID：$idText）');
+
+    final epText = episode?.trim() ?? '';
+    final String episodeLine;
+    if (epText.isNotEmpty && episodeIndex != null) {
+      episodeLine = '${redact(epText)}（第 ${episodeIndex + 1} 集 / 索引 $episodeIndex）';
+    } else if (epText.isNotEmpty) {
+      episodeLine = redact(epText);
+    } else if (episodeIndex != null) {
+      episodeLine = '第 ${episodeIndex + 1} 集（索引 $episodeIndex）';
+    } else {
+      episodeLine = '-';
+    }
+    b.writeln('当前集数：$episodeLine');
+
+    final srcName = _cleanField(sourceName);
+    final srcId = _cleanField(sourceId);
+    b.writeln('当前源：$srcName（ID：$srcId）');
+    b.writeln('当前线路：${_cleanField(currentLine)}');
+
+    b.writeln();
+    b.writeln('[同集候选摘要]（共 ${candidates.length} 条）');
+    if (candidates.isEmpty) {
+      b.writeln('（无候选记录）');
+    } else {
+      for (var i = 0; i < candidates.length; i++) {
+        b.writeln(_formatCandidateSummary(i, candidates[i]));
+      }
+    }
+
+    b.writeln();
+    b.writeln('[失败信息]');
+    b.writeln('失败阶段：${_cleanField(failureStage)}');
+    b.writeln('错误分类：${_cleanField(errorKind)}');
+    b.writeln('原始错误：${_cleanField(rawError)}');
+    b.writeln('代理诊断：${_cleanField(proxyDiagnostic)}');
+
+    if (stackTrace != null && maxStackLines > 0) {
+      final rawStackLines = stackTrace
+          .toString()
+          .split(RegExp(r'\r?\n'))
+          .where((l) => l.trim().isNotEmpty)
+          .toList();
+      if (rawStackLines.isNotEmpty) {
+        b.writeln();
+        b.writeln('[关键堆栈]');
+        final shown = rawStackLines.length > maxStackLines
+            ? rawStackLines.sublist(0, maxStackLines)
+            : rawStackLines;
+        for (final line in shown) {
+          b.writeln(redact(line));
+        }
+        if (rawStackLines.length > maxStackLines) {
+          b.writeln('…（其余 ${rawStackLines.length - maxStackLines} 行已截断）');
+        }
+      }
+    }
+
+    final List<String> sourceLogs;
+    if (recentLogs != null) {
+      sourceLogs = recentLogs;
+    } else {
+      sourceLogs = _lines.map((l) => l.text).toList();
+    }
+    final limitedLogs = (maxRecentLogLines > 0 &&
+            sourceLogs.length > maxRecentLogLines)
+        ? sourceLogs.sublist(sourceLogs.length - maxRecentLogLines)
+        : (maxRecentLogLines <= 0 ? const <String>[] : sourceLogs);
+
+    b.writeln();
+    b.writeln('[最近日志]（共 ${limitedLogs.length} 行，Dart + Rust，已脱敏）');
+    if (limitedLogs.isEmpty) {
+      b.writeln('（无日志记录）');
+    } else {
+      for (final line in limitedLogs) {
+        b.writeln(redact(line));
+      }
+    }
+
+    return b.toString();
+  }
+
+  /// 先 flush Dart 缓冲并读取当天磁盘尾部的 Dart + Rust 合并日志，再生成诊断报告。
+  static Future<String> buildPlaybackDiagnosticReportWithDiskLogs({
+    DateTime? timestamp,
+    String? appVersion,
+    String? platform,
+    String? deviceKind,
+    String? mediaTitle,
+    String? mediaId,
+    String? episode,
+    int? episodeIndex,
+    String? sourceName,
+    String? sourceId,
+    String? currentLine,
+    List<PlaybackDiagnosticCandidate> candidates = const [],
+    String? failureStage,
+    String? errorKind,
+    String? rawError,
+    String? proxyDiagnostic,
+    Object? stackTrace,
+    int maxStackLines = defaultDiagnosticStackLines,
+    int maxRecentLogLines = defaultDiagnosticLogLines,
+  }) async {
+    final logs = await readRecentLogLines(maxLines: maxRecentLogLines);
+    return buildPlaybackDiagnosticReport(
+      timestamp: timestamp,
+      appVersion: appVersion,
+      platform: platform,
+      deviceKind: deviceKind,
+      mediaTitle: mediaTitle,
+      mediaId: mediaId,
+      episode: episode,
+      episodeIndex: episodeIndex,
+      sourceName: sourceName,
+      sourceId: sourceId,
+      currentLine: currentLine,
+      candidates: candidates,
+      failureStage: failureStage,
+      errorKind: errorKind,
+      rawError: rawError,
+      proxyDiagnostic: proxyDiagnostic,
+      stackTrace: stackTrace,
+      maxStackLines: maxStackLines,
+      recentLogs: logs,
+      maxRecentLogLines: maxRecentLogLines,
+    );
+  }
+
+  /// ★ ⑤ 的**真实生效路径**之一：把合并后的 Dart+Rust 日志写成一个 .log 文件。
   ///
   /// [intoPath] 非空时写到指定路径（「另存为」用）；为空时写到
   /// <dataDir>/logs/ 下的导出文件。返回落盘后的文件。
-  static Future<File> exportToFile({String? intoPath}) async {
-    final text = exportText();
+  static Future<File> exportToFile({String? intoPath, String? header}) async {
+    final text = await exportTextWithDiskLogs(header: header);
     final f = intoPath != null
         ? File(intoPath)
         : File('${await logDir()}${Platform.pathSeparator}'

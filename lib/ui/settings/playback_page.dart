@@ -406,22 +406,16 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
     if (_logBusy) return;
     setState(() => _logBusy = true);
     try {
-      // 先写一行"这次导出"本身 —— 导出的文件里要能看到它
-      AppLog.write('LOG', '导出日志（${AppLog.lineCount} 行，含环境信息表头）');
+      // 先写一行本次导出记录，随后 flush 并合并当天 Dart + Rust 磁盘日志
+      AppLog.write('LOG', '导出日志（合并 Dart+Rust 磁盘日志，含环境信息表头）');
       final path = await _pickSavePath(_stampName());
       if (path == null) {
         _flash('已取消');
         return;
       }
-      /*
-       * ⚠️ 这里**没有**用 `AppLog.exportToFile(intoPath: path)` ——
-       *   它**没有** header 形参（只接受 intoPath），而文件开头必须有
-       *   环境信息。所以在这里按同一个语义写盘：
-       *   `File(path).writeAsString(exportText(...), flush: true)`，
-       *   与 `app_log.dart` 里那个 intoPath 分支**逐字一致**
-       *   （覆盖写 + flush + 失败照样抛给调用方的 catch）。
-       */
-      final text = AppLog.exportText(header: await _logHeader());
+      final text = await AppLog.exportTextWithDiskLogs(
+        header: await _logHeader(),
+      );
       final f = File(path);
       await f.writeAsString(text, flush: true);
       final len = await f.length();
@@ -444,11 +438,37 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
     if (_logBusy) return;
     setState(() => _logBusy = true);
     try {
-      final text = AppLog.exportText(header: await _logHeader());
+      final text = await AppLog.exportTextWithDiskLogs(
+        header: await _logHeader(),
+      );
       await Clipboard.setData(ClipboardData(text: text));
-      _flash('已复制 ${AppLog.lineCount} 行（含环境信息）到剪贴板');
+      final lines = text.split('\n').where((l) => l.isNotEmpty).length;
+      _flash('已复制 $lines 行（含 Dart+Rust 日志与环境信息）到剪贴板');
     } catch (e) {
       _flash('复制失败：$e');
+    } finally {
+      if (mounted) setState(() => _logBusy = false);
+    }
+  }
+
+  Future<void> _openLogLocation() async {
+    if (_logBusy) return;
+    setState(() => _logBusy = true);
+    try {
+      await AppLog.flush();
+      final logPath = await AppLog.currentLogFilePath();
+      final opened = await DownloadDir.revealFile(logPath);
+      if (!mounted) return;
+      if (opened) {
+        _flash('已打开日志所在位置：$logPath');
+      } else {
+        await Clipboard.setData(ClipboardData(text: logPath));
+        if (!mounted) return;
+        _flash('当前平台不支持直接打开目录，已复制日志路径：$logPath');
+      }
+    } catch (e) {
+      AppLog.write('LOG', '打开日志所在位置失败：$e');
+      _flash('打开日志所在位置失败');
     } finally {
       if (mounted) setState(() => _logBusy = false);
     }
@@ -1100,9 +1120,9 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
          *   「出问题时请把这个发给作者」，而不是「这里可以导出文件」。
          */
         Text(
-          '出问题时请把这份日志发给作者 —— 里面记录了播放、下载、缓存的操作与失败原因。'
-          '本应用没有接入系统分享面板，所以「分享」落成两条路：'
-          '导出成 .log 文件，或者复制到剪贴板后自己粘贴。',
+          '出问题时请把这份日志发给作者 —— 里面合并了应用界面与内核代理的脱敏运行记录。'
+          '本应用没有接入系统分享面板，可以通过导出为 .log 文件、复制到剪贴板，'
+          '或直接打开日志所在位置定位当天文件。',
           style: TextStyle(
             fontSize: FontSizes.sm,
             color: colors.onSurfaceVariant,
@@ -1117,6 +1137,11 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
               onPressed: _logBusy ? null : _exportLog,
               icon: const Icon(AppIcons.save_alt, size: 18),
               label: const Text('导出为日志文件'),
+            ),
+            ui.OutlinedButton.icon(
+              onPressed: _logBusy ? null : _openLogLocation,
+              icon: const Icon(AppIcons.folder_open, size: 18),
+              label: const Text('打开日志所在位置'),
             ),
             ui.OutlinedButton.icon(
               onPressed: _logBusy ? null : _copyLog,
@@ -1162,8 +1187,8 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
          */
         Text(
           '日志同时按天写进应用数据目录的 logs/ 下（sourin-YYYY-MM-DD.log），'
-          '每次导出都会把当前内容整份写出，并在开头附上环境信息。'
-          '反馈问题时也可以直接把上面这个目录里的 .log 文件发给作者。',
+          '导出与复制都会先刷新缓冲并合并当天 Dart 与 Rust 日志尾部（已脱敏），并在开头附上环境信息。'
+          '也可以点击「打开日志所在位置」直接获取当天的 .log 文件发给作者。',
           style: TextStyle(
             fontSize: FontSizes.cap,
             color: colors.onSurfaceVariant,

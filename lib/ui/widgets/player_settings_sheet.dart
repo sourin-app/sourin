@@ -69,6 +69,10 @@ import 'miuix_controls.dart' as ui;
 
 import '../../core/app_log.dart';
 import '../../core/clip_download.dart';
+import '../../core/device.dart';
+import '../../core/download_dir.dart';
+import '../../core/sourin_api.dart';
+import '../settings/export_dir.dart';
 import '../tokens.dart';
 import 'app_dialog_section.dart';
 import '../../design/icons/app_icons.dart';
@@ -1730,14 +1734,19 @@ class _PlayerSettingsSheetState extends State<PlayerSettingsSheet> {
             runSpacing: Sp.x2,
             children: [
               _chip(
-                label: _logBusy ? '导出中…' : '导出为文件',
+                label: _logBusy ? '处理中…' : '导出为文件',
                 active: _logBusy,
-                onTap: _logBusy ? () {} : _exportLog,
+                onTap: _logBusy ? null : _exportLog,
               ),
               _chip(
                 label: '复制到剪贴板',
                 active: false,
-                onTap: _logBusy ? () {} : _copyLog,
+                onTap: _logBusy ? null : _copyLog,
+              ),
+              _chip(
+                label: '打开日志所在位置',
+                active: false,
+                onTap: _logBusy ? null : _openLogLocation,
               ),
             ],
           ),
@@ -1757,12 +1766,88 @@ class _PlayerSettingsSheetState extends State<PlayerSettingsSheet> {
     );
   }
 
-  /// ⑤ 导出日志到文件。
-  ///
-  /// 用 file_selector 的「另存为」（与 lib/ui/widgets/backup_panel.dart:239-288
-  /// 同一套：先 getSaveLocation，平台没这个能力就退到应用自己的日志目录，
-  /// 并且**必须把完整路径显示给用户** —— 静默存到他找不到的地方，
-  /// 他会以为导出没成功）。
+  /// 构造导出/复制日志的环境信息表头（版本 / 系统 / 设备形态 / 数据目录）。
+  Future<String> _logHeader() async {
+    final b = StringBuffer();
+    b.writeln('Sourin 播放器日志导出');
+    b.writeln('导出时间：${DateTime.now().toIso8601String()}');
+
+    var version = '读不到（核心未加载）';
+    try {
+      version = SourinApi.version;
+    } catch (e) {
+      AppLog.write('LOG', '读取核心版本失败：$e');
+    }
+    b.writeln('版本：$version');
+
+    var os = Platform.operatingSystem;
+    try {
+      final v = Platform.operatingSystemVersion.trim();
+      if (v.isNotEmpty) os = '$os · $v';
+    } catch (_) {}
+    b.writeln('系统：$os');
+
+    final device = switch (Device.kind) {
+      DeviceKind.desktop => '桌面（鼠标键盘）',
+      DeviceKind.touchOnly => '触摸端（手机 / 平板）',
+      DeviceKind.tv => '电视（遥控器）',
+    };
+    b.writeln('设备形态：$device');
+
+    var dir = '读不到';
+    try {
+      dir = await ClipDownloader.dataDir();
+    } catch (e) {
+      AppLog.write('LOG', '读取数据目录失败：$e');
+    }
+    b.writeln('数据目录：$dir');
+    return b.toString();
+  }
+
+  static String _joinPath(String dir, String name) {
+    final sep = Platform.pathSeparator;
+    if (dir.endsWith(sep) || dir.endsWith('/')) return '$dir$name';
+    return '$dir$sep$name';
+  }
+
+  /// 弹系统保存框选择导出路径；返回 `null` 表示用户主动取消，绝不误写入日志目录。
+  Future<String?> _pickLogSavePath(String suggestedName) async {
+    try {
+      final loc = await getSaveLocation(
+        acceptedTypeGroups: const <XTypeGroup>[
+          XTypeGroup(label: '日志文件', extensions: <String>['log', 'txt']),
+          XTypeGroup(label: '全部文件'),
+        ],
+        suggestedName: suggestedName,
+      );
+      if (loc == null) return null;
+      return loc.path.toLowerCase().endsWith('.log')
+          ? loc.path
+          : '${loc.path}.log';
+    } on UnimplementedError {
+      // Android：file_selector_android 没实现 getSaveLocation → 降级选目录
+      AppLog.write('LOG', '本平台无 getSaveLocation → 降级选目录');
+    } catch (e) {
+      AppLog.write('LOG', 'getSaveLocation 异常：$e → 降级选目录');
+    }
+
+    try {
+      final dir = await getDirectoryPath(confirmButtonText: '保存到此处');
+      if (dir == null) return null;
+      if (dir.isNotEmpty) {
+        final target = _joinPath(dir, suggestedName);
+        if (await probeWritableFile(target)) return target;
+        AppLog.write('LOG', '所选导出目录不可写 → 回退默认导出目录：$dir');
+      }
+    } catch (e) {
+      AppLog.write('LOG', 'getDirectoryPath 不可用：$e');
+    }
+
+    final fallback = await writableExportDir();
+    return _joinPath(fallback.path, suggestedName);
+  }
+
+  /// ⑤ 导出合并后的 Dart+Rust 日志到文件（附带环境信息表头）。
   Future<void> _exportLog() async {
     if (_logBusy) return;
     setState(() {
@@ -1770,37 +1855,24 @@ class _PlayerSettingsSheetState extends State<PlayerSettingsSheet> {
       _logTip = '';
     });
     try {
+      AppLog.write('LOG', '播放器面板导出日志（合并 Dart+Rust 磁盘日志，含环境信息表头）');
       final stamp = DateTime.now();
       String p2(int n) => n.toString().padLeft(2, '0');
       final suggested =
           'sourin-log-${stamp.year}${p2(stamp.month)}${p2(stamp.day)}'
           '-${p2(stamp.hour)}${p2(stamp.minute)}${p2(stamp.second)}.log';
-      String? path;
-      try {
-        final loc = await getSaveLocation(
-          acceptedTypeGroups: const <XTypeGroup>[
-            XTypeGroup(label: '日志文件', extensions: <String>['log', 'txt']),
-            XTypeGroup(label: '全部文件'),
-          ],
-          suggestedName: suggested,
-        );
-        path = loc?.path;
-      } on UnimplementedError {
-        // Android：file_selector_android 没实现 getSaveLocation
-        path = null;
-      } catch (_) {
-        path = null;
-      }
 
+      final path = await _pickLogSavePath(suggested);
+      if (!mounted) return;
       if (path == null) {
-        final dir = await AppLog.logDir();
-        path = '$dir${Platform.pathSeparator}$suggested';
-      } else if (!path.toLowerCase().endsWith('.log')) {
-        // Windows 的系统保存框**不会**自动补后缀（backup_panel.dart:225 同款处理）
-        path = '$path.log';
+        setState(() => _logTip = '已取消');
+        return;
       }
 
-      final f = await AppLog.exportToFile(intoPath: path);
+      final f = await AppLog.exportToFile(
+        intoPath: path,
+        header: await _logHeader(),
+      );
       final len = await f.length();
       if (!mounted) return;
       setState(() => _logTip = '已导出 $len 字节 → ${f.path}');
@@ -1812,15 +1884,54 @@ class _PlayerSettingsSheetState extends State<PlayerSettingsSheet> {
     }
   }
 
-  /// ⑤ 复制日志到剪贴板（先例：lib/shell.dart:5278 / lib/ui/settings_page.dart:1533）
+  /// ⑤ 复制合并后的 Dart+Rust 日志到剪贴板（附带环境信息表头）。
   Future<void> _copyLog() async {
+    if (_logBusy) return;
+    setState(() {
+      _logBusy = true;
+      _logTip = '';
+    });
     try {
-      await Clipboard.setData(ClipboardData(text: AppLog.exportText()));
+      final text = await AppLog.exportTextWithDiskLogs(
+        header: await _logHeader(),
+      );
+      await Clipboard.setData(ClipboardData(text: text));
+      final lines = text.split('\n').where((l) => l.isNotEmpty).length;
       if (!mounted) return;
-      setState(() => _logTip = '已复制 ${AppLog.lineCount} 行到剪贴板');
+      setState(() => _logTip = '已复制 $lines 行（含 Dart+Rust 日志与环境信息）到剪贴板');
     } catch (e) {
       if (!mounted) return;
       setState(() => _logTip = '复制失败：$e');
+    } finally {
+      if (mounted) setState(() => _logBusy = false);
+    }
+  }
+
+  /// 在系统文件管理器中打开当天日志文件所在位置。
+  Future<void> _openLogLocation() async {
+    if (_logBusy) return;
+    setState(() {
+      _logBusy = true;
+      _logTip = '';
+    });
+    try {
+      await AppLog.flush();
+      final logPath = await AppLog.currentLogFilePath();
+      final opened = await DownloadDir.revealFile(logPath);
+      if (!mounted) return;
+      if (opened) {
+        setState(() => _logTip = '已打开日志所在位置：$logPath');
+      } else {
+        await Clipboard.setData(ClipboardData(text: logPath));
+        if (!mounted) return;
+        setState(() => _logTip = '当前平台不支持直接打开目录，已复制日志路径：$logPath');
+      }
+    } catch (e) {
+      AppLog.write('LOG', '打开日志所在位置失败：$e');
+      if (!mounted) return;
+      setState(() => _logTip = '打开日志所在位置失败');
+    } finally {
+      if (mounted) setState(() => _logBusy = false);
     }
   }
 

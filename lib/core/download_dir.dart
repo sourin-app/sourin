@@ -47,6 +47,8 @@ library;
 
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 import 'app_log.dart';
 import 'clip_download.dart';
 import 'ui_prefs.dart';
@@ -259,6 +261,58 @@ class DownloadDir {
     if (Platform.isLinux) {
       await Process.run('xdg-open', [dir]);
       return true;
+    }
+    return false;
+  }
+
+  /// 解析「打开文件所在位置」在各桌面平台对应的系统命令。
+  @visibleForTesting
+  static ({String executable, List<String> arguments})? revealFileCommand({
+    required String filePath,
+    required String parentDir,
+    String? operatingSystem,
+  }) {
+    final os = operatingSystem ?? Platform.operatingSystem;
+    switch (os) {
+      case 'macos':
+        return (executable: 'open', arguments: <String>['-R', filePath]);
+      case 'windows':
+        final winPath = filePath.replaceAll('/', r'\');
+        return (
+          executable: 'explorer',
+          arguments: <String>['/select,$winPath'],
+        );
+      case 'linux':
+        return (executable: 'xdg-open', arguments: <String>[parentDir]);
+      default:
+        return null;
+    }
+  }
+
+  /// 在系统文件管理器中定位并显示指定文件（返回是否成功拉起）。
+  ///
+  /// - 若文件存在：macOS 执行 `open -R <filePath>`，Windows 执行
+  ///   `explorer /select,<filePath>`，Linux 执行 `xdg-open <parentDir>`；
+  /// - 若传入的是已存在目录或文件尚不存在但父目录存在：回退到 [open] 打开目录。
+  static Future<bool> revealFile(String filePath) async {
+    final trimmed = filePath.trim();
+    if (trimmed.isEmpty) return false;
+    final file = File(trimmed);
+    final parent = file.parent;
+    if (await file.exists()) {
+      final cmd = revealFileCommand(
+        filePath: file.path,
+        parentDir: parent.path,
+      );
+      if (cmd == null) return false;
+      await Process.run(cmd.executable, cmd.arguments);
+      return true;
+    }
+    if (await Directory(trimmed).exists()) {
+      return open(trimmed);
+    }
+    if (await parent.exists()) {
+      return open(parent.path);
     }
     return false;
   }

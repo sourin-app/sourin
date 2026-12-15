@@ -272,6 +272,204 @@ pub fn home_items_of(v: &Value) -> Vec<CspItem> {
     out
 }
 
+/// 常见直链媒体扩展名（通用判断，不含任何具体站点名）
+const DIRECT_MEDIA_EXTS: &[&str] = &[
+    ".m3u8", ".mp4", ".flv", ".mpd", ".mkv", ".ts", ".webm", ".mov", ".m4v", ".avi",
+];
+
+fn ends_with_media_ext(value: &str) -> bool {
+    let clean = value
+        .trim()
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/');
+    let lower = clean.to_ascii_lowercase();
+    DIRECT_MEDIA_EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+/// 通用直链媒体判断：检查 URL 路径或查询参数值是否包含常见媒体扩展名
+pub fn is_direct_media_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let Ok(url) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    if ends_with_media_ext(url.path()) {
+        return true;
+    }
+    if url
+        .path_segments()
+        .is_some_and(|mut segs| segs.any(ends_with_media_ext))
+    {
+        return true;
+    }
+    url.query_pairs().any(|(_, val)| {
+        let candidate = val.split('?').next().unwrap_or(val.as_ref());
+        ends_with_media_ext(candidate)
+    })
+}
+
+/// `vod_url_with_player` 中单条线路的播放器元数据
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlayerLineMeta {
+    pub code: String,
+    pub name: String,
+    pub parse_api: Option<String>,
+    pub user_agent: Option<String>,
+    pub headers: Vec<(String, String)>,
+}
+
+fn parse_headers_value(val: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                let k = k.trim();
+                let v = v.as_str().map(str::trim).unwrap_or("");
+                if !k.is_empty() && !v.is_empty() {
+                    out.push((k.to_string(), v.to_string()));
+                }
+            }
+        }
+        Value::String(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return out;
+            }
+            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+                for (k, v) in map {
+                    let k = k.trim();
+                    let v = v.as_str().map(str::trim).unwrap_or("");
+                    if !k.is_empty() && !v.is_empty() {
+                        out.push((k.to_string(), v.to_string()));
+                    }
+                }
+            } else {
+                for line in trimmed.lines() {
+                    if let Some((k, v)) = line.split_once(':') {
+                        let k = k.trim();
+                        let v = v.trim();
+                        if !k.is_empty() && !v.is_empty() {
+                            out.push((k.to_string(), v.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// 从详情 `data.vod_url_with_player` 提取各线路的 `parse_api` / `user_agent` / `headers`
+pub fn player_lines_meta(v: &Value) -> Vec<PlayerLineMeta> {
+    let Some(arr) = v
+        .get("data")
+        .and_then(|d| d.get("vod_url_with_player"))
+        .and_then(|x| x.as_array())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let code = obj
+            .get("code")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let name = obj
+            .get("name")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        if code.is_empty() && name.is_empty() {
+            continue;
+        }
+        let parse_api = obj
+            .get("parse_api")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let user_agent = obj
+            .get("user_agent")
+            .or_else(|| obj.get("ua"))
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let headers = obj
+            .get("headers")
+            .map(parse_headers_value)
+            .unwrap_or_default();
+        out.push(PlayerLineMeta {
+            code,
+            name,
+            parse_api,
+            user_agent,
+            headers,
+        });
+    }
+    out
+}
+
+/// 按 `code` 或 `name` 查找线路对应的播放器元数据
+pub fn find_player_meta(v: &Value, flag: &str) -> Option<PlayerLineMeta> {
+    let target = flag.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let list = player_lines_meta(v);
+    list.iter()
+        .find(|m| m.code == target || m.name == target)
+        .or_else(|| {
+            list.iter()
+                .find(|m| m.code.eq_ignore_ascii_case(target) || m.name.eq_ignore_ascii_case(target))
+        })
+        .cloned()
+}
+
+/// 将包含直链媒体 URL 的线路稳定分区排在非直链线路之前，同组保持原始顺序
+pub fn prioritize_direct_lines(
+    lines: Vec<(String, Vec<(String, String)>)>,
+) -> Vec<(String, Vec<(String, String)>)> {
+    let (mut direct, mut indirect): (Vec<_>, Vec<_>) = lines
+        .into_iter()
+        .partition(|(_, eps)| eps.iter().any(|(_, url)| is_direct_media_url(url)));
+    direct.append(&mut indirect);
+    direct
+}
+
+fn build_play_headers(meta: Option<&PlayerLineMeta>) -> Vec<(String, String)> {
+    let mut headers = Vec::new();
+    if let Some(m) = meta {
+        headers.extend(m.headers.clone());
+        if let Some(ua) = m.user_agent.as_deref() {
+            if !headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+            {
+                headers.push(("User-Agent".to_string(), ua.to_string()));
+            }
+        }
+    }
+    if !headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+    {
+        headers.push(("User-Agent".to_string(), UA.to_string()));
+    }
+    headers
+}
+
 /// 详情 → `CspDetail`（剧集**直接从 `vod_play_url` 拆**，见 [`lines_of`]）
 pub fn detail_of(v: &Value, id: &str) -> Result<CspDetail, String> {
     ensure_ok(v, "详情")?;
@@ -285,7 +483,7 @@ pub fn detail_of(v: &Value, id: &str) -> Result<CspDetail, String> {
         .filter(|s| !s.is_empty())
         .unwrap_or(id)
         .to_string();
-    let lines = lines_of(v);
+    let lines = prioritize_direct_lines(lines_of(v));
     if lines.is_empty() {
         return Err(format!(
             "上游详情 {id} 的 vod_play_url 解析出 0 集（键名或分隔符可能变了）"
@@ -378,6 +576,43 @@ pub fn lines_of(v: &Value) -> Vec<(String, Vec<(String, String)>)> {
         out.push((flag, eps));
     }
     out.retain(|(_, e)| !e.is_empty() || n == 0);
+    if out.is_empty() {
+        if let Some(arr) = d.get("vod_url_with_player").and_then(|x| x.as_array()) {
+            for item in arr {
+                let Some(obj) = item.as_object() else {
+                    continue;
+                };
+                let flag = obj
+                    .get("code")
+                    .or_else(|| obj.get("name"))
+                    .and_then(|x| x.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("默认")
+                    .to_string();
+                let Some(seg) = obj.get("url").and_then(|x| x.as_str()) else {
+                    continue;
+                };
+                let mut eps = Vec::new();
+                for entry in seg.split('#') {
+                    let entry = entry.trim();
+                    if entry.is_empty() {
+                        continue;
+                    }
+                    match entry.split_once('$') {
+                        Some((name, url)) => {
+                            eps.push((name.trim().to_string(), url.trim().to_string()))
+                        }
+                        None => eps.push((String::new(), entry.to_string())),
+                    }
+                }
+                eps.retain(|(_, u)| !u.is_empty());
+                if !eps.is_empty() {
+                    out.push((flag, eps));
+                }
+            }
+        }
+    }
     out
 }
 
@@ -480,6 +715,30 @@ impl AppYsV2 {
                 body.chars().take(100).collect::<String>()
             )
         })
+    }
+
+    async fn resolve_via_parse_api(&self, parse_api: &str, raw_url: &str) -> Option<String> {
+        let client = self.client.client().ok()?;
+        for base in parse_api.split(',').map(str::trim) {
+            if !base.starts_with("http://") && !base.starts_with("https://") {
+                continue;
+            }
+            let req_url = format!("{base}{}", urlencoding::encode(raw_url));
+            let resp = match client.get(&req_url).send().await {
+                Ok(r) if r.status().is_success() => r,
+                _ => continue,
+            };
+            let text = match resp.text().await {
+                Ok(t) if !t.is_empty() => t,
+                _ => continue,
+            };
+            if let Some(found) = crate::tvbox::extract_parser_media_url(&text, base)
+                .or_else(|| crate::tvbox::extract_m3u8(&text, &req_url))
+            {
+                return Some(found);
+            }
+        }
+        None
     }
 }
 
@@ -584,6 +843,13 @@ impl CspSite for AppYsV2 {
             }
         };
         let urls = play_urls_of(&v, flag, id)?;
+        let effective_flag = if !flag.trim().is_empty() {
+            flag.trim().to_string()
+        } else {
+            split_nid(id).map(|(f, _, _)| f).unwrap_or_default()
+        };
+        let meta = find_player_meta(&v, &effective_flag);
+        let headers = build_play_headers(meta.as_ref());
         let froms: Vec<String> = v
             .get("data")
             .and_then(|d| d.get("vod_play_from"))
@@ -592,17 +858,38 @@ impl CspSite for AppYsV2 {
             .unwrap_or_default();
         let label = froms
             .iter()
-            .find(|x| **x == flag)
+            .find(|x| **x == effective_flag)
             .cloned()
-            .unwrap_or_else(|| flag.to_string());
-        Ok(urls
-            .into_iter()
-            .map(|url| CspPlay {
-                url,
-                headers: vec![("User-Agent".to_string(), UA.to_string())],
-                label: Some(if label.is_empty() { "默认".to_string() } else { label.clone() }),
+            .or_else(|| {
+                meta.as_ref()
+                    .map(|m| if !m.name.is_empty() { m.name.clone() } else { m.code.clone() })
+                    .filter(|s| !s.is_empty())
             })
-            .collect())
+            .unwrap_or_else(|| effective_flag.clone());
+        let mut out = Vec::with_capacity(urls.len());
+        for raw_url in urls {
+            let final_url = if !is_direct_media_url(&raw_url) {
+                if let Some(parse_api) = meta.as_ref().and_then(|m| m.parse_api.as_deref()) {
+                    self.resolve_via_parse_api(parse_api, &raw_url)
+                        .await
+                        .unwrap_or(raw_url)
+                } else {
+                    raw_url
+                }
+            } else {
+                raw_url
+            };
+            out.push(CspPlay {
+                url: final_url,
+                headers: headers.clone(),
+                label: Some(if label.is_empty() {
+                    "默认".to_string()
+                } else {
+                    label.clone()
+                }),
+            });
+        }
+        Ok(out)
     }
 }
 
@@ -886,6 +1173,155 @@ mod tests {
         } else {
             eprintln!("[跳过] 读不到普查产物（{probe:?}）⇒ 只跑正面判据");
         }
+    }
+
+    #[test]
+    fn direct_media_url_classification() {
+        for ok in [
+            "https://cdn.example/live/index.m3u8",
+            "https://cdn.example/live/index.M3U8?sign=abc#frag",
+            "http://cdn.example/video/film.mp4",
+            "https://cdn.example/stream.flv?k=1",
+            "https://cdn.example/manifest.mpd",
+            "https://cdn.example/clip.mkv",
+            "https://cdn.example/seg.ts",
+            "https://cdn.example/movie.webm",
+            "https://cdn.example/proxy?file=https://origin.example/v/play.m3u8",
+        ] {
+            assert!(is_direct_media_url(ok), "expected direct: {ok}");
+        }
+        for bad in [
+            "https://web.example/watch/123.html",
+            "https://web.example/play/456",
+            "https://web.example/redirect?url=https://web.example/page.html",
+            "ftp://cdn.example/video.mp4",
+            "not-a-url",
+        ] {
+            assert!(!is_direct_media_url(bad), "expected non-direct: {bad}");
+        }
+    }
+
+    #[test]
+    fn detail_of_prioritizes_direct_lines_stably() {
+        let v: Value = serde_json::from_str(
+            r#"{
+                "code": 1,
+                "data": {
+                    "vod_name": "测试影片",
+                    "vod_play_from": "web_a$$$web_b$$$stream_m3u8$$$web_c$$$stream_mp4",
+                    "vod_play_url": "第1集$https://web.example/a/1.html$$$第1集$https://web.example/b/1$$$HD$https://cdn.example/1/index.m3u8$$$第1集$https://web.example/c/1.html$$$正片$https://cdn.example/2/video.mp4"
+                }
+            }"#,
+        )
+        .unwrap();
+        let detail = detail_of(&v, "100").unwrap();
+        let flags: Vec<&str> = detail.episodes.iter().map(|e| e.flag.as_str()).collect();
+        assert_eq!(
+            flags,
+            vec!["stream_m3u8", "stream_mp4", "web_a", "web_b", "web_c"]
+        );
+    }
+
+    #[tokio::test]
+    async fn vod_url_with_player_parses_meta_and_play_uses_parse_api_and_headers() {
+        use axum::{extract::RawQuery, routing::get, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let parse_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = parse_hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let base_for_handler = base.clone();
+        let app = Router::new()
+            .route(
+                "/api.php/app/video_detail",
+                get(move || {
+                    let b = base_for_handler.clone();
+                    async move {
+                        serde_json::json!({
+                            "code": 1,
+                            "data": {
+                                "vod_name": "多线路测试",
+                                "vod_play_from": "web_line$$$direct_line",
+                                "vod_play_url": "正片$https://web.example/watch/99.html$$$正片$https://cdn.example/direct/index.m3u8",
+                                "vod_url_with_player": [
+                                    {
+                                        "code": "web_line",
+                                        "name": "网页线路",
+                                        "parse_api": format!("{b}/jx?url="),
+                                        "user_agent": "CustomPlayer/2.0",
+                                        "headers": "{\"Referer\":\"https://ref.example/\"}"
+                                    },
+                                    {
+                                        "code": "direct_line",
+                                        "name": "直链线路",
+                                        "parse_api": format!("{b}/jx?url="),
+                                        "user_agent": "DirectUA/1.0"
+                                    }
+                                ]
+                            }
+                        })
+                        .to_string()
+                    }
+                }),
+            )
+            .route(
+                "/jx",
+                get(move |RawQuery(q): RawQuery| {
+                    let hits = hits_clone.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        let q = q.unwrap_or_default();
+                        if q.contains("watch%2F99.html") {
+                            r#"{"code":200,"url":"https://cdn.example/parsed/99.m3u8"}"#.to_string()
+                        } else {
+                            r#"{"code":404}"#.to_string()
+                        }
+                    }
+                }),
+            );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let site = AppYsV2::new();
+        let ext = format!("{base}/api.php/app/");
+        let detail = site.detail("99", &ext).await.unwrap();
+        assert_eq!(detail.episodes[0].flag, "direct_line");
+        assert_eq!(detail.episodes[1].flag, "web_line");
+
+        // Direct line returns immediately without calling parse_api, carrying its UA
+        let direct_play = site
+            .play(&detail.episodes[0].flag, &detail.episodes[0].id, &ext)
+            .await
+            .unwrap();
+        assert_eq!(direct_play[0].url, "https://cdn.example/direct/index.m3u8");
+        assert_eq!(parse_hits.load(Ordering::SeqCst), 0);
+        assert!(direct_play[0]
+            .headers
+            .iter()
+            .any(|(k, v)| k == "User-Agent" && v == "DirectUA/1.0"));
+
+        // Non-direct line resolves through parse_api and attaches custom UA + headers
+        let parsed_play = site
+            .play(&detail.episodes[1].flag, &detail.episodes[1].id, &ext)
+            .await
+            .unwrap();
+        assert_eq!(parsed_play[0].url, "https://cdn.example/parsed/99.m3u8");
+        assert_eq!(parse_hits.load(Ordering::SeqCst), 1);
+        assert!(parsed_play[0]
+            .headers
+            .iter()
+            .any(|(k, v)| k == "User-Agent" && v == "CustomPlayer/2.0"));
+        assert!(parsed_play[0]
+            .headers
+            .iter()
+            .any(|(k, v)| k == "Referer" && v == "https://ref.example/"));
+
+        server.abort();
     }
 
     // ── 真网络（CSP_LIVE=1 + --ignored）──

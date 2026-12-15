@@ -1373,17 +1373,39 @@ impl Db {
         expected_title: &str, expected_cover: Option<&str>, title: &str, cover: Option<&str>,
     ) -> Result<(), String> {
         let key = progress_key(provider, native_id, episode_id);
+        let item_key = item_key_of(provider, native_id);
         let conn = self.conn.lock().unwrap();
         let title = title.trim();
         let cover = cover.map(str::trim).filter(|cover| !cover.is_empty());
         let update_title = expected_title.trim().is_empty() && !title.is_empty();
-        conn.execute(
+        let updated_target = conn.execute(
             "UPDATE progress SET \
              title=CASE WHEN ?2 AND title=?3 THEN ?4 ELSE title END, \
              cover=CASE WHEN ?5 IS NOT NULL AND cover IS ?6 THEN ?5 ELSE cover END \
              WHERE key=?1",
             params![key, update_title, expected_title, title, cover, expected_cover],
         ).map_err(|_| "补全播放记录信息失败".to_string())?;
+        if let Some(new_cover) = cover {
+            if updated_target > 0 {
+                let expected_nonempty = expected_cover
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                conn.execute(
+                    "UPDATE progress SET cover=?1 \
+                     WHERE item_key=?2 AND key<>?3 \
+                       AND (cover IS NULL OR TRIM(cover) = '' OR (?4 IS NOT NULL AND cover=?4))",
+                    params![new_cover, item_key, key, expected_nonempty],
+                )
+                .map_err(|_| "同步同作品进度封面失败".to_string())?;
+                conn.execute(
+                    "UPDATE history SET cover=?1 \
+                     WHERE provider=?2 AND native_id=?3 \
+                       AND (cover IS NULL OR TRIM(cover) = '')",
+                    params![new_cover, provider, native_id],
+                )
+                .map_err(|_| "同步同作品历史封面失败".to_string())?;
+            }
+        }
         Ok(())
     }
 
@@ -1446,6 +1468,13 @@ impl Db {
          */
         let key = progress_key(&p.provider, &p.native_id, p.episode_id.as_deref());
         let item_key = item_key_of(&p.provider, &p.native_id);
+        let effective_cover = p
+            .cover
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| lookup_existing_item_cover(&conn, &item_key, &p.provider, &p.native_id));
         conn.execute(
             r#"INSERT INTO progress
                  (key,item_key,provider,native_id,title,cover,episode_id,episode_title,position,duration,finished,updated_at)
@@ -1458,7 +1487,7 @@ impl Db {
                  position=excluded.position, duration=excluded.duration,
                  finished=excluded.finished, updated_at=excluded.updated_at"#,
             params![
-                key, item_key, p.provider, p.native_id, p.title, p.cover, p.episode_id,
+                key, item_key, p.provider, p.native_id, p.title, effective_cover, p.episode_id,
                 p.episode_title, p.position, p.duration, p.finished as i32, p.updated_at
             ],
         )
@@ -1574,15 +1603,22 @@ impl Db {
 
     pub fn add_history(&self, h: &HistoryEntry) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
+        let cover = h
+            .cover
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         conn.execute(
             r#"INSERT INTO history
                  (key,provider,native_id,title,cover,episode_title,position,duration,watched_at)
                VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
                ON CONFLICT(key) DO UPDATE SET
+                 title=CASE WHEN excluded.title <> '' THEN excluded.title ELSE title END,
+                 cover=COALESCE(excluded.cover, cover),
                  episode_title=excluded.episode_title, position=excluded.position,
                  duration=excluded.duration, watched_at=excluded.watched_at"#,
             params![
-                h.key, h.provider, h.native_id, h.title, h.cover, h.episode_title,
+                h.key, h.provider, h.native_id, h.title, cover, h.episode_title,
                 h.position, h.duration, h.watched_at
             ],
         )
@@ -2124,9 +2160,12 @@ impl Db {
                         key: to_key.to_string(),
                         provider: to_provider.clone(),
                         native_id: to_native_id.clone(),
-                        // ★ 标题/封面取 TO 的（用户正在看新源）
+                        // ★ 标题/封面取 TO 的（用户正在看新源），目标缺封面时保留原封面
                         title: t.title,
-                        cover: t.cover,
+                        cover: t
+                            .cover
+                            .filter(|s| !s.trim().is_empty())
+                            .or(f.cover),
                         group_name: t.group_name,
                         kind: t.kind,
                         // ★ 两个独立位取 OR
@@ -2390,6 +2429,11 @@ impl Db {
                                 key: String::new(), // 落库时由 progress_key 重算
                                 provider: to_provider.clone(),
                                 native_id: to_native_id.clone(),
+                                cover: t
+                                    .cover
+                                    .clone()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .or_else(|| f.cover.clone()),
                                 // ★ position 单调不减 —— 换源不该让进度倒退
                                 position: f.position.max(t.position),
                                 /*
@@ -2398,7 +2442,7 @@ impl Db {
                                  *    文档的「`finished` 取 FROM 的」一节。
                                  */
                                 finished: f.finished,
-                                // ★ 其余列（title/cover/episode_id/episode_title/
+                                // ★ 其余列（title/episode_id/episode_title/
                                 //   duration/updated_at）保持 **TO** 的（m00753 ⑦）
                                 ..t.clone()
                             }
@@ -2533,11 +2577,15 @@ impl Db {
                                 key: to_key.to_string(),
                                 provider: to_provider.clone(),
                                 native_id: to_native_id.clone(),
+                                cover: t
+                                    .cover
+                                    .filter(|s| !s.trim().is_empty())
+                                    .or(f.cover),
                                 // ★★ 与 progress 同一规则：单调不减（m00753 ③）
                                 position: f.position.max(t.position),
                                 // ★ 最近一次观看取 max（m00589 裁决，未被取代）
                                 watched_at: f.watched_at.max(t.watched_at),
-                                // ★ title / cover / episode_title / duration 保持 TO 的
+                                // ★ title / episode_title / duration 保持 TO 的
                                 ..t
                             }
                         } else {
@@ -2937,6 +2985,62 @@ pub(crate) fn progress_key(provider: &str, native_id: &str, episode_id: Option<&
 ///    `split_item_key` 的逆运算契约钉住（`store.rs:1883-1894`）。
 fn item_key_of(provider: &str, native_id: &str) -> String {
     format!("{provider}:{native_id}")
+}
+
+fn is_inheritable_cover(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty() && !trimmed.starts_with("http://127.0.0.1:")
+}
+
+fn lookup_existing_item_cover(
+    conn: &Connection,
+    item_key: &str,
+    provider: &str,
+    native_id: &str,
+) -> Option<String> {
+    let from_progress: Option<String> = conn
+        .query_row(
+            "SELECT cover FROM progress \
+             WHERE item_key=?1 AND cover IS NOT NULL AND TRIM(cover) <> '' \
+             ORDER BY updated_at DESC LIMIT 1",
+            params![item_key],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .filter(|s: &String| is_inheritable_cover(s));
+    if from_progress.is_some() {
+        return from_progress;
+    }
+
+    let from_favorite: Option<String> = conn
+        .query_row(
+            "SELECT cover FROM favorites \
+             WHERE key=?1 AND cover IS NOT NULL AND TRIM(cover) <> '' \
+             LIMIT 1",
+            params![item_key],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .filter(|s: &String| is_inheritable_cover(s));
+    if from_favorite.is_some() {
+        return from_favorite;
+    }
+
+    conn.query_row(
+        "SELECT cover FROM history \
+         WHERE provider=?1 AND native_id=?2 AND cover IS NOT NULL AND TRIM(cover) <> '' \
+         ORDER BY watched_at DESC LIMIT 1",
+        params![provider, native_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .filter(|s: &String| is_inheritable_cover(s))
 }
 
 // ─────────────── 集号解析（换源合并用，必须与 Dart 逐字一致）───────────────
@@ -5906,5 +6010,344 @@ mod tests {
         assert_eq!(p.native_id, "74774");
         assert_eq!(p.position, 600);
         assert_eq!(db.list_all_progress().unwrap().len(), 1, "★ 不重复");
+    }
+
+    #[test]
+    fn upsert_progress_inherits_cover_from_same_item_tables() {
+        let db = Db::in_memory().unwrap();
+
+        // 1) Inherit from existing progress of same item_key
+        db.upsert_progress(&Progress {
+            key: String::new(),
+            provider: "p1".into(),
+            native_id: "id1".into(),
+            title: "剧集A".into(),
+            cover: Some("https://img.example/ep1.jpg".into()),
+            episode_id: Some("ep1".into()),
+            episode_title: Some("第1集".into()),
+            position: 100,
+            duration: 1000,
+            finished: false,
+            updated_at: 1000,
+        })
+        .unwrap();
+        db.upsert_progress(&Progress {
+            key: String::new(),
+            provider: "p1".into(),
+            native_id: "id1".into(),
+            title: "剧集A".into(),
+            cover: None,
+            episode_id: Some("ep2".into()),
+            episode_title: Some("第2集".into()),
+            position: 20,
+            duration: 1000,
+            finished: false,
+            updated_at: 2000,
+        })
+        .unwrap();
+        assert_eq!(
+            db.get_progress_exact("p1:id1:ep2").unwrap().unwrap().cover.as_deref(),
+            Some("https://img.example/ep1.jpg")
+        );
+
+        // 2) Inherit from favorites when no progress has a cover
+        db.upsert_favorite(&Favorite {
+            key: "p2:id2".into(),
+            provider: "p2".into(),
+            native_id: "id2".into(),
+            title: "电影B".into(),
+            cover: Some("https://img.example/fav.jpg".into()),
+            group_name: None,
+            kind: "movie".into(),
+            favorited: true,
+            following: false,
+            last_episode_count: 1,
+            last_episode_title: None,
+            unread_count: 0,
+            last_checked_at: 0,
+            last_update_at: 0,
+            note: None,
+            created_at: 100,
+            updated_at: 100,
+            deleted: false,
+        })
+        .unwrap();
+        db.upsert_progress(&Progress {
+            key: String::new(),
+            provider: "p2".into(),
+            native_id: "id2".into(),
+            title: "电影B".into(),
+            cover: None,
+            episode_id: None,
+            episode_title: None,
+            position: 50,
+            duration: 500,
+            finished: false,
+            updated_at: 1500,
+        })
+        .unwrap();
+        assert_eq!(
+            db.get_progress("p2:id2").unwrap().unwrap().cover.as_deref(),
+            Some("https://img.example/fav.jpg")
+        );
+
+        // 3) Inherit from history when neither progress nor favorites has a cover
+        db.add_history(&HistoryEntry {
+            key: "p3:id3".into(),
+            provider: "p3".into(),
+            native_id: "id3".into(),
+            title: "电影C".into(),
+            cover: Some("https://img.example/hist.jpg".into()),
+            episode_title: None,
+            position: 10,
+            duration: 200,
+            watched_at: 1000,
+        })
+        .unwrap();
+        db.upsert_progress(&Progress {
+            key: String::new(),
+            provider: "p3".into(),
+            native_id: "id3".into(),
+            title: "电影C".into(),
+            cover: None,
+            episode_id: None,
+            episode_title: None,
+            position: 30,
+            duration: 200,
+            finished: false,
+            updated_at: 2000,
+        })
+        .unwrap();
+        assert_eq!(
+            db.get_progress("p3:id3").unwrap().unwrap().cover.as_deref(),
+            Some("https://img.example/hist.jpg")
+        );
+    }
+
+    #[test]
+    fn add_history_conflict_updates_nonempty_title_and_cover_without_clobbering() {
+        let db = Db::in_memory().unwrap();
+        db.add_history(&HistoryEntry {
+            key: "p:1".into(),
+            provider: "p".into(),
+            native_id: "1".into(),
+            title: String::new(),
+            cover: None,
+            episode_title: Some("第1集".into()),
+            position: 10,
+            duration: 100,
+            watched_at: 1000,
+        })
+        .unwrap();
+        db.add_history(&HistoryEntry {
+            key: "p:1".into(),
+            provider: "p".into(),
+            native_id: "1".into(),
+            title: "补全片名".into(),
+            cover: Some("https://img.example/full.jpg".into()),
+            episode_title: Some("第1集".into()),
+            position: 40,
+            duration: 100,
+            watched_at: 2000,
+        })
+        .unwrap();
+        let row = db.list_history(10).unwrap().remove(0);
+        assert_eq!(row.title, "补全片名");
+        assert_eq!(row.cover.as_deref(), Some("https://img.example/full.jpg"));
+
+        // Subsequent empty title / None cover must keep existing metadata
+        db.add_history(&HistoryEntry {
+            key: "p:1".into(),
+            provider: "p".into(),
+            native_id: "1".into(),
+            title: String::new(),
+            cover: None,
+            episode_title: Some("第2集".into()),
+            position: 50,
+            duration: 100,
+            watched_at: 3000,
+        })
+        .unwrap();
+        let row2 = db.list_history(10).unwrap().remove(0);
+        assert_eq!(row2.title, "补全片名");
+        assert_eq!(row2.cover.as_deref(), Some("https://img.example/full.jpg"));
+    }
+
+    #[test]
+    fn repoint_item_preserves_source_cover_when_target_cover_is_empty() {
+        let db = Db::in_memory().unwrap();
+        let src_cover = "https://img.example/from.jpg";
+        db.upsert_favorite(&Favorite {
+            key: "src:1".into(),
+            provider: "src".into(),
+            native_id: "1".into(),
+            title: "作品".into(),
+            cover: Some(src_cover.into()),
+            group_name: None,
+            kind: "series".into(),
+            favorited: true,
+            following: false,
+            last_episode_count: 1,
+            last_episode_title: None,
+            unread_count: 0,
+            last_checked_at: 0,
+            last_update_at: 0,
+            note: None,
+            created_at: 100,
+            updated_at: 100,
+            deleted: false,
+        })
+        .unwrap();
+        db.upsert_favorite(&Favorite {
+            key: "dst:2".into(),
+            provider: "dst".into(),
+            native_id: "2".into(),
+            title: "作品新".into(),
+            cover: None,
+            group_name: None,
+            kind: "series".into(),
+            favorited: true,
+            following: false,
+            last_episode_count: 2,
+            last_episode_title: None,
+            unread_count: 0,
+            last_checked_at: 0,
+            last_update_at: 0,
+            note: None,
+            created_at: 200,
+            updated_at: 200,
+            deleted: false,
+        })
+        .unwrap();
+        db.upsert_progress(&Progress {
+            key: String::new(),
+            provider: "src".into(),
+            native_id: "1".into(),
+            title: "作品".into(),
+            cover: Some(src_cover.into()),
+            episode_id: Some("ep1".into()),
+            episode_title: Some("第1集".into()),
+            position: 100,
+            duration: 500,
+            finished: false,
+            updated_at: 1000,
+        })
+        .unwrap();
+        db.upsert_progress(&Progress {
+            key: String::new(),
+            provider: "dst".into(),
+            native_id: "2".into(),
+            title: "作品新".into(),
+            cover: None,
+            episode_id: Some("ep1".into()),
+            episode_title: Some("第1集".into()),
+            position: 50,
+            duration: 500,
+            finished: false,
+            updated_at: 1100,
+        })
+        .unwrap();
+        db.add_history(&HistoryEntry {
+            key: "src:1".into(),
+            provider: "src".into(),
+            native_id: "1".into(),
+            title: "作品".into(),
+            cover: Some(src_cover.into()),
+            episode_title: Some("第1集".into()),
+            position: 100,
+            duration: 500,
+            watched_at: 1000,
+        })
+        .unwrap();
+        db.add_history(&HistoryEntry {
+            key: "dst:2".into(),
+            provider: "dst".into(),
+            native_id: "2".into(),
+            title: "作品新".into(),
+            cover: None,
+            episode_title: Some("第1集".into()),
+            position: 50,
+            duration: 500,
+            watched_at: 1100,
+        })
+        .unwrap();
+
+        db.repoint_item("src:1", "dst:2").unwrap();
+        assert_eq!(
+            db.get_favorite("dst:2").unwrap().unwrap().cover.as_deref(),
+            Some(src_cover)
+        );
+        assert_eq!(
+            db.get_progress("dst:2").unwrap().unwrap().cover.as_deref(),
+            Some(src_cover)
+        );
+        assert_eq!(
+            db.list_history(10).unwrap()[0].cover.as_deref(),
+            Some(src_cover)
+        );
+    }
+
+    #[test]
+    fn patch_progress_metadata_propagates_cover_to_missing_history_and_sibling_progress() {
+        let db = Db::in_memory().unwrap();
+        let bad = "https://img.example/bad.jpg";
+        let good = "https://img.example/good.jpg";
+
+        db.upsert_progress(&Progress {
+            key: String::new(),
+            provider: "p".into(),
+            native_id: "id".into(),
+            title: String::new(),
+            cover: Some(bad.into()),
+            episode_id: Some("ep1".into()),
+            episode_title: Some("第1集".into()),
+            position: 10,
+            duration: 100,
+            finished: false,
+            updated_at: 100,
+        })
+        .unwrap();
+        db.upsert_progress(&Progress {
+            key: String::new(),
+            provider: "p".into(),
+            native_id: "id".into(),
+            title: "剧名".into(),
+            cover: Some(bad.into()),
+            episode_id: Some("ep2".into()),
+            episode_title: Some("第2集".into()),
+            position: 20,
+            duration: 100,
+            finished: false,
+            updated_at: 200,
+        })
+        .unwrap();
+        db.add_history(&HistoryEntry {
+            key: "p:id".into(),
+            provider: "p".into(),
+            native_id: "id".into(),
+            title: "剧名".into(),
+            cover: None,
+            episode_title: Some("第1集".into()),
+            position: 10,
+            duration: 100,
+            watched_at: 150,
+        })
+        .unwrap();
+
+        db.patch_progress_metadata("p", "id", Some("ep1"), "", Some(bad), "剧名", Some(good))
+            .unwrap();
+
+        assert_eq!(
+            db.get_progress_exact("p:id:ep1").unwrap().unwrap().cover.as_deref(),
+            Some(good)
+        );
+        assert_eq!(
+            db.get_progress_exact("p:id:ep2").unwrap().unwrap().cover.as_deref(),
+            Some(good)
+        );
+        assert_eq!(
+            db.list_history(10).unwrap()[0].cover.as_deref(),
+            Some(good)
+        );
     }
 }

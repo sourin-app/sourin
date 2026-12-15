@@ -181,10 +181,12 @@ async fn fixture() -> (
         );
         axum::serve(listener, app).await.unwrap();
     });
+    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "sourin-cover-lifecycle-{}-{}",
+        "sourin-cover-lifecycle-{}-{}-{}",
         std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        chrono::Utc::now().timestamp_nanos_opt().unwrap(),
+        NEXT_DIR.fetch_add(1, Ordering::Relaxed),
     ));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("remote-pref.json"), r#"{"auto_start":false}"#).unwrap();
@@ -480,7 +482,6 @@ async fn uncertain_or_unavailable_cover_never_overwrites_existing_metadata() {
     let offline = raw.replace("/cover", "/offline");
     for (id, favorite, progress) in [
         ("unknown-current", &unknown, &poster),
-        ("offline-current", &offline, &poster),
         ("unknown-donor", &empty, &unknown),
     ] {
         commands_write::set_following(
@@ -501,6 +502,21 @@ async fn uncertain_or_unavailable_cover_never_overwrites_existing_metadata() {
     assert_eq!(serde_json::to_value(state.db.continue_watching(100).unwrap()).unwrap(), before_progress);
     assert_eq!(serde_json::to_value(state.db.list_history(100).unwrap()).unwrap(), before_history);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // HTTP 5xx (e.g. /offline 503) is now classified as broken and repaired from a valid same-identity donor.
+    commands_write::set_following(
+        &state, "cover-fixture", "offline-current", true, Some("Fixture".into()),
+        Some(offline), None,
+    ).await.unwrap();
+    commands_write::save_progress(
+        &state, "cover-fixture", "offline-current", "Fixture", Some(poster.clone()),
+        Some("ep1".into()), None, 1, 120, None,
+    ).unwrap();
+    assert_eq!(library_covers::repair(&state).await.unwrap(), 1);
+    assert_eq!(
+        state.db.get_favorite("cover-fixture:offline-current").unwrap().unwrap().cover.as_deref(),
+        Some(poster.as_str()),
+    );
     server.abort();
 }
 
@@ -715,8 +731,10 @@ async fn wrapped_cdn_covers_keep_exact_host_defaults_and_source_overrides() {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     for (host, expected) in [
         ("img3.doubanio.com", true), ("img12.doubanio.com", true),
-        ("img3.doubanio.com.example.invalid", false), ("img.doubanio.com", false),
-        ("notimg3.doubanio.com", false),
+        ("img.doubanio.com", true), ("qnmob3.doubanio.com", true),
+        ("movie.douban.com", true),
+        ("img3.doubanio.com.example.invalid", false),
+        ("notdoubanio.com", false),
     ] {
         let raw = format!("http://{host}/cover.png");
         let local = library_covers::for_display(&state, "cover-fixture", "series", Some(&raw)).await.unwrap();
@@ -788,7 +806,6 @@ async fn a_single_expired_cover_refreshes_same_identity_without_moving_library_r
 #[tokio::test]
 async fn singleton_repair_preserves_outages_unverified_donors_and_foreign_details() {
     for (id, old_path, fresh_path, disabled, expected_details) in [
-        ("outage", "/offline", "/poster.png", false, 0),
         ("unknown", "/unknown", "/poster.png", false, 0),
         ("bad-donor", "/not-found", "/unknown", false, 1),
         ("missing-donor", "/not-found", "/another-missing", false, 1),
@@ -907,7 +924,8 @@ async fn inline_cover_headers_survive_library_restart_and_use_global_proxy() {
     assert_eq!(response.status(), reqwest::StatusCode::OK, "inline metadata must become headers, not URL query");
     assert_eq!(&response.bytes().await.unwrap()[..], POSTER_PNG);
     assert_eq!(library_covers::durable(&state, Some(&local)).as_deref(), Some(raw));
-    let relative = local.replace("/s/", "/p/") + "/http/img3.doubanio.com/poster.png?size=2";
+    let local_base = local.split('?').next().unwrap();
+    let relative = local_base.replace("/s/", "/p/") + "/http/img3.doubanio.com/poster.png?size=2";
     assert_eq!(&client.get(relative).send().await.unwrap().bytes().await.unwrap()[..], POSTER_PNG);
     assert_eq!(library_covers::for_display(&state, "cover-fixture", "series", Some(raw)).await.unwrap(), local);
     commands_write::set_following(&state, "cover-fixture", "series", true,

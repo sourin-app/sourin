@@ -1658,7 +1658,9 @@ pub fn build_site_provider(
                 true,
                 // hidden：导入的子站一律藏（经聚合二级页使用）
                 true,
-            )?.with_searchable(job.searchable);
+            )?
+            .with_parsers(parsers)
+            .with_searchable(job.searchable);
             let p = match proxy {
                 Some(proxy) => p.with_proxy(proxy),
                 None => p,
@@ -1690,8 +1692,8 @@ pub(crate) fn build_persisted_site_provider(
         let ext = ext.as_deref().unwrap_or_default();
         let provider = crate::csp::provider::CspProvider::new(
             id.clone(), name.clone(), &api, ext, categories.clone(), true, true,
-        )?.with_proxy(proxy).with_searchable(*searchable);
-        let tag = crate::health_config::tvbox_vod_tag(id, &api, categories, Some(ext), &[], search_allowed(*searchable))?;
+        )?.with_proxy(proxy).with_parsers(parsers.clone()).with_searchable(*searchable);
+        let tag = crate::health_config::tvbox_vod_tag(id, &api, categories, Some(ext), parsers, search_allowed(*searchable))?;
         (Arc::new(provider), tag)
     } else {
         let provider = TvboxAppleCmsProvider::new(id.clone(), name.clone(), &api, categories.clone())?
@@ -2021,6 +2023,33 @@ impl TvboxAppleCmsProvider {
         }
         None
     }
+}
+
+pub(crate) fn extract_parser_media_url(text: &str, base: &str) -> Option<String> {
+    if text.is_empty() {
+        return None;
+    }
+    let mut found = match parse_loose_json(text) {
+        Ok(j) => json_parse_url(&j),
+        Err(_) => first_media_url(text),
+    };
+    if found.is_none() {
+        found = first_media_url(text);
+    }
+    let f = found.filter(|s| !s.is_empty())?;
+    if contains_ci(&f, "error")
+        || contains_ci(&f, "placeholder")
+        || contains_ci(&f, "default.mp4")
+    {
+        return None;
+    }
+    let f = if f.starts_with('/') {
+        let (_, origin) = split_origin(base)?;
+        format!("{origin}{f}")
+    } else {
+        f
+    };
+    starts_http(&f).then_some(f)
 }
 
 /// 从解析服务返回的 JSON 里取地址（对应 j.url || j.m3u8 || j.data?.url ...）
@@ -11186,6 +11215,79 @@ mod t_ext_import {
             assert_eq!(m.last_update_error, m.probe_pending);
 
             let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[tokio::test]
+        async fn build_site_and_persisted_providers_forward_parsers_to_csp() {
+            use axum::{extract::RawQuery, routing::get, Router};
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let base_for_detail = base.clone();
+            let app = Router::new()
+                .route(
+                    "/api.php/app/video_detail",
+                    get(move || {
+                        let b = base_for_detail.clone();
+                        async move {
+                            serde_json::json!({
+                                "code": 1,
+                                "data": {
+                                    "vod_name": "透传测试",
+                                    "vod_play_from": "web_only",
+                                    "vod_play_url": format!("正片${b}/watch/1.html")
+                                }
+                            })
+                            .to_string()
+                        }
+                    }),
+                )
+                .route("/watch/1.html", get(|| async { "<html>shell</html>" }))
+                .route(
+                    "/jx",
+                    get(|RawQuery(q): RawQuery| async move {
+                        if q.unwrap_or_default().contains("watch%2F1.html") {
+                            r#"{"url":"https://cdn.example/from-sub-parser.m3u8"}"#.to_string()
+                        } else {
+                            "{}".to_string()
+                        }
+                    }),
+                );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+
+            let ext = format!("{base}/api.php/app/");
+            let parsers = vec![format!("{base}/jx?url=")];
+            let job = super::SiteJob {
+                index: 0,
+                key: "ys2".into(),
+                name: "YS2".into(),
+                api: "csp_AppYsV2".into(),
+                kind: Some(3),
+                ext: ext.clone(),
+                csp: Some("AppYsV2".into()),
+                rule_url: None,
+                searchable: Some(1),
+            };
+            let ok = super::ProbeOk { classes: Vec::new(), total: 0 };
+            let built = super::build_site_provider("csp-ys2", &job, &ok, None, parsers.clone()).unwrap();
+            let streams = built
+                .resolve(&crate::model::MediaId::new("csp-ys2", "1"), &crate::model::PlayRequest::default())
+                .await
+                .unwrap();
+            assert_eq!(streams[0].url, "https://cdn.example/from-sub-parser.m3u8");
+
+            let config = super::persisted_site_config("csp-ys2", &job, &ok, parsers);
+            let proxy = std::sync::Arc::new(crate::proxy::ProxyStore::new());
+            let (rebuilt, _) = super::build_persisted_site_provider(&config, proxy).unwrap();
+            let streams2 = rebuilt
+                .resolve(&crate::model::MediaId::new("csp-ys2", "1"), &crate::model::PlayRequest::default())
+                .await
+                .unwrap();
+            assert_eq!(streams2[0].url, "https://cdn.example/from-sub-parser.m3u8");
+
+            server.abort();
         }
     }
 }

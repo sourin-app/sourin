@@ -268,6 +268,8 @@ struct HeaderEntry {
 #[derive(Debug, Clone)]
 struct CoverEntry {
     original_url: String,
+    index_key: String,
+    last_used: u64,
     request: StreamEntry,
 }
 
@@ -306,6 +308,8 @@ pub struct StreamProxy {
     ///
     /// 相同 URL 和请求头复用 token，不同源的请求头互不覆盖。
     cover_index: Mutex<HashMap<String, String>>,
+    /// 封面 LRU 逻辑时钟（每次登记/命中/转发递增，用于淘汰最久未访问项）
+    cover_clock: std::sync::atomic::AtomicU64,
     /*
      * ★★ 请求头表：token → 头列表
      *
@@ -512,6 +516,8 @@ pub struct StreamProxy {
 const UPSTREAM_CONNECT_SECS: u64 = 3;
 /// 等**响应头**的上限（拿到头就立刻交给播放器；超时按"连接类失败"走回退）
 const UPSTREAM_HEADER_SECS: u64 = 3;
+/// 封面转发独立的响应头超时，避免慢图床和首次 TLS 握手被媒体 3s 窗口误杀
+const COVER_HEADER_SECS: u64 = 10;
 // AList keeps its existing budget. WebDAV registrations give the player a matching
 // longer budget; both deadlines cover headers only, never the long response body.
 const FILE_GATEWAY_HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(4_500);
@@ -526,11 +532,8 @@ const WEBDAV_HEADER_TIMEOUT: std::time::Duration =
 /// 突然 404），而是淘汰最旧的一半 —— 见 [`StreamProxy::register_at`]。
 const STREAM_MAX: usize = 256;
 
-/// 封面表上限
-///
-/// 一张封面在表里只是两个短字符串（约 120 字节），
-/// 2048 条 ≈ 250 KB，可忽略；而首页往下翻几屏就上千张。
-const COVER_MAX: usize = 2048;
+/// 封面表上限（真 LRU，淘汰最久未访问项）
+const COVER_MAX: usize = 8192;
 
 /// 存活探测（回环 `connect`）的超时
 ///
@@ -633,6 +636,7 @@ impl StreamProxy {
             table: Mutex::new(HashMap::new()),
             cover_table: Mutex::new(HashMap::new()),
             cover_index: Mutex::new(HashMap::new()),
+            cover_clock: std::sync::atomic::AtomicU64::new(0),
             hdr_table: Mutex::new(HashMap::new()),
             order: Mutex::new(VecDeque::new()),
             last_failures: Mutex::new(HashMap::new()),
@@ -1171,20 +1175,29 @@ impl StreamProxy {
     /// 读出来展示时宿主会再包一层代理 —— 那才是正确的生命周期。
     ///
     /// 返回 `None` = 不是代理地址（或 token 已过期），调用方原样使用即可。
+    fn next_cover_tick(&self) -> u64 {
+        self.cover_clock
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .wrapping_add(1)
+    }
+
     pub fn unproxy_cover(&self, url: &str) -> Option<String> {
-        // 只处理形如 http://127.0.0.1:<port>/s/<token> 的地址
+        // 只处理形如 http://127.0.0.1:<port>/s/<token>[?k=...] 的地址
         let rest = url.strip_prefix("http://127.0.0.1:")?;
         let (port_str, path) = rest.split_once('/')?;
         if port_str.parse::<u16>().is_err() {
             return None;
         }
-        let token = path.strip_prefix("s/")?;
+        let path_only = path.split(['?', '#']).next().unwrap_or(path);
+        let token = path_only.strip_prefix("s/")?;
         if token.is_empty() || token.contains('/') {
             return None;
         }
 
-        let tbl = self.cover_table.lock().unwrap_or_else(|e| e.into_inner());
-        tbl.get(token).map(|e| e.original_url.clone())
+        let mut tbl = self.cover_table.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = tbl.get_mut(token)?;
+        entry.last_used = self.next_cover_tick();
+        Some(entry.original_url.clone())
     }
 
     /// [`unproxy_cover`] 的便利包装：还原不了就原样返回
@@ -1196,45 +1209,66 @@ impl StreamProxy {
     }
 
     pub fn register_cover(&self, url: &str, headers: Vec<(String, String)>) -> String {
+        self.register_cover_with_cap(url, headers, COVER_MAX)
+    }
+
+    fn register_cover_with_cap(
+        &self,
+        url: &str,
+        headers: Vec<(String, String)>,
+        max_entries: usize,
+    ) -> String {
         let mut idx = self.cover_index.lock().unwrap_or_else(|e| e.into_inner());
         // A URL can belong to different sources with different required headers.
         // Reusing a URL-only token silently keeps the first source's authorization.
         let index_key = serde_json::to_string(&(url, &headers)).expect("serializable cover key");
+        let cache_key = cover_cache_key_hex(url);
 
-        // 已登记过 → 复用同一个 token（这是保住浏览器缓存的关键）
+        // 已登记过 → 复用同一个 token 并刷新 LRU 访问序号
         if let Some(t) = idx.get(&index_key).cloned() {
-            let port = self.port();
-            drop(idx);
-            return format!("http://127.0.0.1:{port}/s/{t}");
+            let mut tbl = self.cover_table.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = tbl.get_mut(&t) {
+                entry.last_used = self.next_cover_tick();
+                let port = self.port();
+                drop(tbl);
+                drop(idx);
+                return format!("http://127.0.0.1:{port}/s/{t}?k={cache_key}");
+            }
+            idx.remove(&index_key);
         }
 
-        /*
-         * 满了淘汰一半。
-         *
-         * 淘汰一半而不是全清：用户往回滚时至少还有一半图在缓存里。
-         * （HashMap 无序，所以这里不保证淘汰"最旧"的 ——
-         *  但封面是一次性的静态图，淘汰哪个都只是多下一次，无所谓）
-         */
-        if idx.len() >= COVER_MAX {
-            let victims: Vec<String> = idx.keys().take(idx.len() / 2).cloned().collect();
-            let mut tbl = self.cover_table.lock().unwrap_or_else(|e| e.into_inner());
-            for k in victims {
-                if let Some(t) = idx.remove(&k) {
-                    tbl.remove(&t);
+        let mut tbl = self.cover_table.lock().unwrap_or_else(|e| e.into_inner());
+        let cap = max_entries.max(1);
+        while idx.len() >= cap {
+            let victim = tbl
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(tok, entry)| (tok.clone(), entry.index_key.clone()));
+            match victim {
+                Some((victim_tok, victim_key)) => {
+                    tbl.remove(&victim_tok);
+                    idx.remove(&victim_key);
+                }
+                None => {
+                    idx.clear();
+                    break;
                 }
             }
         }
 
         let token = new_token();
-        idx.insert(index_key, token.clone());
+        let tick = self.next_cover_tick();
+        idx.insert(index_key.clone(), token.clone());
         // Cover headers live in cover_table. Browsing posters must never evict
         // the headers of an active HLS stream. Keep the index lock until the
         // entry is ready, so concurrent registration cannot expose an absent token.
-
-        if let Ok(mut tbl) = self.cover_table.lock() {
-            let (request_url, headers) = crate::cover_request::decode(url, headers);
-            tbl.insert(token.clone(), CoverEntry {
+        let (request_url, headers) = crate::cover_request::decode(url, headers);
+        tbl.insert(
+            token.clone(),
+            CoverEntry {
                 original_url: url.to_string(),
+                index_key,
+                last_used: tick,
                 request: StreamEntry {
                     url: request_url,
                     headers,
@@ -1242,12 +1276,13 @@ impl StreamProxy {
                     hls_query_policy: None,
                     stream_origin: crate::model::StreamOrigin::Source,
                 },
-            });
-        }
+            },
+        );
+        drop(tbl);
         drop(idx);
 
         let port = self.port();
-        format!("http://127.0.0.1:{port}/s/{token}")
+        format!("http://127.0.0.1:{port}/s/{token}?k={cache_key}")
     }
 
     /// 启动代理服务（幂等；已在服务则直接返回当前端口）
@@ -1542,7 +1577,10 @@ async fn handle_proxied(
         t.get(&token).cloned().map(|entry| (entry.headers, ForwardKind::Media, entry.hls_query_policy))
     }.or_else(|| {
         proxy.cover_table.lock().unwrap_or_else(|e| e.into_inner())
-            .get(&token).map(|entry| (entry.request.headers.clone(), ForwardKind::Cover, None))
+            .get_mut(&token).map(|entry| {
+                entry.last_used = proxy.next_cover_tick();
+                (entry.request.headers.clone(), ForwardKind::Cover, None)
+            })
     });
     let Some((headers, kind, policy)) = headers else {
         // ★ issue #9：同 `/s/` 的 404 —— 改前完全静默（log::* 被丢弃）
@@ -1654,9 +1692,11 @@ async fn handle_stream(
                     .cover_table
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .get(&token)
-                    .cloned()
-                    .map(|entry| (entry.request, ForwardKind::Cover))
+                    .get_mut(&token)
+                    .map(|entry| {
+                        entry.last_used = proxy.next_cover_tick();
+                        (entry.request.clone(), ForwardKind::Cover)
+                    })
             }
         }
     };
@@ -2576,6 +2616,113 @@ async fn read_playlist_text_with_prefix(
     Ok(String::from_utf8_lossy(&decoded).trim_start_matches('\u{feff}').to_owned())
 }
 
+fn cover_cache_key_hex(url: &str) -> String {
+    let normalized = url.trim();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in normalized.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn is_douban_cover_host(url: &str) -> bool {
+    reqwest::Url::parse(url).ok().is_some_and(|parsed| {
+        matches!(parsed.scheme(), "http" | "https")
+            && parsed.host_str().is_some_and(|host| {
+                let host = host.trim_end_matches('.').to_ascii_lowercase();
+                host == "doubanio.com"
+                    || host.ends_with(".doubanio.com")
+                    || host == "douban.com"
+                    || host.ends_with(".douban.com")
+            })
+    })
+}
+
+fn effective_cover_headers(
+    kind: ForwardKind,
+    upstream_url: &str,
+    headers: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut out = headers.to_vec();
+    if matches!(kind, ForwardKind::Cover) && is_douban_cover_host(upstream_url) {
+        for (name, value) in [
+            ("Referer", "https://movie.douban.com/"),
+            (
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+            ),
+        ] {
+            if !out.iter().any(|(existing, _)| existing.eq_ignore_ascii_case(name)) {
+                out.push((name.to_string(), value.to_string()));
+            }
+        }
+    }
+    out
+}
+
+fn douban_cover_fallback_urls(upstream_url: &str) -> Vec<String> {
+    let Ok(parsed) = reqwest::Url::parse(upstream_url) else {
+        return Vec::new();
+    };
+    let is_doubanio = parsed.host_str().is_some_and(|host| {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        host == "doubanio.com" || host.ends_with(".doubanio.com")
+    });
+    if !is_doubanio {
+        return Vec::new();
+    }
+    douban_photo_fallback_candidates(upstream_url)
+}
+
+fn douban_photo_fallback_candidates(upstream_url: &str) -> Vec<String> {
+    if upstream_url.contains("/view/photo/raw/") {
+        [
+            "/view/photo/l_ratio_poster/",
+            "/view/photo/l/",
+            "/view/photo/m_ratio_poster/",
+            "/view/photo/s_ratio_poster/",
+        ]
+        .into_iter()
+        .map(|target| upstream_url.replacen("/view/photo/raw/", target, 1))
+        .collect()
+    } else if upstream_url.contains("/view/photo/l_ratio_poster/") {
+        [
+            "/view/photo/m_ratio_poster/",
+            "/view/photo/s_ratio_poster/",
+        ]
+        .into_iter()
+        .map(|target| upstream_url.replacen("/view/photo/l_ratio_poster/", target, 1))
+        .collect()
+    } else {
+        Vec::new()
+    }
+}
+
+fn build_upstream_get(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(String, String)],
+    req_headers: &HeaderMap,
+    has_proxy_store: bool,
+) -> reqwest::RequestBuilder {
+    let mut rb = client.request(reqwest::Method::GET, url);
+    for (k, v) in headers {
+        if !has_proxy_store || !k.eq_ignore_ascii_case("accept-encoding") {
+            rb = rb.header(k.as_str(), v.as_str());
+        }
+    }
+    if has_proxy_store {
+        rb = rb.header(header::ACCEPT_ENCODING, "identity");
+    }
+    if let Some(range) = req_headers.get(header::RANGE) {
+        if let Ok(s) = range.to_str() {
+            rb = rb.header(header::RANGE, s);
+        }
+    }
+    rb
+}
+
 async fn forward_request(
     proxy: &Arc<StreamProxy>,
     kind: ForwardKind,
@@ -2630,27 +2777,14 @@ async fn forward_request(
         Err(_) => return (StatusCode::BAD_GATEWAY, "代理配置不可用，请检查全局代理设置").into_response(),
     };
 
-    let mut rb = client.request(reqwest::Method::GET, upstream_url);
-
-    // 插件声明的头（如 外部视频站的 Referer —— 少它就是 403）
-    for (k, v) in headers {
-        if proxy.proxy_store.is_none() || !k.eq_ignore_ascii_case("accept-encoding") {
-            rb = rb.header(k.as_str(), v.as_str());
-        }
-    }
-    if proxy.proxy_store.is_some() { rb = rb.header(header::ACCEPT_ENCODING, "identity"); }
-
-    /*
-     * ★ 透传 Range —— 视频拖进度条全靠它
-     *
-     * 不透传的话 `<video>` 每次都是从头取，用户一拖进度条
-     * 就会卡住或跳回开头（实测过的典型症状）。
-     */
-    if let Some(range) = req_headers.get(header::RANGE) {
-        if let Ok(s) = range.to_str() {
-            rb = rb.header(header::RANGE, s);
-        }
-    }
+    let effective_headers = effective_cover_headers(kind, upstream_url, headers);
+    let rb = build_upstream_get(
+        &client,
+        upstream_url,
+        &effective_headers,
+        req_headers,
+        proxy.proxy_store.is_some(),
+    );
 
     /*
      * ★ task-57：上游请求的计时起点。
@@ -2687,10 +2821,11 @@ async fn forward_request(
      *   本函数只影响**取流**。
      */
     let range_gateway = disk_session.as_ref().and_then(|session| session.range_gateway);
-    let header_timeout = match range_gateway {
-        Some(playback_disk_cache::RangeGateway::WebDav) => WEBDAV_HEADER_TIMEOUT,
-        Some(playback_disk_cache::RangeGateway::AList) => FILE_GATEWAY_HEADER_TIMEOUT,
-        None => std::time::Duration::from_secs(UPSTREAM_HEADER_SECS),
+    let header_timeout = match (kind, range_gateway) {
+        (ForwardKind::Cover, _) => std::time::Duration::from_secs(COVER_HEADER_SECS),
+        (_, Some(playback_disk_cache::RangeGateway::WebDav)) => WEBDAV_HEADER_TIMEOUT,
+        (_, Some(playback_disk_cache::RangeGateway::AList)) => FILE_GATEWAY_HEADER_TIMEOUT,
+        (_, None) => std::time::Duration::from_secs(UPSTREAM_HEADER_SECS),
     };
     let mut upstream = match send_headers(rb, header_timeout).await {
         Ok(r) => r,
@@ -2752,15 +2887,13 @@ async fn forward_request(
              * 重建请求（`rb` 已被 `send()` 消耗）。这里重复一遍头/Range ——
              * 故意的：改 `mk` 闭包会动到上面一大段既有代码，风险更大。
              */
-            let mut rb2 = proxy.proxied.request(reqwest::Method::GET, upstream_url);
-            for (k, v) in headers {
-                rb2 = rb2.header(k.as_str(), v.as_str());
-            }
-            if let Some(range) = req_headers.get(header::RANGE) {
-                if let Ok(sv) = range.to_str() {
-                    rb2 = rb2.header(header::RANGE, sv);
-                }
-            }
+            let rb2 = build_upstream_get(
+                &proxy.proxied,
+                upstream_url,
+                &effective_headers,
+                req_headers,
+                false,
+            );
             match send_headers(rb2, header_timeout).await {
                 Ok(r) => {
                     splog!(
@@ -2796,6 +2929,26 @@ async fn forward_request(
             }
         }
     };
+
+    if matches!(kind, ForwardKind::Cover)
+        && matches!(upstream.status().as_u16(), 403 | 404 | 418 | 500..=599)
+    {
+        for fallback_url in douban_cover_fallback_urls(upstream_url) {
+            let fallback_rb = build_upstream_get(
+                &client,
+                &fallback_url,
+                &effective_headers,
+                req_headers,
+                proxy.proxy_store.is_some(),
+            );
+            if let Ok(resp) = send_headers(fallback_rb, header_timeout).await {
+                if resp.status().is_success() {
+                    upstream = resp;
+                    break;
+                }
+            }
+        }
+    }
 
     // Relative HLS resources belong to the response after redirects, including
     // nested playlists whose CDN changes their directory.
@@ -6172,6 +6325,183 @@ https://cdn.example.com/a/b/0000001.ts
         assert_eq!(url_origin("http://cdn.com:8080/a/b"), "http://cdn.com:8080");
         assert_eq!(url_origin("https://cdn.com"), "https://cdn.com");
         assert_eq!(url_origin("https://cdn.com/a?x=1"), "https://cdn.com");
+    }
+
+    #[test]
+    fn cover_table_uses_true_lru_and_appends_stable_cache_key() {
+        assert_eq!(COVER_MAX, 8192);
+        assert_eq!(COVER_HEADER_SECS, 10);
+
+        let proxy = StreamProxy::new();
+        let a = proxy.register_cover_with_cap("https://img.example/a.jpg", vec![], 3);
+        let b = proxy.register_cover_with_cap("https://img.example/b.jpg", vec![], 3);
+        let c = proxy.register_cover_with_cap("https://img.example/c.jpg", vec![], 3);
+
+        // Proxy URL carries deterministic ?k=<16hex> and unproxy_cover strips query string
+        let (_, query_a) = a.split_once("?k=").expect("cover url must include ?k=");
+        assert_eq!(query_a.len(), 16);
+        assert!(query_a.bytes().all(|ch| ch.is_ascii_hexdigit()));
+        assert_eq!(
+            proxy.register_cover_with_cap("https://img.example/a.jpg", vec![], 3),
+            a,
+            "re-registering refreshes LRU and reuses same URL + ?k="
+        );
+        assert_eq!(
+            proxy.unproxy_cover(&a).as_deref(),
+            Some("https://img.example/a.jpg")
+        );
+
+        // Now B is the least recently used (A was touched above, C was inserted after B)
+        let d = proxy.register_cover_with_cap("https://img.example/d.jpg", vec![], 3);
+        assert!(proxy.unproxy_cover(&b).is_none(), "least recently used B must be evicted");
+        assert_eq!(
+            proxy.unproxy_cover(&a).as_deref(),
+            Some("https://img.example/a.jpg")
+        );
+        assert_eq!(
+            proxy.unproxy_cover(&c).as_deref(),
+            Some("https://img.example/c.jpg")
+        );
+        assert_eq!(
+            proxy.unproxy_cover(&d).as_deref(),
+            Some("https://img.example/d.jpg")
+        );
+    }
+
+    #[tokio::test]
+    async fn cover_forwarding_uses_independent_10s_header_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let app = Router::new().route(
+                "/slow-cover.png",
+                get(|| async {
+                    tokio::time::sleep(std::time::Duration::from_millis(3400)).await;
+                    ([(header::CONTENT_TYPE, "image/png")], b"PNGDATA".as_slice())
+                }),
+            );
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let proxy = Arc::new(StreamProxy::new());
+        proxy.ensure_started().await.unwrap();
+        let cover_url = proxy.register_cover(&format!("{origin}/slow-cover.png"), vec![]);
+        let resp = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+            .unwrap()
+            .get(&cover_url)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.bytes().await.unwrap().as_ref(), b"PNGDATA");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn douban_cover_headers_and_403_fallback_retry_work() {
+        // 1) Pure fallback candidate chain & subdomain header defaults
+        assert_eq!(
+            douban_cover_fallback_urls("https://img1.doubanio.com/view/photo/raw/public/p123.jpg"),
+            vec![
+                "https://img1.doubanio.com/view/photo/l_ratio_poster/public/p123.jpg",
+                "https://img1.doubanio.com/view/photo/l/public/p123.jpg",
+                "https://img1.doubanio.com/view/photo/m_ratio_poster/public/p123.jpg",
+                "https://img1.doubanio.com/view/photo/s_ratio_poster/public/p123.jpg",
+            ]
+        );
+        assert_eq!(
+            douban_cover_fallback_urls(
+                "https://qnmob3.doubanio.com/view/photo/l_ratio_poster/public/p123.jpg"
+            ),
+            vec![
+                "https://qnmob3.doubanio.com/view/photo/m_ratio_poster/public/p123.jpg",
+                "https://qnmob3.doubanio.com/view/photo/s_ratio_poster/public/p123.jpg",
+            ]
+        );
+        assert!(
+            douban_cover_fallback_urls("https://other.example/view/photo/raw/public/p123.jpg")
+                .is_empty()
+        );
+        let hdrs = effective_cover_headers(
+            ForwardKind::Cover,
+            "https://qnmob3.doubanio.com/view/photo/raw/public/p123.jpg",
+            &[],
+        );
+        assert!(hdrs
+            .iter()
+            .any(|(k, v)| k == "Referer" && v == "https://movie.douban.com/"));
+        assert!(hdrs
+            .iter()
+            .any(|(k, v)| k == "User-Agent" && v.contains("Chrome/")));
+
+        // 2) End-to-end loopback proxy fallback when /view/photo/raw/ returns 403
+        use crate::proxy::{ProxyConfig, ProxyMode, ProxyScope, GLOBAL_PROXY};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_clone = seen.clone();
+        let upstream = tokio::spawn(async move {
+            let app = Router::new().fallback(move |req: axum::extract::Request| {
+                let seen = seen_clone.clone();
+                let uri = req.uri().to_string();
+                let has_ref = req
+                    .headers()
+                    .get("referer")
+                    .and_then(|v| v.to_str().ok())
+                    == Some("https://movie.douban.com/");
+                async move {
+                    seen.lock().unwrap().push(uri.clone());
+                    if !has_ref || uri.contains("/view/photo/raw/") || uri.contains("/view/photo/l_ratio_poster/") {
+                        (StatusCode::FORBIDDEN, b"blocked".as_slice()).into_response()
+                    } else if uri.contains("/view/photo/l/") {
+                        (StatusCode::OK, [(header::CONTENT_TYPE, "image/jpeg")], b"JPEG_OK".as_slice())
+                            .into_response()
+                    } else {
+                        StatusCode::NOT_FOUND.into_response()
+                    }
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let store = Arc::new(crate::proxy::ProxyStore::new());
+        store
+            .set(
+                GLOBAL_PROXY,
+                ProxyConfig {
+                    mode: ProxyMode::Custom,
+                    url: Some(proxy_addr),
+                    scope: ProxyScope::ApiOnly,
+                    ..ProxyConfig::default()
+                },
+            )
+            .unwrap();
+        let stream_proxy = Arc::new(StreamProxy::with_proxy_store(store));
+        stream_proxy.ensure_started().await.unwrap();
+        let local = stream_proxy.register_cover(
+            "http://img1.doubanio.com/view/photo/raw/public/p999.jpg",
+            vec![],
+        );
+        let resp = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(&local)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.bytes().await.unwrap().as_ref(), b"JPEG_OK");
+        let calls = seen.lock().unwrap().clone();
+        assert_eq!(calls.len(), 3);
+        assert!(calls[0].contains("/view/photo/raw/"));
+        assert!(calls[1].contains("/view/photo/l_ratio_poster/"));
+        assert!(calls[2].contains("/view/photo/l/"));
+        upstream.abort();
     }
 }
 

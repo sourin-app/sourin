@@ -164,3 +164,39 @@ fn xpg_invalid_inputs_fail_without_upstream_requests() {
     assert!(decode_tags(json!({"code":200,"data":"invalid"})).is_err());
     assert!(hosts(&json!({"enabled":false,"domain":"https://disabled.invalid"})).is_empty());
 }
+
+#[tokio::test]
+async fn xpg_play_follows_single_redirect_when_direct_flag_or_php_endpoint() {
+    let private = RsaPrivateKey::new(&mut OsRng, 1024).unwrap();
+    let key = wire::b64(private.to_public_key().to_public_key_der().unwrap().as_bytes());
+    let fixture = serve(move |request| {
+        if request.uri.path() == "/api/v5/find/app/zone" {
+            let parts = blob(&[(1, &key.as_bytes()[..50]), (3, &key.as_bytes()[50..100]),
+                (4, &key.as_bytes()[100..150]), (5, &key.as_bytes()[150..])], &[]);
+            return envelope(&parts).into_response();
+        }
+        match request.uri.path() {
+            "/api/proto/v5/drama/getDetail" => envelope(&detail()).into_response(),
+            "/api/proto/v5/videoUsableUrl" => {
+                let q = query(&request.body);
+                if q.contains("vodPlayFrom=line-a") {
+                    let target = format!("http://{}/jump", request.headers["host"].to_str().unwrap());
+                    envelope(&blob(&[(1, target.as_bytes())], &[(5, 1)])).into_response()
+                } else {
+                    let target = format!("http://{}/play.php?id=2", request.headers["host"].to_str().unwrap());
+                    envelope(&blob(&[(1, target.as_bytes())], &[])).into_response()
+                }
+            }
+            "/jump" => (axum::http::StatusCode::FOUND, [(axum::http::header::LOCATION, "/real-direct.m3u8")]).into_response(),
+            "/play.php" => (axum::http::StatusCode::FOUND, [(axum::http::header::LOCATION, "/real-php.mp4")]).into_response(),
+            _ => panic!("unexpected path {}", request.uri.path()),
+        }
+    }).await;
+    let ext = json!({"host": fixture.url}).to_string();
+    let site = XpgApp::new();
+    let d = site.detail("77", &ext).await.unwrap();
+    let play_direct = site.play("Line A", &d.episodes[0].id, &ext).await.unwrap();
+    assert_eq!(play_direct[0].url, format!("{}/real-direct.m3u8", fixture.url));
+    let play_php = site.play("Line B", &d.episodes[1].id, &ext).await.unwrap();
+    assert_eq!(play_php[0].url, format!("{}/real-php.mp4", fixture.url));
+}

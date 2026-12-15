@@ -274,6 +274,32 @@ impl XpgApp {
         if result.is_err() { self.invalidate(session).await; }
         result
     }
+    async fn resolve_redirect(&self, session: &Session, url: &Url, headers: &HeaderMap) -> Option<String> {
+        let resp = session
+            .client
+            .get(url.clone())
+            .headers(headers.clone())
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+            .ok()?;
+        let status = resp.status().as_u16();
+        if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+            return None;
+        }
+        let loc = resp.headers().get(reqwest::header::LOCATION)?.to_str().ok()?.trim();
+        if loc.is_empty() {
+            return None;
+        }
+        let joined = url.join(loc).ok()?;
+        if !matches!(joined.scheme(), "http" | "https") {
+            return None;
+        }
+        let target = joined.to_string();
+        self.http.check_url(&target).ok()?;
+        Some(target)
+    }
+
     async fn page(&self, ext: &str, path: &str, params: Vec<(String, String)>, page: u32) -> Result<CspList, String> {
         let session = self.session(ext).await?;
         let raw = self.call(&session, path, params).await?;
@@ -477,13 +503,9 @@ impl CspSite for XpgApp {
         let raw = self.call(&session, "/api/proto/v5/videoUsableUrl", vec![("vodPlayFrom".into(), recipe.source),
             ("playUrl".into(), urlencoding::encode(&recipe.path).into_owned())]).await?;
         let data = Message::parse(&raw).map_err(wire_error)?;
-        let url = required(data.string(1).map_err(wire_error)?.filter(|s| !s.is_empty())
+        let mut url = required(data.string(1).map_err(wire_error)?.filter(|s| !s.is_empty())
             .or(data.string(10).map_err(wire_error)?))?;
         self.http.check_url(&url)?;
-        let parsed = Url::parse(&url).map_err(|_| "parse: 小苹果媒体地址无效")?;
-        if parsed.path().to_lowercase().ends_with(".html") || parsed.path().to_lowercase().ends_with(".shtml") {
-            return Err("unsupported: 当前线路返回官网播放页，请选择其他线路".into());
-        }
         let mut headers = HeaderMap::new();
         headers.insert(reqwest::header::USER_AGENT, reqwest::header::HeaderValue::from_static(UA));
         for raw in data.repeated(6).map_err(wire_error)? {
@@ -493,6 +515,17 @@ impl CspSite for XpgApp {
             let name = reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| "parse: 小苹果媒体请求头无效")?;
             let value = reqwest::header::HeaderValue::from_str(value).map_err(|_| "parse: 小苹果媒体请求头无效")?;
             headers.insert(name, value);
+        }
+        let direct = data.integer(5).map_err(wire_error)?.unwrap_or(0);
+        let parsed = Url::parse(&url).map_err(|_| "parse: 小苹果媒体地址无效")?;
+        if direct == 1 || parsed.path().to_ascii_lowercase().ends_with(".php") {
+            if let Some(target) = self.resolve_redirect(&session, &parsed, &headers).await {
+                url = target;
+            }
+        }
+        let parsed = Url::parse(&url).map_err(|_| "parse: 小苹果媒体地址无效")?;
+        if parsed.path().to_lowercase().ends_with(".html") || parsed.path().to_lowercase().ends_with(".shtml") {
+            return Err("unsupported: 当前线路返回官网播放页，请选择其他线路".into());
         }
         Ok(vec![CspPlay { url, headers: headers.iter().map(|(key, value)|
             Ok((key.to_string(), value.to_str().map_err(|_| "parse: 小苹果媒体请求头无效")?.to_string())))

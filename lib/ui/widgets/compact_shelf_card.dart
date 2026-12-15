@@ -68,7 +68,7 @@ class CompactShelfCard extends StatelessWidget {
           color: colors.surfaceContainer,
           contentColor: colors.onSurface,
         ),
-        cornerRadius: Radii.lg,
+        cornerRadius: Radii.sm,
         onPressed: onTap,
         child: Padding(
           padding: const EdgeInsets.all(Sp.x2),

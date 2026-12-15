@@ -27,6 +27,8 @@ const int _kBackdropAttemptsPerStep = 10;
 const Duration _kBackdropRetryCooldown = Duration(minutes: 1);
 const Duration _kBackdropFetchTimeout = Duration(seconds: 12);
 const Duration _kBackdropDecodeTimeout = Duration(seconds: 15);
+const Alignment _kWideHeroBackdropAlignment = Alignment(0, -0.6);
+const Alignment _kPortraitHeroBackdropAlignment = Alignment(0, -0.45);
 
 double _heroStageHeight(Size screenSize) {
   final isNarrow = screenSize.width <= Layout.narrowBreakpoint;
@@ -1659,7 +1661,7 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                               layoutWidth: stageWidth,
                               layoutHeight: heroHeight,
                               fit: BoxFit.cover,
-                              alignment: const Alignment(0, -0.25),
+                              alignment: _kWideHeroBackdropAlignment,
                               preferHighRes: true,
                               errorBuilder: (_, __, ___) =>
                                   const SizedBox.shrink(),
@@ -1677,6 +1679,7 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                                   layoutWidth: stageWidth,
                                   layoutHeight: heroHeight,
                                   fit: BoxFit.cover,
+                                  alignment: _kPortraitHeroBackdropAlignment,
                                   errorBuilder: (_, __, ___) =>
                                       const SizedBox.shrink(),
                                 ),
@@ -1711,6 +1714,7 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                                     layoutWidth: stageWidth,
                                     layoutHeight: heroHeight,
                                     fit: BoxFit.cover,
+                                    alignment: _kPortraitHeroBackdropAlignment,
                                     frameBuilder: (
                                       context,
                                       child,
@@ -1742,7 +1746,7 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                                       layoutWidth: stageWidth,
                                       layoutHeight: heroHeight,
                                       fit: BoxFit.cover,
-                                      alignment: const Alignment(0, -0.25),
+                                      alignment: _kWideHeroBackdropAlignment,
                                       preferHighRes: true,
                                       frameBuilder: (
                                         context,
@@ -2695,7 +2699,7 @@ class _CinemaPosterRail extends StatelessWidget {
 
     final railHeight = PosterCard.heightOf(context, hasSubtitle: true) +
         _kCardFrameInset * 2 +
-        2;
+        Sp.x1 * 2;
 
     return SizedBox(
       height: railHeight,
@@ -2703,7 +2707,10 @@ class _CinemaPosterRail extends StatelessWidget {
         child: ListView.separated(
           clipBehavior: Clip.antiAlias,
           scrollDirection: Axis.horizontal,
-          padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
+          padding: EdgeInsets.symmetric(
+            horizontal: horizontalPadding,
+            vertical: Sp.x1,
+          ),
           itemCount: items.length,
           separatorBuilder: (_, __) => const SizedBox(width: Sp.x3),
           itemBuilder: (context, index) {
@@ -2750,7 +2757,7 @@ class _CinemaPosterTile extends StatelessWidget {
         : _kRatingPattern.firstMatch(ratingBadge.trim())?.group(1);
 
     return Padding(
-      padding: const EdgeInsets.all(2),
+      padding: const EdgeInsets.all(_kCardFrameInset),
       child: PosterCard(
         title: item.title,
         cover: item.cover,

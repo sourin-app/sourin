@@ -45,7 +45,6 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter_miuix/miuix.dart' as miuix;
-import 'package:flutter/services.dart';
 
 import 'widgets/shelf_tabs.dart';
 
@@ -1690,7 +1689,8 @@ class _ContinueList extends StatelessWidget {
            */
           final gap = Layout.gapFor(_followBandFor(context, c.maxWidth));
           return GridView.builder(
-            clipBehavior: Clip.antiAlias,
+            clipBehavior: Clip.none,
+            padding: const EdgeInsets.symmetric(vertical: Sp.x2),
             // 与外层 `ListView` 共存：自己不滚，高度由内容决定
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
@@ -1755,18 +1755,16 @@ class _ContinueCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = progress;
     return _FollowTapSurface(
-      onTap: onTap,
       semanticLabel: progressDisplayTitle(p),
       child: Stack(
         children: [
-          IgnorePointer(
-            child: PosterCard(
-              title: progressDisplayTitle(p),
-              cover: p.cover,
-              width: coverWidth,
-              subtitle: '${progressDisplayEpisode(p)} · $remaining',
-              releaseStatus: releaseStatus,
-            ),
+          PosterCard(
+            title: progressDisplayTitle(p),
+            cover: p.cover,
+            width: coverWidth,
+            subtitle: '${progressDisplayEpisode(p)} · $remaining',
+            releaseStatus: releaseStatus,
+            onTap: onTap,
           ),
           Positioned(
             top: 0,
@@ -1851,7 +1849,8 @@ class _FavGrid extends StatelessWidget {
       padding: Layout.contentInsetOf(context),
       child: LayoutBuilder(
         builder: (ctx, c) => GridView.builder(
-          clipBehavior: Clip.antiAlias,
+          clipBehavior: Clip.none,
+          padding: const EdgeInsets.symmetric(vertical: Sp.x2),
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -2021,7 +2020,8 @@ class _FollowSkeleton extends StatelessWidget {
        */
       child: LayoutBuilder(
         builder: (ctx, c) => GridView.builder(
-          clipBehavior: Clip.antiAlias,
+          clipBehavior: Clip.none,
+          padding: const EdgeInsets.symmetric(vertical: Sp.x2),
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -2116,32 +2116,27 @@ AppSemanticColors _followColors(BuildContext context) {
   );
 }
 
-/// Clickable Miuix card preserves the full poster hit area and remote activation.
+/// Transparent Miuix card wrapper without outer corner clipping so poster
+/// captions below the rounded cover are never clipped.
 class _FollowTapSurface extends StatelessWidget {
   const _FollowTapSurface({
     required this.child,
-    required this.onTap,
-    this.borderRadius,
     this.semanticLabel,
   });
   final Widget child;
-  final VoidCallback onTap;
-  final BorderRadius? borderRadius;
   final String? semanticLabel;
 
   @override
   Widget build(BuildContext context) => Semantics(
     label: semanticLabel,
     button: true,
-    child: Shortcuts(
-      shortcuts: const {
-        SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
-      },
-      child: miuix.MiuixCard(
-        onPressed: onTap,
-        cornerRadius: borderRadius?.topLeft.x ?? Radii.md,
-        child: ClipRRect(borderRadius: borderRadius ?? Radii.rMd, child: child),
+    child: miuix.MiuixCard(
+      cornerRadius: 0,
+      colors: miuix.MiuixCardColors(
+        color: Colors.transparent,
+        contentColor: Theme.of(context).colorScheme.onSurface,
       ),
+      child: child,
     ),
   );
 }

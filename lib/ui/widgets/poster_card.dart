@@ -31,10 +31,9 @@
 //    那种由核心层的封面代理解决（`proxy_covers`），
 //    核心会把封面换成 `http://127.0.0.1:<port>/s/...` 并附上正确请求头。
 
-import 'miuix_controls.dart' as ui;
-
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 
@@ -578,9 +577,6 @@ class _PosterCardState extends State<PosterCard> {
           onFocusChange: (f) {
             if (f != _focused) setState(() => _focused = f);
           },
-          // The press surface contains text as well as the rounded poster.
-          // Clipping the whole column rounds away the first/last title glyphs.
-          borderRadius: BorderRadius.zero,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -1100,24 +1096,46 @@ class _PosterTapSurface extends StatelessWidget {
   const _PosterTapSurface({
     required this.onTap,
     required this.onFocusChange,
-    required this.borderRadius,
     required this.child,
   });
 
   final VoidCallback? onTap;
   final ValueChanged<bool> onFocusChange;
-  final BorderRadius borderRadius;
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => onTap == null
-      ? child
-      : ui.InkWell(
+  Widget build(BuildContext context) {
+    if (onTap == null) return child;
+    // Hover and focus visuals live on the rounded cover itself; avoid a
+    // full-column rectangular hover overlay or outer clip over the caption.
+    return Semantics(
+      button: true,
+      enabled: true,
+      onTap: onTap,
+      child: FocusableActionDetector(
+        onFocusChange: onFocusChange,
+        shortcuts: const <ShortcutActivator, Intent>{
+          SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.numpadEnter): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+        },
+        actions: <Type, Action<Intent>>{
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              onTap!();
+              return null;
+            },
+          ),
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          onFocusChange: onFocusChange,
-          borderRadius: borderRadius,
           child: child,
-        );
+        ),
+      ),
+    );
+  }
 }
 
 class _ReleaseStatusBadge extends StatelessWidget {

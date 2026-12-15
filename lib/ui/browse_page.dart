@@ -886,7 +886,10 @@ class BrowsePageState extends State<BrowsePage> {
               else if (_items.isNotEmpty) ...[
                 FadeInSliver(
                   sliver: SliverPadding(
-                    padding: Layout.contentInsetOf(context),
+                    padding: Layout.contentInsetOf(context).copyWith(
+                      top: Sp.x2,
+                      bottom: Sp.x2,
+                    ),
                     sliver: SliverGrid(
                       gridDelegate: _gridDelegate(context),
                       delegate: SliverChildBuilderDelegate(

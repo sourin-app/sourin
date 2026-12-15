@@ -1965,14 +1965,16 @@ class MyShelfState extends State<MyShelf> {
           )
         else if (widget.compact)
           SizedBox(
-            height: CompactShelfCard.heightOf(
-              context,
-              reserveSubtitleSpace: reserveSubtitleSpace,
-            ),
+            height:
+                CompactShelfCard.heightOf(
+                  context,
+                  reserveSubtitleSpace: reserveSubtitleSpace,
+                ) +
+                Sp.x2 * 2,
             child: SourinHorizontalRail(
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
-                padding: EdgeInsets.zero,
+                padding: const EdgeInsets.all(Sp.x2),
                 itemCount: cards.length,
                 separatorBuilder: (_, __) => const SizedBox(width: Sp.x3),
                 itemBuilder: (context, i) {
@@ -2001,7 +2003,7 @@ class MyShelfState extends State<MyShelf> {
           )
         else
           SizedBox(
-            height: PosterCard.heightOf(context, hasSubtitle: true),
+            height: PosterCard.heightOf(context, hasSubtitle: true) + Sp.x2 * 2,
             /*
              * N3（2026-10-27）：三条横向轨道（最近追更 / 最近收藏 / 播放历史）
              * 补鼠标拖拽 —— 与 `home_page._Rail` 同款：包一层
@@ -2015,9 +2017,8 @@ class MyShelfState extends State<MyShelf> {
               child: ListView.separated(
                 clipBehavior: Clip.antiAlias,
                 scrollDirection: Axis.horizontal,
-                // ★ 内容带：「我的」轨道 ×1（原版 `.mine__rail` 无横向 padding）
-                //   ⇒ 横向由页根的 `Layout.horizontalInsetOf` 给，这里归零。
-                padding: EdgeInsets.zero,
+                // 预留安全内边距，避免首尾卡片聚焦/悬浮边框被 Clip.antiAlias 裁切。
+                padding: const EdgeInsets.all(Sp.x2),
                 itemCount: cards.length,
                 separatorBuilder: (_, __) => const SizedBox(width: Sp.x3),
                 itemBuilder: (_, i) {
@@ -2223,13 +2224,12 @@ class _ShelfSkeleton extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return SizedBox(
-      height: PosterCard.heightOf(context, hasSubtitle: true),
+      height: PosterCard.heightOf(context, hasSubtitle: true) + Sp.x2 * 2,
       child: ListView.separated(
         clipBehavior: Clip.antiAlias,
         scrollDirection: Axis.horizontal,
         physics: const NeverScrollableScrollPhysics(),
-        // ★ 内容带：骨架轨道与真轨道逐值一致（×1），横向由页根给。
-        padding: EdgeInsets.zero,
+        padding: const EdgeInsets.all(Sp.x2),
         itemCount: 6,
         separatorBuilder: (_, __) => const SizedBox(width: Sp.x3),
         itemBuilder: (_, __) => SizedBox(

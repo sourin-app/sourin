@@ -4035,7 +4035,7 @@ class _Rail extends StatelessWidget {
     }
 
     return SizedBox(
-      height: PosterCard.heightOf(context, hasSubtitle: true),
+      height: PosterCard.heightOf(context, hasSubtitle: true) + Sp.x2 * 2,
       child: SourinHorizontalRail(
         child: ListView.separated(
           clipBehavior: Clip.antiAlias,
@@ -4046,6 +4046,7 @@ class _Rail extends StatelessWidget {
           //   页面根那层带落地后，这里保留 ⇒ 视觉 ×2（与原版一致）。
           padding: EdgeInsets.symmetric(
             horizontal: Layout.railPaddingOf(context),
+            vertical: Sp.x2,
           ),
           itemCount: items.length,
           separatorBuilder: (_, __) => const SizedBox(width: Sp.x3),

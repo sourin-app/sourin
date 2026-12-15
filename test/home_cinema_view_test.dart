@@ -685,16 +685,12 @@ void main() {
         final bottomRect = t.getRect(bottomScrimFinder);
 
         final isLight = brightness == Brightness.light;
-        // Upper artwork remains uncovered by both scrims.
-        expect(
-          leftRect.height / heroRect.height,
-          closeTo(isLight ? 0.42 : 0.52, 0.02),
-        );
+        // Left scrim fills the entire hero stage with a RadialGradient so zero rectangular edges appear.
+        expect(leftRect, heroRect);
         expect(
           bottomRect.height / heroRect.height,
-          closeTo(isLight ? 0.30 : 0.34, 0.02),
+          closeTo(isLight ? 0.32 : 0.36, 0.02),
         );
-        expect(leftRect.top, greaterThan(heroRect.top + heroRect.height * 0.45));
 
         final leftDecor = t
             .widget<DecoratedBox>(
@@ -704,10 +700,13 @@ void main() {
               ),
             )
             .decoration as BoxDecoration;
-        final leftGradient = leftDecor.gradient! as LinearGradient;
+        final leftGradient = leftDecor.gradient! as RadialGradient;
+        expect(leftGradient.center, const Alignment(-0.88, 0.96));
+        expect(leftGradient.radius, closeTo(isLight ? 0.88 : 1.05, 0.001));
+        expect(leftGradient.stops, const [0.0, 0.38, 0.70, 1.0]);
         expect(leftGradient.colors.last.a, closeTo(0.0, 0.001));
         if (isLight) {
-          expect(leftGradient.colors.first.a, lessThanOrEqualTo(0.65));
+          expect(leftGradient.colors.first.a, lessThanOrEqualTo(0.55));
         }
 
         final bottomDecor = t
@@ -719,6 +718,7 @@ void main() {
             )
             .decoration as BoxDecoration;
         final bottomGradient = bottomDecor.gradient! as LinearGradient;
+        expect(bottomGradient.stops, const [0.0, 0.26, 0.56, 0.82, 1.0]);
         expect(bottomGradient.colors.first.a, closeTo(0.0, 0.001));
         expect(bottomGradient.colors.last.a, closeTo(1.0, 0.001));
       }
@@ -893,6 +893,190 @@ void main() {
       expect(
         WorkCoverCache.lookup(provider: 'douban', id: 'w2', title: '星际穿越'),
         okUrl,
+      );
+    },
+  );
+
+  testWidgets(
+    'hero recommendation fallback follows priority: following -> favorite -> history -> catalog',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 900);
+      addTearDown(t.view.reset);
+
+      final itemsByKey = <String, List<MediaItem>>{
+        'douban::hot-movies': const [
+          MediaItem(id: 'douban:m1', title: '流浪地球三', year: '2026'),
+        ],
+        'douban::hot-series': const [
+          MediaItem(id: 'douban:s1', title: '繁花似锦', year: '2026'),
+        ],
+        'douban::hot-anime': const [
+          MediaItem(id: 'douban:a1', title: '灵笼二', year: '2026'),
+        ],
+      };
+
+      const following = <Favorite>[
+        Favorite(
+          key: 'srca:a9',
+          provider: 'srca',
+          nativeId: 'a9',
+          title: '鬼灭之刃',
+          kind: 'anime',
+          following: true,
+        ),
+      ];
+      const favorites = <Favorite>[
+        Favorite(
+          key: 'srca:s9',
+          provider: 'srca',
+          nativeId: 's9',
+          title: '庆余年',
+          kind: 'series',
+          favorited: true,
+        ),
+      ];
+      const history = <HistoryEntry>[
+        HistoryEntry(
+          key: 'srca:m9',
+          provider: 'srca',
+          nativeId: 'm9',
+          title: '独行月球',
+          episodeTitle: '正片',
+        ),
+      ];
+
+      String readRecommendLabel() {
+        final labelFinder = find.byKey(
+          const ValueKey('home-cinema-hero-recommend-label'),
+        );
+        return t
+            .widget<Text>(
+              find.descendant(of: labelFinder, matching: find.byType(Text)),
+            )
+            .data!;
+      }
+
+      // 1) All three present -> following wins (hot-anime).
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: HomeCinemaView(
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: _groups,
+            itemsOf: (p, s) => itemsByKey['$p::$s'] ?? const <MediaItem>[],
+            isSectionLoading: (_, __) => false,
+            followingItems: following,
+            favoriteItems: favorites,
+            watchHistory: history,
+            onRefresh: () async {},
+            onPickSourceAndPlay: (_) {},
+            autoRotateInterval: Duration.zero,
+            random: math.Random(1),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(readRecommendLabel(), '追更推荐 · 热门动漫');
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-cinema-hero')),
+          matching: find.text('灵笼二'),
+        ),
+        findsOneWidget,
+      );
+
+      // 2) No valid following -> favorite wins (hot-series).
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: HomeCinemaView(
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: _groups,
+            itemsOf: (p, s) => itemsByKey['$p::$s'] ?? const <MediaItem>[],
+            isSectionLoading: (_, __) => false,
+            followingItems: const [
+              Favorite(
+                key: 'disabled-src:a9',
+                provider: 'disabled-src',
+                nativeId: 'a9',
+                title: '失效追更',
+                kind: 'anime',
+                following: true,
+              ),
+            ],
+            favoriteItems: favorites,
+            watchHistory: history,
+            onRefresh: () async {},
+            onPickSourceAndPlay: (_) {},
+            autoRotateInterval: Duration.zero,
+            random: math.Random(1),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(readRecommendLabel(), '收藏推荐 · 热播剧集');
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-cinema-hero')),
+          matching: find.text('繁花似锦'),
+        ),
+        findsOneWidget,
+      );
+
+      // 3) No valid following/favorite -> history wins (hot-movies).
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: HomeCinemaView(
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: _groups,
+            itemsOf: (p, s) => itemsByKey['$p::$s'] ?? const <MediaItem>[],
+            isSectionLoading: (_, __) => false,
+            followingItems: const [],
+            favoriteItems: const [],
+            watchHistory: history,
+            onRefresh: () async {},
+            onPickSourceAndPlay: (_) {},
+            autoRotateInterval: Duration.zero,
+            random: math.Random(1),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(readRecommendLabel(), '观影推荐 · 热门电影');
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-cinema-hero')),
+          matching: find.text('流浪地球三'),
+        ),
+        findsOneWidget,
+      );
+
+      // 4) None present -> fallback to default Douban catalog section title.
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: HomeCinemaView(
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: _groups,
+            itemsOf: (p, s) => itemsByKey['$p::$s'] ?? const <MediaItem>[],
+            isSectionLoading: (_, __) => false,
+            onRefresh: () async {},
+            onPickSourceAndPlay: (_) {},
+            autoRotateInterval: Duration.zero,
+            random: math.Random(1),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(
+        readRecommendLabel(),
+        anyOf('热门电影', '热门剧集', '热门动漫'),
       );
     },
   );

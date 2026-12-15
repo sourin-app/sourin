@@ -365,16 +365,29 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
     String? episodeId,
   ) {
     if (!mounted) return;
+    final previousCover = _effectiveCover;
+    final snapshotCover = WorkCoverCache.firstNonEmpty([snapshot.detail.cover]);
+    if (snapshotCover != null) {
+      _rememberCover(
+        snapshotCover,
+        provider: snapshot.provider,
+        id: snapshot.id,
+        title: snapshot.detail.title,
+      );
+    }
+    // 已有来自豆瓣/首页/上一源的好封面时，保留它为后备，避免被新源死图床覆写丢失。
+    if (previousCover != null && previousCover != snapshotCover) {
+      _rememberCover(
+        previousCover,
+        provider: snapshot.provider,
+        id: snapshot.id,
+        title: snapshot.detail.title,
+      );
+    }
     final preservedCover = WorkCoverCache.firstNonEmpty([
-      snapshot.detail.cover,
-      _effectiveCover,
+      previousCover,
+      snapshotCover,
     ]);
-    _rememberCover(
-      preservedCover,
-      provider: snapshot.provider,
-      id: snapshot.id,
-      title: snapshot.detail.title,
-    );
     setState(() {
       _provider = snapshot.provider;
       _contentId = snapshot.id;
@@ -997,16 +1010,30 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
      * ```
      * 而本方法手里**正好**有 `d.cover` ⇒ 一次送达（理由见 `MediaSession` 的文档）。
      */
+    final previousCover = _effectiveCover;
+    final detailCover = WorkCoverCache.firstNonEmpty([d.cover]);
+    if (detailCover != null) {
+      _rememberCover(
+        detailCover,
+        provider: _provider,
+        id: _contentId,
+        title: d.title,
+      );
+    }
+    // 保留既有的好封面（例如豆瓣/首页带入的封面）在缓存与 fallbackCover 中，
+    // 不让源站详情里的死图床 URL 覆盖掉原本可用的封面。
+    if (previousCover != null && previousCover != detailCover) {
+      _rememberCover(
+        previousCover,
+        provider: _provider,
+        id: _contentId,
+        title: d.title,
+      );
+    }
     final resolvedCover = WorkCoverCache.firstNonEmpty([
-      d.cover,
-      _effectiveCover,
+      previousCover,
+      detailCover,
     ]);
-    _rememberCover(
-      resolvedCover,
-      provider: _provider,
-      id: _contentId,
-      title: d.title,
-    );
     _session?.updateDisplayTitle(d.title, cover: resolvedCover);
 
     /*

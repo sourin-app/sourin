@@ -287,9 +287,12 @@ void main() {
     testWidgets("control: no cover mounts no Image at all", (tester) async {
       await _mount(tester, detail: _detailWith(null));
       expect(_coverKind(tester), "none");
-      expect(find.text("测"), findsOneWidget,
-          reason: "the first letter placeholder must paint, proving that "
-              "none is a real verdict and not an empty page");
+      expect(
+        find.byKey(const ValueKey<String>("detail-cover-art-placeholder")),
+        findsOneWidget,
+        reason: "the art placeholder must paint, proving that "
+            "none is a real verdict and not an empty page",
+      );
     });
   });
 

@@ -156,6 +156,20 @@ const kLivePreview = <({String id, String name})>[
 bool providesHomeContent(ProviderManifest p) =>
     p.capabilities.vod || isCatalogOnlyProvider(p);
 
+final RegExp _kDoubanProviderIdPattern = RegExp(
+  r'(?:^|[-_:])douban(?:$|[-_:])',
+  caseSensitive: false,
+);
+
+bool isDoubanCatalogProvider(ProviderManifest p) {
+  final id = p.id.trim().toLowerCase();
+  if (isBuiltinDoubanProviderId(id)) return true;
+  if (_kDoubanProviderIdPattern.hasMatch(id)) return true;
+  final name = p.name.trim();
+  if (name.contains('豆瓣')) return true;
+  return chineseSourceNameFor(name, providerId: p.id).contains('豆瓣');
+}
+
 /// 从「已启用的源」里挑出**首页可用的**那些（顺序原样保留）
 ///
 /// ⚠️ 顺序**绝不能重排** —— 那是用户在设置页拖出来的顺序
@@ -173,17 +187,31 @@ List<ProviderManifest> homeSourceList(List<ProviderManifest> all) {
             providesHomeContent(p),
       )
       .toList();
-  // 内置豆瓣源启用时固定排在首位，禁用时自然过滤消失；其余源保持原有顺序。
-  final douban = <ProviderManifest>[];
-  final others = <ProviderManifest>[];
+  // 内置豆瓣源启用时固定排在首位，并自动去重隐藏聚合/外部重复豆瓣榜单源；
+  // 若内置豆瓣未启用，则最多保留第一个可用豆瓣榜单源，其余源保持原有顺序。
+  ProviderManifest? builtinDouban;
   for (final p in filtered) {
     if (isBuiltinDoubanProviderId(p.id)) {
-      douban.add(p);
-    } else {
-      others.add(p);
+      builtinDouban = p;
+      break;
     }
   }
-  return <ProviderManifest>[...douban, ...others];
+  if (builtinDouban != null) {
+    final others = filtered
+        .where((p) => !isDoubanCatalogProvider(p))
+        .toList(growable: false);
+    return <ProviderManifest>[builtinDouban, ...others];
+  }
+  var keptDouban = false;
+  final result = <ProviderManifest>[];
+  for (final p in filtered) {
+    if (isDoubanCatalogProvider(p)) {
+      if (keptDouban) continue;
+      keptDouban = true;
+    }
+    result.add(p);
+  }
+  return result;
 }
 
 /// 空态该说哪句话 —— **分情况**（2026-10-15 修正）
@@ -1237,6 +1265,8 @@ class HomePageState extends State<HomePage> {
   /// ```
   /// ⇒ 按源分表，语义上根本不可能串台。
   final Map<String, Set<String>> _loadedBy = <String, Set<String>>{};
+  List<Favorite> _cinemaFollowing = const <Favorite>[];
+  List<Favorite> _cinemaFavorites = const <Favorite>[];
   List<HistoryEntry> _cinemaHistory = const <HistoryEntry>[];
 
   bool _loading = true;
@@ -2960,13 +2990,40 @@ class HomePageState extends State<HomePage> {
   }
 
   Future<void> _refreshCinemaHistory() async {
-    try {
-      final entries = await SourinApi.listHistory(limit: 50);
-      if (!mounted || _disposed) return;
-      setState(() => _cinemaHistory = entries);
-    } catch (_) {
-      // Ignore when history store is unavailable (e.g. headless widget tests).
-    }
+    List<Favorite>? allFavs;
+    List<HistoryEntry>? historyEntries;
+    await Future.wait([
+      () async {
+        try {
+          allFavs = await SourinApi.listFavorites();
+        } catch (_) {
+          allFavs = null;
+        }
+      }(),
+      () async {
+        try {
+          historyEntries = await SourinApi.listHistory(limit: 50);
+        } catch (_) {
+          historyEntries = null;
+        }
+      }(),
+    ]);
+    if (!mounted || _disposed) return;
+    if (allFavs == null && historyEntries == null) return;
+    setState(() {
+      if (allFavs != null) {
+        final active = allFavs!.where((f) => !f.deleted).toList(growable: false);
+        _cinemaFollowing = active
+            .where((f) => f.following)
+            .toList(growable: false);
+        _cinemaFavorites = active
+            .where((f) => f.favorited)
+            .toList(growable: false);
+      }
+      if (historyEntries != null) {
+        _cinemaHistory = historyEntries!;
+      }
+    });
   }
 
   Widget _buildHomeModeMenuButton(BuildContext context) {
@@ -3132,6 +3189,8 @@ class HomePageState extends State<HomePage> {
         onRefresh: _refreshCurrentSource,
         onPickSourceAndPlay: _openCinemaPickSource,
         fetchHeroBackdrop: widget.fetchHeroBackdrop,
+        followingItems: _cinemaFollowing,
+        favoriteItems: _cinemaFavorites,
         watchHistory: _cinemaHistory,
         discoveryNotice: SourceDiscoveryEntry(
           noticeOnly: true,

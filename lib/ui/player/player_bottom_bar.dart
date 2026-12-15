@@ -404,6 +404,9 @@ class PlayerBottomBar extends StatelessWidget {
     required this.onToggleFullscreen,
     required this.onEpisodes,
     required this.hasEpisodes,
+    this.hasLiveChannels = false,
+    this.onLiveChannels,
+    this.liveChannelsOpen = false,
     required this.showEpisodeNav,
     required this.onNext,
     required this.hasNext,
@@ -475,6 +478,9 @@ class PlayerBottomBar extends StatelessWidget {
 
   final bool hasEpisodes;
   final VoidCallback onEpisodes;
+  final bool hasLiveChannels;
+  final VoidCallback? onLiveChannels;
+  final bool liveChannelsOpen;
   final bool showEpisodeNav;
 
   /// Go to the previous episode (no-op when the caller has none).
@@ -602,6 +608,15 @@ class PlayerBottomBar extends StatelessWidget {
   }) {
     final isTouch = MediaQuery.of(context).size.shortestSide < 600;
     return [
+      if (hasLiveChannels)
+        _BarAction(
+          group: 0,
+          icon: AppIcons.live_tv,
+          label: '频道',
+          tooltip: '所有直播',
+          active: liveChannelsOpen,
+          onTap: onLiveChannels,
+        ),
       if (hasEpisodes && !isTouch)
         _BarAction(
           group: 0,
@@ -838,6 +853,7 @@ class PlayerBottomBar extends StatelessWidget {
     ),
     PlayerPopoverIds.quality when qualityOptions.isNotEmpty => _panelSurface(
       _qualityRows(),
+      width: 228,
     ),
     PlayerPopoverIds.lines when lineOptions.length > 1 => _linePanel(),
     PlayerPopoverIds.tracks when trackGroups.isNotEmpty => _panelSurface([
@@ -855,10 +871,15 @@ class PlayerBottomBar extends StatelessWidget {
   Widget _panelSurface(List<Widget> rows, {double width = 168}) =>
       PlayerPopoverSurface(
         width: width,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: rows,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 280),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: rows,
+            ),
+          ),
         ),
       );
 

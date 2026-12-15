@@ -72,6 +72,7 @@ import 'dart:io' show SocketException;
 import '../../core/danmaku.dart';
 import '../../core/danmaku_binding_controls.dart';
 import '../../core/danmaku_network_diagnostics.dart';
+import '../../core/ffi.dart' show SourinCoreException;
 import '../../core/ui_prefs.dart';
 import '../tokens.dart';
 import 'app_dialog_shell.dart';
@@ -613,6 +614,37 @@ class DanmakuProbeReport {
      *   none     ⇒ 不猜，落到下面的既有类型判据
      * ```
      */
+    if (error is SourinCoreException) {
+      final raw = error.displayMessage.trim();
+      final lower = raw.toLowerCase();
+      if (lower.contains('handshake') ||
+          lower.contains('tls') ||
+          lower.contains('ssl') ||
+          lower.contains('certificate') ||
+          raw.contains('证书')) {
+        return DanmakuProbeReport(
+          failure: DanmakuProbeFailure.tlsFailed,
+          url: url,
+          detail: raw.isEmpty ? 'TLS 握手失败' : raw,
+          remedy:
+              'TLS 握手没过：可能是代理在做中间人、或证书过期。'
+              '换直连/换代理各试一次就能分清是哪一边。',
+        );
+      }
+      final translated = ExternalDanmakuClient.translateCoreError(
+        error,
+        uri: url,
+      );
+      if (translated.failureKind != DanmakuFailureKind.none) {
+        return DanmakuProbeReport.fromError(translated, url: url);
+      }
+      return DanmakuProbeReport(
+        failure: DanmakuProbeFailure.probeFailed,
+        url: url,
+        detail: raw.isEmpty ? translated.message : raw,
+        remedy: remedyFor(DanmakuProbeFailure.probeFailed),
+      );
+    }
     if (error is DanmakuException &&
         error.failureKind != DanmakuFailureKind.none) {
       switch (error.failureKind) {

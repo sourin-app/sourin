@@ -956,14 +956,16 @@ class CoreDanmakuTransport implements DanmakuTransport {
     required Uri uri,
     required Map<String, String> headers,
     String? body,
+    Duration? timeout,
   }) async {
     if (_closed) throw StateError('弹幕连接已关闭');
+    final effectiveTimeout = timeout ?? this.timeout;
     final response = await SourinCore.callAsync('global_proxy_text_request', {
       'url': uri.toString(),
       'method': method,
       'headers': headers,
       if (body != null) 'body': body,
-      'timeoutMs': timeout.inMilliseconds,
+      'timeoutMs': effectiveTimeout.inMilliseconds,
     });
     final data = Map<String, dynamic>.from(response as Map);
     return DanmakuHttpResponse(
@@ -1017,20 +1019,22 @@ class IoDanmakuTransport implements DanmakuTransport {
     required Uri uri,
     required Map<String, String> headers,
     String? body,
+    Duration? timeout,
   }) async {
-    final req = await _client.openUrl(method, uri).timeout(timeout);
+    final effectiveTimeout = timeout ?? this.timeout;
+    final req = await _client.openUrl(method, uri).timeout(effectiveTimeout);
     headers.forEach(req.headers.set);
     if (body != null) {
       final bytes = utf8.encode(body);
       req.headers.contentLength = bytes.length;
       req.add(bytes);
     }
-    final resp = await req.close().timeout(timeout);
+    final resp = await req.close().timeout(effectiveTimeout);
     // 弹弹play 全站 UTF-8；allowMalformed 保证偶发坏字节不会把整次请求炸掉
     final text = await resp
         .transform(const Utf8Decoder(allowMalformed: true))
         .join()
-        .timeout(timeout);
+        .timeout(effectiveTimeout);
     final h = <String, String>{};
     resp.headers.forEach((name, values) {
       if (values.isNotEmpty) h[name.toLowerCase()] = values.join(', ');
@@ -1549,6 +1553,11 @@ class DanmakuConfig {
   /// 内置公共实例（可被测试清空，见 [debugSetPublicInstances]）
   static List<DanmakuPublicInstance> _publicInstances = kDanmakuPublicInstances;
 
+  /// 进程内短时记忆最近一次成功响应的内置公共实例，避免每次起播撞死源。
+  static const Duration _publicInstanceRememberTtl = Duration(minutes: 10);
+  static String? _preferredPublicBaseUrl;
+  static DateTime? _preferredPublicAt;
+
   /// 测试注入口：传 null = 恢复内置表；传 `const []` = 关掉内置实例。
   ///
   /// # 为什么需要这个开关
@@ -1561,11 +1570,55 @@ class DanmakuConfig {
   @visibleForTesting
   static void debugSetPublicInstances(List<DanmakuPublicInstance>? v) {
     _publicInstances = v ?? kDanmakuPublicInstances;
+    _preferredPublicBaseUrl = null;
+    _preferredPublicAt = null;
   }
 
-  /// 当前生效的内置公共实例（第一个 = 默认选中的那个；表空 ⇒ null）
-  static DanmakuPublicInstance? get defaultPublicInstance =>
-      _publicInstances.isEmpty ? null : _publicInstances.first;
+  @visibleForTesting
+  static void debugResetPublicInstanceMemory() {
+    _preferredPublicBaseUrl = null;
+    _preferredPublicAt = null;
+  }
+
+  static void rememberWorkingPublicInstance(
+    String baseUrl, {
+    DateTime? now,
+  }) {
+    final clean = baseUrl.trim();
+    if (clean.isEmpty) return;
+    if (!_publicInstances.any((p) => p.baseUrl == clean)) return;
+    _preferredPublicBaseUrl = clean;
+    _preferredPublicAt = (now ?? DateTime.now()).toUtc();
+  }
+
+  static List<DanmakuPublicInstance> orderedPublicInstances({DateTime? now}) {
+    if (_publicInstances.isEmpty) return const <DanmakuPublicInstance>[];
+    final pref = _preferredPublicBaseUrl;
+    final prefAt = _preferredPublicAt;
+    if (pref != null && prefAt != null) {
+      final current = (now ?? DateTime.now()).toUtc();
+      if (current.difference(prefAt).abs() <= _publicInstanceRememberTtl) {
+        final idx = _publicInstances.indexWhere((p) => p.baseUrl == pref);
+        if (idx > 0) {
+          return <DanmakuPublicInstance>[
+            _publicInstances[idx],
+            for (var i = 0; i < _publicInstances.length; i++)
+              if (i != idx) _publicInstances[i],
+          ];
+        }
+      } else {
+        _preferredPublicBaseUrl = null;
+        _preferredPublicAt = null;
+      }
+    }
+    return List<DanmakuPublicInstance>.unmodifiable(_publicInstances);
+  }
+
+  /// 当前生效的内置公共实例（优先返回进程内短时记忆的最近可用实例，否则选第一个；表空 ⇒ null）
+  static DanmakuPublicInstance? get defaultPublicInstance {
+    final ordered = orderedPublicInstances();
+    return ordered.isEmpty ? null : ordered.first;
+  }
 
   /// 内置公共实例对应的端点（表空 ⇒ null）
   static DanmakuEndpoint? get publicInstanceEndpoint {
@@ -2586,9 +2639,12 @@ class ExternalDanmakuClient {
   /// ③ 默认             → 官方 api.dandanplay.net（https、签名）
   /// ```
   /// ★ ① 与 ② 都不发签名头（见 [_authHeaders]）。
-  Uri _uri(String path, [Map<String, String>? query]) {
+  Uri _uriForEndpoint(
+    DanmakuEndpoint? ep,
+    String path, [
+    Map<String, String>? query,
+  ]) {
     final q = (query == null || query.isEmpty) ? null : query;
-    final ep = _endpoint;
     if (ep != null) {
       // 自建后端：协议/主机/端口全部来自用户配置，路径带上可选 token 前缀
       return Uri(
@@ -2603,6 +2659,9 @@ class ExternalDanmakuClient {
         ? Uri.http(localAuthority, path, q)
         : Uri.https(host, path, q);
   }
+
+  Uri _uri(String path, [Map<String, String>? query]) =>
+      _uriForEndpoint(_endpoint, path, query);
 
   /// 构造鉴权头
   ///
@@ -2716,21 +2775,136 @@ class ExternalDanmakuClient {
   ///   连不上    ⇒ 地址填错/服务没起 ⇒ 该去改配置
   ///   协议错    ⇒ 地址不是这个服务 ⇒ 该去改配置
   /// ```
+  static const Duration defaultTimeout = Duration(seconds: 15);
+  static const Duration commentsTimeout = Duration(seconds: 28);
+
+  static DanmakuException translateCoreError(
+    SourinCoreException e, {
+    String uri = '',
+  }) {
+    final raw = e.displayMessage.trim();
+    final lower = raw.toLowerCase();
+    final kind = e.kind.trim().toLowerCase();
+
+    if (lower.contains('timed out') ||
+        lower.contains('timeout') ||
+        raw.contains('超时') ||
+        lower.contains('deadline')) {
+      return DanmakuException(
+        '弹幕服务没有响应（超时）。可以稍后重试。',
+        uri: uri,
+        failureKind: DanmakuFailureKind.timeout,
+      );
+    }
+
+    if (lower.contains('dns') ||
+        lower.contains('failed to lookup') ||
+        lower.contains('no such host') ||
+        lower.contains('name or service not known') ||
+        lower.contains('nodename nor servname') ||
+        raw.contains('解析失败') ||
+        raw.contains('不知道这样的主机')) {
+      return DanmakuException(
+        '无法解析弹幕服务域名（DNS 失败）。请检查网络或代理设置。',
+        uri: uri,
+        failureKind: DanmakuFailureKind.socket,
+        osErrorCode: 11001,
+      );
+    }
+
+    if (lower.contains('connection refused') ||
+        lower.contains('refused') ||
+        raw.contains('拒绝连接') ||
+        raw.contains('连接被拒')) {
+      return DanmakuException(
+        '连不上弹幕服务（连接被拒绝）。请检查地址 / 服务是否在运行。',
+        uri: uri,
+        failureKind: DanmakuFailureKind.socket,
+        osErrorCode: 10061,
+      );
+    }
+
+    if (kind == 'network' ||
+        lower.contains('connect') ||
+        lower.contains('socket') ||
+        lower.contains('connection reset') ||
+        lower.contains('broken pipe') ||
+        lower.contains('unexpected eof') ||
+        lower.contains('unreachable') ||
+        lower.contains('ssl') ||
+        lower.contains('tls') ||
+        lower.contains('handshake') ||
+        lower.contains('certificate') ||
+        raw.contains('网络') ||
+        raw.contains('连接')) {
+      return DanmakuException(
+        '连不上弹幕服务（网络错误或服务不可达）。请检查网络 / 代理或稍后重试。',
+        uri: uri,
+        failureKind: DanmakuFailureKind.socket,
+      );
+    }
+
+    final cleanMsg = raw.isEmpty ? '弹幕服务请求失败，请稍后重试。' : '弹幕服务请求失败：$raw';
+    return DanmakuException(
+      cleanMsg,
+      uri: uri,
+      failureKind: DanmakuFailureKind.none,
+    );
+  }
+
+  static bool _isRetryablePublicInstanceFailure(DanmakuException e) =>
+      e.failureKind == DanmakuFailureKind.timeout ||
+      e.failureKind == DanmakuFailureKind.socket;
+
+  static bool _isNetworkOrTimeoutError(Object e) {
+    if (e is DanmakuException) {
+      return e.failureKind == DanmakuFailureKind.timeout ||
+          e.failureKind == DanmakuFailureKind.socket;
+    }
+    if (e is TimeoutException || e is SocketException) return true;
+    if (e is SourinCoreException) {
+      final translated = translateCoreError(e);
+      return translated.failureKind == DanmakuFailureKind.timeout ||
+          translated.failureKind == DanmakuFailureKind.socket;
+    }
+    return false;
+  }
+
   Future<DanmakuHttpResponse> _send({
     required String method,
     required Uri uri,
     required Map<String, String> headers,
     String? body,
+    Duration? timeout,
   }) async {
     final revision = UiPrefs.danmakuConnectionRevision;
     _checkRequestConnection(revision);
     try {
-      final response = await _transport.send(
-        method: method,
-        uri: uri,
-        headers: headers,
-        body: body,
-      );
+      final DanmakuHttpResponse response;
+      if (_transport is CoreDanmakuTransport) {
+        response = await _transport.send(
+          method: method,
+          uri: uri,
+          headers: headers,
+          body: body,
+          timeout: timeout,
+        );
+      } else if (_transport is IoDanmakuTransport) {
+        response = await _transport.send(
+          method: method,
+          uri: uri,
+          headers: headers,
+          body: body,
+          timeout: timeout,
+        );
+      } else {
+        response = await _transport.send(
+          method: method,
+          uri: uri,
+          headers: headers,
+          body: body,
+        );
+      }
       _checkRequestConnection(revision);
       return response;
     } on TimeoutException {
@@ -2785,7 +2959,90 @@ class ExternalDanmakuClient {
         uri: _safeUri(uri),
         failureKind: DanmakuFailureKind.protocol,
       );
+    } on SourinCoreException catch (e) {
+      throw translateCoreError(e, uri: _safeUri(uri));
     }
+  }
+
+  Future<({DanmakuHttpResponse response, Uri uri})> _sendPath({
+    required String method,
+    required String path,
+    Map<String, String>? query,
+    required Map<String, String> headers,
+    String? body,
+    Duration? timeout,
+  }) async {
+    if (!usingBuiltinPublicInstance) {
+      final uri = _uri(path, query);
+      final resp = await _send(
+        method: method,
+        uri: uri,
+        headers: headers,
+        body: body,
+        timeout: timeout,
+      );
+      return (response: resp, uri: uri);
+    }
+
+    final instances = DanmakuConfig.orderedPublicInstances(now: _clock());
+    if (instances.isEmpty) {
+      final uri = _uri(path, query);
+      final resp = await _send(
+        method: method,
+        uri: uri,
+        headers: headers,
+        body: body,
+        timeout: timeout,
+      );
+      return (response: resp, uri: uri);
+    }
+
+    DanmakuException? lastError;
+    ({DanmakuHttpResponse response, Uri uri})? lastServerError;
+    for (var i = 0; i < instances.length; i++) {
+      final inst = instances[i];
+      final ep = DanmakuEndpoint.tryParse(inst.baseUrl, token: inst.token);
+      if (ep == null) continue;
+      final uri = _uriForEndpoint(ep, path, query);
+      final hasMore = i + 1 < instances.length;
+      try {
+        final resp = await _send(
+          method: method,
+          uri: uri,
+          headers: headers,
+          body: body,
+          timeout: timeout,
+        );
+        if (resp.statusCode >= 500 && hasMore) {
+          lastServerError = (response: resp, uri: uri);
+          continue;
+        }
+        if (resp.statusCode < 500) {
+          DanmakuConfig.rememberWorkingPublicInstance(
+            inst.baseUrl,
+            now: _clock(),
+          );
+        }
+        return (response: resp, uri: uri);
+      } on DanmakuException catch (e) {
+        if (!_isRetryablePublicInstanceFailure(e) || !hasMore) {
+          if (lastServerError != null) return lastServerError;
+          rethrow;
+        }
+        lastError = e;
+      }
+    }
+    if (lastServerError != null) return lastServerError;
+    if (lastError != null) throw lastError;
+    final uri = _uri(path, query);
+    final resp = await _send(
+      method: method,
+      uri: uri,
+      headers: headers,
+      body: body,
+      timeout: timeout,
+    );
+    return (response: resp, uri: uri);
   }
 
   /// 把一次响应翻译成"要么是数据、要么是带原文的异常"
@@ -2889,7 +3146,6 @@ class ExternalDanmakuClient {
     String matchMode = defaultMatchMode,
   }) async {
     const path = '/api/v2/match';
-    final uri = _uri(path);
     final payload = <String, dynamic>{
       'fileName': fileName,
       'fileHash': fileHash,
@@ -2899,13 +3155,14 @@ class ExternalDanmakuClient {
     };
     final headers = _authHeaders(path);
     headers['Content-Type'] = 'application/json; charset=utf-8';
-    final resp = await _send(
+    final sent = await _sendPath(
       method: 'POST',
-      uri: uri,
+      path: path,
       headers: headers,
       body: jsonEncode(payload),
+      timeout: defaultTimeout,
     );
-    final j = _decode(resp, '匹配弹幕库', uri);
+    final j = _decode(sent.response, '匹配弹幕库', sent.uri);
     final raw = j['matches'];
     final out = <DanmakuMatch>[];
     if (raw is List) {
@@ -2931,15 +3188,18 @@ class ExternalDanmakuClient {
     double shift = 0,
   }) async {
     final path = '/api/v2/comment/$episodeId';
-    final uri = _uri(path, <String, String>{
-      'withRelated': withRelated ? 'true' : 'false',
-      if (chConvert != 0) 'chConvert': '$chConvert',
-    });
-    final resp = await _send(
+    final sent = await _sendPath(
       method: 'GET',
-      uri: uri,
+      path: path,
+      query: <String, String>{
+        'withRelated': withRelated ? 'true' : 'false',
+        if (chConvert != 0) 'chConvert': '$chConvert',
+      },
       headers: _authHeaders(path),
+      timeout: commentsTimeout,
     );
+    final resp = sent.response;
+    final uri = sent.uri;
     if (resp.body.length >= _kIsolateParseThresholdBytes) {
       _checkResponseHeaderAndHtml(resp, '获取弹幕', uri);
       final decoded = await Isolate.run(
@@ -3090,6 +3350,7 @@ class ExternalDanmakuClient {
   Future<List<DanmakuMatch>> searchEpisodes({
     String anime = '',
     String episode = '',
+    bool fetchCovers = true,
   }) async {
     /*
      * ★ 2026-10-17：空关键词**不发请求**（Lead 裁决：收紧这条存量缺陷）。
@@ -3116,16 +3377,17 @@ class ExternalDanmakuClient {
       return const <DanmakuMatch>[];
     }
     const path = '/api/v2/search/episodes';
-    final uri = _uri(path, <String, String>{
-      if (anime.isNotEmpty) 'anime': anime,
-      if (episode.isNotEmpty) 'episode': episode,
-    });
-    final resp = await _send(
+    final sent = await _sendPath(
       method: 'GET',
-      uri: uri,
+      path: path,
+      query: <String, String>{
+        if (anime.isNotEmpty) 'anime': anime,
+        if (episode.isNotEmpty) 'episode': episode,
+      },
       headers: _authHeaders(path),
+      timeout: defaultTimeout,
     );
-    final j = _decode(resp, '搜索剧集', uri);
+    final j = _decode(sent.response, '搜索剧集', sent.uri);
     final animes = j['animes'];
     final out = <DanmakuMatch>[];
     if (animes is List) {
@@ -3133,22 +3395,8 @@ class ExternalDanmakuClient {
         if (a is! Map<String, dynamic>) continue;
         final title = a['animeTitle']?.toString() ?? '';
         final animeId = _asInt(a['animeId']);
-        /*
-         * 2026-10-15 (Owner asked for covers): this endpoint has no image,
-         * so fetch the poster from /api/v2/bangumi/{animeId}.
-         *
-         * Two things worth knowing:
-         *   · verified live -- animes[] here carries only animeId,
-         *     animeTitle, type, typeDescription, episodes. There is no
-         *     imageUrl anywhere in this response.
-         *   · that endpoint also returns the episode list, so this is ONE
-         *     extra request per work, not per episode.
-         *
-         * Failures are swallowed on purpose: a missing poster must never
-         * break search (it is decoration, the episode list is the point).
-         */
         var cover = '';
-        if (animeId != null && animeId > 0) {
+        if (fetchCovers && animeId != null && animeId > 0) {
           cover = await _fetchCover(animeId);
         }
         final eps = a['episodes'];
@@ -3190,16 +3438,23 @@ class ExternalDanmakuClient {
   /// ⚠️ 单个关键词失败（网络/限流）**不中断**：只要任一个关键词有结果就返回；
   ///    全部失败才把最后一个异常抛出去（否则会把一个偶发网络错误
   ///    演成“搜不到这部番”，那是假因果）。
-  Future<List<DanmakuMatch>> searchEpisodesSmart(String title) async {
+  Future<List<DanmakuMatch>> searchEpisodesSmart(
+    String title, {
+    bool fetchCovers = true,
+  }) async {
     final revision = UiPrefs.danmakuConnectionRevision;
     final kws = danmakuSearchKeywords(title);
     if (kws.isEmpty) return const <DanmakuMatch>[];
     final seen = <int, DanmakuMatch>{};
     Object? lastErr;
     var anyOk = false;
-    for (final kw in kws) {
+    for (var i = 0; i < kws.length; i++) {
+      final kw = kws[i];
       try {
-        final got = await searchEpisodes(anime: kw);
+        final got = await searchEpisodes(
+          anime: kw,
+          fetchCovers: fetchCovers,
+        );
         anyOk = true;
         for (final m in got) {
           // 同一 episodeId 只留一次（不同关键词会重复命中）
@@ -3207,6 +3462,9 @@ class ExternalDanmakuClient {
         }
       } catch (e) {
         lastErr = e;
+        if (!anyOk && _isNetworkOrTimeoutError(e)) {
+          rethrow;
+        }
       }
       _checkRequestConnection(revision);
     }
@@ -3237,12 +3495,13 @@ class ExternalDanmakuClient {
   Future<String> _fetchCover(int animeId) async {
     final path = '/api/v2/bangumi/$animeId';
     try {
-      final resp = await _send(
+      final sent = await _sendPath(
         method: 'GET',
-        uri: _uri(path, const <String, String>{}),
+        path: path,
         headers: _authHeaders(path),
+        timeout: defaultTimeout,
       );
-      final j = _decode(resp, '作品详情', _uri(path, const <String, String>{}));
+      final j = _decode(sent.response, '作品详情', sent.uri);
       final b = j['bangumi'];
       if (b is! Map<String, dynamic>) return '';
       return b['imageUrl']?.toString() ?? '';
@@ -3293,8 +3552,12 @@ class ExternalDanmakuClient {
      * it, so both the automatic path and the panel must use it.
      */
     final found = anime.isNotEmpty
-        ? await searchEpisodesSmart(anime)
-        : await searchEpisodes(anime: anime, episode: episode);
+        ? await searchEpisodesSmart(anime, fetchCovers: false)
+        : await searchEpisodes(
+            anime: anime,
+            episode: episode,
+            fetchCovers: false,
+          );
     _checkRequestConnection(revision);
     if (found.isEmpty) {
       throw DanmakuNoMatch();

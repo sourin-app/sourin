@@ -33,6 +33,12 @@ typedef WorkDetailSearchRunner = Future<void> Function(
   bool Function(SearchStreamEvent ev) onEvent,
 );
 
+typedef SearchHit = ({
+  String provider,
+  String providerName,
+  MediaItem item,
+});
+
 typedef WorkDetailFavoritesRunner = Future<List<Favorite>> Function();
 
 typedef WorkDetailSetFavoriteRunner = Future<Favorite> Function(
@@ -136,6 +142,7 @@ class WorkSourceDetailPage extends StatefulWidget {
     required this.onPlayEpisode,
     this.preferProvider,
     this.preferProviderName,
+    this.initialHits = const <SearchHit>[],
     this.resolver = const DoubanAutoPlayResolver(),
     this.searchRunner,
     this.historyRunner,
@@ -187,6 +194,7 @@ class WorkSourceDetailPage extends StatefulWidget {
   final void Function(DoubanAutoPlayMatch match) onPlayEpisode;
   final String? preferProvider;
   final String? preferProviderName;
+  final List<SearchHit> initialHits;
   final DoubanAutoPlayResolver resolver;
   final WorkDetailSearchRunner? searchRunner;
   final DoubanHistoryRunner? historyRunner;
@@ -327,10 +335,20 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   @override
   void initState() {
     super.initState();
-    _seedPreferredCandidate();
+    _seedInitialHits();
+    final seededFromHits = _candidatesByKey.isNotEmpty;
+    if (!seededFromHits) {
+      _seedPreferredCandidate();
+    } else {
+      _searching = false;
+      _searchedSources = _candidatesByKey.length;
+      _selectedKey = _sortedCandidates.first.key;
+    }
     unawaited(_loadHistoryAndLibrary());
     unawaited(_loadPanAuthStatus());
-    unawaited(_startSearch());
+    if (!seededFromHits) {
+      unawaited(_startSearch());
+    }
     final initial = _selectedCandidate;
     if (initial != null) {
       unawaited(_selectCandidate(initial, forceReload: true));
@@ -365,6 +383,80 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     _searchEpoch++;
     _detailEpoch++;
     super.dispose();
+  }
+
+  void _seedInitialHits() {
+    if (widget.initialHits.isEmpty) return;
+    final keyword = widget.item.title.trim();
+    final preferProvider = widget.preferProvider?.trim() ?? '';
+    for (final hit in widget.initialHits) {
+      final (provider, mediaId) = _splitMediaKey(hit.item.id, hit.provider);
+      if (provider.isEmpty || mediaId.isEmpty) continue;
+      if (_isExcludedProvider(provider)) continue;
+      final availKey = _availabilityKeyFor(provider, hit.item.id);
+      if (_isExcludedProvider(availKey)) continue;
+      final key = '$provider|$mediaId';
+      final rawName = hit.providerName.trim().isNotEmpty
+          ? hit.providerName.trim()
+          : provider;
+      final displayName = formatProviderDisplayName(
+        rawName,
+        providerId: availKey,
+      );
+      final sim = keyword.isEmpty
+          ? 1.0
+          : titleSimilarity(keyword, hit.item.title);
+      final isPreferred = preferProvider.isNotEmpty &&
+          (provider == preferProvider || availKey == preferProvider);
+      final cover = firstNonEmptyCover([hit.item.cover, widget.item.cover]);
+      if (cover != null) {
+        WorkCoverCache.remember(
+          provider: provider,
+          id: mediaId,
+          title: hit.item.title.trim().isNotEmpty ? hit.item.title : keyword,
+          cover: cover,
+        );
+      }
+      final existing = _candidatesByKey[key];
+      if (existing != null) {
+        if (sim > existing.similarity) {
+          _candidatesByKey[key] = existing.copyWith(
+            providerName: displayName,
+            rawItem: hit.item,
+            title: hit.item.title.trim().isNotEmpty
+                ? hit.item.title.trim()
+                : existing.title,
+            cover: firstNonEmptyCover([hit.item.cover, existing.cover]),
+            note: hit.item.note ?? existing.note,
+            year: hit.item.year ?? existing.year,
+            similarity: sim,
+          );
+        }
+        continue;
+      }
+      _candidatesByKey[key] = _DetailSourceCandidate(
+        key: key,
+        provider: provider,
+        availabilityKey: availKey,
+        providerName: displayName,
+        mediaId: mediaId,
+        rawItem: hit.item,
+        title: hit.item.title.trim().isNotEmpty
+            ? hit.item.title.trim()
+            : keyword,
+        cover: cover,
+        note: hit.item.note,
+        year: hit.item.year ?? widget.item.year,
+        similarity: sim,
+        arrivalOrder: _arrivalCounter++,
+        isPreferred: isPreferred,
+      );
+      if (hit.providerName.trim().isEmpty ||
+          hit.providerName.trim() == provider ||
+          hit.providerName.trim() == availKey) {
+        unawaited(_resolveProviderDisplayName(availKey));
+      }
+    }
   }
 
   void _seedPreferredCandidate() {
@@ -582,7 +674,10 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       var changed = false;
       _searchedSources++;
       if (ev.kind == SearchEventKind.hit && ev.items.isNotEmpty) {
-        final ranked = rankItemsByTitleDesc(keyword, ev.items);
+        final relevantItems = ev.items
+            .where((item) => isRelevantWorkMatch(keyword, item.title))
+            .toList(growable: false);
+        final ranked = rankItemsByTitleDesc(keyword, relevantItems);
         for (final hit in ranked.take(2)) {
           final (provider, mediaId) = _splitMediaKey(hit.id, ev.provider);
           if (provider.isEmpty || mediaId.isEmpty) continue;
@@ -1090,19 +1185,37 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     return widget.item.title.trim();
   }
 
-  String? get _effectiveCover {
-    final resolved = firstNonEmptyCover([
-      widget.item.cover,
-      _selectedDetail?.cover,
-      _selectedCandidate?.cover,
-      _matchedHistory?.cover,
-      _matchedProgress?.cover,
+  List<String> get _coverCandidates {
+    final seen = <String>{};
+    final ordered = <String>[];
+    void addCandidate(String? raw) {
+      final clean = WorkCoverCache.firstNonEmpty([raw]);
+      if (clean != null && seen.add(clean)) {
+        ordered.add(clean);
+      }
+    }
+
+    addCandidate(widget.item.cover);
+    addCandidate(_selectedDetail?.cover);
+    addCandidate(_selectedCandidate?.cover);
+    for (final candidate in _sortedCandidates) {
+      addCandidate(candidate.cover);
+    }
+    addCandidate(_matchedHistory?.cover);
+    addCandidate(_matchedProgress?.cover);
+    addCandidate(
       WorkCoverCache.lookup(
         provider: _selectedCandidate?.provider ?? widget.preferProvider,
         id: _selectedCandidate?.mediaId ?? widget.item.id,
         title: _effectiveTitle,
       ),
-    ]);
+    );
+    return ordered;
+  }
+
+  String? get _effectiveCover {
+    final candidates = _coverCandidates;
+    final resolved = candidates.isEmpty ? null : candidates.first;
     if (resolved != null) {
       WorkCoverCache.remember(
         provider: _selectedCandidate?.provider ?? widget.preferProvider,
@@ -1242,6 +1355,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     required bool isWide,
     required double horizontalPad,
   }) {
+    final coverCandidates = _coverCandidates;
     final cover = _effectiveCover ?? '';
     final posterWidth = isWide ? 168.0 : 112.0;
     final posterHeight = posterWidth * 1.5;
@@ -1258,20 +1372,19 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                   children: [
                     if (cover.isNotEmpty)
                       Opacity(
-                        opacity: isDark ? 0.36 : 0.22,
+                        opacity: isDark ? 0.46 : 0.44,
                         child: ImageFiltered(
                           imageFilter: dart_ui.ImageFilter.blur(
                             sigmaX: 26,
                             sigmaY: 26,
                           ),
-                          child: coverImage(
+                          child: _buildCoverChain(
                             context,
-                            url: cover,
-                            layoutWidth: 960,
-                            layoutHeight: 360,
-                            fit: BoxFit.cover,
-                            preferHighRes: true,
-                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                            urls: coverCandidates,
+                            index: 0,
+                            width: 960,
+                            height: 360,
+                            placeholder: () => const SizedBox.shrink(),
                           ),
                         ),
                       )
@@ -1302,10 +1415,10 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                           stops: const [0.0, 0.58, 1.0],
                           colors: [
                             colors.surface.withValues(
-                              alpha: isDark ? 0.42 : 0.60,
+                              alpha: isDark ? 0.30 : 0.22,
                             ),
                             colors.surface.withValues(
-                              alpha: isDark ? 0.80 : 0.88,
+                              alpha: isDark ? 0.72 : 0.62,
                             ),
                             colors.surface,
                           ],
@@ -1338,6 +1451,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                         ui.IconButton(
                           key: const ValueKey<String>('work-detail-back'),
                           tooltip: '返回',
+                          showFocusBorder: false,
                           onPressed: () => Navigator.of(context).maybePop(),
                           icon: Icon(
                             AppIcons.arrow_back,
@@ -1362,6 +1476,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                         ui.IconButton(
                           key: const ValueKey<String>('work-detail-refresh'),
                           tooltip: '重新检索播放源',
+                          showFocusBorder: false,
                           onPressed: () =>
                               unawaited(_startSearch(bypassCache: true)),
                           icon: Icon(
@@ -1378,8 +1493,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                       children: [
                         _buildPoster(
                           context,
-                          url: cover,
-                          fallbackUrl: widget.item.cover?.trim() ?? '',
+                          coverUrls: coverCandidates,
                           width: posterWidth,
                           height: posterHeight,
                           colors: colors,
@@ -1404,10 +1518,40 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     );
   }
 
+  Widget _buildCoverChain(
+    BuildContext context, {
+    required List<String> urls,
+    required int index,
+    required double width,
+    required double height,
+    required Widget Function() placeholder,
+  }) {
+    if (index >= urls.length) return placeholder();
+    final url = urls[index];
+    return KeyedSubtree(
+      key: ValueKey<String>('work-detail-cover-$index-$url'),
+      child: coverImage(
+        context,
+        url: url,
+        layoutWidth: width,
+        layoutHeight: height,
+        fit: BoxFit.cover,
+        preferHighRes: true,
+        errorBuilder: (_, _, _) => _buildCoverChain(
+          context,
+          urls: urls,
+          index: index + 1,
+          width: width,
+          height: height,
+          placeholder: placeholder,
+        ),
+      ),
+    );
+  }
+
   Widget _buildPoster(
     BuildContext context, {
-    required String url,
-    required String fallbackUrl,
+    required List<String> coverUrls,
     required double width,
     required double height,
     required ColorScheme colors,
@@ -1438,30 +1582,16 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         child: SizedBox(
           width: width,
           height: height,
-        child: url.isEmpty
-            ? placeholder()
-            : coverImage(
-                context,
-                url: url,
-                layoutWidth: width,
-                layoutHeight: height,
-                fit: BoxFit.cover,
-                preferHighRes: true,
-                errorBuilder: (_, _, _) {
-                  if (fallbackUrl.isNotEmpty && fallbackUrl != url) {
-                    return coverImage(
-                      context,
-                      url: fallbackUrl,
-                      layoutWidth: width,
-                      layoutHeight: height,
-                      fit: BoxFit.cover,
-                      preferHighRes: true,
-                      errorBuilder: (_, _, _) => placeholder(),
-                    );
-                  }
-                  return placeholder();
-                },
-              ),
+          child: coverUrls.isEmpty
+              ? placeholder()
+              : _buildCoverChain(
+                  context,
+                  urls: coverUrls,
+                  index: 0,
+                  width: width,
+                  height: height,
+                  placeholder: placeholder,
+                ),
         ),
       ),
     );
@@ -1750,7 +1880,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        key: ValueKey<String>('work-detail-source-${candidate.provider}'),
+        key: ValueKey<String>('work-detail-source-${candidate.availabilityKey}'),
         borderRadius: BorderRadius.circular(8),
         onTap: () => unawaited(_selectCandidate(candidate)),
         child: Container(
@@ -1825,7 +1955,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                   if (needsPanLogin) ...[
                     Container(
                       key: ValueKey<String>(
-                        'work-detail-pan-login-hint-${candidate.provider}',
+                        'work-detail-pan-login-hint-${candidate.availabilityKey}',
                       ),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 4,

@@ -5389,6 +5389,7 @@ class _ShellPageState extends State<ShellPage>
           key: _searchKey,
           isTv: Device.isTv,
           onOpenDetail: _openDetail,
+          onOpenAggregatedWork: _openSearchAggregatedWork,
         );
       /*
        * ★ task-3 ⑲「已缓存」页（Owner 要的「底部已缓存页 + 封面 + 缓存了多少」）
@@ -6077,6 +6078,25 @@ class _ShellPageState extends State<ShellPage>
         .whenComplete(() {
           if (gen == _playerOpenGen) _playerOpen = false;
         });
+  }
+
+  void _openSearchAggregatedWork(
+    MediaItem item,
+    List<SearchHit> initialHits,
+  ) {
+    debugPrint(
+      '[NAV] 搜索聚合作品直进影视详情: ${item.id} (${item.title}), '
+      'sources=${initialHits.length}',
+    );
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => WorkSourceDetailPage(
+          item: item,
+          initialHits: initialHits,
+          onPlayEpisode: _pushResolvedPlayer,
+        ),
+      ),
+    );
   }
 
   void _openHomeWork(

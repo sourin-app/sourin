@@ -1633,9 +1633,58 @@ class _DetailPageState extends State<DetailPage> {
   /// ```
   /// ⚠️ 用 `oldWidget.currentEpisodeId != widget.currentEpisodeId` 判"变了"，
   ///    **不能**只判"非 null"—— 否则每次父级 rebuild（很频繁）都会滚一次。
+  /// 已确认加载失败的封面 URL 集合，用于封面卡片与顶部氛围背景同步切换到下一个有效候选。
+  final Set<String> _failedCoverUrls = <String>{};
+
+  List<String> _coverCandidatesFor(MediaDetail? d) {
+    final seen = <String>{};
+    final out = <String>[];
+    void add(String? raw) {
+      final clean = raw?.trim() ?? '';
+      if (clean.isNotEmpty && seen.add(clean)) {
+        out.add(clean);
+      }
+    }
+
+    add(d?.cover);
+    add(widget.fallbackCover);
+    for (final cached in WorkCoverCache.lookupAll(
+      provider: widget.provider,
+      id: widget.id,
+      title: d?.title ?? widget.localTitle,
+    )) {
+      add(cached);
+    }
+    return out;
+  }
+
+  List<String> _remainingCoverCandidatesFor(MediaDetail? d) => <String>[
+    for (final url in _coverCandidatesFor(d))
+      if (!_failedCoverUrls.contains(url)) url,
+  ];
+
+  String? _activeCoverFor(MediaDetail? d) {
+    final remaining = _remainingCoverCandidatesFor(d);
+    return remaining.isEmpty ? null : remaining.first;
+  }
+
+  void _markCoverFailed(String url) {
+    final clean = url.trim();
+    if (clean.isEmpty || !_failedCoverUrls.add(clean)) return;
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
   @override
   void didUpdateWidget(covariant DetailPage old) {
     super.didUpdateWidget(old);
+    if (old.provider != widget.provider ||
+        old.id != widget.id ||
+        old.fallbackCover != widget.fallbackCover) {
+      _failedCoverUrls.clear();
+    }
     if (old.playbackProgress != widget.playbackProgress) {
       old.playbackProgress?.removeListener(_observePlaybackProgress);
       _playbackGeneration = -1;
@@ -3160,16 +3209,7 @@ class _DetailPageState extends State<DetailPage> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final ambientCover = WorkCoverCache.firstNonEmpty([
-      _detail?.cover,
-      widget.fallbackCover,
-      if (_detail != null)
-        WorkCoverCache.lookup(
-          provider: widget.provider,
-          id: widget.id,
-          title: _detail!.title,
-        ),
-    ]);
+    final ambientCover = _activeCoverFor(_detail);
 
     /*
      * ★ task-58：合并页里**不画 Scaffold/SafeArea**
@@ -3287,31 +3327,40 @@ class _DetailPageState extends State<DetailPage> {
             children: [
               if (hasCover)
                 Opacity(
-                  opacity: isDark ? 0.34 : 0.20,
+                  opacity: isDark ? 0.46 : 0.44,
                   child: ImageFiltered(
                     imageFilter: dart_ui.ImageFilter.blur(
-                      sigmaX: 24,
-                      sigmaY: 24,
+                      sigmaX: 28,
+                      sigmaY: 28,
                     ),
-                    child: _Cover._isLocalCover(cover)
-                        ? Image.file(
-                            File(cover),
-                            fit: BoxFit.cover,
-                            cacheHeight: coverDecodeHeightFor(
+                    child: KeyedSubtree(
+                      key: ValueKey<String>('ambient:$cover'),
+                      child: _Cover._isLocalCover(cover)
+                          ? Image.file(
+                              File(cover),
+                              fit: BoxFit.cover,
+                              cacheHeight: coverDecodeHeightFor(
+                                context,
+                                layoutWidth: 480,
+                                layoutHeight: blurH,
+                              ),
+                              errorBuilder: (_, _, _) {
+                                _markCoverFailed(cover);
+                                return const SizedBox.shrink();
+                              },
+                            )
+                          : coverImage(
                               context,
+                              url: cover,
                               layoutWidth: 480,
                               layoutHeight: blurH,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) {
+                                _markCoverFailed(cover);
+                                return const SizedBox.shrink();
+                              },
                             ),
-                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                          )
-                        : coverImage(
-                            context,
-                            url: cover,
-                            layoutWidth: 480,
-                            layoutHeight: blurH,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                          ),
+                    ),
                   ),
                 )
               else
@@ -3338,10 +3387,10 @@ class _DetailPageState extends State<DetailPage> {
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    stops: const [0.0, 0.58, 1.0],
+                    stops: const [0.0, 0.56, 1.0],
                     colors: [
-                      colors.surface.withValues(alpha: isDark ? 0.42 : 0.60),
-                      colors.surface.withValues(alpha: isDark ? 0.80 : 0.88),
+                      colors.surface.withValues(alpha: isDark ? 0.30 : 0.22),
+                      colors.surface.withValues(alpha: isDark ? 0.72 : 0.62),
                       colors.surface,
                     ],
                   ),
@@ -3629,6 +3678,7 @@ class _DetailPageState extends State<DetailPage> {
          *    传入 compactHeader，仅复用 138px 封面，给固定头部下方的选集留高；
          *    并排结构及 `_Info` 的内部结构保持（见 `_Info` 的文档）。
          */
+        final coverCandidates = _remainingCoverCandidatesFor(d);
         if (w < kHeaderCompactMax) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -3637,6 +3687,8 @@ class _DetailPageState extends State<DetailPage> {
                 detail: d,
                 width: 112,
                 fallbackCover: widget.fallbackCover,
+                candidates: coverCandidates,
+                onCoverFailed: _markCoverFailed,
               ),
               const SizedBox(height: Sp.x4),
               info(),
@@ -3669,6 +3721,8 @@ class _DetailPageState extends State<DetailPage> {
                     detail: d,
                     width: coverW,
                     fallbackCover: widget.fallbackCover,
+                    candidates: coverCandidates,
+                    onCoverFailed: _markCoverFailed,
                   ),
                   SizedBox(width: w >= 420 ? Sp.x4 : Sp.x4),
                   // ★ 只有"标题 + 徽章"跟着封面并排
@@ -3690,6 +3744,8 @@ class _DetailPageState extends State<DetailPage> {
               detail: d,
               width: widget.compactHeader ? 138.0 : 212.0,
               fallbackCover: widget.fallbackCover,
+              candidates: coverCandidates,
+              onCoverFailed: _markCoverFailed,
             ),
             const SizedBox(width: Sp.x6),
             Expanded(child: info()),
@@ -4697,11 +4753,13 @@ List<String> _metaFallbackBadges(Map<String, dynamic> meta) {
   ];
 }
 
-class _Cover extends StatelessWidget {
+class _Cover extends StatefulWidget {
   const _Cover({
     required this.detail,
     required this.width,
     this.fallbackCover,
+    this.candidates,
+    this.onCoverFailed,
   });
 
   /// 这个封面是**本地文件**还是**网络 URL**
@@ -4740,71 +4798,104 @@ class _Cover extends StatelessWidget {
   final double width;
   final String? fallbackCover;
 
+  /// 已过滤失败项的候选封面列表；为 null 时由本组件按 detail.cover + fallbackCover + 缓存组装。
+  final List<String>? candidates;
+  final ValueChanged<String>? onCoverFailed;
+
+  @override
+  State<_Cover> createState() => _CoverState();
+}
+
+class _CoverState extends State<_Cover> {
+  final Set<String> _localFailed = <String>{};
+
+  @override
+  void didUpdateWidget(covariant _Cover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.detail.id != widget.detail.id ||
+        oldWidget.detail.cover != widget.detail.cover ||
+        oldWidget.fallbackCover != widget.fallbackCover) {
+      _localFailed.clear();
+    }
+  }
+
+  List<String> _effectiveCandidates() {
+    if (widget.candidates != null) {
+      return <String>[
+        for (final url in widget.candidates!)
+          if (!_localFailed.contains(url)) url,
+      ];
+    }
+    final seen = <String>{};
+    final out = <String>[];
+    void add(String? raw) {
+      final clean = raw?.trim() ?? '';
+      if (clean.isNotEmpty && seen.add(clean) && !_localFailed.contains(clean)) {
+        out.add(clean);
+      }
+    }
+
+    add(widget.detail.cover);
+    add(widget.fallbackCover);
+    for (final cached in WorkCoverCache.lookupAll(title: widget.detail.title)) {
+      add(cached);
+    }
+    return out;
+  }
+
+  void _handleFailed(String source) {
+    widget.onCoverFailed?.call(source);
+    if (!_localFailed.add(source) || !mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    /*
-     * ★ 2026-10-01 那次修法的**漏接点**就在这里（Owner 报「详情区封面糊」）。
-     *
-     * 卡片是 2:3 竖版（`AspectRatio` 用的就是 `AppMetrics.posterAspect`
-     * = 2/3 = 宽/高 ⇒ 下面这个高与布局**同源**），而 某视频站封面是 16:9
-     * 横版（实测 2560×1440）⇒ `BoxFit.cover` 在源图比目标框更宽时**按
-     * 高度放大**，只按宽度解码（`coverDecodeWidth`）会让水平方向被拉
-     * 2.68 倍 ⇒ 糊。首页 `poster_card.dart` 早就改传 `layoutHeight`
-     * （`cover_image.dart` 的 doc 逐字记着这件事），只有这里漏了。
-     *
-     * ⚠️ **两条分支必须用同一个 `h`** —— Owner 原话「应该用同一张或同一
-     *    尺寸，而不是产生差异」：本地 `Image.file` 与网络 `coverImage`
-     *    若各算各的，就又造出一种新的不一致。
-     */
-    final coverH = width / AppMetrics.posterAspect;
-    final primaryCover = detail.cover?.trim();
-    final backupCover = fallbackCover?.trim();
-    final effectivePrimary =
-        (primaryCover != null && primaryCover.isNotEmpty)
-        ? primaryCover
-        : ((backupCover != null && backupCover.isNotEmpty) ? backupCover : null);
-    final secondaryFallback =
-        (primaryCover != null &&
-            primaryCover.isNotEmpty &&
-            backupCover != null &&
-            backupCover.isNotEmpty &&
-            backupCover != primaryCover)
-        ? backupCover
-        : null;
-    Widget initialPlaceholder() => Center(
-      child: Text(
-        detail.title.isEmpty ? '?' : detail.title.characters.first,
-        style: TextStyle(
-          fontSize: FontSizes.display * 0.6,
-          color: colors.onSurfaceVariant.withValues(alpha: 0.5),
-        ),
-      ),
-    );
-    Widget buildCoverLayer(String source, {Widget? fallback}) {
-      if (_isLocalCover(source)) {
+    final coverH = widget.width / AppMetrics.posterAspect;
+    final candidates = _effectiveCandidates();
+    final activeCover = candidates.isEmpty ? null : candidates.first;
+
+    Widget buildCoverLayer(String source) {
+      if (_Cover._isLocalCover(source)) {
         return Image.file(
           File(source),
+          key: ValueKey<String>('detail-cover:$source'),
           fit: BoxFit.cover,
           cacheHeight: coverDecodeHeightFor(
             context,
-            layoutWidth: width,
+            layoutWidth: widget.width,
             layoutHeight: coverH,
           ),
-          errorBuilder: (_, __, ___) => fallback ?? initialPlaceholder(),
+          errorBuilder: (_, __, ___) {
+            _handleFailed(source);
+            return _DetailCoverArtPlaceholder(
+              title: widget.detail.title,
+              width: widget.width,
+            );
+          },
         );
       }
       return coverImage(
         context,
         url: source,
-        layoutWidth: width,
+        layoutWidth: widget.width,
         layoutHeight: coverH,
         fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => fallback ?? initialPlaceholder(),
+        errorBuilder: (_, __, ___) {
+          _handleFailed(source);
+          return _DetailCoverArtPlaceholder(
+            title: widget.detail.title,
+            width: widget.width,
+          );
+        },
       );
     }
+
     return SizedBox(
-      width: width,
+      width: widget.width,
       child: AspectRatio(
         aspectRatio: AppMetrics.posterAspect,
         child: DecoratedBox(
@@ -4834,18 +4925,146 @@ class _Cover extends StatelessWidget {
                     alpha: AppColors.posterPlaceholderAlpha,
                   ),
                 ),
-                if (effectivePrimary != null)
-                  buildCoverLayer(
-                    effectivePrimary,
-                    fallback: secondaryFallback != null
-                        ? buildCoverLayer(secondaryFallback)
-                        : null,
+                if (activeCover != null)
+                  KeyedSubtree(
+                    key: ValueKey<String>('cover-slot:$activeCover'),
+                    child: buildCoverLayer(activeCover),
                   )
                 else
-                  initialPlaceholder(),
+                  _DetailCoverArtPlaceholder(
+                    title: widget.detail.title,
+                    width: widget.width,
+                  ),
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 详情页封面缺失或全部候选封面均加载失败时的柔和渐变占位（与 PosterCard 视觉统一）。
+class _DetailCoverArtPlaceholder extends StatelessWidget {
+  const _DetailCoverArtPlaceholder({
+    required this.title,
+    required this.width,
+  });
+
+  final String title;
+  final double width;
+
+  static const _hues = <double>[
+    210, // 雾蓝
+    190, // 青灰
+    162, // 松石
+    252, // 暮紫
+    32, // 暖砂
+    8, // 赭红
+    126, // 苔绿
+    228, // 烟靛
+  ];
+
+  static int _stableHash(String text) {
+    var hash = 2166136261;
+    for (final unit in text.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 16777619) & 0x7fffffff;
+    }
+    return hash;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cleanTitle = title.trim();
+    final hue = _hues[
+        _stableHash(cleanTitle.isEmpty ? 'poster' : cleanTitle) % _hues.length];
+    final nextHue = (hue + 22) % 360;
+
+    final topColor = isDark
+        ? HSLColor.fromAHSL(1, hue, 0.24, 0.19).toColor()
+        : HSLColor.fromAHSL(1, hue, 0.26, 0.92).toColor();
+    final bottomColor = isDark
+        ? HSLColor.fromAHSL(1, nextHue, 0.20, 0.13).toColor()
+        : HSLColor.fromAHSL(1, nextHue, 0.20, 0.85).toColor();
+    final accentColor = isDark
+        ? HSLColor.fromAHSL(1, hue, 0.34, 0.76).toColor()
+        : HSLColor.fromAHSL(1, hue, 0.32, 0.34).toColor();
+    final borderColor = accentColor.withValues(alpha: isDark ? 0.22 : 0.18);
+    final badgeBg = accentColor.withValues(alpha: isDark ? 0.16 : 0.10);
+    final compact = width <= 80;
+
+    return DecoratedBox(
+      key: const ValueKey<String>('detail-cover-art-placeholder'),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [topColor, bottomColor],
+        ),
+        borderRadius: Radii.rLg,
+        border: Border.all(color: borderColor, width: 1),
+      ),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? Sp.x1 : Sp.x3,
+          vertical: compact ? Sp.x1 : Sp.x3,
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: badgeBg,
+                borderRadius: BorderRadius.circular(compact ? 8 : 12),
+                border: Border.all(
+                  color: accentColor.withValues(alpha: isDark ? 0.24 : 0.16),
+                  width: 0.8,
+                ),
+              ),
+              child: Padding(
+                padding: EdgeInsets.all(compact ? 5 : 8),
+                child: Icon(
+                  AppIcons.movie_outlined,
+                  size: compact ? 18 : Sp.x6,
+                  color: accentColor.withValues(alpha: isDark ? 0.85 : 0.78),
+                ),
+              ),
+            ),
+            if (cleanTitle.isNotEmpty) ...[
+              SizedBox(height: compact ? Sp.x1 : Sp.x3),
+              RichText(
+                key: const ValueKey<String>('detail-cover-placeholder-title'),
+                textAlign: TextAlign.center,
+                maxLines: compact ? 2 : 3,
+                overflow: TextOverflow.ellipsis,
+                text: TextSpan(
+                  text: cleanTitle,
+                  style: TextStyle(
+                    fontSize: compact ? 10 : FontSizes.cap,
+                    fontWeight: FontWeight.w600,
+                    height: 1.3,
+                    color: accentColor.withValues(alpha: isDark ? 0.90 : 0.88),
+                  ),
+                ),
+              ),
+              if (!compact) ...[
+                const SizedBox(height: Sp.x2),
+                SizedBox(
+                  width: 24,
+                  height: 2,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: accentColor.withValues(alpha: isDark ? 0.35 : 0.28),
+                      borderRadius: BorderRadius.circular(1),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ],
         ),
       ),
     );

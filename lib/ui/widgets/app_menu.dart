@@ -44,6 +44,8 @@ Future<T?> showAppMenu<T>({
   required RelativeRect position,
   required List<AppMenuItem<T>> items,
   T? initialValue,
+  double? maxHeight,
+  bool compact = false,
 }) async {
   if (items.isEmpty) return null;
   final navigator = Navigator.of(context, rootNavigator: true);
@@ -53,6 +55,8 @@ Future<T?> showAppMenu<T>({
       position: position,
       items: items,
       initialValue: initialValue,
+      maxHeight: maxHeight,
+      compact: compact,
       themes: InheritedTheme.capture(from: context, to: navigator.context),
     ),
   );
@@ -65,12 +69,16 @@ class _AppMenuRoute<T> extends PopupRoute<T> {
     required this.position,
     required this.items,
     required this.initialValue,
+    required this.maxHeight,
+    required this.compact,
     required this.themes,
   });
 
   final RelativeRect position;
   final List<AppMenuItem<T>> items;
   final T? initialValue;
+  final double? maxHeight;
+  final bool compact;
   final CapturedThemes themes;
 
   @override
@@ -92,6 +100,8 @@ class _AppMenuRoute<T> extends PopupRoute<T> {
       position: position,
       items: items,
       initialValue: initialValue,
+      maxHeight: maxHeight,
+      compact: compact,
       themes: themes,
     ),
   );
@@ -102,11 +112,15 @@ class _AppMenuPopup<T> extends StatefulWidget {
     required this.position,
     required this.items,
     required this.initialValue,
+    required this.maxHeight,
+    required this.compact,
     required this.themes,
   });
   final RelativeRect position;
   final List<AppMenuItem<T>> items;
   final T? initialValue;
+  final double? maxHeight;
+  final bool compact;
   final CapturedThemes themes;
   @override
   State<_AppMenuPopup<T>> createState() => _AppMenuPopupState<T>();
@@ -205,6 +219,12 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
       kAppMenuConstraints.maxWidth,
       math.max(0.0, size.width - Sp.x4),
     );
+    final availableHeight = math.max(0.0, size.height - Sp.x4);
+    final defaultMaxHeight = math.min(360.0, size.height * 0.62);
+    final resolvedMaxHeight = math.min(
+      widget.maxHeight ?? defaultMaxHeight,
+      availableHeight,
+    );
     // RelativeRect already describes the requested menu top (some callers
     // intentionally move it under their button), so do not add button height.
     final anchor = Rect.fromLTRB(
@@ -256,6 +276,7 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
               anchor,
               alignment,
               Directionality.of(context),
+              resolvedMaxHeight,
             ),
             child: miuix.MiuixListPopupContent(
               popupContentSize: Size.zero,
@@ -286,7 +307,7 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
         width,
       ),
       enableWindowDim: false,
-      maxHeight: size.height,
+      maxHeight: resolvedMaxHeight,
       minWidth: math.min(kAppMenuConstraints.minWidth, width),
       onDismissRequest: _dismiss,
       onDismissFinished: () {
@@ -301,11 +322,13 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
   Widget _item(BuildContext context, int index) {
     final item = widget.items[index];
     final colors = Theme.of(context).colorScheme;
+    final selected =
+        widget.initialValue != null && item.value == widget.initialValue;
     final foreground = !item.enabled
         ? colors.onSurface.withValues(alpha: 0.38)
         : item.danger
         ? colors.error
-        : colors.onSurface;
+        : (widget.compact && selected ? colors.primary : colors.onSurface);
     final content =
         item.child ??
         Row(
@@ -319,25 +342,64 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
                 item.label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: FontSizes.sm, color: foreground),
+                style: TextStyle(
+                  fontSize: FontSizes.sm,
+                  color: foreground,
+                  fontWeight: widget.compact && selected
+                      ? FontWeight.w600
+                      : FontWeight.w400,
+                ),
               ),
             ),
           ],
         );
-    return Focus(
-      focusNode: _nodes[index],
-      autofocus: index == _initialIndex,
-      canRequestFocus: item.enabled,
-      onFocusChange: (_) {
-        if (mounted) setState(() {});
-      },
-      child: ExcludeFocus(
-        child: Semantics(
-          button: true,
-          enabled: item.enabled,
-          selected:
-              widget.initialValue != null && item.value == widget.initialValue,
-          child: miuix.MiuixBasicComponent(
+    final Widget rowChild = widget.compact
+        ? Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Sp.x1, vertical: 1),
+            child: miuix.MiuixPressable(
+              enabled: item.enabled,
+              heldDown: _nodes[index].hasFocus,
+              borderRadius: Radii.rSm,
+              onPressed: item.enabled ? () => _dismiss(item.value) : null,
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 36),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Sp.x3,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: selected
+                      ? colors.primary.withValues(alpha: 0.10)
+                      : Colors.transparent,
+                  borderRadius: Radii.rSm,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: DefaultTextStyle.merge(
+                        style: TextStyle(
+                          fontSize: FontSizes.sm,
+                          color: foreground,
+                          fontWeight: selected
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
+                        child: IconTheme.merge(
+                          data: IconThemeData(color: foreground, size: 16),
+                          child: content,
+                        ),
+                      ),
+                    ),
+                    if (selected) ...[
+                      const SizedBox(width: Sp.x2),
+                      Icon(AppIcons.check, size: 15, color: foreground),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          )
+        : miuix.MiuixBasicComponent(
             enabled: item.enabled,
             holdDownState: _nodes[index].hasFocus,
             insideMargin: const EdgeInsets.symmetric(
@@ -354,7 +416,21 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
                 ),
               ),
             ],
-          ),
+          );
+    return Focus(
+      focusNode: _nodes[index],
+      autofocus: index == _initialIndex,
+      canRequestFocus: item.enabled,
+      onFocusChange: (_) {
+        if (mounted) setState(() {});
+      },
+      child: ExcludeFocus(
+        child: Semantics(
+          button: true,
+          enabled: item.enabled,
+          selected: selected,
+          onTap: item.enabled ? () => _dismiss(item.value) : null,
+          child: rowChild,
         ),
       ),
     );
@@ -396,15 +472,24 @@ class _AppMenuPositionProvider implements miuix.MiuixPopupPositionProvider {
 }
 
 class _ReducedMenuLayout extends SingleChildLayoutDelegate {
-  const _ReducedMenuLayout(this.anchor, this.alignment, this.direction);
+  const _ReducedMenuLayout(
+    this.anchor,
+    this.alignment,
+    this.direction,
+    this.maxHeight,
+  );
   final Rect anchor;
   final miuix.MiuixPopupAlign alignment;
   final TextDirection direction;
+  final double maxHeight;
   @override
   BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
       BoxConstraints(
         maxWidth: math.max(0.0, constraints.maxWidth - Sp.x4),
-        maxHeight: math.max(0.0, constraints.maxHeight - Sp.x4),
+        maxHeight: math.min(
+          maxHeight,
+          math.max(0.0, constraints.maxHeight - Sp.x4),
+        ),
       );
   @override
   Offset getPositionForChild(Size size, Size childSize) =>
@@ -421,7 +506,8 @@ class _ReducedMenuLayout extends SingleChildLayoutDelegate {
   bool shouldRelayout(_ReducedMenuLayout oldDelegate) =>
       oldDelegate.anchor != anchor ||
       oldDelegate.alignment != alignment ||
-      oldDelegate.direction != direction;
+      oldDelegate.direction != direction ||
+      oldDelegate.maxHeight != maxHeight;
 }
 
 class AppMenuButton<T> extends StatelessWidget {

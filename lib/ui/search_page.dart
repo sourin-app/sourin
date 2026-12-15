@@ -70,7 +70,10 @@ import 'widgets/shelf_tabs.dart';
 import 'widgets/settings_kit.dart';
 import 'widgets/source_origin_badge.dart';
 import 'widgets/source_pan_badge.dart';
+import 'widgets/work_source_detail_page.dart' show SearchHit;
 import '../design/icons/app_icons.dart';
+
+export 'widgets/work_source_detail_page.dart' show SearchHit;
 
 /// 一个命中源的结果组：(provider 标识, 源显示名, 该源返回的条目)
 ///
@@ -248,13 +251,22 @@ List<SearchHitGroup> splitAggregateHit(
 
 /// 搜索页
 class SearchPage extends StatefulWidget {
-  const SearchPage({super.key, this.onOpenDetail, this.isTv = false});
+  const SearchPage({
+    super.key,
+    this.onOpenDetail,
+    this.onOpenAggregatedWork,
+    this.isTv = false,
+  });
 
   /// 点结果卡片 → 详情页
   ///
   /// ⚠️ 与首页一致：**必须跳详情页**而非直接开播放器，
   ///    否则多集内容无法选集、多源内容无法换源。
   final void Function(String provider, String id)? onOpenDetail;
+
+  /// 点「按作品聚合」卡片 → 影视详情页（携带已命中的全部聚合源直接选源与选集）。
+  final void Function(MediaItem item, List<SearchHit> initialHits)?
+      onOpenAggregatedWork;
 
   final bool isTv;
 
@@ -961,6 +973,65 @@ class SearchPageState extends State<SearchPage> {
     });
   }
 
+  void _openAggregatedWork(AggregatedSearchWork work) {
+    final primary = work.primaryItem;
+    final resolvedCover = WorkCoverCache.firstNonEmpty([
+      work.cover,
+      ...work.fallbackCovers,
+      primary.cover,
+      _resolveItemCovers(primary).cover,
+    ]);
+    final colon = primary.id.indexOf(':');
+    final primaryProvider = colon > 0
+        ? primary.id.substring(0, colon)
+        : work.primaryProvider;
+    final primaryRawId =
+        colon > 0 ? primary.id.substring(colon + 1) : primary.id;
+    if (resolvedCover != null) {
+      WorkCoverCache.remember(
+        provider: primaryProvider,
+        id: primaryRawId,
+        title: primary.title,
+        cover: resolvedCover,
+      );
+    }
+    for (final hit in work.hits) {
+      final hitCover = WorkCoverCache.firstNonEmpty([
+        hit.item.cover,
+        resolvedCover,
+      ]);
+      if (hitCover == null) continue;
+      final idx = hit.item.id.indexOf(':');
+      final hp = idx > 0 ? hit.item.id.substring(0, idx) : hit.provider;
+      final hid = idx > 0 ? hit.item.id.substring(idx + 1) : hit.item.id;
+      WorkCoverCache.remember(
+        provider: hp,
+        id: hid,
+        title: hit.item.title,
+        cover: hitCover,
+      );
+    }
+    final handler = widget.onOpenAggregatedWork;
+    if (handler != null) {
+      final representative =
+          resolvedCover != null && (primary.cover?.trim().isEmpty ?? true)
+              ? MediaItem(
+                  id: primary.id,
+                  title: primary.title,
+                  cover: resolvedCover,
+                  note: primary.note,
+                  year: primary.year,
+                  category: primary.category,
+                  badges: primary.badges,
+                  provider: primary.provider ?? work.primaryProvider,
+                )
+              : primary;
+      handler(representative, work.hits);
+      return;
+    }
+    _open(primary, cover: resolvedCover);
+  }
+
   void _open(MediaItem item, {String? cover}) {
     final i = item.id.indexOf(':');
     if (i < 0) return;
@@ -1303,7 +1374,7 @@ class SearchPageState extends State<SearchPage> {
                   subtitle: work.subtitle,
                   width: cellWidth,
                   titleLines: 1,
-                  onTap: () => _open(work.primaryItem, cover: work.cover),
+                  onTap: () => _openAggregatedWork(work),
                 );
               },
               childCount: works.length,
@@ -1583,6 +1654,7 @@ class AggregatedSearchWork {
     required this.releaseStatus,
     required this.badge,
     required this.subtitle,
+    this.hits = const <SearchHit>[],
   });
 
   final String normalizedTitle;
@@ -1596,6 +1668,7 @@ class AggregatedSearchWork {
   final String? releaseStatus;
   final String? badge;
   final String? subtitle;
+  final List<SearchHit> hits;
 }
 
 class _HitEntry {
@@ -1742,6 +1815,23 @@ List<AggregatedSearchWork> aggregateSearchHits(
       subtitle = null;
     }
 
+    final seenHitKeys = <String>{};
+    final orderedHits = <SearchHit>[];
+    void addHitEntry(_HitEntry e) {
+      final hitKey = '${e.provider}|${e.item.id}';
+      if (!seenHitKeys.add(hitKey)) return;
+      orderedHits.add((
+        provider: e.provider,
+        providerName: e.sourceName,
+        item: e.item,
+      ));
+    }
+
+    addHitEntry(best);
+    for (final e in entries) {
+      addHitEntry(e);
+    }
+
     works.add(
       AggregatedSearchWork(
         normalizedTitle: normTitle,
@@ -1757,6 +1847,7 @@ List<AggregatedSearchWork> aggregateSearchHits(
         releaseStatus: releaseStatus,
         badge: badge,
         subtitle: subtitle,
+        hits: List<SearchHit>.unmodifiable(orderedHits),
       ),
     );
   }

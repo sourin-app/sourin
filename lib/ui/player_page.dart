@@ -113,6 +113,7 @@ import '../core/batch_bind.dart';
 import '../core/danmaku.dart';
 import '../core/danmaku_binding_controls.dart';
 import '../core/device.dart';
+import '../core/live_quality.dart';
 import '../core/native_media_transport.dart';
 import '../core/playback_disk_cache.dart';
 import 'player/episode_line_selection.dart';
@@ -9461,6 +9462,18 @@ class _PlayerPageState extends State<PlayerPage>
   ///   画质档位，按「线路」想到的是源。**表一样、入口不同**是 外部视频站的形态。
   List<PopoverOption<String>> _qualityPopoverOptions() {
     final cur = _current;
+    if (_isLive) {
+      final entries = buildLiveQualityEntries(_streams);
+      return [
+        for (final e in entries)
+          PopoverOption<String>(
+            value: e.stream.url,
+            label: e.label,
+            hint: e.label,
+            checked: cur != null && cur.url == e.stream.url,
+          ),
+      ];
+    }
     return [
       for (final s in _streams)
         PopoverOption<String>(
@@ -9470,6 +9483,23 @@ class _PlayerPageState extends State<PlayerPage>
           checked: cur != null && cur.url == s.url,
         ),
     ];
+  }
+
+  String _currentQualityLabel() {
+    final cur = _current;
+    if (cur == null) return '';
+    if (_isLive) {
+      for (final entry in buildLiveQualityEntries(_streams)) {
+        if (entry.stream.url == cur.url) return entry.label;
+      }
+      return formatLiveQualityLabel(cur);
+    }
+    return cur.label ?? cur.quality ?? '';
+  }
+
+  List<StreamCandidate> _bottomBarStreams() {
+    if (!_isLive) return _streams;
+    return [for (final entry in buildLiveQualityEntries(_streams)) entry.stream];
   }
 
   void _pickStreamCandidate(StreamCandidate stream) {
@@ -9690,12 +9720,14 @@ class _PlayerPageState extends State<PlayerPage>
           //   （底栏 ⏭ 见 player_bottom_bar.dart:283-289，宿主接线见 :11305）。
           //   业主原话：「要求把「更多」菜单里的那一项删掉，只保留底栏上那个 ⏭」。
           //   ⚠️ 「上一集」**留着** —— 底栏没有 ⏮，它不重复。
-          if (_isLive && widget.onLiveChannels != null)
-            MoreMenuEntry(
-              label: '所有直播',
-              icon: AppIcons.live_tv,
-              onTap: _toggleLiveChannels,
-            ),
+        ]),
+      if (_isLive && widget.onLiveChannels != null)
+        MoreMenuGroup('直播', [
+          MoreMenuEntry(
+            label: '所有直播',
+            icon: AppIcons.live_tv,
+            onTap: _toggleLiveChannels,
+          ),
         ]),
     ];
   }
@@ -10042,14 +10074,22 @@ class _PlayerPageState extends State<PlayerPage>
     required DanmakuInfoSource primarySource,
     required int token,
     DanmakuBindingIdentity? bindingIdentity,
+    String? primaryError,
   }) async {
     final generation = _playSessionGen;
     final inputs = <DanmakuFeedInput>[
-      DanmakuFeedInput(
-        kind: primaryKind,
-        comments: primary,
-        detail: primaryDetail,
-      ),
+      if (primaryError != null && primaryError.isNotEmpty)
+        DanmakuFeedInput.failed(
+          kind: primaryKind,
+          error: primaryError,
+          detail: primaryDetail,
+        )
+      else
+        DanmakuFeedInput(
+          kind: primaryKind,
+          comments: primary,
+          detail: primaryDetail,
+        ),
     ];
 
     /*
@@ -10243,6 +10283,65 @@ class _PlayerPageState extends State<PlayerPage>
       case DanmakuSourceChannel.none:
         return DanmakuFeedChannel.biliSource;
     }
+  }
+
+  /// 当 dan-api 失败或无匹配时，容错尝试加载当前视频源插件自带弹幕，
+  /// 避免 dan-api 超时阻断插件自带弹幕渲染。
+  Future<bool> _tryFallbackToPluginDanmaku({
+    required int generation,
+    required int token,
+    required bool usingLocal,
+    required DanmakuLocalStatus localStatus,
+    required String primaryError,
+  }) async {
+    final pluginId = providerNameLookupId(
+      provider: _provider,
+      originProvider: widget.originProvider,
+    );
+    if (pluginId == null || pluginId.isEmpty) return false;
+    final primaryDetail = usingLocal
+        ? (localStatus.endpoint != null ? '自建服务' : '本机服务')
+        : 'dan-api';
+    final primarySource = usingLocal
+        ? (localStatus.endpoint != null
+              ? DanmakuInfoSource.selfHosted
+              : DanmakuInfoSource.localDanmaku)
+        : DanmakuInfoSource.service;
+    final agg = await _aggregateDanmaku(
+      primary: const <DanmakuComment>[],
+      primaryKind: DanmakuSourceChannel.imported,
+      primaryDetail: primaryDetail,
+      primarySource: primarySource,
+      primaryError: primaryError,
+      token: token,
+    );
+    if (!mounted ||
+        generation != _playSessionGen ||
+        token != _danmakuFetchToken) {
+      return true;
+    }
+    if (agg.comments.isEmpty) return false;
+    setState(() {
+      _danmakuComments = agg.comments;
+      _danmakuStatus = '插件弹幕 · ${agg.comments.length} 条';
+      _danmakuError = null;
+      _danmakuErrorAt = null;
+      _danmakuEmptyExpired = false;
+      _danmakuLoading = false;
+      _setDanmakuInfo(
+        source: primarySource,
+        detail: pluginId,
+        aggregate: agg,
+      );
+      _danmakuSettings = _danmakuSettings.copyWith(
+        loading: false,
+        clearError: true,
+        status: _danmakuStatus,
+      );
+    });
+    _armDanmakuBadgeExpiry(kDanmakuBadgeEmptyMs);
+    debugPrint('[DMK] dan-api 失败后容错载入插件弹幕：${agg.comments.length} 条');
+    return true;
   }
 
   Future<void> _loadDanmakuNamed(String fileName) async {
@@ -10743,6 +10842,21 @@ class _PlayerPageState extends State<PlayerPage>
           token != _danmakuFetchToken) {
         return;
       }
+      final fallbackOk = await _tryFallbackToPluginDanmaku(
+        generation: generation,
+        token: token,
+        usingLocal: usingLocal,
+        localStatus: localStatus,
+        primaryError: e is DanmakuNoMatch
+            ? '未找到匹配弹幕'
+            : (e.xErrorMessage.isNotEmpty ? e.xErrorMessage : e.message),
+      );
+      if (fallbackOk ||
+          !mounted ||
+          generation != _playSessionGen ||
+          token != _danmakuFetchToken) {
+        return;
+      }
       if (e is DanmakuNoMatch) {
         setState(() {
           _danmakuComments = const <DanmakuComment>[];
@@ -10882,8 +10996,22 @@ class _PlayerPageState extends State<PlayerPage>
           token != _danmakuFetchToken) {
         return;
       }
+      final friendly = userErrorText(e, fallback: '弹幕加载失败，请稍后重试');
+      final fallbackOk = await _tryFallbackToPluginDanmaku(
+        generation: generation,
+        token: token,
+        usingLocal: usingLocal,
+        localStatus: localStatus,
+        primaryError: friendly,
+      );
+      if (fallbackOk ||
+          !mounted ||
+          generation != _playSessionGen ||
+          token != _danmakuFetchToken) {
+        return;
+      }
       _armDanmakuBadgeExpiry();
-      final wrapped = DanmakuException(e.toString());
+      final wrapped = DanmakuException(friendly);
       setState(() {
         _danmakuComments = const <DanmakuComment>[];
         _danmakuStatus = '';
@@ -10896,7 +11024,7 @@ class _PlayerPageState extends State<PlayerPage>
           status: '',
         );
       });
-      _flash('弹幕失败：$e');
+      _flash('弹幕失败：$friendly');
     } finally {
       if (_danmakuServiceRequestToken == token) _danmakuServiceRequestToken = null;
     }
@@ -11209,7 +11337,8 @@ class _PlayerPageState extends State<PlayerPage>
       _flash('搜索失败：${e.message}');
     } catch (e) {
       if (rejectStale()) return;
-      final wrapped = DanmakuException(e.toString());
+      final friendly = userErrorText(e, fallback: '弹幕搜索失败，请稍后重试');
+      final wrapped = DanmakuException(friendly);
       setState(() {
         _danmakuSearchLoading = false;
         _danmakuSearchError = wrapped;
@@ -11221,7 +11350,7 @@ class _PlayerPageState extends State<PlayerPage>
           searchStale: false,
         );
       });
-      _flash('搜索失败：$e');
+      _flash('搜索失败：$friendly');
     }
   }
 
@@ -21178,13 +21307,12 @@ class _PlayerPageState extends State<PlayerPage>
                      * ★★★ 2026-10-09（Owner 第 12 条）popover / 「更多」入口数据
                      */
                         popover: _popover,
-                        streams: _streams,
+                        streams: _bottomBarStreams(),
                         currentStream: _current,
                         onPickStream: _pickStreamCandidate,
                         qualityOptions: _qualityPopoverOptions(),
                         onPickQuality: _pickQualityByLabel,
-                        currentQuality:
-                            _current?.label ?? _current?.quality ?? '',
+                        currentQuality: _currentQualityLabel(),
                         lineOptions: [
                           for (final flag in _flagsOf(_episodes))
                             PopoverOption<String>(
@@ -26036,6 +26164,7 @@ class _TopBar extends StatelessWidget {
                     ui.IconButton(
                       key: backArrowKey,
                       onPressed: onBack,
+                      showFocusBorder: false,
                       icon: const Icon(
                         AppIcons.arrow_back,
                         color: Colors.white,
@@ -26232,6 +26361,7 @@ class _TopBar extends StatelessWidget {
                     if (onHints != null)
                       ui.IconButton(
                         onPressed: onHints,
+                        showFocusBorder: false,
                         icon: const Icon(
                           AppIcons.keyboard_outlined,
                           color: Colors.white,
@@ -27389,6 +27519,9 @@ class _BottomBar extends StatelessWidget {
       onToggleFullscreen: onToggleFullscreen,
       hasEpisodes: hasEpisodes,
       onEpisodes: onEpisodes,
+      hasLiveChannels: hasLiveChannels,
+      onLiveChannels: onLiveChannels,
+      liveChannelsOpen: liveChannelsOpen,
       showEpisodeNav: showEpisodeNav,
       hasNext: hasNext,
       onNext: onNext,

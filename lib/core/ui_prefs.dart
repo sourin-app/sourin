@@ -153,7 +153,7 @@ class UiPrefs {
   /// 为什么：用户快速切几个播放源会触发多次写。
   /// 每次都落盘是浪费（且可能写坏 —— 两个异步写重叠）。
   static void _flushSoon() {
-    if (_pending != null || _writing != null) return;
+    if (_file == null || _pending != null || _writing != null) return;
     _pending = Timer(const Duration(milliseconds: 300), () {
       _pending = null;
       unawaited(flush());
@@ -409,6 +409,83 @@ class UiPrefs {
     );
   }
 
+  static const livePinnedChannelsKey = 'live_pinned_channels';
+
+  static List<LiveChannelRef> livePinnedChannels() {
+    final raw = _data[livePinnedChannelsKey];
+    if (raw == null || raw.isEmpty) return <LiveChannelRef>[];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return <LiveChannelRef>[];
+      final seen = <String>{};
+      final out = <LiveChannelRef>[];
+      for (final item in decoded) {
+        final ref = LiveChannelRef.tryParse(item);
+        if (ref != null && seen.add(ref.key)) {
+          out.add(ref);
+        }
+      }
+      return out;
+    } catch (e) {
+      debugLog('直播置顶解析失败（按空处理）: $e');
+      return <LiveChannelRef>[];
+    }
+  }
+
+  static void setLivePinnedChannels(List<LiveChannelRef> channels) {
+    final seen = <String>{};
+    final deduped = <LiveChannelRef>[];
+    for (final ref in channels) {
+      if (ref.provider.isEmpty || ref.channelId.isEmpty) continue;
+      if (seen.add(ref.key)) deduped.add(ref);
+    }
+    if (deduped.isEmpty) {
+      remove(livePinnedChannelsKey);
+      return;
+    }
+    set(
+      livePinnedChannelsKey,
+      jsonEncode([for (final r in deduped) r.toJson()]),
+    );
+  }
+
+  static bool isLiveChannelPinned(LiveChannelRef ref) =>
+      livePinnedChannels().contains(ref);
+
+  static bool toggleLivePinnedChannel(LiveChannelRef ref) {
+    final current = livePinnedChannels();
+    final idx = current.indexOf(ref);
+    if (idx >= 0) {
+      current.removeAt(idx);
+      setLivePinnedChannels(current);
+      return false;
+    }
+    current.add(ref);
+    setLivePinnedChannels(current);
+    return true;
+  }
+
+  static const liveLastWatchedKey = 'live_last_watched';
+
+  static LiveLastWatched? liveLastWatched() {
+    final raw = _data[liveLastWatchedKey];
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      return LiveLastWatched.tryParse(jsonDecode(raw));
+    } catch (e) {
+      debugLog('上次观看直播解析失败（按空处理）: $e');
+      return null;
+    }
+  }
+
+  static void setLiveLastWatched(LiveLastWatched? value) {
+    if (value == null || value.provider.isEmpty || value.channelId.isEmpty) {
+      remove(liveLastWatchedKey);
+      return;
+    }
+    set(liveLastWatchedKey, jsonEncode(value.toJson()));
+  }
+
   // ══════════════════════════════════════════════════════════════════
   //  自建弹幕服务地址（T3 · dan-api 调研落地）
   // ══════════════════════════════════════════════════════════════════
@@ -590,6 +667,91 @@ class LiveChannelRef {
 
   @override
   String toString() => '$provider/$channelId';
+}
+
+class LiveLastWatched {
+  const LiveLastWatched({
+    required this.provider,
+    required this.channelId,
+    this.groupFilter,
+    this.sourceFilter,
+    this.sourceGroupFilter,
+  });
+
+  final String provider;
+  final String channelId;
+  final String? groupFilter;
+  final String? sourceFilter;
+  final String? sourceGroupFilter;
+
+  LiveChannelRef get ref => LiveChannelRef(provider, channelId);
+
+  Map<String, String> toJson() => {
+    'p': provider,
+    'c': channelId,
+    if (groupFilter != null && groupFilter!.isNotEmpty) 'g': groupFilter!,
+    if (sourceFilter != null && sourceFilter!.isNotEmpty) 's': sourceFilter!,
+    if (sourceGroupFilter != null && sourceGroupFilter!.isNotEmpty)
+      'sg': sourceGroupFilter!,
+  };
+
+  static LiveLastWatched? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final p = raw['p'];
+    final c = raw['c'];
+    if (p is! String || p.isEmpty) return null;
+    if (c is! String || c.isEmpty) return null;
+    String? readOpt(Object? v) => v is String && v.isNotEmpty ? v : null;
+    return LiveLastWatched(
+      provider: p,
+      channelId: c,
+      groupFilter: readOpt(raw['g']),
+      sourceFilter: readOpt(raw['s']),
+      sourceGroupFilter: readOpt(raw['sg']),
+    );
+  }
+
+  LiveLastWatched copyWith({
+    String? provider,
+    String? channelId,
+    String? groupFilter,
+    bool clearGroupFilter = false,
+    String? sourceFilter,
+    bool clearSourceFilter = false,
+    String? sourceGroupFilter,
+    bool clearSourceGroupFilter = false,
+  }) => LiveLastWatched(
+    provider: provider ?? this.provider,
+    channelId: channelId ?? this.channelId,
+    groupFilter: clearGroupFilter ? null : (groupFilter ?? this.groupFilter),
+    sourceFilter:
+        clearSourceFilter ? null : (sourceFilter ?? this.sourceFilter),
+    sourceGroupFilter: clearSourceGroupFilter
+        ? null
+        : (sourceGroupFilter ?? this.sourceGroupFilter),
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is LiveLastWatched &&
+      other.provider == provider &&
+      other.channelId == channelId &&
+      other.groupFilter == groupFilter &&
+      other.sourceFilter == sourceFilter &&
+      other.sourceGroupFilter == sourceGroupFilter;
+
+  @override
+  int get hashCode => Object.hash(
+    provider,
+    channelId,
+    groupFilter,
+    sourceFilter,
+    sourceGroupFilter,
+  );
+
+  @override
+  String toString() =>
+      'LiveLastWatched($provider/$channelId, group=$groupFilter, source=$sourceFilter, sourceGroup=$sourceGroupFilter)';
 }
 
 /// 轻量日志（这个文件不依赖 Flutter，所以用 print）

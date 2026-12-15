@@ -291,5 +291,81 @@ void main() {
       expect(singleSourceCard.fallbackCovers, ['https://b.example/santi.jpg']);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('点击按作品聚合卡片通过 onOpenAggregatedWork 传入代表作品与全部已命中聚合源', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      (String, String)? detailOpened;
+      MediaItem? openedWork;
+      List<SearchHit>? openedHits;
+
+      await tester.pumpWidget(
+        _host(
+          SearchPage(
+            onOpenDetail: (p, id) => detailOpened = (p, id),
+            onOpenAggregatedWork: (item, hits) {
+              openedWork = item;
+              openedHits = hits;
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final st = tester.state<SearchPageState>(find.byType(SearchPage));
+      st.debugSetProviderCount(3);
+      st.debugBeginSearch('三体');
+      await tester.pump();
+
+      st.debugFeedHit(
+        _hit('src-a', '电影天堂', const [
+          MediaItem(
+            id: 'src-a:101',
+            title: '三体',
+            cover: 'https://a.example/santi.jpg',
+          ),
+        ]),
+      );
+      st.debugFeedHit(
+        _hit('src-b', '极速影院', const [
+          MediaItem(
+            id: 'src-b:202',
+            title: '《三体》(2023) [1080P]',
+            cover: 'https://b.example/santi.jpg',
+          ),
+        ]),
+      );
+      st.debugFeedHit(
+        _hit('src-c', '蓝光影库', const [
+          MediaItem(id: 'src-c:303', title: '三体', cover: ''),
+        ]),
+      );
+      st.debugEndSearch();
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byWidgetPredicate((w) => w is PosterCard && w.title == '三体'),
+      );
+      await tester.pump();
+
+      expect(detailOpened, isNull);
+      expect(openedWork, isNotNull);
+      expect(openedWork!.id, 'src-a:101');
+      expect(openedHits, isNotNull);
+      expect(openedHits!.length, 3);
+      expect(
+        openedHits!.map((h) => h.provider).toList(),
+        ['src-a', 'src-c', 'src-b'],
+      );
+      expect(
+        WorkCoverCache.lookup(provider: 'src-c', id: '303', title: '三体'),
+        'https://a.example/santi.jpg',
+      );
+      expect(tester.takeException(), isNull);
+    });
   });
 }

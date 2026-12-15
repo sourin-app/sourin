@@ -216,3 +216,111 @@ List<T> stableRankDesc<T>(List<T> src, double Function(T) scoreOf) {
   });
   return <T>[for (final i in order) src[i]];
 }
+
+final RegExp _kPunctuationAndSpace = RegExp(
+  r'[\s\p{P}\p{S}]+',
+  unicode: true,
+);
+
+final RegExp _kCoreModifierPattern = RegExp(
+  r'第[一二三四五六七八九十百零\d]+[季部期集话回弹]'
+  r'|season\s*\d+'
+  r'|(?<![a-z0-9])s0?\d{1,2}(?![a-z0-9])'
+  r'|(?<![a-z0-9])(?:part|vol\.?)\s*\d+(?![a-z0-9])'
+  r'|(?<![a-z0-9])(?:the\s+movie|ova|oad|ona|sp|tv|movie|film|uhd|hdr|bluray|blu-?ray|remux|web-?dl|4k|2k|2160p|1080p|720p|480p|hd|bd|tc|ts|cam)(?![a-z0-9])'
+  r'|剧场版|电影版|大电影|电影|动画版|动画|动漫版|动漫|电视版|剧版|真人版|舞台剧'
+  r'|番外篇|番外|特别篇|完结篇|前篇|后篇|上篇|下篇'
+  r'|蓝光版|蓝光|超清版|超清|高清版|高清|标清|枪版'
+  r'|国语版|国语|粤语版|粤语|日语版|日语|英语版|英语|原声版|中文字幕|中字|双语'
+  r'|未删减版|未删减|无删减版|无删减|加长纪念版|加长版|纪念版|重制版|重置版|导演剪辑版|剪辑版|修复版|精编版|完整版'
+  r'|全\d+[集话期]|更新至\d+[集话期]?|全集',
+  caseSensitive: false,
+);
+
+final RegExp _kYearTokenPattern = RegExp(r'(?<!\d)(?:19|20)\d{2}(?!\d)');
+
+final RegExp _kUncutTagPattern = RegExp(r'(?:未|无|不)删减');
+
+final List<RegExp> _kNonFeatureClipPatterns = <RegExp>[
+  RegExp('删减片段'),
+  RegExp('删减'),
+  RegExp('片段'),
+  RegExp('预告'),
+  RegExp('花絮'),
+  RegExp('幕后'),
+  RegExp('混剪'),
+  RegExp('解说'),
+  RegExp('反应'),
+  RegExp('试看'),
+  RegExp('宣发'),
+  RegExp('特辑'),
+  RegExp('彩蛋'),
+  RegExp('手书'),
+  RegExp('鬼畜'),
+  RegExp('吐槽'),
+  RegExp('盘点'),
+  RegExp('速看'),
+  RegExp('几分钟看完'),
+  RegExp(r'(?<![a-z0-9])reaction(?![a-z0-9])', caseSensitive: false),
+  RegExp(r'(?<![a-z0-9])cut(?![a-z0-9])', caseSensitive: false),
+  RegExp(r'(?<![a-z0-9])pv(?![a-z0-9])', caseSensitive: false),
+  RegExp(r'(?<![a-z0-9])cm(?![a-z0-9])', caseSensitive: false),
+  RegExp(r'(?<![a-z0-9])mv(?![a-z0-9])', caseSensitive: false),
+  RegExp(r'(?<![a-z0-9])mad(?![a-z0-9])', caseSensitive: false),
+  RegExp(r'(?<![a-z0-9])amv(?![a-z0-9])', caseSensitive: false),
+];
+
+/// 提取区分作品本身的核心片名（剔除剧场版/季数/清晰度/语言/版本后缀及标点空白）。
+String extractCoreWorkTitle(String title) {
+  final raw = title.trim();
+  if (raw.isEmpty) return '';
+  final strippedModifiers = raw.replaceAll(_kCoreModifierPattern, ' ');
+  final normalizedWithYear = strippedModifiers
+      .replaceAll(_kPunctuationAndSpace, '')
+      .toLowerCase();
+  final withoutYear = strippedModifiers
+      .replaceAll(_kYearTokenPattern, ' ')
+      .replaceAll(_kPunctuationAndSpace, '')
+      .toLowerCase();
+  if (withoutYear.isNotEmpty) return withoutYear;
+  return normalizedWithYear;
+}
+
+/// 判断候选标题是否包含非正片短视频噪声词（仅当目标片名本身不含该词时返回 true）。
+bool isNonFeatureClipTitle(String candidate, {required String target}) {
+  final cleanCand = candidate.trim().replaceAll(_kUncutTagPattern, '');
+  if (cleanCand.isEmpty) return false;
+  final cleanTarget = target.trim().replaceAll(_kUncutTagPattern, '');
+  for (final pattern in _kNonFeatureClipPatterns) {
+    if (pattern.hasMatch(cleanCand) && !pattern.hasMatch(cleanTarget)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// 判断搜索候选是否与目标作品正片相关，过滤无关泛词误匹配与非正片短视频噪声。
+bool isRelevantWorkMatch(String target, String candidate) {
+  final t = target.trim();
+  final c = candidate.trim();
+  if (t.isEmpty || c.isEmpty) return false;
+  if (isNonFeatureClipTitle(c, target: t)) return false;
+
+  final coreTarget = extractCoreWorkTitle(t);
+  final coreCand = extractCoreWorkTitle(c);
+
+  if (titleSimilarity(t, c) >= 0.45 || titleCoverage(t, c) >= 0.75) {
+    if (coreTarget.isEmpty || coreCand.isEmpty) return true;
+    final sharesCore =
+        coreCand.contains(coreTarget) ||
+        coreTarget.contains(coreCand) ||
+        titleCoverage(coreTarget, coreCand) > 0 ||
+        titleSimilarity(coreTarget, coreCand) > 0;
+    if (sharesCore) return true;
+  }
+
+  if (coreTarget.isEmpty || coreCand.isEmpty) return false;
+  if (coreTarget.length >= 2 && coreCand.contains(coreTarget)) return true;
+  return titleCoverage(coreTarget, coreCand) >= 0.6 ||
+      titleSimilarity(coreTarget, coreCand) >= 0.45;
+}

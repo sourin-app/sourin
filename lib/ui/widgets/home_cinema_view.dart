@@ -50,12 +50,22 @@ final RegExp _kRatingPattern = RegExp(
   r'^(?:评分\s*[:：]\s*)?(10(?:\.0)?|[0-9](?:\.[0-9])?)\s*分?$',
 );
 
+enum _HeroRecommendSource { following, favorite, history, catalog }
+
 typedef _VisibleSectionEntry = ({String provider, Section section});
 typedef _HeroCandidate = ({
   MediaItem item,
   String sectionId,
   String sectionTitle,
-  bool fromHistory,
+  _HeroRecommendSource source,
+});
+typedef _HeroSignalSeed = ({
+  String key,
+  String provider,
+  String nativeId,
+  String title,
+  String auxText,
+  String kind,
 });
 
 /// Cinema-first home layout with a full-bleed clickable hero backdrop,
@@ -73,6 +83,8 @@ class HomeCinemaView extends StatefulWidget {
     required this.onRefresh,
     required this.onPickSourceAndPlay,
     this.fetchHeroBackdrop,
+    this.followingItems = const <Favorite>[],
+    this.favoriteItems = const <Favorite>[],
     this.watchHistory = const <HistoryEntry>[],
     this.autoRotateInterval = _kDefaultHeroRotateInterval,
     this.random,
@@ -97,6 +109,8 @@ class HomeCinemaView extends StatefulWidget {
   final Future<void> Function() onRefresh;
   final void Function(MediaItem item) onPickSourceAndPlay;
   final Future<String?> Function(String subjectId)? fetchHeroBackdrop;
+  final List<Favorite> followingItems;
+  final List<Favorite> favoriteItems;
   final List<HistoryEntry> watchHistory;
   final Duration autoRotateInterval;
   final math.Random? random;
@@ -123,7 +137,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
   final Set<String> _heroQueueIds = <String>{};
   int _heroQueueIndex = 0;
   int _heroTransitionDirection = 1;
-  bool _heroFromHistory = false;
+  _HeroRecommendSource _heroRecommendSource = _HeroRecommendSource.catalog;
   Timer? _rotateTimer;
   DateTime _rotateStartedAt = DateTime.now();
   int _rotateEpoch = 0;
@@ -265,54 +279,127 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
   static String _normalizeTitle(String raw) =>
       raw.trim().toLowerCase().replaceAll(_kTitleNormalizePattern, '');
 
-  List<HistoryEntry> _validWatchHistory() {
-    if (widget.watchHistory.isEmpty || widget.enabledSources.isEmpty) {
-      return const <HistoryEntry>[];
+  bool _isValidSignalProvider(
+    String provider,
+    Map<String, ProviderManifest> enabledById,
+  ) {
+    final manifest = enabledById[provider];
+    if (manifest == null) return false;
+    return !manifest.capabilities.catalogOnly &&
+        !_isDoubanSource(manifest.id, manifest.name);
+  }
+
+  Map<String, ProviderManifest> _enabledSourceMap() => <String, ProviderManifest>{
+    for (final s in widget.enabledSources) s.id: s,
+  };
+
+  List<_HeroSignalSeed> _validFavoriteSeeds(
+    List<Favorite> items, {
+    required bool requireFollowing,
+    required bool requireFavorited,
+  }) {
+    if (items.isEmpty || widget.enabledSources.isEmpty) {
+      return const <_HeroSignalSeed>[];
     }
-    final enabledById = <String, ProviderManifest>{
-      for (final s in widget.enabledSources) s.id: s,
-    };
-    final valid = <HistoryEntry>[];
-    for (final entry in widget.watchHistory) {
+    final enabledById = _enabledSourceMap();
+    final valid = <_HeroSignalSeed>[];
+    for (final entry in items) {
+      if (entry.deleted) continue;
+      if (requireFollowing && !entry.following) continue;
+      if (requireFavorited && !entry.favorited) continue;
       final provider = entry.provider.trim();
       final title = entry.title.trim();
       if (provider.isEmpty || title.isEmpty) continue;
-      final manifest = enabledById[provider];
-      if (manifest == null) continue;
-      if (manifest.capabilities.catalogOnly ||
-          _isDoubanSource(manifest.id, manifest.name)) {
-        continue;
-      }
-      valid.add(entry);
+      if (!_isValidSignalProvider(provider, enabledById)) continue;
+      final aux = [
+        entry.lastEpisodeTitle?.trim() ?? '',
+        entry.note?.trim() ?? '',
+      ].where((s) => s.isNotEmpty).join(' ');
+      valid.add((
+        key: entry.key.trim(),
+        provider: provider,
+        nativeId: entry.nativeId.trim(),
+        title: title,
+        auxText: aux,
+        kind: entry.kind.trim(),
+      ));
     }
     return valid;
   }
 
-  Set<String> _inferHistorySectionTags(List<HistoryEntry> history) {
-    final tags = <String>{};
-    for (final entry in history) {
+  List<_HeroSignalSeed> _validHistorySeeds() {
+    if (widget.watchHistory.isEmpty || widget.enabledSources.isEmpty) {
+      return const <_HeroSignalSeed>[];
+    }
+    final enabledById = _enabledSourceMap();
+    final valid = <_HeroSignalSeed>[];
+    for (final entry in widget.watchHistory) {
+      final provider = entry.provider.trim();
       final title = entry.title.trim();
-      final ep = entry.episodeTitle?.trim() ?? '';
-      final combined = '$title $ep';
+      if (provider.isEmpty || title.isEmpty) continue;
+      if (!_isValidSignalProvider(provider, enabledById)) continue;
+      valid.add((
+        key: entry.key.trim(),
+        provider: provider,
+        nativeId: entry.nativeId.trim(),
+        title: title,
+        auxText: entry.episodeTitle?.trim() ?? '',
+        kind: '',
+      ));
+    }
+    return valid;
+  }
+
+  Set<String> _inferSeedSectionTags(List<_HeroSignalSeed> seeds) {
+    final tags = <String>{};
+    for (final seed in seeds) {
+      final title = seed.title.trim();
+      final aux = seed.auxText.trim();
+      final kind = seed.kind.trim().toLowerCase();
+      final combined = '$title $aux';
       var matched = false;
-      if (_kVarietyPattern.hasMatch(combined)) {
+      if (kind.contains('variety') ||
+          kind.contains('综艺') ||
+          _kVarietyPattern.hasMatch(combined)) {
         tags.add('variety');
         matched = true;
       }
-      if (_kAnimePattern.hasMatch(combined)) {
+      if (kind.contains('anime') ||
+          kind.contains('cartoon') ||
+          kind.contains('动漫') ||
+          kind.contains('动画') ||
+          kind.contains('番剧') ||
+          _kAnimePattern.hasMatch(combined)) {
         tags.add('anime');
         matched = true;
       }
-      if (_kDocumentaryPattern.hasMatch(combined)) {
+      if (kind.contains('doc') ||
+          kind.contains('纪录') ||
+          kind.contains('纪实') ||
+          _kDocumentaryPattern.hasMatch(combined)) {
         tags.add('documentary');
         matched = true;
       }
-      if (_kEpisodePattern.hasMatch(combined)) {
+      if (kind.contains('movie') ||
+          kind.contains('film') ||
+          kind.contains('电影') ||
+          (aux.isNotEmpty && _kMovieEpisodePattern.hasMatch(aux))) {
+        tags.add('movie');
+        matched = true;
+      }
+      if (_kEpisodePattern.hasMatch(combined) ||
+          kind.contains('tv') ||
+          kind.contains('drama') ||
+          kind.contains('剧')) {
         tags.add('series');
         matched = true;
       }
-      if (!matched && (ep.isEmpty || _kMovieEpisodePattern.hasMatch(ep))) {
-        tags.add('movie');
+      if (!matched) {
+        if (kind == 'series') {
+          tags.add('series');
+        } else if (aux.isEmpty || _kMovieEpisodePattern.hasMatch(aux)) {
+          tags.add('movie');
+        }
       }
     }
     return tags;
@@ -348,70 +435,120 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
     };
   }
 
-  ({List<_HeroCandidate> candidates, bool fromHistory}) _collectHeroPool(
+  List<_HeroCandidate> _collectCandidatesForSeeds(
     List<_VisibleSectionEntry> sections,
+    List<_HeroSignalSeed> seeds,
+    _HeroRecommendSource source,
   ) {
+    if (seeds.isEmpty) return const <_HeroCandidate>[];
+    final seedTitles = <String>{};
+    final seedKeys = <String>{};
+    for (final seed in seeds) {
+      final norm = _normalizeTitle(seed.title);
+      if (norm.isNotEmpty) seedTitles.add(norm);
+      if (seed.key.isNotEmpty) seedKeys.add(seed.key);
+      if (seed.provider.isNotEmpty && seed.nativeId.isNotEmpty) {
+        seedKeys.add('${seed.provider}:${seed.nativeId}');
+      }
+    }
+
+    final inferredTags = _inferSeedSectionTags(seeds);
+    final matchedSectionIds = <String>{};
+    for (final entry in sections) {
+      final items = widget.itemsOf(entry.provider, entry.section.id);
+      final hasTitleHit = items.any(
+        (item) => seedTitles.contains(_normalizeTitle(item.title)),
+      );
+      final hasTagHit = inferredTags.any(
+        (tag) => _sectionMatchesTag(entry.section, tag),
+      );
+      if (hasTitleHit || hasTagHit) {
+        matchedSectionIds.add(entry.section.id);
+      }
+    }
+    if (matchedSectionIds.isEmpty) return const <_HeroCandidate>[];
+
+    final candidates = <_HeroCandidate>[];
+    final seenIds = <String>{};
+    final seenTitles = <String>{};
+    for (final entry in sections) {
+      if (!matchedSectionIds.contains(entry.section.id)) continue;
+      final items = widget.itemsOf(entry.provider, entry.section.id);
+      for (final item in items) {
+        if (item.note?.trim() == '目录') continue;
+        final normTitle = _normalizeTitle(item.title);
+        if (seedKeys.contains(item.id) ||
+            (normTitle.isNotEmpty && seedTitles.contains(normTitle))) {
+          continue;
+        }
+        if (!seenIds.add(item.id)) continue;
+        if (normTitle.isNotEmpty && !seenTitles.add(normTitle)) continue;
+        candidates.add((
+          item: item,
+          sectionId: entry.section.id,
+          sectionTitle: entry.section.title,
+          source: source,
+        ));
+      }
+    }
+    return candidates;
+  }
+
+  ({List<_HeroCandidate> candidates, _HeroRecommendSource source})
+      _collectHeroPool(List<_VisibleSectionEntry> sections) {
     if (sections.isEmpty) {
-      return (candidates: const <_HeroCandidate>[], fromHistory: false);
+      return (
+        candidates: const <_HeroCandidate>[],
+        source: _HeroRecommendSource.catalog,
+      );
     }
 
-    final validHistory = _validWatchHistory();
-    final watchedTitles = <String>{};
-    final watchedKeys = <String>{};
-    for (final entry in validHistory) {
-      final norm = _normalizeTitle(entry.title);
-      if (norm.isNotEmpty) watchedTitles.add(norm);
-      if (entry.key.trim().isNotEmpty) watchedKeys.add(entry.key.trim());
-      if (entry.provider.trim().isNotEmpty &&
-          entry.nativeId.trim().isNotEmpty) {
-        watchedKeys.add('${entry.provider.trim()}:${entry.nativeId.trim()}');
-      }
+    // 推荐降级优先级：追更 -> 收藏 -> 历史 -> 默认豆瓣全分类随机推荐。
+    final followingSeeds = _validFavoriteSeeds(
+      widget.followingItems,
+      requireFollowing: true,
+      requireFavorited: false,
+    );
+    final followingCandidates = _collectCandidatesForSeeds(
+      sections,
+      followingSeeds,
+      _HeroRecommendSource.following,
+    );
+    if (followingCandidates.isNotEmpty) {
+      return (
+        candidates: followingCandidates,
+        source: _HeroRecommendSource.following,
+      );
     }
 
-    if (validHistory.isNotEmpty) {
-      final inferredTags = _inferHistorySectionTags(validHistory);
-      final matchedSectionIds = <String>{};
-      for (final entry in sections) {
-        final items = widget.itemsOf(entry.provider, entry.section.id);
-        final hasTitleHit = items.any(
-          (item) => watchedTitles.contains(_normalizeTitle(item.title)),
-        );
-        final hasTagHit = inferredTags.any(
-          (tag) => _sectionMatchesTag(entry.section, tag),
-        );
-        if (hasTitleHit || hasTagHit) {
-          matchedSectionIds.add(entry.section.id);
-        }
-      }
+    final favoriteSeeds = _validFavoriteSeeds(
+      widget.favoriteItems,
+      requireFollowing: false,
+      requireFavorited: true,
+    );
+    final favoriteCandidates = _collectCandidatesForSeeds(
+      sections,
+      favoriteSeeds,
+      _HeroRecommendSource.favorite,
+    );
+    if (favoriteCandidates.isNotEmpty) {
+      return (
+        candidates: favoriteCandidates,
+        source: _HeroRecommendSource.favorite,
+      );
+    }
 
-      if (matchedSectionIds.isNotEmpty) {
-        final historyCandidates = <_HeroCandidate>[];
-        final seenIds = <String>{};
-        final seenTitles = <String>{};
-        for (final entry in sections) {
-          if (!matchedSectionIds.contains(entry.section.id)) continue;
-          final items = widget.itemsOf(entry.provider, entry.section.id);
-          for (final item in items) {
-            if (item.note?.trim() == '目录') continue;
-            final normTitle = _normalizeTitle(item.title);
-            if (watchedKeys.contains(item.id) ||
-                (normTitle.isNotEmpty && watchedTitles.contains(normTitle))) {
-              continue;
-            }
-            if (!seenIds.add(item.id)) continue;
-            if (normTitle.isNotEmpty && !seenTitles.add(normTitle)) continue;
-            historyCandidates.add((
-              item: item,
-              sectionId: entry.section.id,
-              sectionTitle: entry.section.title,
-              fromHistory: true,
-            ));
-          }
-        }
-        if (historyCandidates.isNotEmpty) {
-          return (candidates: historyCandidates, fromHistory: true);
-        }
-      }
+    final historySeeds = _validHistorySeeds();
+    final historyCandidates = _collectCandidatesForSeeds(
+      sections,
+      historySeeds,
+      _HeroRecommendSource.history,
+    );
+    if (historyCandidates.isNotEmpty) {
+      return (
+        candidates: historyCandidates,
+        source: _HeroRecommendSource.history,
+      );
     }
 
     final fallbackCandidates = <_HeroCandidate>[];
@@ -425,11 +562,14 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
           item: item,
           sectionId: entry.section.id,
           sectionTitle: entry.section.title,
-          fromHistory: false,
+          source: _HeroRecommendSource.catalog,
         ));
       }
     }
-    return (candidates: fallbackCandidates, fromHistory: false);
+    return (
+      candidates: fallbackCandidates,
+      source: _HeroRecommendSource.catalog,
+    );
   }
 
   void _syncHeroQueue(
@@ -442,13 +582,13 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
       _heroQueue.clear();
       _heroQueueIds.clear();
       _heroQueueIndex = 0;
-      _heroFromHistory = false;
+      _heroRecommendSource = _HeroRecommendSource.catalog;
       return;
     }
 
     if (resetQueue ||
         _heroQueue.isEmpty ||
-        _heroFromHistory != pool.fromHistory) {
+        _heroRecommendSource != pool.source) {
       final shuffled = List<_HeroCandidate>.of(candidates)..shuffle(_random);
       _heroQueue
         ..clear()
@@ -457,7 +597,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
         ..clear()
         ..addAll(shuffled.map((e) => e.item.id));
       _heroQueueIndex = 0;
-      _heroFromHistory = pool.fromHistory;
+      _heroRecommendSource = pool.source;
       return;
     }
 
@@ -645,9 +785,12 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
     final sourceBadge = _resolveSourceBadge();
     final recommendLabel = activeEntry == null
         ? null
-        : activeEntry.fromHistory
-            ? '观影推荐 · ${activeEntry.sectionTitle}'
-            : activeEntry.sectionTitle;
+        : switch (activeEntry.source) {
+            _HeroRecommendSource.following => '追更推荐 · ${activeEntry.sectionTitle}',
+            _HeroRecommendSource.favorite => '收藏推荐 · ${activeEntry.sectionTitle}',
+            _HeroRecommendSource.history => '观影推荐 · ${activeEntry.sectionTitle}',
+            _HeroRecommendSource.catalog => activeEntry.sectionTitle,
+          };
 
     final slivers = <Widget>[
       if (activeHero != null)
@@ -659,7 +802,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
             sourceLabel: sourceBadge.label,
             recommendLabel: recommendLabel,
             isCatalogRank: sourceBadge.isCatalogRank,
-            fromHistory: activeEntry!.fromHistory,
+            fromHistory: activeEntry!.source != _HeroRecommendSource.catalog,
             onTap: () => widget.onPickSourceAndPlay(activeHero),
             canNavigate: _heroQueue.length > 1,
             onPrevious: () => _stepHero(-1),
@@ -1361,73 +1504,66 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                             .withValues(alpha: 0.04),
                       ),
                     ),
-                    // Localised bottom-left scrim behind typography only, keeping upper 58%+ artwork clear.
-                    Positioned(
+                    // Full-stage bottom-left radial scrim eliminates rectangular clip seams.
+                    Positioned.fill(
                       key: const ValueKey('home-cinema-hero-left-scrim'),
-                      left: 0,
-                      bottom: 0,
-                      width: math.min(
-                        stageWidth * (isDark ? 0.64 : 0.58),
-                        isDark ? 760.0 : 680.0,
-                      ),
-                      height: heroHeight * (isDark ? 0.52 : 0.42),
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.bottomLeft,
-                            end: Alignment.topRight,
-                            stops: isDark
-                                ? const [0.0, 0.50, 1.0]
-                                : const [0.0, 0.45, 1.0],
+                          gradient: RadialGradient(
+                            center: const Alignment(-0.88, 0.96),
+                            radius: isDark ? 1.05 : 0.88,
+                            stops: const [0.0, 0.38, 0.70, 1.0],
                             colors: isDark
                                 ? [
                                     bg.withValues(
-                                      alpha: hasWideBackdrop ? 0.72 : 0.78,
+                                      alpha: hasWideBackdrop ? 0.68 : 0.74,
                                     ),
                                     bg.withValues(
-                                      alpha: hasWideBackdrop ? 0.34 : 0.42,
+                                      alpha: hasWideBackdrop ? 0.34 : 0.40,
                                     ),
+                                    bg.withValues(alpha: 0.08),
                                     bg.withValues(alpha: 0.0),
                                   ]
                                 : [
                                     bg.withValues(
-                                      alpha: hasWideBackdrop ? 0.52 : 0.62,
+                                      alpha: hasWideBackdrop ? 0.46 : 0.54,
                                     ),
                                     bg.withValues(
-                                      alpha: hasWideBackdrop ? 0.22 : 0.30,
+                                      alpha: hasWideBackdrop ? 0.22 : 0.28,
                                     ),
+                                    bg.withValues(alpha: 0.05),
                                     bg.withValues(alpha: 0.0),
                                   ],
                           ),
                         ),
                       ),
                     ),
-                    // Compact bottom seam scrim fusing the hero edge into the page background.
+                    // Smooth 5-stop bottom seam scrim fusing the hero edge into the page background.
                     Positioned(
                       key: const ValueKey('home-cinema-hero-bottom-scrim'),
                       left: 0,
                       right: 0,
                       bottom: 0,
-                      height: heroHeight * (isDark ? 0.34 : 0.30),
+                      height: heroHeight * (isDark ? 0.36 : 0.32),
                       child: DecoratedBox(
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            stops: isDark
-                                ? const [0.0, 0.48, 0.82, 1.0]
-                                : const [0.0, 0.42, 0.78, 1.0],
+                            stops: const [0.0, 0.26, 0.56, 0.82, 1.0],
                             colors: isDark
                                 ? [
                                     bg.withValues(alpha: 0.0),
-                                    bg.withValues(alpha: 0.44),
-                                    bg.withValues(alpha: 0.86),
+                                    bg.withValues(alpha: 0.10),
+                                    bg.withValues(alpha: 0.38),
+                                    bg.withValues(alpha: 0.82),
                                     bg,
                                   ]
                                 : [
                                     bg.withValues(alpha: 0.0),
-                                    bg.withValues(alpha: 0.32),
-                                    bg.withValues(alpha: 0.82),
+                                    bg.withValues(alpha: 0.06),
+                                    bg.withValues(alpha: 0.26),
+                                    bg.withValues(alpha: 0.72),
                                     bg,
                                   ],
                           ),

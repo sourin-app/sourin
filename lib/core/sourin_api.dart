@@ -7442,8 +7442,13 @@ class WorkCoverCache {
   const WorkCoverCache._();
 
   static const int _maxEntries = 512;
+  static const int _maxCandidatesPerKey = 6;
   static final Map<String, String> _byKey = <String, String>{};
   static final Map<String, String> _byTitle = <String, String>{};
+  static final Map<String, List<String>> _keyCandidates =
+      <String, List<String>>{};
+  static final Map<String, List<String>> _titleCandidates =
+      <String, List<String>>{};
 
   static String? firstNonEmpty(Iterable<String?> candidates) {
     for (final raw in candidates) {
@@ -7466,6 +7471,27 @@ class WorkCoverCache {
     }
   }
 
+  static void _putCandidateBounded(
+    Map<String, List<String>> map,
+    String key,
+    String value,
+  ) {
+    final existing = map.remove(key);
+    final updated = <String>[
+      value,
+      if (existing != null)
+        for (final url in existing)
+          if (url != value) url,
+    ];
+    if (updated.length > _maxCandidatesPerKey) {
+      updated.removeRange(_maxCandidatesPerKey, updated.length);
+    }
+    map[key] = updated;
+    while (map.length > _maxEntries) {
+      map.remove(map.keys.first);
+    }
+  }
+
   static void remember({
     String? provider,
     String? id,
@@ -7477,11 +7503,14 @@ class WorkCoverCache {
     final p = provider?.trim() ?? '';
     final i = id?.trim() ?? '';
     if (p.isNotEmpty && i.isNotEmpty) {
-      _putBounded(_byKey, '$p:$i', clean);
+      final key = '$p:$i';
+      _putBounded(_byKey, key, clean);
+      _putCandidateBounded(_keyCandidates, key, clean);
     }
     final norm = normalizeTitle(title ?? '');
     if (norm.isNotEmpty) {
       _putBounded(_byTitle, norm, clean);
+      _putCandidateBounded(_titleCandidates, norm, clean);
     }
   }
 
@@ -7500,10 +7529,42 @@ class WorkCoverCache {
     return null;
   }
 
+  static List<String> lookupAll({String? provider, String? id, String? title}) {
+    final seen = <String>{};
+    final out = <String>[];
+    void addAll(Iterable<String>? urls) {
+      if (urls == null) return;
+      for (final raw in urls) {
+        final clean = raw.trim();
+        if (clean.isNotEmpty && seen.add(clean)) {
+          out.add(clean);
+        }
+      }
+    }
+
+    final p = provider?.trim() ?? '';
+    final i = id?.trim() ?? '';
+    if (p.isNotEmpty && i.isNotEmpty) {
+      final key = '$p:$i';
+      addAll(_keyCandidates[key]);
+      final hit = _byKey[key];
+      if (hit != null) addAll(<String>[hit]);
+    }
+    final norm = normalizeTitle(title ?? '');
+    if (norm.isNotEmpty) {
+      addAll(_titleCandidates[norm]);
+      final hit = _byTitle[norm];
+      if (hit != null) addAll(<String>[hit]);
+    }
+    return out;
+  }
+
   @visibleForTesting
   static void debugClear() {
     _byKey.clear();
     _byTitle.clear();
+    _keyCandidates.clear();
+    _titleCandidates.clear();
   }
 }
 

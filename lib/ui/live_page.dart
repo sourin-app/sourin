@@ -85,6 +85,7 @@ import '../core/app_log.dart';
 //   ⚠️ 不单独 import `../core/models.dart` —— `sourin_api.dart` 已经
 //      re-export 了它（analyze 会报 unnecessary_import）
 import '../core/sourin_api.dart';
+import '../core/live_quality.dart';
 import '../core/live_stream_loader.dart';
 import '../core/provider_display.dart';
 import '../core/source_origin_display.dart';
@@ -119,134 +120,53 @@ import 'widgets/overlay_motion.dart' show showAppDialog;
 import 'widgets/source_origin_badge.dart';
 import '../design/icons/app_icons.dart';
 
-/// Maps raw live stream labels/qualities/bitrates (e.g. `hls-AL（8000kbps）`,
-/// `蓝光8M · 8000kbps · hls-AL`, `FLV`, `HLS`, `M3U8`) to human-readable
-/// resolution/quality tiers without exposing CDN or protocol abbreviations.
-String formatLiveQualityLabel(StreamCandidate stream) {
-  if (isAudioOnlyLine(stream)) return '音频';
+export '../core/live_quality.dart'
+    show formatLiveQualityLabel, buildLiveQualityEntries, LiveQualityEntry;
 
-  final rawParts = <String>[
-    if ((stream.quality ?? '').trim().isNotEmpty) stream.quality!.trim(),
-    if ((stream.label ?? '').trim().isNotEmpty) stream.label!.trim(),
-  ];
-  final raw = rawParts.isEmpty ? stream.displayName.trim() : rawParts.join(' ');
-  final lower = raw.toLowerCase();
-
-  if (raw.contains('纯音频') || raw.contains('仅音频') || raw.contains('音频')) {
-    return '音频';
-  }
-
-  final bitrateKbps = _parseLiveBitrateKbps(lower);
-
-  if (RegExp(r'\b4k\b|2160p?|uhd|超高清', caseSensitive: false).hasMatch(raw)) {
-    return '4K';
-  }
-  if (RegExp(r'\b2k\b|1440p?|qhd', caseSensitive: false).hasMatch(raw)) {
-    return '2K';
-  }
-  if (raw.contains('原画') ||
-      raw.contains('臻彩') ||
-      RegExp(r'蓝光\s*(?:8|10|12|16|20)\s*m', caseSensitive: false)
-          .hasMatch(raw)) {
-    return '1080P 原画';
-  }
-  if (RegExp(r'1080p?|\bfhd\b|全高清', caseSensitive: false).hasMatch(raw)) {
-    if (bitrateKbps != null && bitrateKbps >= 6000) return '1080P 原画';
-    return '1080P';
-  }
-  if (raw.contains('蓝光')) {
-    if (bitrateKbps != null) {
-      if (bitrateKbps >= 6000) return '1080P 原画';
-      if (bitrateKbps >= 3500) return '1080P';
-      if (bitrateKbps >= 1800) return '720P';
-    }
-    return '1080P';
-  }
-  if (RegExp(r'720p?|超清|\bhd\b', caseSensitive: false).hasMatch(raw)) {
-    return '720P';
-  }
-  if (RegExp(r'540p?|高清', caseSensitive: false).hasMatch(raw)) {
-    if (bitrateKbps != null) {
-      if (bitrateKbps >= 6000) return '1080P 原画';
-      if (bitrateKbps >= 3500) return '1080P';
-      if (bitrateKbps >= 1800) return '720P';
-    }
-    return '540P';
-  }
-  if (RegExp(r'480p?|\bsd\b', caseSensitive: false).hasMatch(raw)) {
-    return '480P';
-  }
-  if (raw.contains('标清')) {
-    return '标清';
-  }
-  if (RegExp(r'360p?|流畅|极速|省流', caseSensitive: false).hasMatch(raw)) {
-    return '流畅';
-  }
-
-  if (bitrateKbps != null && bitrateKbps > 0) {
-    if (bitrateKbps >= 6000) return '1080P 原画';
-    if (bitrateKbps >= 3500) return '1080P';
-    if (bitrateKbps >= 1800) return '720P';
-    if (bitrateKbps >= 800) return '540P';
-    return '480P';
-  }
-
-  return '标清';
-}
-
-int? _parseLiveBitrateKbps(String lower) {
-  final kbpsMatch = RegExp(r'(\d+(?:\.\d+)?)\s*kbps\b').firstMatch(lower);
-  if (kbpsMatch != null) {
-    final v = double.tryParse(kbpsMatch.group(1)!);
-    if (v != null && v > 0) return v.round();
-  }
-  final mbpsMatch = RegExp(r'(\d+(?:\.\d+)?)\s*mbps\b').firstMatch(lower);
-  if (mbpsMatch != null) {
-    final v = double.tryParse(mbpsMatch.group(1)!);
-    if (v != null && v > 0) return (v * 1000).round();
-  }
-  final shortM = RegExp(r'(?:蓝光|超清|高清|原画|\s|^)(\d+(?:\.\d+)?)\s*m(?:\b|[\s·)）])')
-      .firstMatch(lower);
-  if (shortM != null) {
-    final v = double.tryParse(shortM.group(1)!);
-    if (v != null && v > 0) return (v * 1000).round();
-  }
-  final shortK = RegExp(r'(?:^|[\s（(·])(\d{3,5})\s*k(?:\b|[\s·)）])')
-      .firstMatch(lower);
-  if (shortK != null) {
-    final v = int.tryParse(shortK.group(1)!);
-    if (v != null && v > 0) return v;
-  }
-  return null;
-}
+const IconData _kLivePinIcon = IconData(0xe4f4, fontFamily: 'MaterialIcons');
+const IconData _kLivePinOutlinedIcon = IconData(
+  0xf2d7,
+  fontFamily: 'MaterialIcons',
+);
 
 /// Builds user-facing [LiveQualityOption] entries for playable live streams,
 /// appending concise ` · 线路 N` disambiguation when multiple lines share a tier.
 List<LiveQualityOption> buildLiveQualityOptions(List<StreamCandidate> streams) {
-  final playable = [
-    for (final s in streams)
-      if (s.isPlayable) s,
+  final entries = buildLiveQualityEntries(streams);
+  if (entries.isEmpty) return const <LiveQualityOption>[];
+  return [
+    for (final entry in entries)
+      LiveQualityOption(value: entry.stream.url, label: entry.label),
   ];
-  if (playable.isEmpty) return const <LiveQualityOption>[];
+}
 
-  final baseLabels = [for (final s in playable) formatLiveQualityLabel(s)];
-  final totals = <String, int>{};
-  for (final label in baseLabels) {
-    totals[label] = (totals[label] ?? 0) + 1;
+/// Stable pinned-first ordering shared by visible entries, flat list, keyboard
+/// stepping, and fullscreen drawer.
+List<T> sortByPinnedChannels<T>(
+  List<T> items, {
+  required List<LiveChannelRef> pinned,
+  required String Function(T item) providerOf,
+  required String Function(T item) channelIdOf,
+}) {
+  if (pinned.isEmpty || items.length <= 1) return items;
+  final rank = <String, int>{};
+  for (var i = 0; i < pinned.length; i++) {
+    rank.putIfAbsent(pinned[i].key, () => i);
   }
-
-  final seen = <String, int>{};
-  final out = <LiveQualityOption>[];
-  for (var i = 0; i < playable.length; i++) {
-    final s = playable[i];
-    final base = baseLabels[i];
-    final count = totals[base] ?? 1;
-    final displayLabel = count > 1
-        ? '$base · 线路 ${(seen[base] = (seen[base] ?? 0) + 1)}'
-        : base;
-    out.add(LiveQualityOption(value: s.url, label: displayLabel));
+  final pinnedBuckets = List<List<T>>.generate(pinned.length, (_) => <T>[]);
+  final rest = <T>[];
+  for (final item in items) {
+    final idx = rank[LiveChannelRef(providerOf(item), channelIdOf(item)).key];
+    if (idx != null) {
+      pinnedBuckets[idx].add(item);
+    } else {
+      rest.add(item);
+    }
   }
-  return out;
+  return <T>[
+    for (final bucket in pinnedBuckets) ...bucket,
+    ...rest,
+  ];
 }
 
 /// Observes the production roundtrip without equating pop with restoration.
@@ -1791,6 +1711,48 @@ class LivePageState extends State<LivePage> {
     return null;
   }
 
+  (LiveChannel, String)? _findVisibleChannelInGroup(
+    LiveGroup group,
+    String channelId,
+  ) {
+    final hit = group.channels.where((c) => c.id == channelId).firstOrNull;
+    if (hit == null) return null;
+    final availability = _cachedAvailability(group, hit) ?? LiveAvailability.unknown;
+    if (!shouldShowByDefault(availability)) return null;
+    return (hit, group.provider);
+  }
+
+  (LiveChannel, String)? _firstVisibleInGroup(LiveGroup group) {
+    final ordered = sortByPinnedChannels(
+      group.channels,
+      pinned: UiPrefs.livePinnedChannels(),
+      providerOf: (_) => group.provider,
+      channelIdOf: (c) => c.id,
+    );
+    for (final channel in ordered) {
+      final availability =
+          _cachedAvailability(group, channel) ?? LiveAvailability.unknown;
+      if (shouldShowByDefault(availability)) {
+        return (channel, group.provider);
+      }
+    }
+    return ordered.isNotEmpty ? (ordered.first, group.provider) : null;
+  }
+
+  void _rememberLastWatched(String provider, String channelId) {
+    if (provider.isEmpty || channelId.isEmpty) return;
+    final prev = UiPrefs.liveLastWatched();
+    UiPrefs.setLiveLastWatched(
+      LiveLastWatched(
+        provider: provider,
+        channelId: channelId,
+        groupFilter: prev?.groupFilter,
+        sourceFilter: prev?.sourceFilter,
+        sourceGroupFilter: prev?.sourceGroupFilter,
+      ),
+    );
+  }
+
   Future<void> _loadAllOnce({required bool keepSelection}) async {
     /*
      * ★ 主动把焦点拿过来（task-42）
@@ -1840,6 +1802,9 @@ class LivePageState extends State<LivePage> {
     final hadExistingGroups = _groups.isNotEmpty;
     final startedFromCache = _cacheHit && hadExistingGroups;
     final progressiveCold = !hadExistingGroups;
+    final lastWatched = _selected == null ? UiPrefs.liveLastWatched() : null;
+    final waitingForLastWatched =
+        lastWatched != null && (progressiveCold || startedFromCache);
 
     setState(() {
       _streamLoadingActive = true;
@@ -1894,23 +1859,33 @@ class LivePageState extends State<LivePage> {
                   _loadingCurrentSource = group.providerName;
                 });
                 if (!firstGroupAutoSelected && _selected == null) {
-                  final target = _firstVisible(group.channels);
-                  if (target != null) {
+                  final autoTarget = waitingForLastWatched
+                      ? (group.provider == lastWatched.provider
+                          ? _findVisibleChannelInGroup(
+                              group,
+                              lastWatched.channelId,
+                            )
+                          : null)
+                      : _firstVisibleInGroup(group);
+                  if (autoTarget != null) {
                     firstGroupAutoSelected = true;
                     mark(
-                      '首源就绪并起播（${group.providerName} / '
-                      '${group.channels.length} 个频道）',
+                      waitingForLastWatched
+                          ? '命中上次观看直播间并起播（${group.providerName} / '
+                              '${autoTarget.$1.name}）'
+                          : '首源就绪并起播（${group.providerName} / '
+                              '${group.channels.length} 个频道）',
                     );
                     if (_fullscreenHandoffInFlight) {
                       _adoptChannelForFullscreen(
-                        target,
-                        provider: group.provider,
+                        autoTarget.$1,
+                        provider: autoTarget.$2,
                       );
                     } else {
                       unawaited(
                         _select(
-                          target,
-                          provider: group.provider,
+                          autoTarget.$1,
+                          provider: autoTarget.$2,
                           restoring: false,
                         ),
                       );
@@ -1931,23 +1906,33 @@ class LivePageState extends State<LivePage> {
                   _loadingCurrentSource = group.providerName;
                 });
                 if (!firstGroupAutoSelected && _selected == null) {
-                  final target = _firstVisible(group.channels);
-                  if (target != null) {
+                  final autoTarget = waitingForLastWatched
+                      ? (group.provider == lastWatched.provider
+                          ? _findVisibleChannelInGroup(
+                              group,
+                              lastWatched.channelId,
+                            )
+                          : null)
+                      : _firstVisibleInGroup(group);
+                  if (autoTarget != null) {
                     firstGroupAutoSelected = true;
                     mark(
-                      '缓存预热后首源就绪并起播（${group.providerName} / '
-                      '${group.channels.length} 个频道）',
+                      waitingForLastWatched
+                          ? '缓存预热后命中上次观看并起播（${group.providerName} / '
+                              '${autoTarget.$1.name}）'
+                          : '缓存预热后首源就绪并起播（${group.providerName} / '
+                              '${group.channels.length} 个频道）',
                     );
                     if (_fullscreenHandoffInFlight) {
                       _adoptChannelForFullscreen(
-                        target,
-                        provider: group.provider,
+                        autoTarget.$1,
+                        provider: autoTarget.$2,
                       );
                     } else {
                       unawaited(
                         _select(
-                          target,
-                          provider: group.provider,
+                          autoTarget.$1,
+                          provider: autoTarget.$2,
                           restoring: false,
                         ),
                       );
@@ -2066,11 +2051,14 @@ class LivePageState extends State<LivePage> {
             }
           } else {
             final all = groups.expand((g) => g.channels).toList();
-            final fallback = _firstVisible(all);
-            final fallbackProvider = groups
-                .where((g) => g.channels.any((c) => identical(c, fallback)))
-                .map((g) => g.provider)
-                .firstOrNull;
+            final visibleFirst = _visibleEntries.firstOrNull;
+            final fallback = visibleFirst?.channel ?? _firstVisible(all);
+            final fallbackProvider =
+                visibleFirst?.provider ??
+                groups
+                    .where((g) => g.channels.any((c) => identical(c, fallback)))
+                    .map((g) => g.provider)
+                    .firstOrNull;
             if (fallback != null) {
               if (_fullscreenHandoffInFlight) {
                 _adoptChannelForFullscreen(
@@ -2093,11 +2081,30 @@ class LivePageState extends State<LivePage> {
             prevSel: prevSel,
             prevId: prevId,
           );
+          (LiveChannel, String)? rememberedHit;
+          if (restoredHit == null && lastWatched != null) {
+            final matchedGroup = groups
+                .where((g) => g.provider == lastWatched.provider)
+                .firstOrNull;
+            if (matchedGroup != null) {
+              rememberedHit = _findVisibleChannelInGroup(
+                matchedGroup,
+                lastWatched.channelId,
+              );
+            }
+          }
           final restored = restoredHit?.$1;
           final restoredProvider = restoredHit?.$2;
-          final target = restored ?? _firstVisible(all);
+          final visibleFirst = _visibleEntries.firstOrNull;
+          final target =
+              restored ??
+              rememberedHit?.$1 ??
+              visibleFirst?.channel ??
+              _firstVisible(all);
           final targetProvider =
               restoredProvider ??
+              rememberedHit?.$2 ??
+              visibleFirst?.provider ??
               groups
                   .where((g) => g.channels.any((c) => identical(c, target)))
                   .map((g) => g.provider)
@@ -2736,7 +2743,12 @@ class LivePageState extends State<LivePage> {
         out.add((channel: c, provider: g.provider));
       }
     }
-    return out;
+    return sortByPinnedChannels(
+      out,
+      pinned: UiPrefs.livePinnedChannels(),
+      providerOf: (e) => e.provider,
+      channelIdOf: (e) => e.channel.id,
+    );
   }
 
   /// 这个源是否启用（用户手动开关）
@@ -2849,7 +2861,12 @@ class LivePageState extends State<LivePage> {
         out.add((channel: c, tag: g.providerName, provider: g.provider));
       }
     }
-    return out;
+    return sortByPinnedChannels(
+      out,
+      pinned: UiPrefs.livePinnedChannels(),
+      providerOf: (e) => e.provider,
+      channelIdOf: (e) => e.channel.id,
+    );
   }
 
   /// 一个频道是不是"仅音频"（用于播放器角标）
@@ -2876,6 +2893,7 @@ class LivePageState extends State<LivePage> {
     // ★ 第 15 项缺口：能拿到"用户点的是哪个源"就**必须**用它 ——
     //   `_providerOf` 的兜底仍按 id 扫，两个源同 id 时它会取第一个命中。
     final prov = provider ?? _providerOf(ch);
+    _rememberLastWatched(prov, ch.id);
 
     /*
      * ══════════════════════════════════════════════════════════════════
@@ -3160,6 +3178,13 @@ class LivePageState extends State<LivePage> {
   /// # 在**可见**频道里循环（不是全部频道）
   /// 隐藏掉的台（仅音频/不可用）不该被切到 —— 否则用户按 ↓
   /// 会跳到一个"看不到的台"，感觉像卡住了。
+  void _togglePinEntry(LiveFlatEntry entry) {
+    UiPrefs.toggleLivePinnedChannel(
+      LiveChannelRef(entry.provider, entry.channel.id),
+    );
+    setState(() {});
+  }
+
   void cycleChannel(int delta) {
     final next = _neighborEntry(delta);
     if (next == null) return;
@@ -3253,10 +3278,18 @@ class LivePageState extends State<LivePage> {
   ///
   /// ⚠️ 只读：**不改** `_selected`、**不起播** —— 纯查询，可任意次调用。
   ({List<LiveChannel> channels, int index})? channelsForFullscreen() {
-    final list = _visibleChannels;
-    if (list.isEmpty) return null;
-    final cur = _selected;
-    var i = cur == null ? -1 : list.indexWhere((c) => c.id == cur.id);
+    final entries = _visibleEntries;
+    if (entries.isEmpty) return null;
+    final curSel = _selectedSel;
+    var i = curSel == null
+        ? -1
+        : entries.indexWhere(
+            (e) =>
+                e.provider == curSel.provider && e.channel.id == curSel.id,
+          );
+    if (i < 0 && _selected != null) {
+      i = entries.indexWhere((e) => e.channel.id == _selected!.id);
+    }
     if (i < 0) i = 0; // 选中的不在可见列表里（如被隐藏的仅音频台）⇒ 从第一个开始
     /*
      * ⚠️ **不打日志**（有意）——
@@ -3266,7 +3299,7 @@ class LivePageState extends State<LivePage> {
      *     （我第一版就是打了的 —— 实测会发现日志里全是它）。
      * ★ 需要取证时看 `_adoptChannelForFullscreen` 那行（只在**真的换台**时打）。
      */
-    return (channels: list, index: i);
+    return (channels: [for (final e in entries) e.channel], index: i);
   }
 
   /// ★★★ task-53【③】播放页在"所有直播"面板里**点选了某个台**
@@ -3279,13 +3312,16 @@ class LivePageState extends State<LivePage> {
   ({String provider, LiveChannel channel})? pickChannelForFullscreen(
     LiveChannel channel,
   ) {
-    final inList = _visibleChannels.any((c) => c.id == channel.id);
-    if (!inList) {
+    final entries = _visibleEntries;
+    final hit =
+        entries.where((e) => identical(e.channel, channel)).firstOrNull ??
+        entries.where((e) => e.channel.id == channel.id).firstOrNull;
+    if (hit == null) {
       debugPrint('[LIVE-KEY] 全屏点选：${channel.name} 不在可见列表里 ⇒ 忽略');
       return null;
     }
-    debugPrint('[LIVE-KEY] 全屏点选 ⇒ ${channel.name}');
-    return _adoptChannelForFullscreen(channel);
+    debugPrint('[LIVE-KEY] 全屏点选 ⇒ ${hit.channel.name}');
+    return _adoptChannelForFullscreen(hit.channel, provider: hit.provider);
   }
 
   /// ★ "采纳某个台"的**唯一实现**（↑/↓ 与点选**共用**）
@@ -3304,6 +3340,7 @@ class LivePageState extends State<LivePage> {
     String? provider,
   }) {
     final prov = provider ?? _providerOf(next);
+    _rememberLastWatched(prov, next.id);
     debugPrint(
       '[LIVE-KEY] 全屏切台 ⇒ ${next.name}（provider=$prov）'
       '：本页只改选中，起播交给播放页',
@@ -3814,6 +3851,11 @@ class LivePageState extends State<LivePage> {
       onPickChannel: _select,
       // ★ 点行时把"来自哪个源"一起交给 `_select`
       onPickEntry: (e) => _select(e.channel, provider: e.provider),
+      pinnedKeys: {
+        for (final ref in UiPrefs.livePinnedChannels()) ref.key,
+      },
+      onTogglePin: _togglePinEntry,
+      loading: _streamLoadingActive,
       /*
        * ★★★ N15：把**播放结果状态**接进列表（用户要求"动态标记"）
        *
@@ -4774,6 +4816,10 @@ Key liveChannelHighlightKey(String provider, String channelId) => ValueKey(
   'live-channel-highlight-${liveChannelRowKey(provider, channelId)}',
 );
 
+Key liveChannelPinKey(String provider, String channelId) => ValueKey(
+  'live-channel-pin-${liveChannelRowKey(provider, channelId)}',
+);
+
 /// **选中身份** = `(provider, id)` —— 能区分"两个源里的同一个频道 id"
 ///
 /// # 为什么选中身份也必须带 provider（第 15 项的最后一个缺口）
@@ -4876,6 +4922,9 @@ class LiveChannelList extends StatefulWidget {
     this.onSearchChanged,
     this.header,
     this.healthOf,
+    this.pinnedKeys = const <String>{},
+    this.onTogglePin,
+    this.loading = false,
   });
 
   /// 有可播视频的源（②：整组不可用的源不出现）
@@ -4994,6 +5043,10 @@ class LiveChannelList extends StatefulWidget {
   ///   Owner 说「搜索框不要放在最上面，放在右侧的列表区域」之后才接上，
   ///   见 build 里 `if (widget.header != null) widget.header!` 那一段。
   final Widget? header;
+
+  final Set<String> pinnedKeys;
+  final void Function(LiveFlatEntry entry)? onTogglePin;
+  final bool loading;
 
   @override
   State<LiveChannelList> createState() => LiveChannelListState();
@@ -5268,19 +5321,18 @@ class LiveChannelListState extends State<LiveChannelList> {
   String? _sourceGroupFilter;
 
   @override
-  void didUpdateWidget(covariant LiveChannelList oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    /*
-     * ★ 世界变了就清掉失效的筛选（否则用户会看到"空的列表"却不知道为什么）
-     *
-     * ```text
-     * · 筛的源**不在**新列表里了（源被停用 / 整组不可用被剔除）
-     *   ⇒ 清回"全部源"（否则筛选恒空 ⇒ 用户以为坏了）
-     * · 筛的分类在新列表里**一个频道都没有**了
-     *   ⇒ 同样清回"全部分类"
-     * ```
-     * ⚠️ **不是** `initState` 里能做 —— 源/频道列表随时会变（探测陆续完成）。
-     */
+  void initState() {
+    super.initState();
+    final last = UiPrefs.liveLastWatched();
+    if (last != null) {
+      _sourceFilter = last.sourceFilter;
+      _groupFilter = last.groupFilter;
+      _sourceGroupFilter = last.sourceGroupFilter;
+      if (!widget.loading) _healFilters();
+    }
+  }
+
+  void _healFilters() {
     if (_sourceFilter != null &&
         !widget.providers.any((g) => g.provider == _sourceFilter)) {
       _sourceFilter = null;
@@ -5288,23 +5340,31 @@ class LiveChannelListState extends State<LiveChannelList> {
     if (_groupFilter != null && !_groups.contains(_groupFilter)) {
       _groupFilter = null;
     }
-    /*
-     * ★★★ Owner 第 12 条：分组被**删掉**（设置页删的）⇒ 清回「全部分组」。
-     *
-     * ⚠️ 只清 filter，**不碰源** —— 组里的源自动回落到「全部」显示，
-     *   这正是 Lead 要求的「删分组时里面的源回落到全部，不许消失」。
-     *   本组件从不持有「某个源属于哪个组」的状态 ⇒ 组没了就是没筛，
-     *   源列表照旧完整。
-     *
-     * ★ 第 65 轮批次 D：**两套分组都要判** —— 组可能只存在于 v2
-     *   （用户在直播页按频道建的新组），只看 v1 会把它当"已删除"
-     *   ⇒ 刚建的组立刻掉回「全部分组」（看起来像没保存）。
-     */
     if (_sourceGroupFilter != null &&
         !widget.sourceGroups.containsKey(_sourceGroupFilter) &&
         !widget.channelGroups.containsKey(_sourceGroupFilter)) {
       _sourceGroupFilter = null;
     }
+  }
+
+  void _syncRememberedFilters() {
+    final prev = UiPrefs.liveLastWatched();
+    if (prev == null) return;
+    UiPrefs.setLiveLastWatched(
+      LiveLastWatched(
+        provider: prev.provider,
+        channelId: prev.channelId,
+        groupFilter: _groupFilter,
+        sourceFilter: _sourceFilter,
+        sourceGroupFilter: _sourceGroupFilter,
+      ),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant LiveChannelList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.loading) _healFilters();
   }
 
   /// 当前可见频道里动态收集的分类（去重 + 稳定顺序）
@@ -5394,7 +5454,7 @@ class LiveChannelListState extends State<LiveChannelList> {
   /// 判据与 `didUpdateWidget` 里那条同源，但那条只在 widget 变化时跑；
   /// 这里在 **build 时**兜一道 —— 用户点分组时若源筛选已失效，立刻自愈。
   void _healSourceFilter() {
-    if (_sourceFilter == null) return;
+    if (widget.loading || _sourceFilter == null) return;
     if (_visibleSources.any((g) => g.provider == _sourceFilter)) return;
     _sourceFilter = null;
   }
@@ -5781,6 +5841,12 @@ class LiveChannelListState extends State<LiveChannelList> {
                       health:
                           widget.healthOf?.call(entry.channel) ??
                           LivePlaybackHealth.unknown,
+                      pinned: widget.pinnedKeys.contains(
+                        LiveChannelRef(entry.provider, entry.channel.id).key,
+                      ),
+                      onTogglePin: widget.onTogglePin == null
+                          ? null
+                          : () => widget.onTogglePin!(entry),
                       onTap: () => widget.onPickEntry != null
                           ? widget.onPickEntry!(entry)
                           : widget.onPickChannel(entry.channel),
@@ -5861,12 +5927,14 @@ class LiveChannelListState extends State<LiveChannelList> {
   ///   （"点 tag 启停源"）。本组件源码里不存在该标识符，机器可查。
   void _pickSource(String? provider) {
     setState(() => _sourceFilter = provider);
+    _syncRememberedFilters();
     widget.onPickProvider?.call(provider);
   }
 
   /// 点某个分类 chip（`null` = 全部分类）—— 同上，纯视图
   void _pickGroup(String? group) {
     setState(() => _groupFilter = group);
+    _syncRememberedFilters();
     widget.onPickGroup?.call(group);
   }
 
@@ -5910,6 +5978,7 @@ class LiveChannelListState extends State<LiveChannelList> {
         if (!visible.contains(_sourceFilter)) _sourceFilter = null;
       }
     });
+    _syncRememberedFilters();
     widget.onPickGroupFilter?.call(name);
   }
 }
@@ -6204,6 +6273,8 @@ class _BarDropdown extends StatelessWidget {
                 Offset.zero & overlay.size,
               ),
               initialValue: value,
+              maxHeight: 320,
+              compact: true,
               items: [
                 for (final option in options)
                   AppMenuItem(
@@ -6211,7 +6282,7 @@ class _BarDropdown extends StatelessWidget {
                     child: Text(
                       option.label,
                       key: ValueKey('live-bar-opt-${option.value}'),
-                      maxLines: 2,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
@@ -6830,6 +6901,8 @@ class _ChannelTile extends StatefulWidget {
     required this.onDetach,
     this.tag,
     this.health = LivePlaybackHealth.unknown,
+    this.pinned = false,
+    this.onTogglePin,
   });
 
   /// ★★★ R1：这一行属于**哪个源** —— key 的一半（`provider:id`）
@@ -6860,6 +6933,8 @@ class _ChannelTile extends StatefulWidget {
   ///
   /// 显示在行尾，表明这个频道来自哪个源（如「某电视台站」/「IPTV 直播」）。
   final String? tag;
+  final bool pinned;
+  final VoidCallback? onTogglePin;
 
   @override
   State<_ChannelTile> createState() => _ChannelTileState();
@@ -7030,6 +7105,43 @@ class _ChannelTileState extends State<_ChannelTile> {
                           style: TextStyle(
                             fontSize: 11,
                             color: _healthColor(colors),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                if (widget.onTogglePin != null) ...[
+                  const SizedBox(width: Sp.x1),
+                  ui.Tooltip(
+                    message: widget.pinned ? '取消置顶' : '置顶直播间',
+                    child: miuix.MiuixPressable(
+                      key: liveChannelPinKey(widget.provider, channel.id),
+                      onPressed: widget.onTogglePin,
+                      borderRadius: Radii.rSm,
+                      semanticLabel: widget.pinned ? '取消置顶' : '置顶直播间',
+                      child: SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: widget.pinned
+                                ? palette.primary.withValues(alpha: 0.14)
+                                : Colors.transparent,
+                            borderRadius: Radii.rSm,
+                          ),
+                          child: Center(
+                            child: Icon(
+                              widget.pinned
+                                  ? _kLivePinIcon
+                                  : _kLivePinOutlinedIcon,
+                              size: 14,
+                              color: widget.pinned
+                                  ? palette.primary
+                                  : palette.onSurfaceVariantSummary.withValues(
+                                      alpha: 0.65,
+                                    ),
+                            ),
                           ),
                         ),
                       ),

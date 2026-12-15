@@ -133,6 +133,64 @@ void main() {
       );
     });
 
+    test('homeSourceList 在内置豆瓣启用时去重聚合重复豆瓣源，内置禁用时最多保留一个可用豆瓣源', () {
+      const builtinDouban = ProviderManifest(
+        id: 'csp-douban',
+        name: '豆瓣推荐',
+        capabilities: Capabilities(vod: true, catalogOnly: true),
+      );
+      const aggDouban1 = ProviderManifest(
+        id: 'csp-douban-1234abcd',
+        name: '豆瓣 · 影视推荐 [wmz]',
+        capabilities: Capabilities(vod: true),
+      );
+      const aggDouban2 = ProviderManifest(
+        id: 'wmz-douban-alt',
+        name: '豆瓣热榜',
+        capabilities: Capabilities(vod: true, catalogOnly: true),
+      );
+      const vodA = ProviderManifest(
+        id: 'csp-alpha',
+        name: '影视甲',
+        capabilities: Capabilities(vod: true),
+      );
+      const vodB = ProviderManifest(
+        id: 'csp-beta',
+        name: '影视乙',
+        capabilities: Capabilities(vod: true),
+      );
+
+      // 内置豆瓣启用：固定首位且隐藏所有聚合/外部重复豆瓣源
+      expect(
+        homeSourceList([
+          vodA,
+          aggDouban1,
+          builtinDouban,
+          aggDouban2,
+          vodB,
+        ]).map((p) => p.id).toList(),
+        ['csp-douban', 'csp-alpha', 'csp-beta'],
+      );
+
+      // 内置豆瓣禁用：保留第一个可用外部豆瓣源，隐藏其余重复豆瓣源
+      const disabledBuiltin = ProviderManifest(
+        id: 'csp-douban',
+        name: '豆瓣推荐',
+        enabled: false,
+        capabilities: Capabilities(vod: true, catalogOnly: true),
+      );
+      expect(
+        homeSourceList([
+          disabledBuiltin,
+          vodA,
+          aggDouban1,
+          aggDouban2,
+          vodB,
+        ]).map((p) => p.id).toList(),
+        ['csp-alpha', 'csp-douban-1234abcd', 'csp-beta'],
+      );
+    });
+
     testWidgets('HomePage 默认选中首位豆瓣源、过滤 demo，点击豆瓣卡片直达寻源而不调详情', (
       tester,
     ) async {
@@ -429,6 +487,56 @@ void main() {
       expect(result.failureReason, contains('尝试 1 条候选线路均无法起播'));
       expect(result.triedAttempts.length, 1);
       expect(result.triedAttempts.single.reason, '获取详情失败');
+    });
+
+    test('自动寻源严格过滤非正片删减片段与无关泛词候选（颂乐人偶 剧场版 vs mujica剧场版删减片段（））', () async {
+      final probed = <String>[];
+      final resolver = DoubanAutoPlayResolver(
+        initialWaitWindow: const Duration(milliseconds: 20),
+        searchRunner: (keyword, onEvent) async {
+          onEvent(
+            const SearchStreamEvent(
+              kind: SearchEventKind.hit,
+              provider: 'bili-src',
+              providerName: '哔哩影视',
+              items: [
+                MediaItem(
+                  id: 'bili-src:clip1',
+                  title: 'mujica剧场版删减片段（）',
+                ),
+                MediaItem(
+                  id: 'bili-src:clip2',
+                  title: '颂乐人偶 剧场版 终极预告',
+                ),
+                MediaItem(
+                  id: 'bili-src:other',
+                  title: 'mujica剧场版',
+                ),
+              ],
+            ),
+          );
+          onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+        },
+        detailRunner: (provider, id) async {
+          probed.add('$provider:$id');
+          return MediaDetail(
+            id: '$provider:$id',
+            title: '意外命中',
+            episodes: const [Episode(id: 'ep1', title: '第1集', index: 1)],
+          );
+        },
+        resolveRunner: (_, _, {req}) async => const [
+          StreamCandidate(url: 'https://cdn.example.com/clip.m3u8'),
+        ],
+      );
+
+      final result = await resolver.resolve(
+        const MediaItem(id: 'csp-douban:999', title: '颂乐人偶 剧场版'),
+      );
+
+      expect(result.isSuccess, isFalse);
+      expect(result.matchedCandidates, 0);
+      expect(probed, isEmpty);
     });
   });
 

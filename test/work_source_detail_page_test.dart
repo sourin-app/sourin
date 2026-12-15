@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' hide Page;
 
@@ -6,9 +10,15 @@ import 'package:sourin_spike/core/source_origin_display.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 import 'package:sourin_spike/ui/widgets/source_origin_badge.dart';
 import 'package:sourin_spike/ui/widgets/source_pan_badge.dart';
 import 'package:sourin_spike/ui/widgets/work_source_detail_page.dart';
+
+class _TestRealHttp extends HttpOverrides {}
+
+const _testPngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4nGNg+M8AQhAKABvyA/1tVLjHAAAAAElFTkSuQmCC';
 
 Widget _host(
   Widget child, {
@@ -478,6 +488,242 @@ void main() {
     await tester.tap(find.byKey(const ValueKey<String>('work-detail-refresh')));
     await tester.pumpAndSettle();
     expect(searchCalls, 2);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('4. 透传 initialHits 立即填充全部聚合源并优选加载选集，不自动重搜；支持焦点无蓝框、强化氛围背景与多封面回退', (
+    tester,
+  ) async {
+    final previousHttp = HttpOverrides.current;
+    HttpOverrides.global = _TestRealHttp();
+    addTearDown(() => HttpOverrides.global = previousHttp);
+
+    late HttpServer server;
+    await tester.runAsync(() async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        request.response.persistentConnection = false;
+        if (request.uri.path == '/ok.png') {
+          request.response.headers.contentType = ContentType('image', 'png');
+          request.response.add(base64Decode(_testPngBase64));
+        } else {
+          request.response.statusCode = HttpStatus.notFound;
+        }
+        await request.response.close();
+      });
+    });
+    addTearDown(() => server.close(force: true));
+
+    final badCover = 'http://127.0.0.1:${server.port}/dead.png';
+    final okCover = 'http://127.0.0.1:${server.port}/ok.png';
+
+    SourceAvailabilityStore.recordAll(const [
+      SourceAvailabilityResult(
+        id: 'src-slow',
+        name: '慢速源',
+        status: SourceAvailabilityStatus.available,
+        reachable: true,
+        latencyMs: 520,
+      ),
+      SourceAvailabilityResult(
+        id: 'src-fast',
+        name: '极速源',
+        status: SourceAvailabilityStatus.available,
+        reachable: true,
+        latencyMs: 45,
+      ),
+    ]);
+
+    var searchCalls = 0;
+    final detailRequested = <String>[];
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async {
+        detailRequested.add('$provider:$id');
+        return MediaDetail(
+          id: '$provider:$id',
+          title: '三体',
+          episodes: [Episode(id: 'ep-$provider-1', title: '第1集', index: 1)],
+        );
+      },
+    );
+
+    await tester.pumpWidget(
+      _host(
+        WorkSourceDetailPage(
+          item: MediaItem(
+            id: 'src-slow:1',
+            provider: 'src-slow',
+            title: '三体',
+            cover: badCover,
+          ),
+          initialHits: [
+            (
+              provider: 'src-slow',
+              providerName: '慢速源',
+              item: MediaItem(
+                id: 'src-slow:1',
+                title: '三体',
+                cover: badCover,
+              ),
+            ),
+            (
+              provider: 'src-fast',
+              providerName: '极速源',
+              item: MediaItem(
+                id: 'src-fast:2',
+                title: '三体',
+                cover: okCover,
+              ),
+            ),
+          ],
+          resolver: resolver,
+          historyRunner: ({limit = 100}) async => const [],
+          favoritesRunner: () async => const [],
+          searchRunner: (keyword, onEvent) async {
+            searchCalls++;
+            onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+          },
+          onPlayEpisode: (_) {},
+        ),
+        brightness: Brightness.light,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 不自动触发全网重搜，立即展示 2 个预加载源并优先选中低延迟的极速源加载选集
+    expect(searchCalls, 0);
+    expect(find.text('共 2 个可用源'), findsOneWidget);
+    expect(detailRequested, ['src-fast:2']);
+    expect(find.text('第1集'), findsOneWidget);
+
+    // 返回与刷新按钮禁用蓝色焦点边框
+    final backBtn = tester.widget<ui.IconButton>(
+      find.byKey(const ValueKey<String>('work-detail-back')),
+    );
+    final refreshBtn = tester.widget<ui.IconButton>(
+      find.byKey(const ValueKey<String>('work-detail-refresh')),
+    );
+    expect(backBtn.showFocusBorder, isFalse);
+    expect(refreshBtn.showFocusBorder, isFalse);
+
+    // 浅色模式氛围背景透明度强化为 0.44，蒙层 gradient 透明度 [0.22, 0.62, 1.0]
+    final ambientFinder = find.byKey(
+      const ValueKey<String>('work-detail-ambient-backdrop'),
+    );
+    final ambientOpacity = tester.widget<Opacity>(
+      find.descendant(of: ambientFinder, matching: find.byType(Opacity)),
+    );
+    expect(ambientOpacity.opacity, closeTo(0.44, 0.001));
+    final overlayBox = tester.widget<DecoratedBox>(
+      find.descendant(of: ambientFinder, matching: find.byType(DecoratedBox)),
+    );
+    final overlayGradient =
+        (overlayBox.decoration as BoxDecoration).gradient! as LinearGradient;
+    expect(overlayGradient.colors[0].a, closeTo(0.22, 0.01));
+    expect(overlayGradient.colors[1].a, closeTo(0.62, 0.01));
+    expect(overlayGradient.colors[2].a, closeTo(1.0, 0.01));
+
+    // 多候选封面回退：dead.png 失败后自动加载 ok.png
+    await tester.runAsync(() async {
+      for (var i = 0; i < 30; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await tester.pump();
+        final decoded = tester
+            .renderObjectList<RenderImage>(find.byType(RawImage))
+            .any((r) => r.image != null);
+        if (decoded) break;
+      }
+    });
+    await tester.pump();
+    expect(
+      tester
+          .renderObjectList<RenderImage>(find.byType(RawImage))
+          .any((r) => r.image != null),
+      isTrue,
+    );
+
+    // 点击刷新仍可触发全网重搜
+    await tester.tap(find.byKey(const ValueKey<String>('work-detail-refresh')));
+    await tester.pumpAndSettle();
+    expect(searchCalls, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('5. 详情页流式检索过滤非正片删减片段与无关泛词噪声，仅保留相关正片候选', (
+    tester,
+  ) async {
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async => MediaDetail(
+        id: '$provider:$id',
+        title: '颂乐人偶 剧场版',
+        episodes: const [Episode(id: 'ep-ok', title: '正片', index: 1)],
+      ),
+    );
+
+    await tester.pumpWidget(
+      _host(
+        WorkSourceDetailPage(
+          item: const MediaItem(
+            id: 'csp-douban:1001',
+            provider: 'csp-douban',
+            title: '颂乐人偶 剧场版',
+          ),
+          resolver: resolver,
+          historyRunner: ({limit = 100}) async => const [],
+          favoritesRunner: () async => const [],
+          providerNameRunner: (id) async => switch (id) {
+            'bili-noise' => '哔哩噪声源',
+            'real-vod' => '正片源',
+            _ => id,
+          },
+          searchRunner: (keyword, onEvent) async {
+            onEvent(
+              const SearchStreamEvent(
+                kind: SearchEventKind.hit,
+                provider: 'bili-noise',
+                providerName: '哔哩噪声源',
+                items: [
+                  MediaItem(
+                    id: 'bili-noise:1',
+                    title: 'mujica剧场版删减片段（）',
+                  ),
+                  MediaItem(
+                    id: 'bili-noise:2',
+                    title: '颂乐人偶 剧场版 精彩片段',
+                  ),
+                ],
+              ),
+            );
+            onEvent(
+              const SearchStreamEvent(
+                kind: SearchEventKind.hit,
+                provider: 'real-vod',
+                providerName: '正片源',
+                items: [
+                  MediaItem(
+                    id: 'real-vod:9',
+                    title: '颂乐人偶 剧场版 2025 1080P',
+                  ),
+                ],
+              ),
+            );
+            onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+          },
+          onPlayEpisode: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey<String>('work-detail-source-bili-noise')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('work-detail-source-real-vod')),
+      findsOneWidget,
+    );
+    expect(find.text('共 1 个可用源'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

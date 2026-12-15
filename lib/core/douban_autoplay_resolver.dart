@@ -1360,7 +1360,10 @@ class DoubanAutoPlayResolver {
         searchedSources++;
       }
       if (ev.kind == SearchEventKind.hit && ev.items.isNotEmpty) {
-        final rankedItems = rankItemsByTitleDesc(targetTitle, ev.items);
+        final relevantItems = ev.items
+            .where((item) => isRelevantWorkMatch(targetTitle, item.title))
+            .toList(growable: false);
+        final rankedItems = rankItemsByTitleDesc(targetTitle, relevantItems);
         var addedAny = false;
         for (final item in rankedItems.take(3)) {
           final (provider, mediaId) = _splitMediaKey(item.id, ev.provider);

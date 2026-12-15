@@ -87,6 +87,7 @@ import 'widgets/app_menu.dart';
 import 'widgets/cover_image.dart';
 import 'widgets/detail_raw_meta.dart';
 import 'widgets/episode_wrap_layout.dart';
+import 'widgets/line_quality_builder.dart';
 // ★★★ 2026-10-30（现场反馈批次 1.1/1.2）：多线路选集的**公共判据**
 //   （与 `lib/ui/player/episode_panel.dart` 同一份 —— 两条渲染路径不许各写一份）。
 import 'widgets/episode_filter.dart';
@@ -3963,6 +3964,30 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  Widget _linePicker({
+    required List<PlaySource> sources,
+    required List<Episode> catalogue,
+    required String active,
+    required ValueChanged<PlaySource> onPick,
+  }) {
+    final id = widget.currentEpisodeId ?? _pickedEpisodeId ?? _resume?.episodeId;
+    final current = id == null
+        ? catalogue.where((e) => e.flag == active).firstOrNull
+        : _episodeById(id) ?? catalogue.where((e) => e.id == id).singleOrNull;
+    return LineQualityBuilder(
+      provider: widget.provider,
+      contentId: widget.id,
+      episodes: catalogue,
+      current: current,
+      builder: (context, quality) => DetailSourcePicker(
+        sources: quality.sorted(sources, (source) => source.code),
+        qualityLabel: quality.label,
+        active: active,
+        onPick: onPick,
+      ),
+    );
+  }
+
   /// `_buildBody` 里**选集之上**的全部内容（抽出来是为了能被测量）
   List<Widget> _bodyTop(BuildContext context, MediaDetail d, int sourceCount) {
     return [
@@ -4095,8 +4120,9 @@ class _DetailPageState extends State<DetailPage> {
       //   （Owner 把"换源"归在"那些操作按钮不显示"里）。
       if (!widget.isLocalFile && _hasMultiSource) ...[
         _BlockTitle(text: '播放源', compact: widget.compactHeader),
-        DetailSourcePicker(
+        _linePicker(
           sources: _sourceNodes,
+          catalogue: d.episodes,
           active: _activeSource,
           onPick: _pickSource,
         ),
@@ -4104,7 +4130,8 @@ class _DetailPageState extends State<DetailPage> {
       ],
       if (!widget.isLocalFile && _lineCount > 1) ...[
         _BlockTitle(text: '播放线路', compact: widget.compactHeader),
-        DetailSourcePicker(
+        _linePicker(
+          catalogue: _episodes,
           sources: [
             for (final flag
                 in _episodes

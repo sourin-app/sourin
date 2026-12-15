@@ -844,10 +844,15 @@ class PlayerBottomBar extends StatelessWidget {
   /// ⇒ 提到同一个 Stack 里当**兄弟**：面板从底栏上沿往上长，
   ///   而那个 Stack 是整屏（`SizedBox.expand`）⇒ 不会被任何祖先裁掉。
   /// ```
-  Widget buildPopoverLayer() =>
-      _RetainedPopoverLayer(controller: controller, bodyBuilder: _popoverBody);
+  Widget buildPopoverLayer() => buildPopoverLayerWithLines(lineOptions);
 
-  Widget _popoverBody(String id) => switch (id) {
+  Widget buildPopoverLayerWithLines(List<PopoverOption<String>> lines) =>
+      _RetainedPopoverLayer(
+        controller: controller,
+        bodyBuilder: (id) => _popoverBody(id, lines),
+      );
+
+  Widget _popoverBody(String id, List<PopoverOption<String>> lines) => switch (id) {
     PlayerPopoverIds.rate => _panelSurface(
       rateOptions().map(_rateRow).toList(),
     ),
@@ -855,7 +860,7 @@ class PlayerBottomBar extends StatelessWidget {
       _qualityRows(),
       width: 228,
     ),
-    PlayerPopoverIds.lines when lineOptions.length > 1 => _linePanel(),
+    PlayerPopoverIds.lines when lines.length > 1 => _linePanel(lines),
     PlayerPopoverIds.tracks when trackGroups.isNotEmpty => _panelSurface([
       for (final entry in trackGroups.entries) ...[
         PopoverGroupLabel(entry.key),
@@ -883,9 +888,9 @@ class PlayerBottomBar extends StatelessWidget {
         ),
       );
 
-  Widget _linePanel() => _LinePopover(
+  Widget _linePanel(List<PopoverOption<String>> lines) => _LinePopover(
     controller: controller,
-    options: lineOptions,
+    options: lines,
     onPick: onPickLine,
   );
 
@@ -2176,7 +2181,7 @@ class _LinePopover extends StatefulWidget {
 
 class _LinePopoverState extends State<_LinePopover> {
   FocusNode? _returnFocus;
-  final _nodes = <FocusNode>[];
+  final _nodes = <String, FocusNode>{};
 
   @override
   void initState() {
@@ -2188,19 +2193,25 @@ class _LinePopoverState extends State<_LinePopover> {
   @override
   void didUpdateWidget(_LinePopover oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.options.length != widget.options.length) _resetNodes();
+    if (oldWidget.options.length != widget.options.length ||
+        widget.options.any((option) => !_nodes.containsKey(option.value))) {
+      _resetNodes();
+    }
   }
 
   void _resetNodes() {
-    for (final node in _nodes) {
+    for (final node in _nodes.values) {
       node.dispose();
     }
     _nodes
       ..clear()
-      ..addAll([
-        for (var i = 0; i < widget.options.length; i++)
-          FocusNode(debugLabel: 'player-line-$i', skipTraversal: true),
-      ]);
+      ..addAll({
+        for (final option in widget.options)
+          option.value: FocusNode(
+            debugLabel: 'player-line-${option.value}',
+            skipTraversal: true,
+          ),
+      });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final checked = widget.options.indexWhere((o) => o.enabled && o.checked);
@@ -2211,21 +2222,22 @@ class _LinePopoverState extends State<_LinePopover> {
   }
 
   void _focusLine(int index) {
-    if (index < 0 || index >= _nodes.length) return;
-    var target = _nodes[index];
+    if (index < 0 || index >= widget.options.length) return;
+    final focus = _nodes[widget.options[index].value]!;
+    var target = focus;
     for (final node in target.descendants) {
       if (!node.canRequestFocus || node.skipTraversal) continue;
       target = node;
       break;
     }
     target.requestFocus();
-    final context = _nodes[index].context;
+    final context = focus.context;
     if (context != null) Scrollable.ensureVisible(context);
   }
 
-  void _pickLine(int index) {
-    if (index < 0 || !widget.options[index].enabled) return;
-    widget.onPick?.call(widget.options[index].value);
+  void _pickLine(String flag) {
+    if (!widget.options.any((o) => o.value == flag && o.enabled)) return;
+    widget.onPick?.call(flag);
     widget.controller.close();
   }
 
@@ -2238,9 +2250,11 @@ class _LinePopoverState extends State<_LinePopover> {
       if (event is KeyDownEvent) widget.controller.close();
       return KeyEventResult.handled;
     }
-    final current = _nodes.indexWhere((n) => n.hasFocus);
+    final current = widget.options.indexWhere((o) => _nodes[o.value]!.hasFocus);
     if (_isLineConfirmKey(key)) {
-      if (event is KeyDownEvent) _pickLine(current);
+      if (event is KeyDownEvent && current >= 0) {
+        _pickLine(widget.options[current].value);
+      }
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowLeft ||
@@ -2265,7 +2279,7 @@ class _LinePopoverState extends State<_LinePopover> {
   void dispose() {
     final returnFocus = _returnFocus;
     final controller = widget.controller;
-    for (final node in _nodes) {
+    for (final node in _nodes.values) {
       node.dispose();
     }
     // The menu is a sibling of the tool, so return its keyboard focus explicitly.
@@ -2291,13 +2305,14 @@ class _LinePopoverState extends State<_LinePopover> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              for (var i = 0; i < widget.options.length; i++)
+              for (final option in widget.options)
                 PopoverRow(
-                  focusNode: _nodes[i],
-                  label: widget.options[i].label,
-                  hint: widget.options[i].hint,
-                  checked: widget.options[i].checked,
-                  onTap: widget.options[i].enabled ? () => _pickLine(i) : null,
+                  key: ValueKey(option.value),
+                  focusNode: _nodes[option.value],
+                  label: option.label,
+                  hint: option.hint,
+                  checked: option.checked,
+                  onTap: option.enabled ? () => _pickLine(option.value) : null,
                 ),
             ],
           ),

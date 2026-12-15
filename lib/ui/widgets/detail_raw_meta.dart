@@ -53,6 +53,7 @@ class DetailSourcePicker extends StatelessWidget {
     required this.sources,
     required this.active,
     required this.onPick,
+    this.qualityLabel,
   });
 
   /// 顶层线路
@@ -63,10 +64,17 @@ class DetailSourcePicker extends StatelessWidget {
 
   /// 用户点了某一项（可能是嵌套里的）
   final ValueChanged<PlaySource> onPick;
+  final String? Function(String)? qualityLabel;
 
   @override
   Widget build(BuildContext context) {
-    return _Level(sources: sources, active: active, depth: 0, onPick: onPick);
+    return _Level(
+      sources: sources,
+      active: active,
+      depth: 0,
+      onPick: onPick,
+      qualityLabel: qualityLabel,
+    );
   }
 }
 
@@ -77,12 +85,14 @@ class _Level extends StatelessWidget {
     required this.active,
     required this.depth,
     required this.onPick,
+    required this.qualityLabel,
   });
 
   final List<PlaySource> sources;
   final String active;
   final int depth;
   final ValueChanged<PlaySource> onPick;
+  final String? Function(String)? qualityLabel;
 
   /// 单选项的层**不渲染**（原版 `SourcePicker.vue:35`）
   bool get _show => sources.length > 1;
@@ -117,7 +127,9 @@ class _Level extends StatelessWidget {
               children: [
                 for (final s in sources)
                   _SourceButton(
+                    key: ValueKey(s.code),
                     label: s.label,
+                    quality: qualityLabel?.call(s.code),
                     count: s.count,
                     active: _containsActive(s),
                     onTap: () => onPick(s),
@@ -133,6 +145,7 @@ class _Level extends StatelessWidget {
             active: active,
             depth: depth + 1,
             onPick: onPick,
+            qualityLabel: qualityLabel,
           ),
       ],
     );
@@ -142,13 +155,16 @@ class _Level extends StatelessWidget {
 /// A source option uses the shared Miuix choice control, including TV focus.
 class _SourceButton extends StatelessWidget {
   const _SourceButton({
+    super.key,
     required this.label,
+    required this.quality,
     required this.count,
     required this.active,
     required this.onTap,
   });
 
   final String label;
+  final String? quality;
   final int count;
   final bool active;
   final VoidCallback onTap;
@@ -167,6 +183,10 @@ class _SourceButton extends StatelessWidget {
             Flexible(
               child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
             ),
+            if (quality != null) ...[
+              const SizedBox(width: Sp.x2),
+              Text(quality!, style: const TextStyle(fontSize: FontSizes.cap)),
+            ],
             if (count > 0) ...[
               const SizedBox(width: Sp.x2),
               miuix.MiuixBadge(

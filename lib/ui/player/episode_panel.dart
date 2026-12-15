@@ -36,6 +36,7 @@ import '../tokens.dart';
 import '../theme/miuix_palette.dart';
 import '../widgets/episode_filter.dart' show effectiveFlag, episodesForLine;
 import '../widgets/episode_strip.dart' show EpisodeLineBar;
+import '../widgets/line_quality_builder.dart';
 import '../../design/icons/app_icons.dart';
 
 /// 选集面板的形态（按端分流，判据只在本件内做一次）
@@ -72,6 +73,7 @@ class PlayerEpisodePanel extends StatefulWidget {
     this.style = PlayerEpisodePanelStyle.rightDrawer,
     this.segmentSize = 50,
     this.flags = const [],
+    this.lineQualitySource,
     this.selectedFlag,
     this.onPickFlag,
   });
@@ -91,6 +93,7 @@ class PlayerEpisodePanel extends StatefulWidget {
   /// ⇒ 只在那条路径加线路条 = "能力做了但用户看不到"。
   /// ```
   final List<String> flags;
+  final ({String provider, String contentId})? lineQualitySource;
 
   /// 当前线路（null = 单线路/未选）
   final String? selectedFlag;
@@ -225,6 +228,31 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
     _controller.jumpTo(target);
   }
 
+  Widget _lineBar() {
+    final source = widget.lineQualitySource;
+    final flags = _flags;
+    final selected = effectiveFlag(widget.episodes, widget.selectedFlag);
+    Widget bar(List<String> lines, String? Function(String)? label) =>
+        EpisodeLineBar(
+          flags: lines,
+          qualityLabel: label,
+          selected: selected,
+          onPick: (f) => widget.onPickFlag?.call(f),
+        );
+    if (source == null) return bar(flags, null);
+    final index = widget.currentIndex;
+    return LineQualityBuilder(
+      provider: source.provider,
+      contentId: source.contentId,
+      episodes: widget.episodes,
+      current: index >= 0 && index < widget.episodes.length
+          ? widget.episodes[index]
+          : null,
+      builder: (context, quality) =>
+          bar(quality.sorted(flags, (flag) => flag), quality.label),
+    );
+  }
+
   /// 某个集号在网格里的纵向偏移（像素）
   double? _positionOf(int episodeIndex, int columns) {
     if (columns <= 0) return null;
@@ -284,11 +312,7 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
             //   否则"有 17 条线路却没有线路条"⇒ 用户没法切，只能看到一堆重复集。
             if (_flags.length > 1) ...[
               const SizedBox(height: Sp.x3),
-              EpisodeLineBar(
-                flags: _flags,
-                selected: effectiveFlag(widget.episodes, widget.selectedFlag),
-                onPick: (f) => widget.onPickFlag?.call(f),
-              ),
+              _lineBar(),
             ],
             if (_segmentCount > 1) ...[
               const SizedBox(height: Sp.x3),

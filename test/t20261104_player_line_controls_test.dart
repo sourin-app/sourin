@@ -6,12 +6,14 @@ import 'package:sourin_spike/ui/player/player_bottom_bar.dart'
     show PlayerBottomBar, PlayerMoreMenuData;
 import 'package:sourin_spike/ui/player/player_popover.dart'
     show PopoverController, PopoverOption, PlayerPopoverSurface;
-import 'package:sourin_spike/ui/widgets/episode_strip.dart' show LineChip;
+import 'package:sourin_spike/ui/widgets/episode_strip.dart'
+    show EpisodeLineBar, LineChip;
 
 Future<void> _mountBar(
   WidgetTester t, {
   required Size size,
   required List<PopoverOption<String>> lines,
+  ValueNotifier<List<PopoverOption<String>>>? updatedLines,
   List<StreamCandidate> streams = const [],
   required ValueChanged<String> onLine,
 }) async {
@@ -56,7 +58,13 @@ Future<void> _mountBar(
             listenable: controller,
             builder: (_, __) => Positioned.fill(
               bottom: 120,
-              child: bar.buildPopoverLayer(),
+              child: updatedLines == null
+                  ? bar.buildPopoverLayer()
+                  : ValueListenableBuilder<List<PopoverOption<String>>>(
+                      valueListenable: updatedLines,
+                      builder: (_, options, _) =>
+                          bar.buildPopoverLayerWithLines(options),
+                    ),
             ),
           ),
         ],
@@ -125,6 +133,60 @@ void main() {
       onLine: (_) => fail('A single line is not a switching action.'),
     );
     expect(find.text('线路'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('显示分辨率后重新排序，遥控确认仍选择原来聚焦的线路', (t) async {
+    final selected = <String>[];
+    final options = ValueNotifier<List<PopoverOption<String>>>(const [
+      PopoverOption(value: 'a', label: '线路A', checked: true),
+      PopoverOption(value: 'b', label: '线路B'),
+    ]);
+    addTearDown(options.dispose);
+    await _mountBar(
+      t,
+      size: const Size(360, 800),
+      lines: options.value,
+      updatedLines: options,
+      onLine: selected.add,
+    );
+    await t.tap(find.text('线路'));
+    await t.pumpAndSettle();
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await t.pump();
+    options.value = const [
+      PopoverOption(value: 'b', label: '线路B', hint: '最高 1080P'),
+      PopoverOption(value: 'a', label: '线路A', checked: true),
+    ];
+    await t.pumpAndSettle();
+    expect(find.text('最高 1080P'), findsOneWidget);
+    expect(t.getTopLeft(find.text('线路B')).dy,
+        lessThan(t.getTopLeft(find.text('线路A')).dy));
+    expect(selected, isEmpty);
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(selected, ['b']);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('选集面板的分辨率文字不改变线路值和选中状态', (t) async {
+    final selected = <String>[];
+    await t.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: EpisodeLineBar(
+          flags: const ['线路B', '线路A'],
+          selected: '线路A',
+          qualityLabel: (flag) => flag == '线路B' ? '4K' : null,
+          onPick: selected.add,
+        ),
+      ),
+    ));
+    expect(t.widget<LineChip>(find.byKey(const ValueKey('线路A'))).selected,
+        isTrue);
+    expect(find.text('线路A'), findsOneWidget);
+    await t.tap(find.text('线路B · 4K'));
+    await t.pumpAndSettle();
+    expect(selected, ['线路B']);
     expect(t.takeException(), isNull);
   });
 

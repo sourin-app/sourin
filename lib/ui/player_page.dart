@@ -161,6 +161,7 @@ import 'widgets/danmaku_overlay.dart';
 import 'widgets/danmaku_settings_dialog.dart';
 import 'danmaku_search_page.dart';
 import 'widgets/episode_strip.dart';
+import 'widgets/line_quality_builder.dart';
 // ★ 遥控端选集过滤（1.1 类推，lead 预授权）也用同一份判据
 // ★ 标题跟随（Owner 解锁授权）：详情标题展示层剥离内嵌集数后缀
 import 'widgets/episode_filter.dart' show episodesForLine, showTitleOf;
@@ -1247,6 +1248,8 @@ class _PlayerPageState extends State<PlayerPage>
   Future<void> Function()? _attemptRetry;
   int? _nativeOpenAttempt;
   bool _nativeOpenCompleted = false;
+  ({Media media, int session, int candidate, String? episodeId, String? flag})?
+      _nativeLineMedia;
   String? _nativeOpenUri;
   String? _retiredNativeOpenUri;
   (String, Duration)? _nativeOpenFailure;
@@ -6737,6 +6740,9 @@ class _PlayerPageState extends State<PlayerPage>
      * 出画面后把之前那条非阻断横幅收掉 —— 已经恢复了就不该继续吓用户。
      */
     _player.stream.width.listen(_onVideoWidth);
+    _player.stream.height.listen((height) {
+      if (height != null && height > 0) _recordDecodedLineQuality(height);
+    });
     _player.stream.completed.listen((done) {
       if (done && mounted) _onEnded();
     });
@@ -6771,6 +6777,7 @@ class _PlayerPageState extends State<PlayerPage>
   static const _nativeOpenFailureWindow = Duration(seconds: 2);
 
   void _retireNativeOpen() {
+    _nativeLineMedia = null;
     _retiredNativeOpenUri = _nativeOpenUri ?? _retiredNativeOpenUri;
     _nativeOpenUri = null;
   }
@@ -6838,6 +6845,35 @@ class _PlayerPageState extends State<PlayerPage>
     _handleFirstFrame(w);
   }
 
+  void _recordDecodedLineQuality(int? height) {
+    final owner = _nativeLineMedia;
+    if (owner == null || height == null || height <= 0 || !mounted ||
+        _playClosed || _isLive || _isLocalSession || _stoppedForSwitch ||
+        AppPlayer.lifecycle.isClosing || !_nativeOpenCompleted ||
+        _nativeOpenAttempt != _attempt.token || !_attempt.hasFrame ||
+        owner.session != _playSessionGen || owner.candidate != _candidateOpenGeneration ||
+        _epIndex < 0 || _epIndex >= _episodes.length) return;
+    final episode = _episodes[_epIndex];
+    if (episode.flag == null || episode.flag != owner.flag ||
+        episode.flag != _selectedFlag ||
+        (owner.episodeId == null ? _epIndex != 0 : episode.id != owner.episodeId)) {
+      return;
+    }
+    // Size broadcasts carry no media identity. Only the current native playlist
+    // may confirm a decoded size, even when a retry reuses the previous URL.
+    final state = _player.state;
+    final playlist = state.playlist;
+    if (state.height != height || (state.width ?? 0) <= 0 ||
+        playlist.index < 0 || playlist.index >= playlist.medias.length ||
+        !identical(playlist.medias[playlist.index], owner.media)) return;
+    LineQualityBuilder.recordDecoded(
+      provider: _provider,
+      contentId: _contentId,
+      episode: episode,
+      height: height,
+    );
+  }
+
   /// 清掉"起播错误三件套"，并同步 loading（**生产三处复位 + 探针**共用）
   ///
   /// 负责：`_error` / `_errorKind` / `_playbackFailure` 归零 + `_loading`。
@@ -6888,6 +6924,9 @@ class _PlayerPageState extends State<PlayerPage>
     // frames must still be able to clear an earlier recoverable error.
     if (!_attempt.hasFrame) return;
     _stoppedForSwitch = false;
+    if (_nativeLineMedia != null && _player.state.width == w) {
+      _recordDecodedLineQuality(_player.state.height);
+    }
     if (!_isLive) {
       _lastPlayableSource = _PlayableSourceSnapshot(
         provider: _provider,
@@ -8669,6 +8708,15 @@ class _PlayerPageState extends State<PlayerPage>
         _stoppedForSwitch = false;
         _nativeOpenAttempt = attemptToken;
         _nativeOpenCompleted = false;
+        _nativeLineMedia = _isLive || _isLocalSession || widget.pushedStream != null
+            ? null
+            : (
+                media: media,
+                session: session,
+                candidate: candidate,
+                episodeId: episodeId,
+                flag: lineId ?? st.label,
+              );
         final scheme = Uri.tryParse(media.uri)?.scheme;
         _nativeOpenUri = scheme == 'http' || scheme == 'https'
             ? media.uri
@@ -12835,8 +12883,37 @@ class _PlayerPageState extends State<PlayerPage>
   /// ```
   PlayerBottomBar? _bottomBarWidget;
 
-  Widget buildPopoverLayer() =>
-      _bottomBarWidget?.buildPopoverLayer() ?? const SizedBox.shrink();
+  ({String provider, String contentId})? get _lineQualitySource =>
+      _isLive || _isLocalSession || widget.pushedStream != null
+          ? null
+          : (provider: _provider, contentId: _contentId);
+
+  Widget buildPopoverLayer() {
+    final bar = _bottomBarWidget;
+    if (bar == null) return const SizedBox.shrink();
+    final source = _lineQualitySource;
+    if (source == null || bar.lineOptions.length < 2) {
+      return bar.buildPopoverLayer();
+    }
+    return LineQualityBuilder(
+      provider: source.provider,
+      contentId: source.contentId,
+      episodes: _episodes,
+      current: _epIndex >= 0 && _epIndex < _episodes.length
+          ? _episodes[_epIndex]
+          : null,
+      builder: (context, quality) => bar.buildPopoverLayerWithLines([
+        for (final option in quality.sorted(bar.lineOptions, (o) => o.value))
+          PopoverOption<String>(
+            value: option.value,
+            label: option.label,
+            hint: quality.label(option.value) ?? option.hint,
+            checked: option.checked,
+            enabled: option.enabled,
+          ),
+      ]),
+    );
+  }
 
   /// ★ 截图/几何用：打开选集面板（走**生产**那条 `_episodeSheetOpen` 真源）
   ///
@@ -14783,6 +14860,9 @@ class _PlayerPageState extends State<PlayerPage>
      *   （详情页要靠它把当前集高亮 + 滚入可视区；否则要等用户手动切集才动）
      */
     _reportEpisodeChanged();
+    if (_nativeLineMedia != null && _attempt.hasFrame) {
+      _recordDecodedLineQuality(_player.state.height);
+    }
     if (shouldHandoff) _restartExpandedPanEpisode();
 
     /*
@@ -21927,6 +22007,7 @@ class _PlayerPageState extends State<PlayerPage>
                                     child: PlayerEpisodePanel(
                                       episodes: _episodes,
                                       currentIndex: _epIndex,
+                                      lineQualitySource: _lineQualitySource,
                                       flags: _flagsOf(_episodes),
                                       selectedFlag: _selectedFlag,
                                       onPickFlag: _pickEpisodeFlag,
@@ -21943,6 +22024,7 @@ class _PlayerPageState extends State<PlayerPage>
                                     child: PlayerEpisodePanel(
                                       episodes: _episodes,
                                       currentIndex: _epIndex,
+                                      lineQualitySource: _lineQualitySource,
                                       flags: _flagsOf(_episodes),
                                       selectedFlag: _selectedFlag,
                                       onPickFlag: _pickEpisodeFlag,

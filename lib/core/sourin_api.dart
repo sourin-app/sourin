@@ -1232,6 +1232,24 @@ class SourinApi {
     rejectReplacedConfiguration: true,
   );
 
+  static Future<Map<String, ({int height, bool declared, int latencyMs})>>
+  probeLineQualities(String provider, String id, Map<String, String> lines) async {
+    final result = jmap(await SourinCore.callAsync('probe_line_qualities', {
+      'provider': provider,
+      'id': id,
+      'lines': lines,
+    }));
+    return {
+      for (final entry in result.entries)
+        if (entry.value case {
+          'height': int height,
+          'declared': bool declared,
+          'latency_ms': int latency,
+        } when height > 0 && latency >= 0)
+          entry.key: (height: height, declared: declared, latencyMs: latency),
+    };
+  }
+
   /// 解析出**可直接播放的地址**（返回候选列表，不是一个）
   ///
   /// # ⚠️ 返回的是**列表**

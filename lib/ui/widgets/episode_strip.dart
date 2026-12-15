@@ -1427,6 +1427,7 @@ class EpisodeLineBar extends StatelessWidget {
     required this.flags,
     required this.selected,
     required this.onPick,
+    this.qualityLabel,
   });
 
   /// 全部线路名（**去重保序**，顺序 = 第一条是默认线路）
@@ -1436,6 +1437,7 @@ class EpisodeLineBar extends StatelessWidget {
   final String? selected;
 
   final ValueChanged<String> onPick;
+  final String? Function(String)? qualityLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -1472,12 +1474,14 @@ class EpisodeLineBar extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                for (var i = 0; i < flags.length; i++) ...[
-                  if (i > 0) SizedBox(width: Sp.x2),
+                for (final flag in flags) ...[
+                  if (flag != flags.first) SizedBox(width: Sp.x2),
                   LineChip(
-                    flag: flags[i],
-                    selected: flags[i] == selected,
-                    onTap: () => onPick(flags[i]),
+                    key: ValueKey(flag),
+                    flag: flag,
+                    quality: qualityLabel?.call(flag),
+                    selected: flag == selected,
+                    onTap: () => onPick(flag),
                   ),
                 ],
               ],
@@ -1494,11 +1498,13 @@ class LineChip extends StatelessWidget {
   const LineChip({
     super.key,
     required this.flag,
+    this.quality,
     required this.selected,
     required this.onTap,
   });
 
   final String flag;
+  final String? quality;
   final bool selected;
   final VoidCallback onTap;
 
@@ -1509,7 +1515,7 @@ class LineChip extends StatelessWidget {
       type: MaterialType.transparency,
       child: ui.ChoiceChip(
         label: Text(
-          flag,
+          quality == null ? flag : '$flag · $quality',
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
             fontSize: FontSizes.sm,

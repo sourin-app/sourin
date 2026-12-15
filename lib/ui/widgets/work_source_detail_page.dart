@@ -12,6 +12,7 @@ import '../../core/title_match.dart';
 import '../../design/icons/app_icons.dart';
 import '../tokens.dart';
 import 'cover_image.dart';
+import 'line_quality_builder.dart';
 import 'miuix_controls.dart' as ui;
 import 'provider_name.dart';
 import 'source_origin_badge.dart';
@@ -133,6 +134,8 @@ class _LineOption {
   final String? sourceCode;
   final String? flag;
   final int count;
+
+  String get lineCode => sourceCode ?? flag ?? '';
 }
 
 class WorkSourceDetailPage extends StatefulWidget {
@@ -870,7 +873,10 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         );
       }
     }
-    if (sourceLines.isNotEmpty) return sourceLines;
+    if (sourceLines.isNotEmpty &&
+        (sourceLines.length > 1 || sourceLines.single.sourceCode != 'default')) {
+      return sourceLines;
+    }
 
     final flags = <String>[];
     final counts = <String, int>{};
@@ -881,6 +887,10 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         flags.add(flag);
       }
       counts[flag] = (counts[flag] ?? 0) + 1;
+    }
+    if (sourceLines.isNotEmpty && (flags.length < 2 ||
+        detail.episodes.any((e) => e.flag == null || e.flag!.trim().isEmpty))) {
+      return sourceLines;
     }
     if (flags.isNotEmpty) {
       return [
@@ -2008,7 +2018,8 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     required ColorScheme colors,
     required double availableWidth,
   }) {
-    final showLines = _lines.length > 1;
+    final candidate = _selectedCandidate;
+    final detail = _selectedDetail;
     final watchedIdx = _watchedEpisodeIndex;
     final cols = math.max(2, math.min(8, (availableWidth / 128).floor()));
 
@@ -2039,23 +2050,33 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
             ],
           ],
         ),
-        if (showLines) ...[
+        if (_lines.length > 1 && candidate != null && detail != null) ...[
           const SizedBox(height: Sp.x3),
-          SingleChildScrollView(
-            key: const ValueKey<String>('work-detail-lines-bar'),
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final line in _lines)
-                  Padding(
-                    padding: const EdgeInsets.only(right: Sp.x2),
-                    child: _buildLinePill(
-                      line: line,
-                      selected: line.key == _selectedLineKey,
-                      colors: colors,
+          LineQualityBuilder(
+            provider: candidate.provider,
+            contentId: candidate.mediaId,
+            episodes: detail.episodes,
+            current: _loadingDetail || _episodes.isEmpty
+                ? null
+                : _episodes[watchedIdx ?? 0],
+            builder: (context, quality) => SingleChildScrollView(
+              key: const ValueKey<String>('work-detail-lines-bar'),
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final line in quality.sorted(_lines, (l) => l.lineCode))
+                    Padding(
+                      key: ValueKey(line.key),
+                      padding: const EdgeInsets.only(right: Sp.x2),
+                      child: _buildLinePill(
+                        line: line,
+                        quality: quality.label(line.lineCode),
+                        selected: line.key == _selectedLineKey,
+                        colors: colors,
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         ],
@@ -2190,6 +2211,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
 
   Widget _buildLinePill({
     required _LineOption line,
+    required String? quality,
     required bool selected,
     required ColorScheme colors,
   }) {
@@ -2212,7 +2234,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
             borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
-            label,
+            quality == null ? label : '$label · $quality',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(

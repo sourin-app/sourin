@@ -55,6 +55,9 @@ mod credential_namespace;
 pub mod proxy;
 pub mod proxy_download;
 pub mod streamproxy;
+mod media_resolution;
+mod line_quality;
+mod ts_resolution;
 
 // ── 文件日志直写器（log 门面无 sink，文件日志唯一 crate 级入口；见 applog.rs 头）──
 pub mod applog;

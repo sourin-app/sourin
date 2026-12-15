@@ -233,6 +233,17 @@ fn detail_cache_key(state: &AppState, provider: &str, id: &str) -> String {
     format!("{}::{provider}::{id}", state_cache_scope(state))
 }
 
+pub(crate) fn cached_probe_episodes(state: &AppState, id: &MediaId, lines: &HashMap<String, String>) -> Vec<Episode> {
+    let key = detail_cache_key(state, &id.provider, &id.native);
+    let Ok(cache) = detail_cache().state.lock() else { return vec![]; };
+    let Some(entry) = cache.entries.get(&key).filter(|e| e.expires_at > Instant::now()) else { return vec![]; };
+    let mut seen = std::collections::HashSet::new();
+    entry.value.episodes.iter().filter(|ep| {
+        let flag = ep.flag.trim();
+        lines.get(flag) == Some(&ep.id) && seen.insert(flag)
+    }).cloned().collect()
+}
+
 fn episodes_cache_key(state: &AppState, provider: &str, id: &str, source_code: &str) -> String {
     format!("{}::{provider}::{id}::{source_code}", state_cache_scope(state))
 }

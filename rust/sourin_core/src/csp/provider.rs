@@ -916,6 +916,20 @@ impl MediaProvider for CspProvider {
         Ok(detail.episodes.into_iter().filter(|episode| line_code(&episode.flag) == source_code).collect())
     }
 
+    async fn probe_candidate(&self, id: &MediaId, episode: &Episode) -> Option<StreamCandidate> {
+        if super::pan_episode_select::is_file_id(&episode.id) { return None; }
+        let (url, headers) = match episode_embedded_url(&episode.id) {
+            Some(url) if super::app_ys_v2::is_direct_media_url(url) => (url.to_owned(), vec![]),
+            _ => {
+                let play = self.site.probe_play(&id.native, &episode.flag, &episode.id, &self.ext).await?;
+                (play.url, play.headers)
+            }
+        };
+        if is_pan_share_url(&url) { return None; }
+        let kind = if crate::hls_facts::looks_like_hls_url(&url) { StreamKind::Hls } else { StreamKind::Mp4 };
+        Some(StreamCandidate::new(url, kind).with_headers(headers))
+    }
+
     async fn resolve(&self, id: &MediaId, req: &PlayRequest) -> Result<Vec<StreamCandidate>> {
         let source = req.source_code.as_deref().filter(|source| !source.is_empty());
         let explicit_flag = req.flag.as_deref().filter(|flag| !flag.is_empty());

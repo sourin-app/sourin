@@ -503,6 +503,10 @@ pub trait CspSite: Send + Sync {
     /// 取流（`flag` 是线路标记，`id` 是 [`CspEpisode::id`]）
     async fn play(&self, flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String>;
 
+    async fn probe_play(&self, _content: &str, _flag: &str, _id: &str, _ext: &str) -> Option<CspPlay> {
+        None
+    }
+
     /// Resolve playback candidates with explicit upstream origin metadata.
     /// Adapters that route selected lines through parser services override this.
     async fn play_resolved(

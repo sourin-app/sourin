@@ -297,6 +297,7 @@ enum ForwardKind {
 ///    → 表现是「播到一半突然 404」，极难查；
 /// ② `register` 每次生成新 token，同一张图每次新 URL → 缓存全失效。
 pub struct StreamProxy {
+    pub(crate) resolution_slots: tokio::sync::Semaphore,
     /// 流：token → 取流信息
     ///
     /// 用 `Mutex<HashMap>` 而不是无锁结构：这是低频操作
@@ -648,6 +649,7 @@ impl StreamProxy {
             client,
             proxied,
             proxy_store: None,
+            resolution_slots: tokio::sync::Semaphore::new(crate::line_quality::CONCURRENCY),
             webdav_startup_enabled: std::env::var("SOURIN_WEBDAV_MKV_STARTUP").as_deref() == Ok("1"),
             /*
              * ★ 从环境变量初始化 —— 保留生产上的回滚开关
@@ -699,6 +701,10 @@ impl StreamProxy {
             ),
         };
         client.map_err(|_| "无法建立代理连接".to_string())
+    }
+
+    pub(crate) fn resolution_client(&self, policy: &crate::hls_query_policy::ScopedHlsQueryPolicy) -> Result<reqwest::Client, String> {
+        self.scoped_forward_client(ForwardKind::Media, Some(policy))
     }
 
     fn scoped_forward_client(&self, kind: ForwardKind, policy: Option<&crate::hls_query_policy::ScopedHlsQueryPolicy>) -> Result<reqwest::Client, String> {
@@ -1924,7 +1930,7 @@ impl PrefetchPlan {
 ///
 /// `total` 允许是 `*`（上游不知道总长）—— 那时用 `end + 1` 兜底，
 /// 因为 `end` 已经足够决定我们要发多少字节。
-fn parse_content_range(v: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn parse_content_range(v: &str) -> Option<(u64, u64, u64)> {
     let s = v.trim();
     let s = s.strip_prefix("bytes")?.trim_start();
     let (range, total) = s.split_once('/')?;

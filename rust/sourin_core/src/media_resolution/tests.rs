@@ -1,0 +1,170 @@
+use super::*;
+use crate::proxy::{ProxyConfig, ProxyMode, ProxyScope, ProxyStore, GLOBAL_PROXY};
+use axum::{body::Body, extract::State, http::{HeaderMap, Request}, response::Response, Router};
+use std::sync::{Arc, Mutex};
+
+type Hits = Arc<Mutex<Vec<(String, HeaderMap)>>>;
+
+fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let size = (body.len() as u32 + 8).to_be_bytes();
+    [size.as_slice(), kind, body].concat()
+}
+
+fn track(handler: &[u8; 4], height: u16, version: u8) -> Vec<u8> {
+    let mut header = vec![0; if version == 0 { 76 } else { 88 }];
+    header[0] = version;
+    header.extend((1920u32 << 16).to_be_bytes());
+    header.extend(((height as u32) << 16).to_be_bytes());
+    let mut hdlr = vec![0; 8];
+    hdlr.extend(handler);
+    let mdia = atom(b"mdia", &atom(b"hdlr", &hdlr));
+    atom(b"trak", &[atom(b"tkhd", &header), mdia].concat())
+}
+
+fn movie(height: u16) -> Vec<u8> {
+    atom(b"moov", &[track(b"soun", 4320, 0), track(b"vide", height, 1)].concat())
+}
+
+const REMOTE: &str = "#EXTM3U\n#EXTINF:9,\nhttp://cdn.invalid/init.mp4\n";
+const SINGLE: &str = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=1920x1080\nchild.m3u8\n";
+
+async fn respond(State(hits): State<Hits>, req: Request<Body>) -> Response {
+    let path = req.uri().path();
+    hits.lock().unwrap().push((req.uri().to_string(), req.headers().clone()));
+    let mut response = Response::builder();
+    let body = match path {
+        "/front.mp4" => [atom(b"ftyp", b"isom"), movie(1080), atom(b"mdat", &vec![1; BUDGET])].concat(),
+        "/tail.mp4" | "/bad-range.mp4" => [atom(b"ftyp", b"isom"), atom(b"mdat", &vec![2; BUDGET]), movie(720)].concat(),
+        "/init.mp4" => movie(576),
+        "/init-range.mp4" => [vec![0; 32], movie(480)].concat(),
+        "/single" => SINGLE.as_bytes().to_vec(),
+        "/master" => format!("{SINGLE}#EXT-X-STREAM-INF:BANDWIDTH=900,RESOLUTION=3840x2160\nhi.m3u8\n").into_bytes(),
+        "/missing" => b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000,NAME=4K\n2160p.m3u8\n".to_vec(),
+        "/invalid" => b"#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=badx1080\nx\n".to_vec(),
+        "/remote" => REMOTE.as_bytes().to_vec(),
+        "/single-rate" => b"#EXTM3U\n#EXTINF:9,\nvideo.ts\n#EXT-X-ENDLIST\n".to_vec(),
+        "/video.ts" => crate::ts_resolution::sample_ts(),
+        "/local" => b"#EXTM3U\n#EXTINF:8,\nhttp://127.0.0.1/part\n".to_vec(),
+        "/map" => b"#EXTM3U\n#EXT-X-MAP:URI=\"init-range.mp4\",BYTERANGE=\"1024@32\"\n#EXTINF:2,\nx\n".to_vec(),
+        "/encrypted" => b"#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\n#EXTINF:2,\nprivate.ts\n".to_vec(),
+        "/clear" => b"#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\n#EXTINF:2,\nprivate.ts\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:3,\ninit.mp4\n".to_vec(),
+        "/redirect" => return response.status(302).header(header::LOCATION, "http://cdn.invalid/init.mp4")
+            .body(Body::empty()).unwrap(),
+        "/html" => return response.header(header::CONTENT_TYPE, "text/html").body(Body::from(SINGLE)).unwrap(),
+        "/ignore" => return response.body(Body::from([movie(720), vec![0; 2 * BUDGET]].concat())).unwrap(),
+        "/over" => return response.body(Body::from([atom(b"free", &vec![0; BUDGET]), movie(4320)].concat())).unwrap(),
+        _ => return response.status(404).body(Body::empty()).unwrap(),
+    };
+    let range = req.headers()[header::RANGE].to_str().unwrap().strip_prefix("bytes=").unwrap();
+    let (start, end) = range.split_once('-').unwrap();
+    let start: usize = start.parse().unwrap();
+    let end = end.parse::<usize>().unwrap().min(body.len() - 1);
+    let first = if path == "/bad-range.mp4" && start > 0 { 0 } else { start };
+    response = response.status(206).header(header::CONTENT_RANGE, format!("bytes {first}-{end}/{}", body.len()));
+    response.body(Body::from(body[start..=end].to_vec())).unwrap()
+}
+
+async fn fixture() -> (StreamProxy, Hits) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let hits = Hits::default();
+    let app = Router::new().fallback(respond).with_state(hits.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let store = Arc::new(ProxyStore::new());
+    store.set(GLOBAL_PROXY, ProxyConfig {
+        mode: ProxyMode::Custom,
+        url: Some(format!("http://{address}")),
+        scope: ProxyScope::All,
+        ..ProxyConfig::default()
+    }).unwrap();
+    (StreamProxy::with_proxy_store(store), hits)
+}
+
+fn candidate(path: &str) -> StreamCandidate {
+    let kind = if path.ends_with(".mp4") { StreamKind::Mp4 } else { StreamKind::Hls };
+    StreamCandidate::new(format!("http://media.invalid/{path}"), kind)
+        .with_headers(vec![("X-Source".into(), "fixture".into()), ("Range".into(), "bytes=0-".into())])
+}
+
+#[tokio::test]
+async fn reads_only_video_track_and_seeks_to_tail_moov() {
+    let (proxy, hits) = fixture().await;
+    assert_eq!(probe(&proxy, &candidate("front.mp4")).await, Some((1080, false)));
+    assert_eq!(hits.lock().unwrap().len(), 1);
+    assert_eq!(probe(&proxy, &candidate("tail.mp4")).await, Some((720, false)));
+    assert_eq!(probe(&proxy, &candidate("bad-range.mp4")).await, None);
+    let hits = hits.lock().unwrap();
+    assert_eq!(hits.len(), 5);
+    assert_eq!(hits[0].1[header::RANGE], "bytes=0-16383");
+    assert_eq!(hits[2].1[header::RANGE].to_str().unwrap(), format!("bytes=65556-{}", 65555 + movie(720).len()));
+}
+
+#[tokio::test]
+async fn declares_only_master_heights_without_requesting_variants() {
+    let (proxy, hits) = fixture().await;
+    assert_eq!(probe(&proxy, &candidate("single")).await, Some((1080, true)));
+    assert_eq!(probe(&proxy, &candidate("master")).await, Some((2160, true)));
+    for path in ["missing", "invalid", "html", "encrypted", "local", "redirect"] {
+        assert_eq!(probe(&proxy, &candidate(path)).await, None, "{path}");
+    }
+    assert_eq!(hits.lock().unwrap().len(), 8);
+}
+
+#[tokio::test]
+async fn uses_init_range_and_only_clear_segments_with_scoped_query() {
+    let (proxy, hits) = fixture().await;
+    assert_eq!(probe(&proxy, &candidate("map")).await, Some((480, false)));
+    let mut clear = candidate("clear?pid=b%2Fc&ignore=1");
+    clear.hls_query_policy = ScopedHlsQueryPolicy::new(&clear.url, &["pid"]);
+    assert_eq!(probe(&proxy, &clear).await, Some((576, false)));
+    let hits = hits.lock().unwrap();
+    assert_eq!(hits.len(), 4);
+    assert_eq!(hits[1].1[header::RANGE], "bytes=32-1055");
+    assert!(hits[3].0.ends_with("/init.mp4?pid=b%2Fc"));
+    assert_eq!(hits[3].1["x-source"], "fixture");
+}
+
+#[tokio::test]
+async fn reads_single_rate_ts_without_fetching_other_segments() {
+    let (proxy, hits) = fixture().await;
+    assert_eq!(probe(&proxy, &candidate("single-rate")).await, Some((1080, false)));
+    let hits = hits.lock().unwrap();
+    assert_eq!(hits.len(), 2);
+    assert!(hits[1].0.ends_with("/video.ts"));
+}
+
+#[tokio::test]
+async fn strips_foreign_headers_and_respects_scoped_origin_and_budget() {
+    let (proxy, hits) = fixture().await;
+    let mut remote = candidate("remote");
+    assert_eq!(probe(&proxy, &remote).await, Some((576, false)));
+    remote.hls_query_policy = ScopedHlsQueryPolicy::new(&remote.url, &[]);
+    assert_eq!(probe(&proxy, &remote).await, None);
+    let hits = hits.lock().unwrap();
+    assert_eq!(hits.len(), 3);
+    assert_eq!(hits[0].1["x-source"], "fixture");
+    assert!(!hits[1].1.contains_key("x-source"));
+    assert_eq!(hits[1].1[header::RANGE].to_str().unwrap(), format!("bytes=0-{}", BUDGET - REMOTE.len() - 1));
+}
+
+#[tokio::test]
+async fn ignored_range_is_cut_off_even_with_late_metadata() {
+    let (proxy, hits) = fixture().await;
+    assert_eq!(probe(&proxy, &candidate("ignore")).await, Some((720, false)));
+    let sample = read(&proxy, &Url::parse(&candidate("over").url).unwrap(), &[], 0, PREFIX).await.unwrap();
+    assert_eq!(sample.bytes.len(), PREFIX);
+    assert!(!sample.complete);
+    assert_eq!(probe(&proxy, &candidate("over")).await, None);
+    assert_eq!(hits.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn rejects_truncation_and_non_video_tracks() {
+    let header = atom(b"moov", &track(b"vide", 720, 0));
+    assert_eq!(mp4_height(&header), Some(720));
+    for n in 0..header.len() { assert_eq!(mp4_height(&header[..n]), None); }
+    assert_eq!(mp4_height(&atom(b"moov", &track(b"soun", 720, 0))), None);
+    assert_eq!(mp4_height(&atom(b"mdat", &header)), None);
+    assert_eq!(mp4_height(&movie(0)), None);
+    assert_eq!(mp4_height(&[0, 0, 0, 1, b'm', b'o', b'o', b'v']), None);
+}

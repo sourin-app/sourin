@@ -276,6 +276,12 @@ impl Registry {
         self.get_lease(id).map(|lease| lease.provider)
     }
 
+    pub(crate) fn get_enabled(&self, id: &str) -> Option<Arc<dyn MediaProvider>> {
+        self.providers.read().ok()?.iter()
+            .find(|h| h.enabled && h.provider.manifest().id == id)
+            .map(|h| h.provider.clone())
+    }
+
     pub fn get_lease(&self, id: &str) -> Option<ProviderLease> {
         self.providers.read().unwrap().iter()
             .find(|h| h.provider.manifest().id == id)

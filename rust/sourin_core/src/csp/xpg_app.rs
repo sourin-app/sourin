@@ -499,6 +499,20 @@ impl CspSite for XpgApp {
         if !detail.episodes.iter().any(|ep| ep.id == id && ep.flag == recipe.flag) {
             return Err("parse: 小苹果所选分集已变化，请刷新详情".into());
         }
+        Ok(vec![self.play_recipe(recipe, ext).await?])
+    }
+
+    async fn probe_play(&self, content: &str, flag: &str, id: &str, ext: &str) -> Option<CspPlay> {
+        let recipe = Recipe::parse(id).ok()?;
+        if recipe.content != content || recipe.config != fingerprint(ext) || recipe.flag != flag {
+            return None;
+        }
+        self.play_recipe(recipe, ext).await.ok()
+    }
+}
+
+impl XpgApp {
+    async fn play_recipe(&self, recipe: Recipe, ext: &str) -> Result<CspPlay, String> {
         let session = self.session(ext).await?;
         let raw = self.call(&session, "/api/proto/v5/videoUsableUrl", vec![("vodPlayFrom".into(), recipe.source),
             ("playUrl".into(), urlencoding::encode(&recipe.path).into_owned())]).await?;
@@ -527,9 +541,9 @@ impl CspSite for XpgApp {
         if parsed.path().to_lowercase().ends_with(".html") || parsed.path().to_lowercase().ends_with(".shtml") {
             return Err("unsupported: 当前线路返回官网播放页，请选择其他线路".into());
         }
-        Ok(vec![CspPlay { url, headers: headers.iter().map(|(key, value)|
+        Ok(CspPlay { url, headers: headers.iter().map(|(key, value)|
             Ok((key.to_string(), value.to_str().map_err(|_| "parse: 小苹果媒体请求头无效")?.to_string())))
-            .collect::<Result<Vec<_>, String>>()?, label: Some(recipe.flag) }])
+            .collect::<Result<Vec<_>, String>>()?, label: Some(recipe.flag) })
     }
 }
 

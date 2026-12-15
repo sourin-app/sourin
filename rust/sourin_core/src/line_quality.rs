@@ -1,0 +1,118 @@
+use crate::model::{Episode, MediaId};
+use crate::registry::Registry;
+use crate::state::AppState;
+use crate::streamproxy::StreamProxy;
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::task::JoinSet;
+use tokio::time::{timeout_at, Instant};
+
+pub(crate) const CONCURRENCY: usize = 3;
+
+#[derive(serde::Serialize)]
+pub(crate) struct Quality {
+    height: u32,
+    declared: bool,
+    latency_ms: u64,
+}
+
+pub(crate) async fn probe(
+    state: &AppState,
+    id: MediaId,
+    lines: HashMap<String, String>,
+) -> HashMap<String, Quality> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    // Only probe episodes returned by this core. A cache miss must not trigger share expansion.
+    let episodes = crate::playback::cached_probe_episodes(state, &id, &lines);
+    run(state.registry.clone(), state.stream_proxy.clone(), id, episodes, deadline).await
+}
+
+async fn run(
+    registry: Arc<Registry>,
+    proxy: Arc<StreamProxy>,
+    id: MediaId,
+    episodes: Vec<Episode>,
+    deadline: Instant,
+) -> HashMap<String, Quality> {
+    let mut result = HashMap::new();
+    let Some(provider) = registry.get_enabled(&id.provider) else { return result; };
+    let mut queue = episodes.into_iter();
+    let mut active = JoinSet::new();
+    while Instant::now() < deadline {
+        while active.len() < CONCURRENCY {
+            let Some(episode) = queue.next() else { break; };
+            let proxy = proxy.clone();
+            let provider = provider.clone();
+            let registry = registry.clone();
+            let id = id.clone();
+            active.spawn(async move {
+                let _permit = proxy.resolution_slots.acquire().await.ok()?;
+                let start = Instant::now();
+                if start >= deadline || !Arc::ptr_eq(&provider, &registry.get_enabled(&id.provider)?) { return None; }
+                let candidate = provider.probe_candidate(&id, &episode).await?;
+                let (height, declared) = crate::media_resolution::probe(&proxy, &candidate).await?;
+                let latency_ms = start.elapsed().as_millis() as u64;
+                Some((episode.flag.trim().to_owned(), Quality { height, declared, latency_ms }))
+            });
+        }
+        match timeout_at(deadline, active.join_next()).await {
+            Ok(Some(Ok(Some((flag, quality))))) => { result.insert(flag, quality); }
+            Ok(Some(_)) => continue,
+            _ => break,
+        }
+    }
+    if !registry.get_enabled(&id.provider).is_some_and(|p| Arc::ptr_eq(&provider, &p)) {
+        result.clear();
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proxy::{ProxyConfig, ProxyMode, ProxyScope, ProxyStore, GLOBAL_PROXY};
+    use crate::tvbox::TvboxAppleCmsProvider;
+    use axum::{extract::Request, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn bounded_batch_preserves_early_results_and_ignores_web_pages_and_disabled_sources() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = hits.clone();
+        let router = Router::new().fallback(move |req: Request| {
+            let requests = requests.clone();
+            async move {
+                requests.fetch_add(1, Ordering::Relaxed);
+                if req.uri().path() != "/ok.m3u8" {
+                    std::future::pending::<()>().await;
+                }
+                "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1920x1080,BANDWIDTH=800\na.m3u8\n"
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let store = Arc::new(ProxyStore::new());
+        store.set(GLOBAL_PROXY, ProxyConfig {
+            mode: ProxyMode::Custom, scope: ProxyScope::All,
+            url: Some(format!("http://{address}")), ..Default::default()
+        }).unwrap();
+        let proxy = Arc::new(StreamProxy::with_proxy_store(store));
+        let registry = Arc::new(Registry::new());
+        registry.register(Arc::new(TvboxAppleCmsProvider::new("cms", "cms", "http://cms.invalid", vec![]).unwrap()));
+        let id = MediaId::new("cms", "123");
+        let episodes: Vec<_> = ["page.html", "ok.m3u8", "a.mp4", "b.mp4", "c.mp4", "d.mp4"]
+            .into_iter().map(|name| Episode {
+                id: format!("http://media.invalid/{name}"), flag: name.into(), title: "1".into(),
+                player_id: None, order: 1,
+            }).collect();
+        let result = run(registry.clone(), proxy.clone(), id.clone(), episodes.clone(), Instant::now() + Duration::from_secs(1)).await;
+        assert_eq!(result.len(), 1);
+        assert_eq!(result["ok.m3u8"].height, 1080);
+        assert!(result["ok.m3u8"].declared);
+        assert_eq!(hits.load(Ordering::Relaxed), 4);
+        registry.set_enabled("cms", false);
+        let disabled = run(registry, proxy, id, episodes, Instant::now() + Duration::from_secs(1)).await;
+        assert!(disabled.is_empty());
+        assert_eq!(hits.load(Ordering::Relaxed), 4);
+    }
+}

@@ -164,7 +164,7 @@ pub struct MasterVariant {
     pub bandwidth: Option<u64>,
 }
 
-fn parse_stream_inf_attr<'a>(attrs: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn parse_stream_inf_attr<'a>(attrs: &'a str, key: &str) -> Option<&'a str> {
     let bytes = attrs.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {

@@ -2247,6 +2247,16 @@ impl MediaProvider for TvboxAppleCmsProvider {
         })
     }
 
+    async fn probe_candidate(&self, _id: &MediaId, episode: &Episode) -> Option<StreamCandidate> {
+        let url = native_episode_url(&episode.id)?;
+        let kind = if is_direct_file_url(url) { StreamKind::Mp4 }
+            else if crate::hls_facts::looks_like_hls_url(url) { StreamKind::Hls }
+            else { return None; };
+        Some(StreamCandidate::new(url, kind).with_headers(vec![
+            ("User-Agent".into(), TVBOX_UA.into()), ("Referer".into(), self.referer()),
+        ]))
+    }
+
     async fn resolve(&self, id: &MediaId, req: &PlayRequest) -> Result<Vec<StreamCandidate>> {
         /*
          * ★★★ 剧集地址优先于条目 id —— 与 plugins/mod.rs 那处是**同一个 bug**

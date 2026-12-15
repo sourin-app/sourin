@@ -1330,6 +1330,18 @@ async fn dispatch_inner(req: &str) -> String {
          * Flutter 侧拿到结果直接交给 media_kit 播放即可，
          * 不需要再处理请求头 —— 那已经由本地代理负责了。
          */
+        "probe_line_qualities" => {
+            let (Ok(provider), Ok(id), Some(lines)) = (a.str("provider"), a.str("id"), a.value_opt("lines")) else {
+                return err_json("缺少线路探测参数", "other");
+            };
+            let Ok(lines) = serde_json::from_value::<std::collections::HashMap<String, String>>(lines.clone()) else {
+                return err_json("线路探测参数错误", "other");
+            };
+            let id = crate::model::MediaId::new(provider, id);
+            with_state_async(move |st| async move {
+                Ok(crate::line_quality::probe(st, id, lines).await)
+            }).await
+        }
         "resolve_stream" => {
             let provider = match a.str("provider") {
                 Ok(s) => s.to_string(),

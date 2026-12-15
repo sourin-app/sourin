@@ -293,6 +293,11 @@ pub trait MediaProvider: Send + Sync {
     /// 解析播放地址。返回**候选列表**（多清晰度/多线路），由 UI 或解析链择优。
     async fn resolve(&self, id: &MediaId, req: &PlayRequest) -> Result<Vec<StreamCandidate>>;
 
+    // Background probes must never enter interactive resolve or cloud transfer paths.
+    async fn probe_candidate(&self, _id: &MediaId, _episode: &Episode) -> Option<StreamCandidate> {
+        None
+    }
+
     // ── 直播 ───────────────────────────────────────────────
 
     async fn live_channels(&self) -> Result<Vec<LiveChannel>> {

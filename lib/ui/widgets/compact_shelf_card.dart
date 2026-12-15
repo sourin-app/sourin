@@ -11,6 +11,7 @@ class CompactShelfCard extends StatelessWidget {
     super.key,
     required this.title,
     this.cover,
+    this.fallbackCovers = const <String>[],
     this.subtitle,
     this.reserveSubtitleSpace = true,
     this.releaseStatus,
@@ -21,6 +22,7 @@ class CompactShelfCard extends StatelessWidget {
 
   final String title;
   final String? cover;
+  final List<String> fallbackCovers;
   final String? subtitle;
   final bool reserveSubtitleSpace;
   final String? releaseStatus;
@@ -88,6 +90,7 @@ class CompactShelfCard extends StatelessWidget {
                             child: PosterCard(
                               title: title,
                               cover: cover,
+                              fallbackCovers: fallbackCovers,
                               width: _posterWidth,
                               unread: unread,
                               releaseStatus: releaseStatus,

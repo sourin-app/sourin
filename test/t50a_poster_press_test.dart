@@ -755,15 +755,21 @@ void main() {
       );
     });
 
-    test('D1 existing named arguments remain compatible with optional release status', () {
+    test('D1 existing named arguments remain compatible with optional release status and fallback covers', () {
       final got = _ctorParams(_src(kPosterSrc));
       _rec('[T50A] D1 构造参数实测 = $got');
       expect(
         got.toSet(),
-        <String>{...kExpectedParams, 'this.releaseStatus'},
-        reason: 'Existing names and defaults remain; releaseStatus is optional',
+        <String>{
+          ...kExpectedParams,
+          'this.releaseStatus',
+          'this.fallbackCovers = const <String>[]',
+          'this.onCoverFailed',
+        },
+        reason:
+            'Existing names and defaults remain; releaseStatus, fallbackCovers and onCoverFailed are optional',
       );
-      expect(got.length, kExpectedParams.length + 1);
+      expect(got.length, kExpectedParams.length + 3);
     });
 
     test('D2 ★ task-74 的封面解码尺寸接线必须存活', () {

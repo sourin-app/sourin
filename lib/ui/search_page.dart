@@ -408,15 +408,18 @@ class SearchPageState extends State<SearchPage> {
   /// ★ 顺序 = **匹配度降序**（不是到达顺序）—— 见 `rankHitGroups`。
   List<SearchHitGroup> _hits = [];
 
-  /// ★ 2026-11-01（Owner：对标参考的搜索聚合 UX）：左栏选中的源
-  ///
-  /// ```text
-  /// null            = 「全部」（默认 ⇒ 行为零变化：右侧列出所有源的结果组）
-  /// 非空（组 name） = 只看该源的结果 —— 数据就是 _hits 里已有的那一组，
-  ///                   过滤纯展示层，不发新请求、不改排序规则。
-  /// ```
-  /// 换词/清空时复位（见 _doSearch/_clear）——旧关键词的选中源对新词无意义。
+  /// 左栏选中的源：null = 「全部」，非空 = 仅看该源的结果。
   String? _selectedSource;
+
+  /// 「全部」视角下的展示模式：默认按作品聚合，可切换回按源分组。
+  SearchViewMode _viewMode = SearchViewMode.byWork;
+
+  /// 本次搜索期间收集的归一化标题 → 去重有效封面池（跨源兜底复用）。
+  final Map<String, List<String>> _searchCoverPool = <String, List<String>>{};
+
+  /// 当前视角是否走「按作品聚合」网格。
+  bool get _isAggregatedWorkView =>
+      _selectedSource == null && _viewMode == SearchViewMode.byWork;
 
   /// 左栏/筛选生效后真正渲染的结果组
   List<SearchHitGroup> get _visibleHits => _selectedSource == null
@@ -599,6 +602,7 @@ class SearchPageState extends State<SearchPage> {
       _hits = [];
       _skipped = [];
       _selectedSource = null;
+      _searchCoverPool.clear();
       _aggChannelNames = const {};
       _searching = false;
       _searched = false;
@@ -646,6 +650,7 @@ class SearchPageState extends State<SearchPage> {
       _skipped = [];
       // ★ 换词 ⇒ 旧词的选中源对新词无意义，回到「全部」
       _selectedSource = null;
+      _searchCoverPool.clear();
       // ★ 事件的打分基准 —— 必须在清空结果的同时定下来
       _lastKeyword = kw;
     });
@@ -749,6 +754,7 @@ class SearchPageState extends State<SearchPage> {
        * ```
        */
       final groups = splitAggregateHit(ev, channelNames: _aggChannelNames);
+      _recordCovers(groups);
       _hits = rankHitGroups(keyword, [
         ..._hits,
         for (final g in groups)
@@ -758,14 +764,6 @@ class SearchPageState extends State<SearchPage> {
               g.name,
               providerId: g.provider == kTvboxAggregateId ? null : g.provider,
             ),
-            /*
-             * ★ 组内也排（task-73 ②）—— 与组间**同一套判据**。
-             *
-             * ⚠️ 用 `item.title` 算，**不是** `item.note`
-             *    （`note` 是"全 27 集"这类副标题，与匹配度无关。
-             *      卡片副标题显示的确实还是 note —— 那是对的，
-             *      但**排序**不能用它）。
-             */
             items: rankItemsByTitleDesc(keyword, g.items),
           ),
       ]);
@@ -775,20 +773,6 @@ class SearchPageState extends State<SearchPage> {
 
   /// ★ 测试注入口（`@visibleForTesting`）：等于真实链路里
   /// `_doSearch()` 开头那段 setState 的效果（清空 + 记录关键词 + 进入结果态）。
-  ///
-  /// # 为什么必须有这个口子
-  ///
-  /// 真实结果来自 `SourinApi.searchAllStream()`（走 FFI 到 Rust 核心）。
-  /// `flutter test` 里**没有核心 DLL** ⇒ 该调用必然抛异常
-  /// （项目已知：`Failed to load dynamic library 'sourin_core.dll'`）
-  /// ⇒ `_hits` 恒为空 ⇒ 所有"顺序"断言都变成对**空列表**的断言。
-  ///
-  /// ⚠️ 这正是铁律 149 的陷阱：**候选集为空时，全称断言恒真**
-  ///    （"排对了"和"根本没数据"看起来一模一样）。
-  ///
-  /// ⚠️ 生产代码**永远不调用**这两个 debug 方法 ⇒ 行为不变。
-  ///    本仓既有同款先例：`my_shelf.dart:253`、`skip_page.dart:92`、
-  ///    `detail_page.dart:501`、`follow_page.dart:552`。
   @visibleForTesting
   void debugBeginSearch(String keyword) {
     setState(() {
@@ -798,6 +782,7 @@ class SearchPageState extends State<SearchPage> {
       _hits = [];
       _skipped = [];
       _selectedSource = null; // ★ 与 _doSearch 同一复位（换词回「全部」）
+      _searchCoverPool.clear();
       _lastKeyword = keyword;
     });
   }
@@ -899,6 +884,67 @@ class SearchPageState extends State<SearchPage> {
     });
   }
 
+  void _recordCovers(Iterable<SearchHitGroup> groups) {
+    for (final group in groups) {
+      for (final item in group.items) {
+        final cover = WorkCoverCache.firstNonEmpty([item.cover]);
+        if (cover == null) continue;
+        final colon = item.id.indexOf(':');
+        final provider = colon > 0 ? item.id.substring(0, colon) : group.provider;
+        final rawId = colon > 0 ? item.id.substring(colon + 1) : item.id;
+        WorkCoverCache.remember(
+          provider: provider,
+          id: rawId,
+          title: item.title,
+          cover: cover,
+        );
+        final normKey = normalizeSearchWorkTitle(item.title);
+        if (normKey.isEmpty) continue;
+        final bucket = _searchCoverPool.putIfAbsent(normKey, () => <String>[]);
+        if (!bucket.contains(cover)) {
+          bucket.add(cover);
+        }
+      }
+    }
+  }
+
+  ({String? cover, List<String> fallbacks}) _resolveItemCovers(MediaItem item) {
+    final seen = <String>{};
+    final ordered = <String>[];
+    void addCandidate(String? raw) {
+      final clean = WorkCoverCache.firstNonEmpty([raw]);
+      if (clean != null && seen.add(clean)) {
+        ordered.add(clean);
+      }
+    }
+
+    addCandidate(item.cover);
+    final normKey = normalizeSearchWorkTitle(item.title);
+    if (normKey.isNotEmpty) {
+      final pool = _searchCoverPool[normKey];
+      if (pool != null) {
+        for (final url in pool) {
+          addCandidate(url);
+        }
+      }
+    }
+    final colon = item.id.indexOf(':');
+    final provider = colon > 0 ? item.id.substring(0, colon) : null;
+    final rawId = colon > 0 ? item.id.substring(colon + 1) : item.id;
+    addCandidate(
+      WorkCoverCache.lookup(provider: provider, id: rawId, title: item.title),
+    );
+    if (ordered.isEmpty) {
+      return (cover: null, fallbacks: const <String>[]);
+    }
+    return (
+      cover: ordered.first,
+      fallbacks: ordered.length > 1
+          ? List<String>.unmodifiable(ordered.sublist(1))
+          : const <String>[],
+    );
+  }
+
   void _clear() {
     _cancelCurrent();
     setState(() {
@@ -907,6 +953,7 @@ class SearchPageState extends State<SearchPage> {
       _hits = [];
       _skipped = [];
       _selectedSource = null; // ★ 清空 ⇒ 回「全部」
+      _searchCoverPool.clear();
       _searched = false;
       _searching = false;
       _settled = 0;
@@ -914,13 +961,25 @@ class SearchPageState extends State<SearchPage> {
     });
   }
 
-  void _open(MediaItem item) {
+  void _open(MediaItem item, {String? cover}) {
     final i = item.id.indexOf(':');
     if (i < 0) return;
-    widget.onOpenDetail?.call(
-      item.id.substring(0, i),
-      item.id.substring(i + 1),
-    );
+    final provider = item.id.substring(0, i);
+    final id = item.id.substring(i + 1);
+    final resolvedCover = WorkCoverCache.firstNonEmpty([
+      cover,
+      item.cover,
+      _resolveItemCovers(item).cover,
+    ]);
+    if (resolvedCover != null) {
+      WorkCoverCache.remember(
+        provider: provider,
+        id: id,
+        title: item.title,
+        cover: resolvedCover,
+      );
+    }
+    widget.onOpenDetail?.call(provider, id);
   }
 
   int get _totalResults => _hits.fold(0, (n, h) => n + h.items.length);
@@ -928,155 +987,64 @@ class SearchPageState extends State<SearchPage> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final miuixColors = miuix.MiuixTheme.of(context).colors;
+    final aggregatedWorks = (_selectedSource == null && _hits.isNotEmpty)
+        ? aggregateSearchHits(
+            _lastKeyword,
+            _hits,
+            coverPool: _searchCoverPool,
+          )
+        : const <AggregatedSearchWork>[];
 
-    /*
-     * ★ 原版是「内容带 1440px 上限 + 居中」（`base.css:549-558` 的
-     *   `.container { max-width: var(--content-max-w); margin: 0 auto }`）。
-     *   ★ 2026-10-04（业主：改为两侧占满）起 [Layout.bandFor] 不再封顶
-     *   ⇒ `Layout.sideInsetOf` **恒返回 0**，这一层现在是空操作。
-     *
-     * 为什么是**外层 `Padding`**：`RenderViewport.sizedByParent == true`
-     * （SDK `rendering/viewport.dart:1676`）⇒ 视口取 `constraints.biggest`，
-     * `Center` 传下来的 `maxWidth` 还是整窗宽 ⇒ 空操作；`Padding` 先把
-     * `maxWidth` 减掉 `2*side` ⇒ 视口真的变窄（★ 现在 `side == 0`，
-     * 逐字节等于改动前的树）。
-     * ⚠️ `CustomScrollView` **没有** `padding` 参数，只能这样写。
-     */
     return Padding(
       padding: Layout.sideInsetOf(context),
       child: Align(
-        /*
-         * ★★★ 第 66 轮轨道 F / L2-a：结果区内容带**上限 1440 + 居中**
-         *
-         * # 为什么加在 `CustomScrollView` **外面**（而不是每个 sliver 里）
-         * ```text
-         * 结果区由**三类 sliver** 拼成（页头 / 搜索框 / 结果组），
-         * 它们各自有自己的左右 padding（`Layout.contentInsetOf`）。
-         * 若在每个 sliver 内部各加一次上限，三点会**各自居中但互相错位**
-         * （页头 1440、结果组 1440，但两者用的约束来源不同就漂）。
-         * ⇒ 在滚动视图**外层**收一次，三处自动同宽同位置。
-         * ```
-         *
-         * # 为什么这里 `Align` 不会是空操作（重要）
-         * ```text
-         * tokens.dart:765 记着"套在滚动体外面的 Center 是空操作"——
-         * 那是 **Center 直接包 CustomScrollView** 的情形：
-         *   Center 给 loose 约束 ⇒ 视口仍取 constraints.biggest ⇒ 整窗宽。
-         * ★ 我这里用的是 `Align` + **`ConstrainedBox` 先收紧 maxWidth**：
-         *   收紧后 constraint.biggest == 1440 ⇒ 视口**真的**变 1440。
-         * ⇒ 关键不是"Align 还是 Padding"，而是"maxWidth 有没有真的变小"。
-         * ```
-         *
-         * ⚠️ 视口 ≤ 1440 时上限不生效 ⇒ 行为与改前**逐字节相同**
-         *    （Owner 的窄窗体验不会被这条改动碰到）。
-         */
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: _kContentMaxWidth),
-          /*
-           * ★ 2026-11-01（Owner：对标参考的搜索聚合 UX）：左栏源切换。
-           * ```text
-           * · 无命中源（_sourceRailData == null） ⇒ 原树逐字节（零破坏底线）
-           * · 宽窗口（≥ _kSourceRailBreakpoint） ⇒ 左栏 224px 玻璃卡 + 右侧结果
-           * · 窄窗口                             ⇒ 顶部横向 chips + 下方结果
-           * 两种形态同一份交互：点源 ⇒ 只看该源；点「全部」⇒ 还原。
-           * ```
-           */
           child: LayoutBuilder(
             builder: (context, cons) {
+              final barHeight = _searchBarHeightOf(context);
               final results = CustomScrollView(
-                // ★ 主滚动区**显式 key**：门禁按 key 定位它再滚动
-                //
-                // 为什么不能靠 `find.byType(Scrollable).first`：
-                // ```text
-                // 那是**隐式假设"页面只有一个滚动区"**。将来加横向分类条 / rails 时，
-                // `.first` 会滚到**错的**那个 Scrollable，且**不报错**（滚了没反应）
-                // —— 典型假绿来源。⇒ 主滚动区必须有 key。
-                // ```
                 key: const ValueKey<String>('search-results-scroll'),
                 clipBehavior: Clip.antiAlias,
                 slivers: [
-                  // ── 页头 ──（随内容滚走）
+                  // ── 紧凑页头 ──（随内容滚走，尽快在首屏露出搜索结果）
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: EdgeInsets.only(
-                        top: Sp.x8,
-                        // ★ 窄屏收一档（16）—— 与原版 `.container` 的 640px 断点一致
+                        top: Sp.x3,
                         left: Layout.contentPaddingOf(context),
                         right: Layout.contentPaddingOf(context),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '搜索',
-                            style: TextStyle(
-                              fontSize: FontSizes.xl,
-                              fontWeight: FontWeights.semibold,
-                              color: colors.onSurface,
-                            ),
-                          ),
-                          const SizedBox(height: Sp.x1),
-                          Text(
-                            '同时搜索全部已启用内容源',
-                            style: TextStyle(
-                              fontSize: FontSizes.sm,
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
+                      child: Text(
+                        '搜索',
+                        key: const ValueKey<String>('search-page-title'),
+                        style: TextStyle(
+                          fontSize: FontSizes.xl,
+                          fontWeight: FontWeights.semibold,
+                          color: colors.onSurface,
+                          height: 1.25,
+                        ),
                       ),
                     ),
                   ),
 
-                  // ── 搜索框 ──（★ pinned：滚到哪都留在视口顶）
+                  // ── 搜索框 ──（pinned：滚到哪都留在视口顶）
                   SliverPersistentHeader(
                     pinned: true,
                     delegate: _StickySearchBar(
-                      minExtent: _searchBarHeightOf(context),
-                      maxExtent:
-                          _searchBarHeightOf(context) +
-                          AppMetrics.homeTopPadding,
+                      minExtent: barHeight,
+                      maxExtent: barHeight + _kSearchBarTopGap,
                       background: colors.surface,
                       child: Padding(
                         padding: Layout.contentInsetOf(context),
-                        /*
-               * ★★★ 第 66 轮轨道 F / L2-b：搜索框**不再跟着窗口无限拉伸**
-               *
-               * # 改前（实测，`.probe/t66_l1g_inputs.txt`）
-               * ```text
-               * 800  ⇒ w=620     1920 ⇒ w=1740     2560 ⇒ w=2380
-               * ```
-               * 一条 2380×48 的长条，hint 挤在左端，右边 2000px 全是同质空槽。
-               *
-               * # 改法：**跟着内容带走**（不另设小上限）
-               * ```text
-               * 外层已经用 `_kContentMaxWidth = 1440` 把内容带收窄并居中
-               * （见 build 里那个 Align + ConstrainedBox）⇒ 本框直接吃满内容带，
-               * 自然就跟着一起居中，**不需要**再设一个 720 的独立上限。
-               * ```
-               *
-               * # ★★★ 为什么放弃"720 上限 + 框自己居中"（第一版就是这么写的）
-               * ```text
-               * 实测截图 `.probe/shots/t66/t66_after_2560.png`：
-               *   页头「搜索」标题在 x=584，搜索框却在 x=920 —— **错位 336px**
-               * 因为它居中的参照是"内容带"（584..1976），而页头文字是
-               * **左对齐**在同一内容带上 ⇒ 框浮在中间、标题在左边，看着像坏了。
-               * ⇒ 一个输入框不该比它自己的标题更"居中"。
-               *
-               * 另外：720 在 1400 视口（t75 测试用的那档）也会生效，
-               * 会把 left 从 24 挤到 340 ⇒ 与"内容带左缘对齐"这个不变量冲突。
-               * ```
-               * ⇒ 现在：**搜索框与页头、结果栅格共用同一条左基线**，
-               *   三者一起被内容带的上限带着居中。这才是"对齐"，不是"各自居中"。
-               */
                         child: miuix.MiuixCard(
                           key: _searchBoxKey,
+                          cornerRadius: Radii.lg,
                           colors: miuix.MiuixCardColors(
-                            color: miuix.MiuixTheme.of(context).colors.surface,
-                            contentColor: miuix.MiuixTheme.of(context)
-                                .colors
-                                .onSurface,
+                            color: miuixColors.surface,
+                            contentColor: miuixColors.onSurface,
                           ),
                           insideMargin: const EdgeInsets.symmetric(
                             horizontal: Sp.x3,
@@ -1094,21 +1062,14 @@ class SearchPageState extends State<SearchPage> {
                                   controller: _controller,
                                   semanticLabel: '搜索关键词',
                                   focusNode: _focusNode,
-                                  // ★ TV / 键盘唯一的入口：没有它遥控器永远进不了输入框
-                                  //  （`_searchBoxKey` 只用来 ensureVisible 滚动，不管焦点）
                                   autofocus: true,
                                   textInputAction: TextInputAction.search,
                                   onSubmitted: (_) => _doSearch(),
-                                  // ★ task-3 IME：重建走闸门 —— 组合期（拼音未上屏）
-                                  //   的每次组合更新只更新 controller，不重建全页；
-                                  //   「空/非空」翻转时才 setState（见 _onSearchChanged）。
                                   onChanged: (_) => _onSearchChanged(),
                                   decoration: InputDecoration(
                                     isDense: true,
                                     hintText: '输入片名、剧名或关键词…',
-                                    fillColor: miuix.MiuixTheme.of(context)
-                                        .colors
-                                        .surface,
+                                    fillColor: miuixColors.surface,
                                   ),
                                   style: const TextStyle(
                                     fontSize: FontSizes.base,
@@ -1127,7 +1088,7 @@ class SearchPageState extends State<SearchPage> {
                                     MediaQuery.textScalerOf(context)
                                         .scale(FontSizes.base) *
                                     5,
-                                height: _searchBarHeightOf(context) - 10,
+                                height: barHeight - 10,
                                 child: ui.FilledButton(
                                   style: ui.FilledButton.styleFrom(
                                     padding: EdgeInsets.zero,
@@ -1158,7 +1119,7 @@ class SearchPageState extends State<SearchPage> {
                     ),
                   ),
 
-                  const SliverToBoxAdapter(child: SizedBox(height: Sp.x6)),
+                  const SliverToBoxAdapter(child: SizedBox(height: Sp.x3)),
 
                   if (_providerLoading)
                     const SliverToBoxAdapter(
@@ -1184,7 +1145,6 @@ class SearchPageState extends State<SearchPage> {
                         ],
                       ),
                     )
-                  // ── 无可搜索源 ──
                   else if (_totalProviders == 0)
                     SliverToBoxAdapter(
                       child: EmptyState(
@@ -1197,94 +1157,64 @@ class SearchPageState extends State<SearchPage> {
                             : '可在设置中启用其他支持搜索的内容源',
                       ),
                     )
-                  // ── ★★ 骨架只在「一个源都还没回来」时显示 ──
                   else if (_searching && _hits.isEmpty)
                     const SliverToBoxAdapter(child: _SearchSkeleton())
-                  // ── 结果 ──
-                  //
-                  // ★ task-80：骨架 → 内容 的淡入（与首页 `home_page.dart` 同款）
-                  //
-                  // ## 为什么只包**内容侧**，不包骨架侧
-                  //
-                  // 骨架屏是**立刻反馈** —— 它的职责是马上告诉用户"在加载了"。
-                  // 给它加 200ms 淡入等于**延迟反馈**，与它存在的目的相反。
-                  // 该淡入的是**取代它的内容**（首页也是这么做的）。
-                  //
-                  // ## 为什么是 `FadeInSliver` 而不是 `AnimatedOpacity`
-                  //
-                  // 这里是**首次挂载**（初值 == 目标值）⇒ `AnimatedOpacity` 要等
-                  // "目标值变化"才补间 ⇒ **不会播**。`FadeInSliver` 内部的
-                  // `TweenAnimationBuilder` 首帧就开始补间 ⇒ 天然"出现"动画。
-                  //
-                  // ⚠️ 而且它包的是 **sliver 版**（`SliverFadeTransition`）——
-                  //    换成盒模型的 `Opacity` 就得套 `SliverToBoxAdapter`，
-                  //    那会把整个 `SliverList` 变成盒模型孩子 ⇒ **丢掉懒加载**。
-                  //
-                  // ## Reduce Motion
-                  //
-                  // `FadeInSliver` 内部走 `MotionPrefs.duration` ⇒ 系统关掉动画时
-                  // duration 变 `Duration.zero`，**第 0 帧就到位**（不播）。
                   else if (_searched)
                     FadeInSliver(
-                      sliver: SliverList(
-                        delegate: SliverChildListDelegate([
-                          /*
-                 * 「没找到」只在**搜索全部结束**后才下结论
-                 *
-                 * ⚠️ 如果一有结果就判空，搜索刚开始（还没源回来）就会
-                 *    闪一下"没有找到相关内容" —— 那是误报。
-                 */
+                      sliver: SliverMainAxisGroup(
+                        slivers: [
                           if (_totalResults == 0 && !_searching)
-                            const _NoResult()
-                          else if (_totalResults > 0)
-                            // ★ 左栏选中某源时只渲染该组（_visibleHits 已按 _selectedSource 过滤）
-                            for (final h in _visibleHits)
-                              _ResultGroup(group: h, onOpen: _open),
-
-                          /*
-                 * ★ 还在搜：进度行**与「有没有结果」无关**，一律显示
-                 *
-                 * 原来它被关在 `else if (_totalResults > 0)` 里面 ⇒
-                 * 「一个源都还没命中、但后面还有源在搜」的那两三秒里，
-                 * 结果区**整块是空的** —— 用户看到的是"搜了但什么都没发生"。
-                 * 现在连「暂无结果，先给你个进度」这一段也一起给。
-                 */
-                          if (_searching)
-                            _SearchProgress(
-                              settled: _settled,
-                              total: _totalProviders,
+                            const SliverToBoxAdapter(child: _NoResult())
+                          else if (_totalResults > 0) ...[
+                            SliverToBoxAdapter(
+                              child: _SearchResultSummaryBar(
+                                sourceCount: _hits.length,
+                                workCount: aggregatedWorks.length,
+                                totalResults: _totalResults,
+                                selectedGroup: _selectedSource == null ||
+                                        _visibleHits.isEmpty
+                                    ? null
+                                    : _visibleHits.first,
+                                viewMode: _viewMode,
+                                onViewModeChanged: (mode) {
+                                  if (_viewMode != mode) {
+                                    setState(() => _viewMode = mode);
+                                  }
+                                },
+                              ),
                             ),
-                        ]),
+                            if (_isAggregatedWorkView)
+                              _buildAggregatedWorkSliver(
+                                context,
+                                aggregatedWorks,
+                              )
+                            else
+                              for (final h in _visibleHits)
+                                ..._buildSourceGroupSlivers(
+                                  context,
+                                  h,
+                                  showHeader: _selectedSource == null,
+                                ),
+                          ],
+                          if (_searching)
+                            SliverToBoxAdapter(
+                              child: _SearchProgress(
+                                settled: _settled,
+                                total: _totalProviders,
+                              ),
+                            ),
+                        ],
                       ),
                     )
-                  // ── 未搜索：空态引导（对齐 SearchView.vue 的 `未搜索` 分支）──
-                  //
-                  // ⚠：`slivers:` 里只能放 Sliver。这里用
-                  //    `SliverToBoxAdapter` 包一个普通 Box widget（同 `_NoResult`）。
                   else
                     const SliverToBoxAdapter(child: _IdleHint()),
 
-                  /*
-         * ★★ 2026-10-26（可诊断性缺口）：**被跳过的源**与"有没有结果 / 是否还在搜"
-         * **无关** —— 所以它是上面整条 if/else 链的**并列元素**，不是替身：
-         * ```text
-         * · 还在搜（骨架）且已有源失败  ⇒ 现在也能看到"哪几路挂了"
-         *   （改前：骨架分支吃掉整条 else-if 链 ⇒ skipped 一个都不显示）
-         * · 全部源失败（空态）        ⇒ 「没有找到相关内容」+ 失败清单**同时**出现
-         * · 正常有结果                ⇒ 结果之后照旧列出失败源
-         * ```
-         * ⚠️ 判据见 `zz_t1052` ④：全源失败时**两者都必须在**；没有 skipped 时**不许**画空列表头。
-         */
                   if (_searched && _skipped.isNotEmpty)
                     SliverToBoxAdapter(child: _SkippedList(skipped: _skipped)),
-                  // ── 底部让位（悬浮底栏盖在所有路由之上）──
-                  //
-                  // ⚠️ 这里**不能**加 `const`：`Sp.bottomBarInset` 是 getter
-                  //    （`Device.isTv ? 110 : 90`，见 `lib/ui/tokens.dart:73`），
-                  //    不是编译期常量 ⇒ `const SliverToBoxAdapter(...)` 会报
-                  //    `invalid_constant`。同款写法见 `settings_sub_page.dart:275`。
+
+                  // 底部让位（悬浮底栏盖在所有路由之上，额外留白防遮挡卡片标题）
                   SliverToBoxAdapter(
-                    child: SizedBox(height: Sp.bottomBarInset),
+                    child: SizedBox(height: Sp.bottomBarInset + Sp.x6),
                   ),
                 ],
               );
@@ -1293,17 +1223,23 @@ class SearchPageState extends State<SearchPage> {
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    SizedBox(
-                      width: _kSourceRailWidth,
-                      child: _SourceRail(
-                        key: const ValueKey<String>('search-source-rail'),
-                        selected: _selectedSource,
-                        sources: _hits,
-                        onSelect: (name) =>
-                            setState(() => _selectedSource = name),
+                    Padding(
+                      padding: const EdgeInsets.only(
+                        left: Sp.x3,
+                        top: Sp.x3,
+                      ),
+                      child: SizedBox(
+                        width: _kSourceRailWidth,
+                        child: _SourceRail(
+                          key: const ValueKey<String>('search-source-rail'),
+                          selected: _selectedSource,
+                          sources: _hits,
+                          onSelect: (name) =>
+                              setState(() => _selectedSource = name),
+                        ),
                       ),
                     ),
-                    const SizedBox(width: Sp.x4),
+                    const SizedBox(width: Sp.x2),
                     Expanded(child: results),
                   ],
                 );
@@ -1325,7 +1261,168 @@ class SearchPageState extends State<SearchPage> {
       ),
     );
   }
+
+  Widget _buildAggregatedWorkSliver(
+    BuildContext context,
+    List<AggregatedSearchWork> works,
+  ) {
+    final inset = Layout.contentInsetOf(context);
+    return SliverLayoutBuilder(
+      builder: (ctx, constraints) {
+        final band = constraints.crossAxisExtent.isFinite
+            ? constraints.crossAxisExtent
+            : MediaQuery.sizeOf(ctx).width;
+        final cols = Layout.columnsForBand(band);
+        final cellWidth = Layout.cellWidthFor(band, cols);
+        return SliverPadding(
+          padding: EdgeInsets.only(
+            left: inset.left,
+            right: inset.right,
+            bottom: Sp.x4,
+          ),
+          sliver: SliverGrid(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: cols,
+              crossAxisSpacing: Layout.gapFor(band),
+              mainAxisSpacing: Sp.x5,
+              mainAxisExtent: PosterCard.heightOf(
+                ctx,
+                width: cellWidth,
+                hasSubtitle: true,
+              ),
+            ),
+            delegate: SliverChildBuilderDelegate(
+              (_, i) {
+                final work = works[i];
+                return PosterCard(
+                  title: work.primaryItem.title,
+                  cover: work.cover,
+                  fallbackCovers: work.fallbackCovers,
+                  badge: work.badge,
+                  releaseStatus: work.releaseStatus,
+                  subtitle: work.subtitle,
+                  width: cellWidth,
+                  titleLines: 1,
+                  onTap: () => _open(work.primaryItem, cover: work.cover),
+                );
+              },
+              childCount: works.length,
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  List<Widget> _buildSourceGroupSlivers(
+    BuildContext context,
+    SearchHitGroup group, {
+    required bool showHeader,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    final inset = Layout.contentInsetOf(context);
+    return [
+      if (showHeader)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.only(
+              bottom: Sp.x3,
+              left: inset.left,
+              right: inset.right,
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 4,
+                  height: 18,
+                  decoration: BoxDecoration(
+                    color: colors.primary,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                const SizedBox(width: Sp.x2),
+                if (sourceGroupPanBadge(group.provider, group.items)
+                    case final badge?)
+                  badge,
+                Flexible(
+                  child: Text(
+                    group.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: FontSizes.lg,
+                      fontWeight: FontWeight.w600,
+                      color: colors.onSurface,
+                    ),
+                  ),
+                ),
+                if (sourceGroupOriginBadge(group.provider, group.items)
+                    case final originBadge?)
+                  originBadge,
+                const SizedBox(width: Sp.x2),
+                Text(
+                  '${group.items.length} 个结果',
+                  style: TextStyle(
+                    fontSize: FontSizes.cap,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      SliverLayoutBuilder(
+        builder: (ctx, constraints) {
+          final band = constraints.crossAxisExtent.isFinite
+              ? constraints.crossAxisExtent
+              : MediaQuery.sizeOf(ctx).width;
+          final cols = Layout.columnsForBand(band);
+          final cellWidth = Layout.cellWidthFor(band, cols);
+          return SliverPadding(
+            padding: EdgeInsets.only(
+              left: inset.left,
+              right: inset.right,
+              bottom: showHeader ? Sp.x6 : Sp.x4,
+            ),
+            sliver: SliverGrid(
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: cols,
+                crossAxisSpacing: Layout.gapFor(band),
+                mainAxisSpacing: Sp.x5,
+                mainAxisExtent: PosterCard.heightOf(
+                  ctx,
+                  width: cellWidth,
+                  hasSubtitle: true,
+                ),
+              ),
+              delegate: SliverChildBuilderDelegate(
+                (_, i) {
+                  final item = group.items[i];
+                  final statusBadge = formatMediaStatusBadge(item);
+                  final resolved = _resolveItemCovers(item);
+                  return PosterCard(
+                    title: item.title,
+                    cover: resolved.cover,
+                    fallbackCovers: resolved.fallbacks,
+                    subtitle: statusBadge == null ? item.note : null,
+                    releaseStatus: statusBadge,
+                    width: cellWidth,
+                    titleLines: 1,
+                    onTap: () => _open(item, cover: resolved.cover),
+                  );
+                },
+                childCount: group.items.length,
+              ),
+            ),
+          );
+        },
+      ),
+    ];
+  }
 }
+
+/// 吸顶搜索框在展开态下相对页头的顶距。
+const double _kSearchBarTopGap = Sp.x3;
 
 // ═══════════════════════════════════════════════════════════════════════
 //  ★ task-74：搜索框吸顶条
@@ -1435,181 +1532,446 @@ class _StickySearchBar extends SliverPersistentHeaderDelegate {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
+//  方案 A：跨源作品聚合（纯逻辑，可直接单测）
+// ═══════════════════════════════════════════════════════════════════════
+
+enum SearchViewMode { byWork, bySource }
+
+final _trailingTagPattern = RegExp(
+  r'(?:\s*[\[(（【]\s*(?:(?:19|20)\d{2}|4k|2k|1080p?|720p?|hd|bd|tc|ts|uhd|hdr|超清|高清|蓝光|标清|枪版)\s*[\])）】])+\s*$',
+  caseSensitive: false,
+);
+
+final _qualityPattern = RegExp(
+  r'(?:4K|2K|1080P|720P|UHD|HDR|BD|HD|蓝光|超清|高清)',
+  caseSensitive: false,
+);
+
+/// 归一化搜索片名用于跨源聚合：先去掉末尾纯画质/年份括号标签，再复用 WorkCoverCache 规范化。
+String normalizeSearchWorkTitle(String raw) {
+  final stripped = raw.trim().replaceAll(_trailingTagPattern, '').trim();
+  final norm = WorkCoverCache.normalizeTitle(stripped);
+  if (norm.isNotEmpty) return norm;
+  return WorkCoverCache.normalizeTitle(raw);
+}
+
+String? _extractQualityBadge(MediaItem item) {
+  for (final raw in item.badges) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) continue;
+    final m = _qualityPattern.firstMatch(trimmed);
+    if (m != null) return m.group(0)!.toUpperCase();
+  }
+  final note = item.note?.trim() ?? '';
+  if (note.isNotEmpty) {
+    final m = _qualityPattern.firstMatch(note);
+    if (m != null) return m.group(0)!.toUpperCase();
+  }
+  return null;
+}
+
+class AggregatedSearchWork {
+  const AggregatedSearchWork({
+    required this.normalizedTitle,
+    required this.primaryItem,
+    required this.primaryProvider,
+    required this.primarySourceName,
+    required this.cover,
+    required this.fallbackCovers,
+    required this.sourceCount,
+    required this.sourceNames,
+    required this.releaseStatus,
+    required this.badge,
+    required this.subtitle,
+  });
+
+  final String normalizedTitle;
+  final MediaItem primaryItem;
+  final String primaryProvider;
+  final String primarySourceName;
+  final String? cover;
+  final List<String> fallbackCovers;
+  final int sourceCount;
+  final List<String> sourceNames;
+  final String? releaseStatus;
+  final String? badge;
+  final String? subtitle;
+}
+
+class _HitEntry {
+  const _HitEntry({
+    required this.provider,
+    required this.sourceName,
+    required this.item,
+  });
+
+  final String provider;
+  final String sourceName;
+  final MediaItem item;
+}
+
+/// 将多源命中结果按归一化片名聚合为作品列表，优选主条目与跨源封面链。
+List<AggregatedSearchWork> aggregateSearchHits(
+  String keyword,
+  List<SearchHitGroup> groups, {
+  Map<String, List<String>> coverPool = const <String, List<String>>{},
+}) {
+  if (groups.isEmpty) return const <AggregatedSearchWork>[];
+  final order = <String>[];
+  final buckets = <String, List<_HitEntry>>{};
+  for (final group in groups) {
+    for (final item in group.items) {
+      final norm = normalizeSearchWorkTitle(item.title);
+      final key = norm.isEmpty ? 'id:${item.id}' : norm;
+      final list = buckets[key];
+      final entry = _HitEntry(
+        provider: group.provider,
+        sourceName: group.name,
+        item: item,
+      );
+      if (list == null) {
+        order.add(key);
+        buckets[key] = <_HitEntry>[entry];
+      } else {
+        list.add(entry);
+      }
+    }
+  }
+
+  final totalGroups = groups.length;
+  final works = <AggregatedSearchWork>[];
+  for (final key in order) {
+    final entries = buckets[key]!;
+    _HitEntry best = entries.first;
+    double bestScore = _entryPriorityScore(keyword, best.item);
+    for (var i = 1; i < entries.length; i++) {
+      final candidate = entries[i];
+      final score = _entryPriorityScore(keyword, candidate.item);
+      if (score > bestScore) {
+        best = candidate;
+        bestScore = score;
+      }
+    }
+
+    final seenSources = <String>{};
+    final sourceNames = <String>[];
+    void addSourceName(String name) {
+      final clean = name.trim();
+      if (clean.isNotEmpty && seenSources.add(clean)) {
+        sourceNames.add(clean);
+      }
+    }
+
+    addSourceName(best.sourceName);
+    for (final e in entries) {
+      addSourceName(e.sourceName);
+    }
+    final sourceCount = sourceNames.isEmpty ? 1 : sourceNames.length;
+
+    final seenCovers = <String>{};
+    final covers = <String>[];
+    void addCover(String? raw) {
+      final clean = WorkCoverCache.firstNonEmpty([raw]);
+      if (clean != null && seenCovers.add(clean)) {
+        covers.add(clean);
+      }
+    }
+
+    addCover(best.item.cover);
+    for (final e in entries) {
+      addCover(e.item.cover);
+    }
+    final normTitle = normalizeSearchWorkTitle(best.item.title);
+    if (normTitle.isNotEmpty) {
+      final pooled = coverPool[normTitle];
+      if (pooled != null) {
+        for (final url in pooled) {
+          addCover(url);
+        }
+      }
+    }
+    final colon = best.item.id.indexOf(':');
+    final itemProvider = colon > 0
+        ? best.item.id.substring(0, colon)
+        : best.provider;
+    final itemRawId = colon > 0
+        ? best.item.id.substring(colon + 1)
+        : best.item.id;
+    addCover(
+      WorkCoverCache.lookup(
+        provider: itemProvider,
+        id: itemRawId,
+        title: best.item.title,
+      ),
+    );
+
+    String? releaseStatus = formatMediaStatusBadge(best.item);
+    if (releaseStatus == null) {
+      for (final e in entries) {
+        releaseStatus = formatMediaStatusBadge(e.item);
+        if (releaseStatus != null) break;
+      }
+    }
+
+    String? quality = _extractQualityBadge(best.item);
+    if (quality == null) {
+      for (final e in entries) {
+        quality = _extractQualityBadge(e.item);
+        if (quality != null) break;
+      }
+    }
+
+    final badge = sourceCount > 1 ? '$sourceCount 源' : quality;
+    final primaryNote = best.item.note?.trim() ?? '';
+    String? subtitle;
+    if (sourceCount > 1) {
+      final summary = quality ??
+          (releaseStatus == null &&
+                  primaryNote.isNotEmpty &&
+                  primaryNote.length <= 16
+              ? primaryNote
+              : null);
+      subtitle = summary == null
+          ? '${best.sourceName}等'
+          : '${best.sourceName}等 · $summary';
+    } else if (releaseStatus == null && primaryNote.isNotEmpty) {
+      subtitle = primaryNote;
+    } else if (releaseStatus == null || totalGroups > 1) {
+      subtitle = best.sourceName;
+    } else {
+      subtitle = null;
+    }
+
+    works.add(
+      AggregatedSearchWork(
+        normalizedTitle: normTitle,
+        primaryItem: best.item,
+        primaryProvider: best.provider,
+        primarySourceName: best.sourceName,
+        cover: covers.isEmpty ? null : covers.first,
+        fallbackCovers: covers.length > 1
+            ? List<String>.unmodifiable(covers.sublist(1))
+            : const <String>[],
+        sourceCount: sourceCount,
+        sourceNames: List<String>.unmodifiable(sourceNames),
+        releaseStatus: releaseStatus,
+        badge: badge,
+        subtitle: subtitle,
+      ),
+    );
+  }
+
+  return stableRankDesc(
+    works,
+    (w) => titleSimilarity(keyword, w.primaryItem.title),
+  );
+}
+
+double _entryPriorityScore(String keyword, MediaItem item) {
+  final similarity = titleSimilarity(keyword, item.title);
+  final hasCover = WorkCoverCache.firstNonEmpty([item.cover]) != null;
+  final hasStatus = formatMediaStatusBadge(item) != null;
+  final hasNote = (item.note?.trim().isNotEmpty ?? false);
+  // 标题相似度为主键，其次优先有有效封面与状态元数据的条目。
+  return similarity * 100 +
+      (hasCover ? 1.0 : 0.0) +
+      (hasStatus ? 0.2 : 0.0) +
+      (hasNote ? 0.05 : 0.0);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
 //  子组件
 // ═══════════════════════════════════════════════════════════════════════
 
-class _ResultGroup extends StatelessWidget {
-  const _ResultGroup({required this.group, required this.onOpen});
+class _SearchResultSummaryBar extends StatelessWidget {
+  const _SearchResultSummaryBar({
+    required this.sourceCount,
+    required this.workCount,
+    required this.totalResults,
+    required this.selectedGroup,
+    required this.viewMode,
+    required this.onViewModeChanged,
+  });
 
-  final SearchHitGroup group;
-  final void Function(MediaItem) onOpen;
+  final int sourceCount;
+  final int workCount;
+  final int totalResults;
+  final SearchHitGroup? selectedGroup;
+  final SearchViewMode viewMode;
+  final ValueChanged<SearchViewMode> onViewModeChanged;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    /*
-     * ★ 列数与间距都与**真实网格**同源（`Layout`）—— 等价原版
-     *   `base.css:1020-1024` 的
-     *   `repeat(auto-fill, minmax(calc(var(--poster-w) - 16px), 1fr))`。
-     *
-     * 旧写法 `(w - 48) / 160` 到 2560px 宽的屏幕上仍是 12 列（列数被上限截住、
-     * 单张被拉到 ~198px = 原版 160px 的 1.24 倍：`(2560-48-11×12)/12`）；
-     * 现在同一个 2560px 由 Layout 算：inner = 2560−48 = 2512，
-     * cols = min(⌊(2512+16)/(152+16)⌋, 12) = min(15, 12) = **12**，
-     * cell = (2512−16×11)/12 = **194.67** —— 与 t493 探针实测逐值相同
-     * (`page=browse size=2560x1440 cols=12 cell=194.67 gap=16.00 left=24.00 span=2512.00`，Layout 同源)。
-     *
-     * ⚠️ 入参是**内容带宽度**（`bandFor(窗口宽)`，★ 2026-10-04 起恒等于窗口宽）
-     *    —— 减左右内边距那一步在 `Layout` 里只做一次（task-74⑤ 那个双重相减的坑）。
-     */
-    /*
-     * ★★★ 第 66 轮轨道 F / L2-a：列数必须按**本组真实可用宽度**算
-     *
-     * # 改之前
-     * ```text
-     * band = Layout.bandFor(MediaQuery.sizeOf(context).width)   ← 窗口宽
-     * ```
-     * 2026-10-04 起 `bandFor` 恒等于窗口宽 ⇒ 那时它是对的（内容也铺满窗口）。
-     *
-     * # 为什么现在必须换
-     * ```text
-     * 本轮给搜索页加了 `_kContentMaxWidth = 1440` 的内容区上限。
-     * 若仍按**窗口宽**（2560）算列数：
-     *   cols = 12（2560 算出来是 12）
-     *   而实际可用只有 1440 − 48 = 1392
-     *   ⇒ 每张卡 = (1392 − 16×11) / 12 = **101.33px**
-     *   ⇒ ★ 低于 `Layout.minCellWide = 152` 的下限，海报被压扁
-     * ⇒ 这正是本仓反复踩的"两个数不同源"的坑（task-74⑤ 的双重相减同类）。
-     * ```
-     * # 修法：改用 `LayoutBuilder` 的真实约束（本组实际拿到的宽度）
-     * ```text
-     * 不受上限影响时（窗口 ≤ 1440）：约束宽 == 窗口宽 ⇒ 与旧行为**逐值相同**
-     *   例：视口 800 ⇒ 约束 800 ⇒ cols 4（改前也是 4）
-     * 受上限影响时（窗口 > 1440）：约束宽 == 1440 ⇒ cols 8、cell 160
-     *   ⇒ 卡片回到正常尺寸，而不是被压成 101px
-     * ```
-     * ⚠️ `LayoutBuilder` 的 `maxWidth` 是**本组拿到的宽度**（已扣过内容区上限，
-     *   但**还没**扣 `contentPadding`）⇒ 与 `columnsForBand` 的入参语义一致
-     *   （它内部自己减内边距，只减一次）。
-     */
-    return LayoutBuilder(
-      builder: (ctx, constraints) {
-        final band = constraints.maxWidth.isFinite
-            ? constraints.maxWidth
-            : MediaQuery.sizeOf(ctx).width;
-        final cols = Layout.columnsForBand(band);
-
-        return Padding(
-          // ★ 组间距用 Sp.x8；底部让位由 CustomScrollView 末尾那个
-          //   SliverToBoxAdapter 统一给（见 build 的最后一条 sliver）。
-          //   原来每一组都带 Sp.bottomBarInset(90) ⇒ 组间凭空多出 90px 空白，
-          //   结果一多就变成"结果之间裂开"，与"不闪不跳"的要求正好相反。
-          padding: const EdgeInsets.only(bottom: Sp.x8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: EdgeInsets.only(
-                  bottom: Sp.x2,
-                  left: Layout.contentPaddingOf(context),
-                  right: Layout.contentPaddingOf(context),
+    final inset = Layout.contentInsetOf(context);
+    final group = selectedGroup;
+    return Padding(
+      key: const ValueKey<String>('search-summary-bar'),
+      padding: EdgeInsets.only(
+        left: inset.left,
+        right: inset.right,
+        bottom: Sp.x3,
+      ),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: Sp.x3,
+        runSpacing: Sp.x2,
+        children: [
+          if (group != null)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 4,
+                  height: 16,
+                  decoration: BoxDecoration(
+                    color: colors.primary,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 4,
-                      height: 18,
-                      decoration: BoxDecoration(
-                        color: colors.primary,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                    const SizedBox(width: Sp.x2),
-                    if (sourceGroupPanBadge(group.provider, group.items)
-                        case final badge?) badge,
-                    Flexible(
-                      child: Text(
-                        group.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          /*
-                     * ★★★ 2026-10-09（Owner 第 12 条「文字大小/粗细不一致」）
-                     *     这里原本是 `FontSizes.base`(16)，已统一为 `lg`(20)。
-                     * ```text
-                     * 判据（同语义同刻度，不是审美偏好）：
-                     *   本行与本页 home 首页的 rail 标题（home_page.dart:1069）
-                     *   是**同一个视觉角色**——「一屏里可重复出现的区块标题」，
-                     *   且两处除字号外的三个属性**逐项相同**：
-                     *     home_page.dart:1069  lg + w600 + colors.onSurface
-                     *     search_page.dart:850  base + w600 + colors.onSurface
-                     *   ⇒ 只有字号漂移过，属于需要修的「不一致」。
-                     *   同类区块标题（设置页:2439 / 我的片库 / 快捷键 / 字幕面板）
-                     *   全体都是 lg ⇒ 这一处是唯一的例外。
-                     * ```
-                     * ⚠️ 这是**已裁决的统一**（lead 已独立核实两处源码），
-                     *    不要因为「搜索页字小一点更紧凑」再把它改回 base ——
-                     *    那会让同角色刻度再次分裂。
-                     */
-                          fontSize: FontSizes.lg,
-                          fontWeight: FontWeight.w600,
-                          color: colors.onSurface,
-                        ),
-                      ),
-                    ),
-                    if (sourceGroupOriginBadge(group.provider, group.items)
-                        case final originBadge?)
-                      originBadge,
-                    const SizedBox(width: Sp.x2),
-                    Text(
-                      '${group.items.length} 个结果',
-                      style: TextStyle(
-                        fontSize: FontSizes.cap,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: Sp.x4),
-              Padding(
-                padding: Layout.contentInsetOf(context),
-                child: GridView.builder(
-                  clipBehavior: Clip.antiAlias,
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: cols,
-                    // ★ 宽档 16（原版 `--poster-gap`）/ 窄档 12，与列数同源
-                    crossAxisSpacing: Layout.gapFor(band),
-                    mainAxisSpacing: Sp.x5,
-                    // Match the real cell width and a single title line at this text scale.
-                    mainAxisExtent: PosterCard.heightOf(
-                      context,
-                      width: Layout.cellWidthFor(band, cols),
-                      hasSubtitle: true,
+                const SizedBox(width: Sp.x2),
+                if (sourceGroupPanBadge(group.provider, group.items)
+                    case final badge?)
+                  badge,
+                Flexible(
+                  child: Text(
+                    group.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: FontSizes.base,
+                      fontWeight: FontWeight.w600,
+                      color: colors.onSurface,
                     ),
                   ),
-                  itemCount: group.items.length,
-                  itemBuilder: (_, i) {
-                    final item = group.items[i];
-                    final statusBadge = formatMediaStatusBadge(item);
-                    return PosterCard(
-                      title: item.title,
-                      cover: item.cover,
-                      subtitle: statusBadge == null ? item.note : null,
-                      releaseStatus: statusBadge,
-                      width: Layout.cellWidthFor(band, cols),
-                      titleLines: 1,
-                      onTap: () => onOpen(item),
-                    );
-                  },
+                ),
+                if (sourceGroupOriginBadge(group.provider, group.items)
+                    case final originBadge?)
+                  originBadge,
+                const SizedBox(width: Sp.x2),
+                Text(
+                  '${group.items.length} 条结果',
+                  style: TextStyle(
+                    fontSize: FontSizes.cap,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            )
+          else
+            Text(
+              '共 $sourceCount 个源 · $workCount 部作品（$totalResults 条结果）',
+              style: TextStyle(
+                fontSize: FontSizes.sm,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          if (group == null)
+            _ViewModeSegment(
+              key: const ValueKey<String>('search-view-mode-switch'),
+              mode: viewMode,
+              onChanged: onViewModeChanged,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ViewModeSegment extends StatelessWidget {
+  const _ViewModeSegment({
+    super.key,
+    required this.mode,
+    required this.onChanged,
+  });
+
+  final SearchViewMode mode;
+  final ValueChanged<SearchViewMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final trackColor = isDark
+        ? colors.onSurface.withValues(alpha: 0.08)
+        : colors.onSurface.withValues(alpha: 0.06);
+    final activeColor = isDark
+        ? colors.surfaceContainerHigh
+        : colors.surfaceContainerLowest;
+
+    Widget buildTab({
+      required Key key,
+      required String label,
+      required SearchViewMode target,
+    }) {
+      final active = mode == target;
+      return Semantics(
+        key: key,
+        button: true,
+        selected: active,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: () => onChanged(target),
+            behavior: HitTestBehavior.opaque,
+            child: AnimatedContainer(
+              duration: Motion.fast,
+              curve: Motion.easeOut,
+              padding: const EdgeInsets.symmetric(
+                horizontal: Sp.x3,
+                vertical: 5,
+              ),
+              decoration: BoxDecoration(
+                color: active ? activeColor : Colors.transparent,
+                borderRadius: BorderRadius.circular(Radii.sm),
+                boxShadow: active && !isDark
+                    ? [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.06),
+                          blurRadius: 4,
+                          offset: const Offset(0, 1),
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                  color: active ? colors.onSurface : colors.onSurfaceVariant,
                 ),
               ),
-            ],
+            ),
           ),
-        );
-      },
+        ),
+      );
+    }
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: trackColor,
+        borderRadius: BorderRadius.circular(Radii.sm + 2),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            buildTab(
+              key: const ValueKey<String>('search-view-mode-work'),
+              label: '按作品',
+              target: SearchViewMode.byWork,
+            ),
+            buildTab(
+              key: const ValueKey<String>('search-view-mode-source'),
+              label: '按源',
+              target: SearchViewMode.bySource,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -1862,7 +2224,7 @@ class _SearchSkeleton extends StatelessWidget {
 // · 列表和结果区域使用实际 Miuix 卡片，颜色由当前 Miuix 主题提供。
 // ```
 
-/// 左栏（宽窗口）：玻璃卡 + 「全部 N」+ 每源行
+/// 左栏（宽窗口）：柔和侧栏容器 + 「全部 N」+ 每源胶囊项（消除白卡叠白卡）
 class _SourceRail extends StatelessWidget {
   const _SourceRail({
     super.key,
@@ -1877,110 +2239,212 @@ class _SourceRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return miuix.MiuixCard(
-      child: ListView.builder(
-        padding: const EdgeInsets.all(Sp.x2),
-        /*
-         * ★ 2026-11-01（t74 重建面预算）：必须用 **builder**，不许 `children:`。
-         *   流式搜索下每来一个源这里就多一行（75 源 ⇒ 76 行）；
-         *   `children:` 把**全部**行急切构建 ⇒ 每帧重建面随源数线性涨
-         *   （t74 PA 实测 289→1043，预算 917，被左栏顶破）。
-         *   builder 只建**可见**的几行 ⇒ 重建面与源数解耦（真实优化，
-         *   不是放宽预算）。cacheExtent 0 = 连屏外缓存行也不建——
-         *   行内容是纯文本（构建便宜、滚动重建也便宜），流式期间
-         *   每帧只付"可见行"的构建成本。
-         */
-        cacheExtent: 0,
-        itemCount: sources.length + 1,
-        itemBuilder: (context, i) {
-          if (i == 0) {
-            return _sourceRow(
-              context,
-              name: '全部',
-              count: sources.fold(0, (n, s) => n + s.items.length),
-              rowKey: const ValueKey<String>('search-source-all'),
-              isAll: true,
+    final colors = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final railSurface = isDark
+        ? colors.surfaceContainerLow
+        : colors.surfaceContainerLowest.withValues(alpha: 0.72);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: railSurface,
+        borderRadius: Radii.rLg,
+        border: Border.all(
+          color: colors.outlineVariant.withValues(alpha: isDark ? 0.28 : 0.45),
+          width: 1,
+        ),
+      ),
+      child: ClipRRect(
+        borderRadius: Radii.rLg,
+        child: ListView.builder(
+          padding: EdgeInsets.fromLTRB(
+            Sp.x2,
+            Sp.x2,
+            Sp.x2,
+            Sp.bottomBarInset + Sp.x6,
+          ),
+          cacheExtent: 0,
+          itemCount: sources.length + 1,
+          itemBuilder: (context, i) {
+            if (i == 0) {
+              return _SourceRailItem(
+                key: const ValueKey<String>('search-source-all'),
+                name: '全部',
+                count: sources.fold(0, (n, s) => n + s.items.length),
+                selected: selected == null,
+                onTap: () => onSelect(null),
+              );
+            }
+            final s = sources[i - 1];
+            return _SourceRailItem(
+              key: ValueKey<String>('search-source-row-${s.name}'),
+              name: s.name,
+              count: s.items.length,
+              selected: selected == s.name,
+              panBadge: sourceGroupPanBadge(s.provider, s.items, gap: 4),
+              originBadge: sourceGroupOriginBadge(
+                s.provider,
+                s.items,
+                leftGap: 0,
+                topGap: 4,
+                maxWidth: 168,
+              ),
+              onTap: () => onSelect(s.name),
             );
-          }
-          final s = sources[i - 1];
-          return _sourceRow(
-            context,
-            name: s.name,
-            count: s.items.length,
-            panBadge: sourceGroupPanBadge(s.provider, s.items, gap: 0),
-            originBadge: sourceGroupOriginBadge(
-              s.provider,
-              s.items,
-              leftGap: 0,
-              topGap: 3,
-              maxWidth: 112,
-            ),
-            isAll: false,
-          );
-        },
+          },
+        ),
       ),
     );
   }
+}
 
-  Widget _sourceRow(
-    BuildContext context, {
-    required String name,
-    required int count,
-    required bool isAll,
-    Widget? panBadge,
-    Widget? originBadge,
-    Key? rowKey,
-  }) {
-    final c = miuix.MiuixTheme.of(context).colors;
-    final isSel = isAll ? selected == null : selected == name;
+class _SourceRailItem extends StatefulWidget {
+  const _SourceRailItem({
+    super.key,
+    required this.name,
+    required this.count,
+    required this.selected,
+    required this.onTap,
+    this.panBadge,
+    this.originBadge,
+  });
+
+  final String name;
+  final int count;
+  final bool selected;
+  final VoidCallback onTap;
+  final Widget? panBadge;
+  final Widget? originBadge;
+
+  @override
+  State<_SourceRailItem> createState() => _SourceRailItemState();
+}
+
+class _SourceRailItemState extends State<_SourceRailItem> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isSel = widget.selected;
+    final bgColor = isSel
+        ? colors.primary.withValues(alpha: isDark ? 0.22 : 0.12)
+        : (_hovered
+              ? colors.onSurface.withValues(alpha: isDark ? 0.07 : 0.045)
+              : Colors.transparent);
+    final countBg = isSel
+        ? colors.primary
+        : colors.onSurface.withValues(alpha: isDark ? 0.12 : 0.07);
+    final countFg = isSel ? colors.onPrimary : colors.onSurfaceVariant;
+
     return Padding(
-      key: rowKey ?? ValueKey<String>('search-source-row-$name'),
       padding: const EdgeInsets.only(bottom: Sp.x1),
       child: Semantics(
         selected: isSel,
+        button: true,
         child: Shortcuts(
           shortcuts: const {
             SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
           },
-          child: miuix.MiuixCard(
-            colors: miuix.MiuixCardColors(
-              color: isSel ? c.primaryVariant : c.surface,
-              contentColor: isSel ? c.onPrimaryVariant : c.onSurface,
-            ),
-            child: miuix.MiuixBasicComponent(
-              role: miuix.MiuixBasicComponentRole.tab,
-              startAction: panBadge,
-              content: [
-                Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: FontSizes.sm,
-                    fontWeight: isSel ? FontWeight.w600 : FontWeight.w400,
-                    color: isSel ? c.onPrimaryVariant : c.onSurface,
-                  ),
-                ),
-                if (originBadge != null) originBadge,
-              ],
-              insideMargin: const EdgeInsets.symmetric(
-                horizontal: Sp.x2,
-                vertical: Sp.x2,
+          child: Actions(
+            actions: {
+              ActivateIntent: CallbackAction<ActivateIntent>(
+                onInvoke: (_) {
+                  widget.onTap();
+                  return null;
+                },
               ),
-              onClick: () => onSelect(isAll ? null : name),
-              endActions: [
-                miuix.MiuixBadge(
-                  containerColor: isSel ? c.primary : c.secondaryVariant,
-                  contentColor: isSel ? c.onPrimary : c.onSecondaryVariant,
-                  child: Text(
-                    ShelfTabs.displayCount(count),
-                    style: TextStyle(
-                      fontSize: FontSizes.cap,
-                      color: isSel ? c.onPrimary : c.onSecondaryVariant,
-                    ),
+            },
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              onEnter: (_) {
+                if (!_hovered) setState(() => _hovered = true);
+              },
+              onExit: (_) {
+                if (_hovered) setState(() => _hovered = false);
+              },
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onTap,
+                child: AnimatedContainer(
+                  duration: Motion.fast,
+                  curve: Motion.easeOut,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Sp.x2,
+                    vertical: Sp.x2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: bgColor,
+                    borderRadius: Radii.rMd,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          if (isSel)
+                            Container(
+                              width: 3,
+                              height: 14,
+                              margin: const EdgeInsets.only(right: Sp.x2),
+                              decoration: BoxDecoration(
+                                color: colors.primary,
+                                borderRadius: BorderRadius.circular(2),
+                              ),
+                            ),
+                          if (widget.panBadge != null) widget.panBadge!,
+                          Expanded(
+                            child: Text(
+                              widget.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: FontSizes.sm,
+                                fontWeight: isSel
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                                color: isSel
+                                    ? colors.primary
+                                    : colors.onSurface,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: Sp.x2),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: countBg,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              child: Text(
+                                ShelfTabs.displayCount(widget.count),
+                                style: TextStyle(
+                                  fontSize: FontSizes.cap,
+                                  fontWeight: isSel
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                  color: countFg,
+                                  height: 1.15,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (widget.originBadge != null)
+                        Padding(
+                          padding: EdgeInsets.only(left: isSel ? 11 : 0),
+                          child: widget.originBadge!,
+                        ),
+                    ],
                   ),
                 ),
-              ],
+              ),
             ),
           ),
         ),

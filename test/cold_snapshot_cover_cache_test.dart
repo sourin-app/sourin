@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/disk_cache.dart';
 import 'package:sourin_spike/core/ffi.dart';
-import 'package:sourin_spike/core/models.dart';
+import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
@@ -102,6 +102,7 @@ void main() {
     scratch = await Directory.systemTemp.createTemp('cold-snapshot-covers-');
     DiskCache.debugResetForTest(scratch.path);
     UiPrefs.debugResetForTest(<String, String>{});
+    WorkCoverCache.debugClear();
     transport = SnapshotCoverTransport();
     SourinCore.debugCallAsyncTransport = transport.call;
     debugShelfLoadOverride = () async => (null, null, null);
@@ -113,6 +114,7 @@ void main() {
     debugShelfPreloadOverride = null;
     DiskCache.debugResetForTest();
     UiPrefs.debugResetForTest(<String, String>{});
+    WorkCoverCache.debugClear();
     await scratch.delete(recursive: true);
   });
 

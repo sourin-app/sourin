@@ -642,6 +642,12 @@ class BrowsePageState extends State<BrowsePage> {
      * > 必须跳详情页而非直接开播放器，否则多集内容无法选集、
      * > 多源内容无法换源。
      */
+    WorkCoverCache.remember(
+      provider: provider,
+      id: id,
+      title: item.title,
+      cover: item.cover,
+    );
     widget.onOpenDetail?.call(
       provider,
       id,

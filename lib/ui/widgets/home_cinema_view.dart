@@ -8,6 +8,7 @@ import '../../core/media_badge_formatter.dart';
 import '../../core/models.dart';
 import '../../core/provider_display.dart';
 import '../../core/source_origin_display.dart';
+import '../../core/sourin_api.dart' show WorkCoverCache;
 import '../../design/icons/app_icons.dart';
 import '../tokens.dart';
 import 'app_inline_spinner.dart';
@@ -128,12 +129,49 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
   int _rotateEpoch = 0;
   final Map<String, String?> _backdropByItemId = <String, String?>{};
   final Set<String> _backdropInFlight = <String>{};
+  final Map<String, String> _rememberedCovers = <String, String>{};
+
+  void _rememberItemCover(MediaItem item, {String? fallbackProvider}) {
+    final cover = item.cover?.trim() ?? '';
+    if (cover.isEmpty) return;
+    final rawId = item.id.trim();
+    final colon = rawId.indexOf(':');
+    final provider = colon > 0
+        ? rawId.substring(0, colon).trim()
+        : (item.provider?.trim().isNotEmpty == true
+            ? item.provider!.trim()
+            : (fallbackProvider?.trim().isNotEmpty == true
+                ? fallbackProvider!.trim()
+                : widget.currentSource.trim()));
+    final nativeId = colon > 0 ? rawId.substring(colon + 1).trim() : rawId;
+    final title = item.title.trim();
+    final dedupeKey = '$provider:$nativeId|$title';
+    if (_rememberedCovers[dedupeKey] == cover) return;
+    _rememberedCovers[dedupeKey] = cover;
+    WorkCoverCache.remember(
+      provider: provider,
+      id: nativeId,
+      title: title,
+      cover: cover,
+    );
+  }
+
+  void _rememberSectionCovers(List<_VisibleSectionEntry> sections) {
+    for (final entry in sections) {
+      final items = widget.itemsOf(entry.provider, entry.section.id);
+      for (final item in items) {
+        _rememberItemCover(item, fallbackProvider: entry.provider);
+      }
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _random = widget.random ?? math.Random();
-    _syncHeroQueue(_visibleSections(), resetQueue: true);
+    final sections = _visibleSections();
+    _rememberSectionCovers(sections);
+    _syncHeroQueue(sections, resetQueue: true);
     _syncRotateTimer();
   }
 
@@ -148,7 +186,9 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
       _selectedCategoryId = _kAllCategoryId;
       resetQueue = true;
     }
-    _syncHeroQueue(_visibleSections(), resetQueue: resetQueue);
+    final sections = _visibleSections();
+    _rememberSectionCovers(sections);
+    _syncHeroQueue(sections, resetQueue: resetQueue);
     if (oldWidget.autoRotateInterval != widget.autoRotateInterval) {
       _restartRotateTimer();
     } else {
@@ -567,6 +607,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
   @override
   Widget build(BuildContext context) {
     final sections = _visibleSections();
+    _rememberSectionCovers(sections);
     if (_heroQueue.isEmpty && sections.isNotEmpty) {
       _syncHeroQueue(sections, resetQueue: true);
       _syncRotateTimer();
@@ -577,6 +618,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
     final activeHero = activeEntry?.item;
 
     if (activeHero != null) {
+      _rememberItemCover(activeHero);
       _ensureHeroBackdrop(activeHero);
       if (_heroQueue.length > 1) {
         final nextHero =
@@ -961,6 +1003,9 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
   bool _hovered = false;
   double _dragDeltaX = 0;
   late final AnimationController _hoverProgressController;
+  final Set<String> _failedBackdropIds = <String>{};
+  String? _lastLoadedBgUrl;
+  bool _lastLoadedBgIsWide = false;
 
   @override
   void initState() {
@@ -976,12 +1021,39 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
   @override
   void didUpdateWidget(covariant _CinemaHeroStage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.backdropUrl != widget.backdropUrl &&
+        widget.backdropUrl != null &&
+        widget.backdropUrl!.trim().isNotEmpty) {
+      _failedBackdropIds.remove(widget.hero.id);
+    }
     if (_hovered &&
         (oldWidget.rotateEpoch != widget.rotateEpoch ||
             oldWidget.rotateInterval != widget.rotateInterval ||
             oldWidget.rotateStartedAt != widget.rotateStartedAt)) {
       _syncHoverProgress();
     }
+  }
+
+  void _recordLoadedBg(String url, {required bool isWide}) {
+    final clean = url.trim();
+    if (clean.isEmpty) return;
+    if (_lastLoadedBgUrl == clean && _lastLoadedBgIsWide == isWide) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_lastLoadedBgUrl == clean && _lastLoadedBgIsWide == isWide) return;
+      setState(() {
+        _lastLoadedBgUrl = clean;
+        _lastLoadedBgIsWide = isWide;
+      });
+    });
+  }
+
+  void _markBackdropFailed(String heroId) {
+    if (_failedBackdropIds.contains(heroId)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _failedBackdropIds.contains(heroId)) return;
+      setState(() => _failedBackdropIds.add(heroId));
+    });
   }
 
   @override
@@ -1073,13 +1145,17 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
     return out;
   }
 
-  String? _auxSubtitle() {
+  String? _auxSubtitle(Set<String> shownPills) {
     final hero = widget.hero;
     final parts = <String>[];
     final cat = hero.category?.trim() ?? '';
     final note = hero.note?.trim() ?? '';
-    if (cat.isNotEmpty) parts.add(cat);
-    if (note.isNotEmpty && note != cat) parts.add(note);
+    if (cat.isNotEmpty && !shownPills.contains(cat)) {
+      parts.add(cat);
+    }
+    if (note.isNotEmpty && note != cat && !shownPills.contains(note)) {
+      parts.add(note);
+    }
     if (parts.isEmpty) return null;
     return parts.join(' · ');
   }
@@ -1101,11 +1177,19 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
         Layout.horizontalInsetOf(context) + Layout.contentInsetOf(context);
     final coverUrl = hero.cover?.trim();
     final resolvedBackdrop = widget.backdropUrl?.trim();
-    final hasWideBackdrop =
-        resolvedBackdrop != null && resolvedBackdrop.isNotEmpty;
+    final hasWideBackdrop = resolvedBackdrop != null &&
+        resolvedBackdrop.isNotEmpty &&
+        !_failedBackdropIds.contains(hero.id);
     final extraBadges = _extraBadges();
-    final auxText = _auxSubtitle();
     final recommendLabel = widget.recommendLabel?.trim();
+    final shownPills = <String>{
+      if (widget.sourceLabel.trim().isNotEmpty) widget.sourceLabel.trim(),
+      if (recommendLabel != null && recommendLabel.isNotEmpty) recommendLabel,
+      if (hero.year != null && hero.year!.trim().isNotEmpty) hero.year!.trim(),
+      if (hero.note != null && hero.note!.trim().isNotEmpty) hero.note!.trim(),
+      ...extraBadges,
+    };
+    final auxText = _auxSubtitle(shownPills);
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -1142,6 +1226,44 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                 return Stack(
                   fit: StackFit.expand,
                   children: [
+                    // Ambient gradient base prevents harsh blank flash while images load or fail.
+                    _HeroFallbackBackdrop(
+                      isDark: isDark,
+                      primary: colors.primary,
+                    ),
+                    // Retain the last decoded hero visual underneath during transitions.
+                    if (_lastLoadedBgUrl != null &&
+                        _lastLoadedBgUrl != resolvedBackdrop &&
+                        _lastLoadedBgUrl != coverUrl)
+                      _lastLoadedBgIsWide
+                          ? coverImage(
+                              context,
+                              url: _lastLoadedBgUrl!,
+                              layoutWidth: stageWidth,
+                              layoutHeight: heroHeight,
+                              fit: BoxFit.cover,
+                              alignment: const Alignment(0, -0.25),
+                              errorBuilder: (_, __, ___) =>
+                                  const SizedBox.shrink(),
+                            )
+                          : ImageFiltered(
+                              imageFilter: ui_fx.ImageFilter.blur(
+                                sigmaX: 28,
+                                sigmaY: 28,
+                              ),
+                              child: Opacity(
+                                opacity: isDark ? 0.46 : 0.34,
+                                child: coverImage(
+                                  context,
+                                  url: _lastLoadedBgUrl!,
+                                  layoutWidth: stageWidth,
+                                  layoutHeight: heroHeight,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) =>
+                                      const SizedBox.shrink(),
+                                ),
+                              ),
+                            ),
                     AnimatedSwitcher(
                       duration: _kHeroTransitionDuration,
                       transitionBuilder: _heroSlideFadeTransition,
@@ -1164,25 +1286,32 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                                   sigmaY: 28,
                                 ),
                                 child: Opacity(
-                                  opacity: isDark ? 0.46 : 0.36,
+                                  opacity: isDark ? 0.46 : 0.34,
                                   child: coverImage(
                                     context,
                                     url: coverUrl,
                                     layoutWidth: stageWidth,
                                     layoutHeight: heroHeight,
                                     fit: BoxFit.cover,
+                                    frameBuilder: (
+                                      context,
+                                      child,
+                                      frame,
+                                      wasSynchronouslyLoaded,
+                                    ) {
+                                      if (wasSynchronouslyLoaded ||
+                                          frame != null) {
+                                        _recordLoadedBg(
+                                          coverUrl,
+                                          isWide: false,
+                                        );
+                                      }
+                                      return child;
+                                    },
                                     errorBuilder: (_, __, ___) =>
-                                        _HeroFallbackBackdrop(
-                                      isDark: isDark,
-                                      primary: colors.primary,
-                                    ),
+                                        const SizedBox.shrink(),
                                   ),
                                 ),
-                              )
-                            else
-                              _HeroFallbackBackdrop(
-                                isDark: isDark,
-                                primary: colors.primary,
                               ),
                             AnimatedOpacity(
                               opacity: hasWideBackdrop ? 1.0 : 0.0,
@@ -1197,8 +1326,25 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                                       fit: BoxFit.cover,
                                       alignment: const Alignment(0, -0.25),
                                       preferHighRes: true,
-                                      errorBuilder: (_, __, ___) =>
-                                          const SizedBox.shrink(),
+                                      frameBuilder: (
+                                        context,
+                                        child,
+                                        frame,
+                                        wasSynchronouslyLoaded,
+                                      ) {
+                                        if (wasSynchronouslyLoaded ||
+                                            frame != null) {
+                                          _recordLoadedBg(
+                                            resolvedBackdrop,
+                                            isWide: true,
+                                          );
+                                        }
+                                        return child;
+                                      },
+                                      errorBuilder: (_, __, ___) {
+                                        _markBackdropFailed(hero.id);
+                                        return const SizedBox.shrink();
+                                      },
                                     )
                                   : const SizedBox.shrink(),
                             ),
@@ -1215,42 +1361,75 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                             .withValues(alpha: 0.04),
                       ),
                     ),
-                    // Left directional scrim for crisp foreground legibility.
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.centerLeft,
-                          end: Alignment.centerRight,
-                          stops: const [0.0, 0.48, 0.86],
-                          colors: [
-                            bg.withValues(alpha: isDark ? 0.94 : 0.92),
-                            bg.withValues(
-                              alpha: hasWideBackdrop
-                                  ? (isDark ? 0.56 : 0.60)
-                                  : (isDark ? 0.62 : 0.68),
-                            ),
-                            bg.withValues(alpha: hasWideBackdrop ? 0.0 : 0.14),
-                          ],
+                    // Localised bottom-left scrim behind typography only, keeping upper 58%+ artwork clear.
+                    Positioned(
+                      key: const ValueKey('home-cinema-hero-left-scrim'),
+                      left: 0,
+                      bottom: 0,
+                      width: math.min(
+                        stageWidth * (isDark ? 0.64 : 0.58),
+                        isDark ? 760.0 : 680.0,
+                      ),
+                      height: heroHeight * (isDark ? 0.52 : 0.42),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.bottomLeft,
+                            end: Alignment.topRight,
+                            stops: isDark
+                                ? const [0.0, 0.50, 1.0]
+                                : const [0.0, 0.45, 1.0],
+                            colors: isDark
+                                ? [
+                                    bg.withValues(
+                                      alpha: hasWideBackdrop ? 0.72 : 0.78,
+                                    ),
+                                    bg.withValues(
+                                      alpha: hasWideBackdrop ? 0.34 : 0.42,
+                                    ),
+                                    bg.withValues(alpha: 0.0),
+                                  ]
+                                : [
+                                    bg.withValues(
+                                      alpha: hasWideBackdrop ? 0.52 : 0.62,
+                                    ),
+                                    bg.withValues(
+                                      alpha: hasWideBackdrop ? 0.22 : 0.30,
+                                    ),
+                                    bg.withValues(alpha: 0.0),
+                                  ],
+                          ),
                         ),
                       ),
                     ),
-                    // Bottom scrim fusing hero stage into the page background.
+                    // Compact bottom seam scrim fusing the hero edge into the page background.
                     Positioned(
+                      key: const ValueKey('home-cinema-hero-bottom-scrim'),
                       left: 0,
                       right: 0,
                       bottom: 0,
-                      height: heroHeight * 0.48,
+                      height: heroHeight * (isDark ? 0.34 : 0.30),
                       child: DecoratedBox(
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            stops: const [0.0, 0.58, 1.0],
-                            colors: [
-                              bg.withValues(alpha: 0.0),
-                              bg.withValues(alpha: isDark ? 0.74 : 0.80),
-                              bg,
-                            ],
+                            stops: isDark
+                                ? const [0.0, 0.48, 0.82, 1.0]
+                                : const [0.0, 0.42, 0.78, 1.0],
+                            colors: isDark
+                                ? [
+                                    bg.withValues(alpha: 0.0),
+                                    bg.withValues(alpha: 0.44),
+                                    bg.withValues(alpha: 0.86),
+                                    bg,
+                                  ]
+                                : [
+                                    bg.withValues(alpha: 0.0),
+                                    bg.withValues(alpha: 0.32),
+                                    bg.withValues(alpha: 0.82),
+                                    bg,
+                                  ],
                           ),
                         ),
                       ),
@@ -1336,6 +1515,28 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                                           height: 1.18,
                                           letterSpacing: 0,
                                           color: colors.onSurface,
+                                          shadows: isDark
+                                              ? [
+                                                  Shadow(
+                                                    color: Colors.black
+                                                        .withValues(alpha: 0.45),
+                                                    blurRadius: 10,
+                                                  ),
+                                                ]
+                                              : [
+                                                  Shadow(
+                                                    color: bg.withValues(
+                                                      alpha: 0.88,
+                                                    ),
+                                                    blurRadius: 12,
+                                                  ),
+                                                  Shadow(
+                                                    color: bg.withValues(
+                                                      alpha: 0.56,
+                                                    ),
+                                                    blurRadius: 4,
+                                                  ),
+                                                ],
                                         ),
                                       ),
                                       if (auxText != null) ...[
@@ -1349,6 +1550,24 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                                             fontWeight: FontWeights.regular,
                                             letterSpacing: 0,
                                             color: colors.onSurfaceVariant,
+                                            shadows: isDark
+                                                ? [
+                                                    Shadow(
+                                                      color: Colors.black
+                                                          .withValues(
+                                                            alpha: 0.40,
+                                                          ),
+                                                      blurRadius: 8,
+                                                    ),
+                                                  ]
+                                                : [
+                                                    Shadow(
+                                                      color: bg.withValues(
+                                                        alpha: 0.85,
+                                                      ),
+                                                      blurRadius: 10,
+                                                    ),
+                                                  ],
                                           ),
                                         ),
                                       ],
@@ -1363,42 +1582,16 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                             AnimatedSwitcher(
                               duration: _kHeroTransitionDuration,
                               transitionBuilder: _heroSlideFadeTransition,
-                              child: Container(
+                              child: _HeroSidePoster(
                                 key: ValueKey(
                                   'home-cinema-hero-side-poster:${hero.id}',
                                 ),
+                                url: coverUrl,
                                 width: sidePosterWidth,
                                 height: sidePosterHeight,
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                    color: colors.outlineVariant.withValues(
-                                      alpha: isDark ? 0.55 : 0.70,
-                                    ),
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: isDark ? 0.45 : 0.20,
-                                      ),
-                                      blurRadius: 20,
-                                      offset: const Offset(0, 8),
-                                    ),
-                                  ],
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: coverImage(
-                                  context,
-                                  url: coverUrl,
-                                  layoutWidth: sidePosterWidth,
-                                  layoutHeight: sidePosterHeight,
-                                  fit: BoxFit.cover,
-                                  preferHighRes: true,
-                                  errorBuilder: (_, __, ___) =>
-                                      _HeroFallbackBackdrop(
-                                    isDark: isDark,
-                                    primary: colors.primary,
-                                  ),
+                                isDark: isDark,
+                                borderColor: colors.outlineVariant.withValues(
+                                  alpha: isDark ? 0.55 : 0.70,
                                 ),
                               ),
                             ),
@@ -1431,6 +1624,110 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
               },
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HeroSidePoster extends StatefulWidget {
+  const _HeroSidePoster({
+    super.key,
+    required this.url,
+    required this.width,
+    required this.height,
+    required this.isDark,
+    required this.borderColor,
+  });
+
+  final String url;
+  final double width;
+  final double height;
+  final bool isDark;
+  final Color borderColor;
+
+  @override
+  State<_HeroSidePoster> createState() => _HeroSidePosterState();
+}
+
+class _HeroSidePosterState extends State<_HeroSidePoster> {
+  bool _loaded = false;
+  bool _failed = false;
+
+  @override
+  void didUpdateWidget(covariant _HeroSidePoster oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) {
+      _loaded = false;
+      _failed = false;
+    }
+  }
+
+  void _markLoaded() {
+    if (_loaded) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _loaded) return;
+      setState(() => _loaded = true);
+    });
+  }
+
+  void _markFailed() {
+    if (_failed) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _failed) return;
+      setState(() {
+        _failed = true;
+        _loaded = false;
+      });
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_failed) return const SizedBox.shrink();
+    return AnimatedOpacity(
+      opacity: _loaded ? 1.0 : 0.0,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOut,
+      child: Container(
+        width: widget.width,
+        height: widget.height,
+        decoration: _loaded
+            ? BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: widget.borderColor),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(
+                      alpha: widget.isDark ? 0.45 : 0.20,
+                    ),
+                    blurRadius: 20,
+                    offset: const Offset(0, 8),
+                  ),
+                ],
+              )
+            : null,
+        clipBehavior: _loaded ? Clip.antiAlias : Clip.none,
+        child: coverImage(
+          context,
+          url: widget.url,
+          layoutWidth: widget.width,
+          layoutHeight: widget.height,
+          fit: BoxFit.cover,
+          frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+            if (wasSynchronouslyLoaded || frame != null) {
+              if (wasSynchronouslyLoaded && !_loaded) {
+                _loaded = true;
+              } else {
+                _markLoaded();
+              }
+            }
+            return child;
+          },
+          errorBuilder: (_, __, ___) {
+            _markFailed();
+            return const SizedBox.shrink();
+          },
         ),
       ),
     );
@@ -1488,16 +1785,26 @@ class _HeroMetaPill extends StatelessWidget {
     final Color border;
 
     if (accent) {
-      bg = const Color(0xFFD97706).withValues(alpha: isDark ? 0.22 : 0.14);
+      bg = isDark
+          ? const Color(0xFFD97706).withValues(alpha: 0.22)
+          : Color.alphaBlend(
+              const Color(0xFFD97706).withValues(alpha: 0.14),
+              const Color(0xFFFFFFFF).withValues(alpha: 0.88),
+            );
       fg = isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309);
       border = const Color(0xFFD97706).withValues(alpha: 0.34);
     } else if (primaryHighlight) {
-      bg = colors.primary.withValues(alpha: isDark ? 0.22 : 0.12);
+      bg = isDark
+          ? colors.primary.withValues(alpha: 0.22)
+          : Color.alphaBlend(
+              colors.primary.withValues(alpha: 0.12),
+              const Color(0xFFFFFFFF).withValues(alpha: 0.88),
+            );
       fg = isDark ? const Color(0xFF9DBFFF) : colors.primary;
       border = colors.primary.withValues(alpha: 0.34);
     } else {
       bg = (isDark ? const Color(0xFF1C1D21) : const Color(0xFFFFFFFF))
-          .withValues(alpha: isDark ? 0.78 : 0.84);
+          .withValues(alpha: isDark ? 0.78 : 0.88);
       fg = colors.onSurface;
       border = colors.outlineVariant.withValues(alpha: isDark ? 0.45 : 0.70);
     }

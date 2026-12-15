@@ -66,8 +66,31 @@ class CoverDiskCache {
     instance._tempSeq = 0;
   }
 
+  static bool _isLoopbackHost(String host) {
+    final lower = host.trim().toLowerCase();
+    return lower == '127.0.0.1' ||
+        lower == 'localhost' ||
+        lower == '::1' ||
+        (InternetAddress.tryParse(lower)?.isLoopback ?? false);
+  }
+
+  static String cacheKeyInputForUrl(String url) {
+    final trimmed = url.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        _isLoopbackHost(uri.host) &&
+        uri.path.startsWith('/s/')) {
+      final k = uri.queryParameters['k']?.trim() ?? '';
+      if (k.isNotEmpty) {
+        return 'proxy-cover:$k';
+      }
+    }
+    return trimmed;
+  }
+
   static String keyForUrl(String url) =>
-      sha256.convert(utf8.encode(url.trim())).toString();
+      sha256.convert(utf8.encode(cacheKeyInputForUrl(url))).toString();
 
   static Directory _resolveCacheDir() {
     final override = debugOverrideDir;

@@ -2691,6 +2691,34 @@ class _PlayerPageState extends State<PlayerPage>
   /// 默认值跟随当前集；没有当前集时使用第一条线路。
   String? _selectedFlag;
 
+  /// Flags already skipped automatically during initial playback because
+  /// precheckNonMedia rejected their resolved URL as a non-media webpage.
+  final Set<String> _autoSkippedNonMediaFlags = <String>{};
+
+  /// True after the user explicitly selects a line or stream candidate;
+  /// suppresses automatic fallback so manual inspection of a line shows its error.
+  bool _explicitUserFlagPick = false;
+
+  void _resetNonMediaAutoSkip() {
+    _autoSkippedNonMediaFlags.clear();
+    _explicitUserFlagPick = false;
+  }
+
+  String? _nextAutoFallbackFlagForNonMedia() {
+    if (_isLive || widget.localPath != null || widget.pushedStream != null) {
+      return null;
+    }
+    final curEp = _epIndex >= 0 && _epIndex < _episodes.length
+        ? _episodes[_epIndex]
+        : null;
+    return pickNextNonMediaFallbackFlag(
+      episodes: _episodes,
+      currentFlag: _selectedFlag ?? curEp?.flag,
+      skippedFlags: _autoSkippedNonMediaFlags,
+      explicitUserFlagPick: _explicitUserFlagPick,
+    );
+  }
+
   /// 全部线路名（**去重保序**；未标注 flag 的集不参与）
   static List<String> _flagsOf(List<Episode> eps) {
     final out = <String>[];
@@ -2766,15 +2794,22 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   /// Resolve the same episode on another line and reuse the existing resume path.
-  void _pickEpisodeFlag(String flag) {
+  void _pickEpisodeFlag(String flag, {bool autoFallback = false}) {
     if (flag == _selectedFlag || !_flagsOf(_episodes).contains(flag)) return;
+    if (autoFallback) {
+      _explicitUserFlagPick = false;
+    } else {
+      _explicitUserFlagPick = true;
+      _autoSkippedNonMediaFlags.clear();
+    }
     final cur = _epIndex >= 0 && _epIndex < _episodes.length
         ? _episodes[_epIndex]
         : null;
-    final line = _episodes.where((e) => e.flag == flag).toList();
-    final oldLine = _episodes.where((e) => e.flag == cur?.flag).toList();
-    final target = episodeNearPosition(
-      cur, line, currentLineIndex: cur == null ? 0 : oldLine.indexOf(cur),
+    final target = pickEpisodeForLineSwitch(
+      currentEpisode: cur,
+      episodes: _episodes,
+      targetFlag: flag,
+      fallbackToFirst: autoFallback,
     );
     final position = _pendingSeek ?? _position;
     _stopPlaybackBeforeSwitch();
@@ -7566,6 +7601,7 @@ class _PlayerPageState extends State<PlayerPage>
     }
 
     setState(() {
+      _resetNonMediaAutoSkip();
       // ★ 错误三件套 + loading 走单点（探针同调一份）
       _neutralizeErrorState(loading: true);
       // ★ 新一轮起播 ⇒ 上一轮的"出过画面"作废
@@ -8430,6 +8466,17 @@ class _PlayerPageState extends State<PlayerPage>
         return;
       }
       if (precheck.error != null) {
+        final fallbackFlag = _nextAutoFallbackFlagForNonMedia();
+        if (fallbackFlag != null) {
+          AppLog.write(
+            'PLAY',
+            '非媒体预检失败，自动顺延切线：${_selectedFlag ?? ''} -> $fallbackFlag（${precheck.error}）',
+          );
+          if (mounted && isCurrentOpen()) {
+            _pickEpisodeFlag(fallbackFlag, autoFallback: true);
+          }
+          return;
+        }
         _failAttempt();
         AppLog.write('PLAY', '非媒体预检剔除（不再报"格式解不了"）：${precheck.error}');
         if (mounted) {
@@ -9426,6 +9473,7 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   void _pickStreamCandidate(StreamCandidate stream) {
+    _explicitUserFlagPick = true;
     // Changing an address keeps this episode's resume intent. Capture it before
     // native open resets position; an in-flight resume takes precedence.
     if (!_isLive) {
@@ -14214,6 +14262,7 @@ class _PlayerPageState extends State<PlayerPage>
       // ★ 2026-10-28：同上 —— 换会话也必须重算"所选线路"，否则选集面板平铺所有线路
       _epIndex = req.episodes.isEmpty ? 0 : newIdx;
       _selectedFlag = null;
+      _resetNonMediaAutoSkip();
       _syncSelectedFlag();
       _sourceCode = req.sourceCode;
       /*
@@ -14764,6 +14813,7 @@ class _PlayerPageState extends State<PlayerPage>
     setState(() {
       _epIndex = i;
       _selectedFlag = ep.flag;
+      _resetNonMediaAutoSkip();
       _episodeSheetOpen = false;
       _introSkipped = false;
       _outroSkipped = false;
@@ -15959,6 +16009,7 @@ class _PlayerPageState extends State<PlayerPage>
           _unlistedEpisodeId = episodeId;
           _unlistedEpisodeTitle = request.episodeTitle;
           _selectedFlag = request.flag;
+          _resetNonMediaAutoSkip();
           _syncSelectedFlag();
           _current = null;
           _skipMarker = null;
@@ -19335,6 +19386,7 @@ class _PlayerPageState extends State<PlayerPage>
         }
         _sourceCode = prev.sourceCode;
         _selectedFlag = prev.sourceCode;
+        _resetNonMediaAutoSkip();
         _syncSelectedFlag();
         _pendingSeek = prev.position > const Duration(seconds: 3)
             ? prev.position
@@ -28181,4 +28233,65 @@ class _LiveChannelsSheet extends StatelessWidget {
       onTap: () => onPick(c),
     );
   }
+}
+
+/// Selects the next untried line flag when initial automatic playback hits a
+/// non-media webpage (precheck.error != null). Records [currentFlag] in
+/// [skippedFlags] and returns null if the user explicitly picked a line or if
+/// all lines have already been tried.
+@visibleForTesting
+String? pickNextNonMediaFallbackFlag({
+  required List<Episode> episodes,
+  required String? currentFlag,
+  required Set<String> skippedFlags,
+  required bool explicitUserFlagPick,
+}) {
+  if (explicitUserFlagPick) return null;
+  final flags = <String>[];
+  for (final ep in episodes) {
+    final flag = ep.flag;
+    if (flag == null || flag.isEmpty) continue;
+    if (!flags.contains(flag)) flags.add(flag);
+  }
+  if (flags.length < 2) return null;
+  if (currentFlag != null && currentFlag.isNotEmpty) {
+    skippedFlags.add(currentFlag);
+  }
+  final currentIdx = currentFlag == null ? -1 : flags.indexOf(currentFlag);
+  for (var offset = 1; offset <= flags.length; offset++) {
+    final idx = currentIdx < 0
+        ? (offset - 1)
+        : (currentIdx + offset) % flags.length;
+    final candidateFlag = flags[idx];
+    if (candidateFlag == currentFlag) continue;
+    if (skippedFlags.contains(candidateFlag)) continue;
+    if (episodes.any((e) => e.flag == candidateFlag)) {
+      return candidateFlag;
+    }
+  }
+  return null;
+}
+
+/// Resolves the target episode when switching to [targetFlag], preferring the
+/// matching episode index/title and falling back to the line's first episode
+/// during automatic non-media fallback.
+@visibleForTesting
+Episode? pickEpisodeForLineSwitch({
+  required Episode? currentEpisode,
+  required List<Episode> episodes,
+  required String targetFlag,
+  bool fallbackToFirst = false,
+}) {
+  final line = episodes.where((e) => e.flag == targetFlag).toList();
+  if (line.isEmpty) return null;
+  final oldLine = episodes
+      .where((e) => e.flag == currentEpisode?.flag)
+      .toList();
+  final matched = episodeNearPosition(
+    currentEpisode,
+    line,
+    currentLineIndex:
+        currentEpisode == null ? 0 : oldLine.indexOf(currentEpisode),
+  );
+  return matched ?? (fallbackToFirst ? line.first : null);
 }

@@ -949,7 +949,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         MediaDetail(
           id: '${candidate.provider}:${candidate.mediaId}',
           title: candidate.title,
-          cover: candidate.cover ?? widget.item.cover,
+          cover: firstNonEmptyCover([widget.item.cover, candidate.cover]),
           episodes: _episodes,
         );
     final line = _selectedLine;
@@ -959,9 +959,9 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     final isHistoryEp =
         _watchedEpisodeIndex != null && _watchedEpisodeIndex == safeIdx;
     final resolvedCover = firstNonEmptyCover([
+      widget.item.cover,
       detail.cover,
       candidate.cover,
-      widget.item.cover,
       _matchedHistory?.cover,
       _matchedProgress?.cover,
       WorkCoverCache.lookup(
@@ -980,7 +980,11 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
           : candidate.title,
       cover: resolvedCover,
     );
-    final patchedDetail = ensureDetailCover(detail, resolvedCover);
+    final patchedDetail = ensureDetailCover(
+      detail,
+      resolvedCover,
+      preferOverride: true,
+    );
 
     widget.onPlayEpisode(
       DoubanAutoPlayMatch(
@@ -1088,8 +1092,8 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
 
   String? get _effectiveCover {
     final resolved = firstNonEmptyCover([
-      _selectedDetail?.cover,
       widget.item.cover,
+      _selectedDetail?.cover,
       _selectedCandidate?.cover,
       _matchedHistory?.cover,
       _matchedProgress?.cover,

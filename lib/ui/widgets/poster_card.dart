@@ -79,6 +79,8 @@ class PosterCard extends StatefulWidget {
     super.key,
     required this.title,
     this.cover,
+    this.fallbackCovers = const <String>[],
+    this.onCoverFailed,
     this.subtitle,
     this.releaseStatus,
     this.badge,
@@ -92,6 +94,12 @@ class PosterCard extends StatefulWidget {
 
   final String title;
   final String? cover;
+
+  /// 主封面为空或加载失败时按顺序尝试的备用封面 URL 列表。
+  final List<String> fallbackCovers;
+
+  /// 当全部候选封面均加载失败（或无可用封面）时触发。
+  final VoidCallback? onCoverFailed;
 
   /// 副标题（如「更新至 12 集」）
   final String? subtitle;
@@ -209,12 +217,55 @@ class _PosterCardState extends State<PosterCard> {
   /// 图片是否已加载成功
   bool _loaded = false;
   int _coverRevision = 0;
+  List<String> _candidates = const <String>[];
+  int _candidateIndex = 0;
+  bool _failedNotified = false;
+
+  /// 是否所有候选封面均加载失败（显示占位，并有限重试）
+  bool _failed = false;
+  Timer? _retryTimer;
+  int _retryCount = 0;
+  Object? _retryToken;
+
+  String? get _activeCover =>
+      _candidateIndex < _candidates.length ? _candidates[_candidateIndex] : null;
+
+  static List<String> _buildCandidates(String? primary, List<String> fallbacks) {
+    final seen = <String>{};
+    final result = <String>[];
+    void addIfValid(String? raw) {
+      final trimmed = raw?.trim() ?? '';
+      if (trimmed.isEmpty || !seen.add(trimmed)) return;
+      result.add(trimmed);
+    }
+
+    addIfValid(primary);
+    for (final url in fallbacks) {
+      addIfValid(url);
+    }
+    return result;
+  }
+
+  static bool _sameStringList(List<String> a, List<String> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _candidates = _buildCandidates(widget.cover, widget.fallbackCovers);
+  }
 
   void _imageLoaded(String? cover, int revision) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
           revision != _coverRevision ||
-          cover != widget.cover ||
+          cover != _activeCover ||
           _loaded ||
           _failed) {
         return;
@@ -222,12 +273,6 @@ class _PosterCardState extends State<PosterCard> {
       setState(() => _loaded = true);
     });
   }
-
-  /// 是否加载失败（显示中性占位，并有限重试）
-  bool _failed = false;
-  Timer? _retryTimer;
-  int _retryCount = 0;
-  Object? _retryToken;
 
   @override
   void didChangeDependencies() {
@@ -238,6 +283,8 @@ class _PosterCardState extends State<PosterCard> {
       if (token != null && _failed) {
         _retryTimer?.cancel();
         _retryCount = 0;
+        _candidateIndex = 0;
+        _failedNotified = false;
         // Reject callbacks still queued by the previous failed image.
         _coverRevision++;
         _loaded = false;
@@ -250,15 +297,35 @@ class _PosterCardState extends State<PosterCard> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
           revision != _coverRevision ||
-          cover != widget.cover ||
-          _failed)
+          cover != _activeCover ||
+          _failed) {
         return;
+      }
+      if (_candidateIndex + 1 < _candidates.length) {
+        _retryTimer?.cancel();
+        setState(() {
+          _candidateIndex++;
+          _coverRevision++;
+          _loaded = false;
+          _failed = false;
+        });
+        return;
+      }
       setState(() => _failed = true);
+      if (!_failedNotified) {
+        _failedNotified = true;
+        widget.onCoverFailed?.call();
+      }
       if (_retryCount >= 2) return;
       _retryCount++;
+      final scheduledRevision = _coverRevision;
       _retryTimer = Timer(Duration(seconds: 2 * _retryCount), () {
-        if (mounted && revision == _coverRevision && cover == widget.cover) {
+        if (mounted &&
+            scheduledRevision == _coverRevision &&
+            _candidates.isNotEmpty) {
           setState(() {
+            _candidateIndex = 0;
+            _coverRevision++;
             _loaded = false;
             _failed = false;
           });
@@ -367,21 +434,52 @@ class _PosterCardState extends State<PosterCard> {
   @override
   void didUpdateWidget(PosterCard old) {
     super.didUpdateWidget(old);
-    /*
-     * ⚠️ 封面换 URL 时要**重置状态**
-     *
-     * 不重置的话会沿用上一张的 `_loaded` —— 表现为新图还没加载出来
-     * 却已经显示了（看到的是上一张图的残影或空白）。
-     * 列表滚动复用 widget 时特别容易触发。
-     */
+    final nextCandidates = _buildCandidates(widget.cover, widget.fallbackCovers);
     if (old.cover != widget.cover) {
+      _candidates = nextCandidates;
+      _candidateIndex = 0;
       _coverRevision++;
       _retryTimer?.cancel();
       _retryCount = 0;
+      _failedNotified = false;
       setState(() {
         _loaded = false;
         _failed = false;
       });
+      return;
+    }
+    if (!_sameStringList(_candidates, nextCandidates)) {
+      final previous = _candidates;
+      final currentUrl = _activeCover;
+      _candidates = nextCandidates;
+      if (_loaded && currentUrl != null) {
+        final kept = _candidates.indexOf(currentUrl);
+        if (kept >= 0) {
+          _candidateIndex = kept;
+          return;
+        }
+      }
+      if (_failed || currentUrl == null) {
+        final previousSet = previous.toSet();
+        final freshIndex = _candidates.indexWhere(
+          (url) => !previousSet.contains(url),
+        );
+        if (freshIndex >= 0) {
+          _retryTimer?.cancel();
+          _retryCount = 0;
+          _failedNotified = false;
+          setState(() {
+            _candidateIndex = freshIndex;
+            _coverRevision++;
+            _loaded = false;
+            _failed = false;
+          });
+          return;
+        }
+      }
+      if (_candidateIndex >= _candidates.length) {
+        _candidateIndex = 0;
+      }
     }
   }
 
@@ -404,7 +502,7 @@ class _PosterCardState extends State<PosterCard> {
     final colors = Theme.of(context).colorScheme;
     final releaseStatus = widget.releaseStatus;
     final subtitle = widget.subtitle;
-    final cover = widget.cover;
+    final cover = _activeCover;
     final coverRevision = _coverRevision;
     /*
      * ★★ 宽度**不许超过父级给的约束** —— 原版 `.poster { max-width: 100% }`
@@ -531,15 +629,22 @@ class _PosterCardState extends State<PosterCard> {
                             ),
                           ),
 
-                          // 图片
-                          if (widget.cover != null &&
-                              widget.cover!.isNotEmpty &&
+                          // 图片（切换候选封面或重试时随 coverRevision 换 key，避免复用旧失败 _ImageState 残留异常）
+                          if (_activeCover != null &&
+                              _activeCover!.isNotEmpty &&
                               !_failed)
-                            _coverFor(cover!, coverRevision, w),
+                            KeyedSubtree(
+                              key: ValueKey<int>(coverRevision),
+                              child: _coverFor(cover!, coverRevision, w),
+                            ),
 
                           // 旧 `? '?'` 与大号首字都不再作为封面内容。
-                          // 标题留在海报下方，占位只用不参与朗读的小图标。
-                          if (!_loaded || _failed)
+                          // 加载中保持轻量图标占位；无图或全部候选失败时渲染柔和渐变海报占位。
+                          if (cover == null || _failed)
+                            ExcludeSemantics(
+                              child: _PosterArtPlaceholder(title: widget.title),
+                            )
+                          else if (!_loaded)
                             ExcludeSemantics(
                               child: Center(
                                 child: Icon(
@@ -868,6 +973,125 @@ class _PosterCardState extends State<PosterCard> {
        *   换来的是"滚动时绘制量与滚动距离**无关**"—— 值这个钱。
        */
       child: RepaintBoundary(child: card),
+    );
+  }
+}
+
+class _PosterArtPlaceholder extends StatelessWidget {
+  const _PosterArtPlaceholder({required this.title});
+
+  final String title;
+
+  static const _hues = <double>[
+    210, // 雾蓝
+    190, // 青灰
+    162, // 松石
+    252, // 暮紫
+    32, // 暖砂
+    8, // 赭红
+    126, // 苔绿
+    228, // 烟靛
+  ];
+
+  static int _stableHash(String text) {
+    var hash = 2166136261;
+    for (final unit in text.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 16777619) & 0x7fffffff;
+    }
+    return hash;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final brightness = Theme.of(context).brightness;
+    final isDark = brightness == Brightness.dark;
+    final cleanTitle = title.trim();
+    final hue = _hues[_stableHash(cleanTitle.isEmpty ? 'poster' : cleanTitle) %
+        _hues.length];
+    final nextHue = (hue + 22) % 360;
+
+    final topColor = isDark
+        ? HSLColor.fromAHSL(1, hue, 0.24, 0.19).toColor()
+        : HSLColor.fromAHSL(1, hue, 0.26, 0.92).toColor();
+    final bottomColor = isDark
+        ? HSLColor.fromAHSL(1, nextHue, 0.20, 0.13).toColor()
+        : HSLColor.fromAHSL(1, nextHue, 0.20, 0.85).toColor();
+    final accentColor = isDark
+        ? HSLColor.fromAHSL(1, hue, 0.34, 0.76).toColor()
+        : HSLColor.fromAHSL(1, hue, 0.32, 0.34).toColor();
+    final borderColor = accentColor.withValues(alpha: isDark ? 0.22 : 0.18);
+    final badgeBg = accentColor.withValues(alpha: isDark ? 0.16 : 0.10);
+
+    return DecoratedBox(
+      key: const ValueKey<String>('poster-art-placeholder'),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [topColor, bottomColor],
+        ),
+        borderRadius: Radii.rMd,
+        border: Border.all(color: borderColor, width: 1),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Sp.x3,
+          vertical: Sp.x3,
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: badgeBg,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: accentColor.withValues(alpha: isDark ? 0.24 : 0.16),
+                  width: 0.8,
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: Icon(
+                  AppIcons.movie_outlined,
+                  size: Sp.x6,
+                  color: accentColor.withValues(alpha: isDark ? 0.85 : 0.78),
+                ),
+              ),
+            ),
+            if (cleanTitle.isNotEmpty) ...[
+              const SizedBox(height: Sp.x3),
+              RichText(
+                key: const ValueKey<String>('poster-placeholder-title'),
+                textAlign: TextAlign.center,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                text: TextSpan(
+                  text: cleanTitle,
+                  style: TextStyle(
+                    fontSize: FontSizes.cap,
+                    fontWeight: FontWeight.w600,
+                    height: 1.35,
+                    color: accentColor.withValues(alpha: isDark ? 0.90 : 0.88),
+                  ),
+                ),
+              ),
+              const SizedBox(height: Sp.x2),
+              SizedBox(
+                width: 24,
+                height: 2,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: accentColor.withValues(alpha: isDark ? 0.35 : 0.28),
+                    borderRadius: BorderRadius.circular(1),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

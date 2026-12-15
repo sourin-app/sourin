@@ -1,13 +1,18 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/models.dart';
+import 'package:sourin_spike/core/sourin_api.dart' show WorkCoverCache;
 import 'package:sourin_spike/design/icons/app_icons.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/widgets/home_cinema_view.dart';
+
+class _TestRealHttp extends HttpOverrides {}
 
 const _sources = <ProviderManifest>[
   ProviderManifest(
@@ -635,6 +640,260 @@ void main() {
         seenAfterMerge.add(currentHeroTitle());
       }
       expect(seenAfterMerge, contains('新增热剧'));
+    },
+  );
+
+  testWidgets(
+    'light and dark hero scrims stay compact in bottom-left and bottom seam without washing out upper artwork',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 900);
+      addTearDown(t.view.reset);
+
+      for (final brightness in const [Brightness.light, Brightness.dark]) {
+        await t.pumpWidget(
+          _buildHost(
+            brightness: brightness,
+            child: HomeCinemaView(
+              enabledSources: _sources,
+              currentSource: 'douban',
+              groups: _groups,
+              itemsOf: _defaultItemsOf,
+              isSectionLoading: (_, __) => false,
+              onRefresh: () async {},
+              onPickSourceAndPlay: (_) {},
+              autoRotateInterval: Duration.zero,
+              random: math.Random(1),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+
+        final heroRect = t.getRect(
+          find.byKey(const ValueKey('home-cinema-hero')),
+        );
+        final leftScrimFinder = find.byKey(
+          const ValueKey('home-cinema-hero-left-scrim'),
+        );
+        final bottomScrimFinder = find.byKey(
+          const ValueKey('home-cinema-hero-bottom-scrim'),
+        );
+        expect(leftScrimFinder, findsOneWidget);
+        expect(bottomScrimFinder, findsOneWidget);
+
+        final leftRect = t.getRect(leftScrimFinder);
+        final bottomRect = t.getRect(bottomScrimFinder);
+
+        final isLight = brightness == Brightness.light;
+        // Upper artwork remains uncovered by both scrims.
+        expect(
+          leftRect.height / heroRect.height,
+          closeTo(isLight ? 0.42 : 0.52, 0.02),
+        );
+        expect(
+          bottomRect.height / heroRect.height,
+          closeTo(isLight ? 0.30 : 0.34, 0.02),
+        );
+        expect(leftRect.top, greaterThan(heroRect.top + heroRect.height * 0.45));
+
+        final leftDecor = t
+            .widget<DecoratedBox>(
+              find.descendant(
+                of: leftScrimFinder,
+                matching: find.byType(DecoratedBox),
+              ),
+            )
+            .decoration as BoxDecoration;
+        final leftGradient = leftDecor.gradient! as LinearGradient;
+        expect(leftGradient.colors.last.a, closeTo(0.0, 0.001));
+        if (isLight) {
+          expect(leftGradient.colors.first.a, lessThanOrEqualTo(0.65));
+        }
+
+        final bottomDecor = t
+            .widget<DecoratedBox>(
+              find.descendant(
+                of: bottomScrimFinder,
+                matching: find.byType(DecoratedBox),
+              ),
+            )
+            .decoration as BoxDecoration;
+        final bottomGradient = bottomDecor.gradient! as LinearGradient;
+        expect(bottomGradient.colors.first.a, closeTo(0.0, 0.001));
+        expect(bottomGradient.colors.last.a, closeTo(1.0, 0.001));
+      }
+    },
+  );
+
+  testWidgets(
+    'deduplicates rating note between pill and subtitle, remembers covers in WorkCoverCache, and hides failed side poster without blank box',
+    (t) async {
+      WorkCoverCache.debugClear();
+      addTearDown(WorkCoverCache.debugClear);
+
+      final previousHttp = HttpOverrides.current;
+      HttpOverrides.global = _TestRealHttp();
+      addTearDown(() => HttpOverrides.global = previousHttp);
+
+      late HttpServer server;
+      await t.runAsync(() async {
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((request) async {
+          request.response.persistentConnection = false;
+          if (request.uri.path == '/fail.png') {
+            request.response.statusCode = 503;
+          } else {
+            request.response.headers.contentType = ContentType('image', 'png');
+            request.response.add(
+              base64Decode(
+                'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4nGNg+M8AQhAKABvyA/1tVLjHAAAAAElFTkSuQmCC',
+              ),
+            );
+          }
+          await request.response.close();
+        });
+      });
+      addTearDown(() => server.close(force: true));
+
+      final failUrl = 'http://127.0.0.1:${server.port}/fail.png';
+      final okUrl = 'http://127.0.0.1:${server.port}/ok.png';
+
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 900);
+      addTearDown(t.view.reset);
+
+      final wallE = MediaItem(
+        id: 'douban:w1',
+        title: '机器人总动员',
+        note: '评分: 9.3',
+        cover: failUrl,
+      );
+      final cachedMovie = MediaItem(
+        id: 'douban:w2',
+        title: '星际穿越',
+        note: '评分: 9.4',
+        cover: okUrl,
+      );
+      const highScoreGroups = [
+        ProviderGroup(
+          provider: 'douban',
+          providerName: '豆瓣高分',
+          sections: [
+            Section(
+              id: 'top',
+              title: '豆瓣高分',
+              source: SectionSource(type: 'rank', rankId: 'top'),
+            ),
+          ],
+        ),
+      ];
+
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.light,
+          child: HomeCinemaView(
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: highScoreGroups,
+            itemsOf: (p, s) => s == 'top' ? [wallE] : const [],
+            isSectionLoading: (_, __) => false,
+            onRefresh: () async {},
+            onPickSourceAndPlay: (_) {},
+            autoRotateInterval: Duration.zero,
+            random: math.Random(1),
+          ),
+        ),
+      );
+      await t.pump();
+
+      // WorkCoverCache remembers valid covers rendered in cinema view.
+      expect(
+        WorkCoverCache.lookup(
+          provider: 'douban',
+          id: 'w1',
+          title: '机器人总动员',
+        ),
+        failUrl,
+      );
+
+      // Rating note appears once in the pill and is not repeated in subtitle.
+      final heroFinder = find.byKey(const ValueKey('home-cinema-hero'));
+      expect(
+        find.descendant(of: heroFinder, matching: find.text('评分: 9.3')),
+        findsOneWidget,
+      );
+
+      // Before image loads, side poster must not show a visible shadowed blank box.
+      const sidePosterKey = ValueKey(
+        'home-cinema-hero-side-poster:douban:w1',
+      );
+      final initialOpacity = t.widget<AnimatedOpacity>(
+        find.descendant(
+          of: find.byKey(sidePosterKey),
+          matching: find.byType(AnimatedOpacity),
+        ),
+      );
+      expect(initialOpacity.opacity, 0.0);
+
+      // Once image fails (503), side poster collapses to SizedBox.shrink().
+      Future<void> waitUntil(bool Function() ready, String reason) async {
+        final watch = Stopwatch()..start();
+        while (!ready() && watch.elapsed < const Duration(seconds: 4)) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 30)),
+          );
+          await t.pump(const Duration(milliseconds: 30));
+        }
+        expect(ready(), isTrue, reason: reason);
+      }
+
+      await waitUntil(
+        () => find
+            .descendant(
+              of: find.byKey(sidePosterKey),
+              matching: find.byType(Container),
+            )
+            .evaluate()
+            .isEmpty,
+        'Failed side poster must collapse to SizedBox.shrink()',
+      );
+
+      // Valid cover renders and fades in cleanly.
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.light,
+          child: HomeCinemaView(
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: highScoreGroups,
+            itemsOf: (p, s) => s == 'top' ? [cachedMovie] : const [],
+            isSectionLoading: (_, __) => false,
+            onRefresh: () async {},
+            onPickSourceAndPlay: (_) {},
+            autoRotateInterval: Duration.zero,
+            random: math.Random(1),
+          ),
+        ),
+      );
+      const okSidePosterKey = ValueKey(
+        'home-cinema-hero-side-poster:douban:w2',
+      );
+      await waitUntil(
+        () {
+          final finder = find.descendant(
+            of: find.byKey(okSidePosterKey),
+            matching: find.byType(AnimatedOpacity),
+          );
+          if (finder.evaluate().isEmpty) return false;
+          return t.widget<AnimatedOpacity>(finder).opacity == 1.0;
+        },
+        'Loaded side poster must fade in to opacity 1.0',
+      );
+
+      expect(
+        WorkCoverCache.lookup(provider: 'douban', id: 'w2', title: '星际穿越'),
+        okUrl,
+      );
     },
   );
 }

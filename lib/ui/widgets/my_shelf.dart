@@ -839,7 +839,20 @@ class MyShelfState extends State<MyShelf> {
            */
           if (fav != null || fol != null || his != null) _loadedOnce = true;
         });
+      } else {
+        // Sync non-current tab data in memory even when the visible tab's
+        // render signature did not change, so _persistToDisk() and subsequent
+        // tab switches never retain stale coverless records.
+        if (fav != null) _favorites = fav;
+        if (fol != null) _following = fol;
+        if (his != null) _history = his;
+        _historyCount = nextCount;
       }
+      _rememberShelfCovers(
+        favorites: fav,
+        following: fol,
+        history: his,
+      );
       /*
        * ★★★ 落盘（Owner 要的"重启后还在"）
        *
@@ -1251,15 +1264,142 @@ class MyShelfState extends State<MyShelf> {
     widget.onOpenDetail?.call(card.provider, card.id);
   }
 
+  static String? _validHttpCover(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return null;
+    final scheme = uri.scheme.toLowerCase();
+    if ((scheme != 'http' && scheme != 'https') || uri.host.isEmpty) {
+      return null;
+    }
+    return trimmed;
+  }
+
+  static void _rememberShelfCover({
+    required String provider,
+    required String id,
+    required String title,
+    required String? cover,
+  }) {
+    final valid = _validHttpCover(cover);
+    if (valid == null) return;
+    // Do not overwrite an already cached title cover (e.g. from Douban home or
+    // search) with a potentially stale stored cover from history/favorites.
+    final hasTitleCover = WorkCoverCache.lookup(title: title) != null;
+    WorkCoverCache.remember(
+      provider: provider,
+      id: id,
+      title: hasTitleCover ? null : title,
+      cover: valid,
+    );
+  }
+
+  static void _rememberShelfCovers({
+    List<Favorite>? favorites,
+    List<Favorite>? following,
+    List<Progress>? history,
+  }) {
+    if (favorites != null) {
+      for (final f in favorites) {
+        _rememberShelfCover(
+          provider: f.provider,
+          id: f.nativeId,
+          title: f.title,
+          cover: f.cover,
+        );
+      }
+    }
+    if (following != null) {
+      for (final f in following) {
+        _rememberShelfCover(
+          provider: f.provider,
+          id: f.nativeId,
+          title: f.title,
+          cover: f.cover,
+        );
+      }
+    }
+    if (history != null) {
+      for (final p in history) {
+        _rememberShelfCover(
+          provider: p.provider,
+          id: p.nativeId,
+          title: p.title,
+          cover: p.cover,
+        );
+      }
+    }
+  }
+
+  static String? _resolveCardCover({
+    required String provider,
+    required String id,
+    required String title,
+    required String? cover,
+  }) {
+    final valid = _validHttpCover(cover);
+    if (valid != null) {
+      _rememberShelfCover(
+        provider: provider,
+        id: id,
+        title: title,
+        cover: valid,
+      );
+      return valid;
+    }
+    return _validHttpCover(
+      WorkCoverCache.lookup(
+        provider: provider,
+        id: id,
+        title: title,
+      ),
+    );
+  }
+
+  static List<String> _fallbackCardCovers({
+    required String provider,
+    required String id,
+    required String title,
+    required String? primaryCover,
+  }) {
+    final primary = _validHttpCover(primaryCover);
+    final out = <String>[];
+    void addCandidate(String? raw) {
+      final valid = _validHttpCover(raw);
+      if (valid == null || valid == primary || out.contains(valid)) return;
+      out.add(valid);
+    }
+
+    addCandidate(WorkCoverCache.lookup(title: title));
+    addCandidate(
+      WorkCoverCache.lookup(provider: provider, id: id, title: title),
+    );
+    return out;
+  }
+
   List<_Card> get _cards {
     switch (_tab) {
       case ShelfTab.following:
         return _following
             .map(
-              (f) => _Card(
-                title: f.title,
-                cover: f.cover,
-                releaseStatus: _favoriteReleaseStatus(f),
+              (f) {
+                final cover = _resolveCardCover(
+                  provider: f.provider,
+                  id: f.nativeId,
+                  title: f.title,
+                  cover: f.cover,
+                );
+                return _Card(
+                  title: f.title,
+                  cover: cover,
+                  fallbackCovers: _fallbackCardCovers(
+                    provider: f.provider,
+                    id: f.nativeId,
+                    title: f.title,
+                    primaryCover: cover,
+                  ),
+                  releaseStatus: _favoriteReleaseStatus(f),
                 /*
                    * ★★★ 副标题 = 「最近一集的标题」，**没有就不画**（task-40）
                    *
@@ -1299,29 +1439,51 @@ class MyShelfState extends State<MyShelf> {
                 unread: _remainingOf(f),
                 provider: f.provider,
                 id: f.nativeId,
-              ),
+              );
+              },
             )
             .toList();
 
       case ShelfTab.favorites:
         return _favorites
             .map(
-              (f) => _Card(
-                title: f.title,
-                cover: f.cover,
-                // 收藏的副标题是类型
-                subtitle: f.kind == 'series' ? '剧集' : '影片',
-                releaseStatus: _favoriteReleaseStatus(f),
-                provider: f.provider,
-                id: f.nativeId,
-              ),
+              (f) {
+                final cover = _resolveCardCover(
+                  provider: f.provider,
+                  id: f.nativeId,
+                  title: f.title,
+                  cover: f.cover,
+                );
+                return _Card(
+                  title: f.title,
+                  cover: cover,
+                  fallbackCovers: _fallbackCardCovers(
+                    provider: f.provider,
+                    id: f.nativeId,
+                    title: f.title,
+                    primaryCover: cover,
+                  ),
+                  // 收藏的副标题是类型
+                  subtitle: f.kind == 'series' ? '剧集' : '影片',
+                  releaseStatus: _favoriteReleaseStatus(f),
+                  provider: f.provider,
+                  id: f.nativeId,
+                );
+              },
             )
             .toList();
 
       case ShelfTab.history:
         return _history
             .map(
-              (p) => _Card(
+              (p) {
+                final cover = _resolveCardCover(
+                  provider: p.provider,
+                  id: p.nativeId,
+                  title: p.title,
+                  cover: p.cover,
+                );
+                return _Card(
                 /*
                    * ══════════════════════════════════════════════════
                    * ★★★ task-63：标题为空时**逐级兜底**，绝不把空串传下去
@@ -1352,7 +1514,13 @@ class MyShelfState extends State<MyShelf> {
                    *    ⇒ 只做 ② 的话那三条**仍然是空**，等于没修。
                    */
                 title: _historyTitle(p),
-                cover: p.cover,
+                cover: cover,
+                fallbackCovers: _fallbackCardCovers(
+                  provider: p.provider,
+                  id: p.nativeId,
+                  title: p.title,
+                  primaryCover: cover,
+                ),
                 /*
                    * ⚠️ 副标题**不能与标题重复** ——
                    *    当标题为空、用 `episodeTitle` 兜底时，
@@ -1366,7 +1534,8 @@ class MyShelfState extends State<MyShelf> {
                 provider: p.provider,
                 id: p.nativeId,
                 episodeId: p.episodeId,
-              ),
+              );
+              },
             )
             .toList();
     }
@@ -1813,6 +1982,7 @@ class MyShelfState extends State<MyShelf> {
                     child: CompactShelfCard(
                       title: c.title,
                       cover: c.cover,
+                      fallbackCovers: c.fallbackCovers,
                       subtitle: compactSubtitle(c),
                       reserveSubtitleSpace: reserveSubtitleSpace,
                       releaseStatus: c.releaseStatus,
@@ -1859,6 +2029,7 @@ class MyShelfState extends State<MyShelf> {
                         PosterCard(
                           title: c.title,
                           cover: c.cover,
+                          fallbackCovers: c.fallbackCovers,
                           subtitle:
                               _tab == ShelfTab.following &&
                                   c.releaseStatus != null
@@ -2001,6 +2172,7 @@ class _Card {
     required this.provider,
     required this.id,
     this.cover,
+    this.fallbackCovers = const <String>[],
     this.subtitle,
     this.releaseStatus,
     this.pct,
@@ -2010,6 +2182,7 @@ class _Card {
 
   final String title;
   final String? cover;
+  final List<String> fallbackCovers;
   final String? subtitle;
   final String? releaseStatus;
 

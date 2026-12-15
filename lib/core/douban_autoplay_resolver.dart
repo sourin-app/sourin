@@ -319,11 +319,16 @@ String? firstNonEmptyCover(Iterable<String?> candidates) {
   return null;
 }
 
-MediaDetail ensureDetailCover(MediaDetail detail, String? fallbackCover) {
-  final current = detail.cover?.trim();
-  if (current != null && current.isNotEmpty) return detail;
+MediaDetail ensureDetailCover(
+  MediaDetail detail,
+  String? fallbackCover, {
+  bool preferOverride = false,
+}) {
   final resolved = fallbackCover?.trim();
   if (resolved == null || resolved.isEmpty) return detail;
+  final current = detail.cover?.trim();
+  if (!preferOverride && current != null && current.isNotEmpty) return detail;
+  if (current == resolved) return detail;
   return MediaDetail(
     id: detail.id,
     title: detail.title,
@@ -1893,11 +1898,15 @@ class DoubanAutoPlayResolver {
     final resolvedTitle =
         detail.title.trim().isNotEmpty ? detail.title.trim() : candidate.title;
     final resolvedCover = firstNonEmptyCover([
+      fallbackCover,
       detail.cover,
       candidate.cover,
-      fallbackCover,
     ]);
-    final patchedDetail = ensureDetailCover(detail, resolvedCover);
+    final patchedDetail = ensureDetailCover(
+      detail,
+      resolvedCover,
+      preferOverride: true,
+    );
     return (
       match: DoubanAutoPlayMatch(
         provider: candidate.provider,

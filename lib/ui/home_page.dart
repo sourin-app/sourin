@@ -2486,6 +2486,7 @@ class HomePageState extends State<HomePage> {
         );
         if (mayPublish()) {
           outcome = true;
+          _rememberItemsCovers(page.items, fallbackProvider: provider);
           setState(() {
             _sectionItems[key] = page.items;
             _sectionErrors.remove(key);
@@ -2501,6 +2502,7 @@ class HomePageState extends State<HomePage> {
         );
         if (mayPublish()) {
           outcome = true;
+          _rememberItemsCovers(page.items, fallbackProvider: provider);
           setState(() {
             _sectionItems[key] = page.items;
             _sectionErrors.remove(key);
@@ -2786,6 +2788,40 @@ class HomePageState extends State<HomePage> {
     );
   }
 
+  final Map<String, String> _rememberedCovers = <String, String>{};
+
+  void _rememberItemCover(MediaItem item, {String? fallbackProvider}) {
+    final cover = item.cover?.trim() ?? '';
+    if (cover.isEmpty) return;
+    final (rawProvider, nativeId) = _splitKey(item.id.trim());
+    final effectiveProvider = rawProvider.isNotEmpty
+        ? rawProvider
+        : (item.provider?.trim().isNotEmpty == true
+              ? item.provider!.trim()
+              : (fallbackProvider?.trim().isNotEmpty == true
+                    ? fallbackProvider!.trim()
+                    : _currentSource.trim()));
+    final title = item.title.trim();
+    final dedupeKey = '$effectiveProvider:$nativeId|$title';
+    if (_rememberedCovers[dedupeKey] == cover) return;
+    _rememberedCovers[dedupeKey] = cover;
+    WorkCoverCache.remember(
+      provider: effectiveProvider,
+      id: nativeId,
+      title: title,
+      cover: cover,
+    );
+  }
+
+  void _rememberItemsCovers(
+    Iterable<MediaItem> items, {
+    String? fallbackProvider,
+  }) {
+    for (final item in items) {
+      _rememberItemCover(item, fallbackProvider: fallbackProvider);
+    }
+  }
+
   /// `srcl:abc` → (provider, id)
   (String, String) _splitKey(String key) {
     final i = key.indexOf(':');
@@ -2800,6 +2836,7 @@ class HomePageState extends State<HomePage> {
         : (item.provider?.trim().isNotEmpty == true
               ? item.provider!.trim()
               : _currentSource);
+    _rememberItemCover(item, fallbackProvider: effectiveProvider);
     if (item.note?.trim() == '目录' && provider.isNotEmpty && id.isNotEmpty) {
       Navigator.of(context).push(
         MaterialPageRoute(
@@ -2854,6 +2891,7 @@ class HomePageState extends State<HomePage> {
         : (item.provider?.trim().isNotEmpty == true
               ? item.provider!.trim()
               : _currentSource);
+    _rememberItemCover(item, fallbackProvider: effectiveProvider);
     if (item.note?.trim() == '目录' && provider.isNotEmpty && id.isNotEmpty) {
       Navigator.of(context).push(
         MaterialPageRoute(
@@ -3100,14 +3138,17 @@ class HomePageState extends State<HomePage> {
           onSourcesChanged: () =>
               loadAll(force: true, reason: 'github-source-enabled'),
         ),
-        myShelf: MyShelf(
-          key: _shelfKey,
-          compact: true,
-          isTv: widget.isTv,
-          onPlay: widget.onShelfPlay,
-          onOpenDetail: widget.onOpenDetail,
-          onOpenProgressDetail: widget.onOpenProgressDetail,
-          onSeeAll: widget.onSeeAllShelf,
+        myShelf: PosterRetryScope(
+          token: (_currentSource, _coverRefreshEpoch),
+          child: MyShelf(
+            key: _shelfKey,
+            compact: true,
+            isTv: widget.isTv,
+            onPlay: widget.onShelfPlay,
+            onOpenDetail: widget.onOpenDetail,
+            onOpenProgressDetail: widget.onOpenProgressDetail,
+            onSeeAll: widget.onSeeAllShelf,
+          ),
         ),
         onBrowse: widget.onBrowse,
         modeSwitchButton: _buildHomeModeMenuButton(context),
@@ -3232,15 +3273,18 @@ class HomePageState extends State<HomePage> {
                     ),
                   ),
                   SliverToBoxAdapter(
-                    child: MyShelf(
-                      key: _shelfKey,
-                      compact: true,
-                      isTv: widget.isTv,
-                      onPlay: widget.onShelfPlay,
-                      onOpenDetail: widget.onOpenDetail,
-                      onOpenProgressDetail: widget.onOpenProgressDetail,
-                      // ★ task-65：「查看更多」→ 交给 shell 切 tab
-                      onSeeAll: widget.onSeeAllShelf,
+                    child: PosterRetryScope(
+                      token: (_currentSource, _coverRefreshEpoch),
+                      child: MyShelf(
+                        key: _shelfKey,
+                        compact: true,
+                        isTv: widget.isTv,
+                        onPlay: widget.onShelfPlay,
+                        onOpenDetail: widget.onOpenDetail,
+                        onOpenProgressDetail: widget.onOpenProgressDetail,
+                        // ★ task-65：「查看更多」→ 交给 shell 切 tab
+                        onSeeAll: widget.onSeeAllShelf,
+                      ),
                     ),
                   ),
                   const SliverToBoxAdapter(child: SizedBox(height: Sp.x6)),
@@ -3866,6 +3910,7 @@ class _SectionBlock extends StatelessWidget {
             )
           else if (src.isRank && items.isNotEmpty)
             _Rail(
+              provider: provider,
               items: items,
               sectionTitle: section.title,
               ranked: true,
@@ -3874,6 +3919,7 @@ class _SectionBlock extends StatelessWidget {
           // ── 普通区块：海报轨道 ──
           else
             _Rail(
+              provider: provider,
               items: items,
               sectionTitle: section.title,
               ranked: false,
@@ -3888,12 +3934,14 @@ class _SectionBlock extends StatelessWidget {
 /// 横向海报轨道
 class _Rail extends StatelessWidget {
   const _Rail({
+    required this.provider,
     required this.items,
     this.sectionTitle,
     required this.ranked,
     required this.onOpenDetail,
   });
 
+  final String provider;
   final List<MediaItem> items;
   final String? sectionTitle;
   final bool ranked;
@@ -3944,6 +3992,24 @@ class _Rail extends StatelessWidget {
           separatorBuilder: (_, __) => const SizedBox(width: Sp.x3),
           itemBuilder: (context, i) {
             final it = items[i];
+            final cover = it.cover?.trim() ?? '';
+            if (cover.isNotEmpty) {
+              final rawId = it.id.trim();
+              final colon = rawId.indexOf(':');
+              final effectiveProvider = colon > 0
+                  ? rawId.substring(0, colon).trim()
+                  : (it.provider?.trim().isNotEmpty == true
+                        ? it.provider!.trim()
+                        : provider.trim());
+              final nativeId =
+                  colon > 0 ? rawId.substring(colon + 1).trim() : rawId;
+              WorkCoverCache.remember(
+                provider: effectiveProvider,
+                id: nativeId,
+                title: it.title,
+                cover: cover,
+              );
+            }
             final ratingPattern = RegExp(
               r'^(?:评分\s*[:：]\s*)?(10(?:\.0)?|[0-9](?:\.[0-9])?)\s*分?$',
             );
@@ -4603,6 +4669,7 @@ class AggChannelsBlockState extends State<AggChannelsBlock> {
                     ),
                   ),
                   _Rail(
+                    provider: widget.provider,
                     items: widget.itemsOf(widget.provider, s.id),
                     ranked: false,
                     onOpenDetail: widget.onOpenDetail,

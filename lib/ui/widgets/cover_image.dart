@@ -20,6 +20,9 @@ const _doubanCoverHeaders = <String, String>{
 /// Maximum concurrent cover image downloads per remote host.
 const int kCoverHostConcurrencyLimit = 6;
 
+/// Maximum concurrent cover image downloads against local loopback proxy hosts.
+const int kCoverLoopbackConcurrencyLimit = 24;
+
 final _doubanRawSegment = RegExp(r'(^|/)raw(/|$)');
 
 /// Upgrades Douban thumbnail poster paths (`s/m/l_ratio_poster`) to `raw`
@@ -79,19 +82,35 @@ class _HostBucket {
 
 /// Per-host bounded concurrency limiter to avoid CDN rate limiting.
 class CoverHostConcurrencyLimiter {
-  CoverHostConcurrencyLimiter({this.maxPerHost = kCoverHostConcurrencyLimit})
-    : assert(maxPerHost > 0);
+  CoverHostConcurrencyLimiter({
+    this.maxPerHost = kCoverHostConcurrencyLimit,
+    this.maxPerLoopbackHost = kCoverLoopbackConcurrencyLimit,
+  }) : assert(maxPerHost > 0),
+       assert(maxPerLoopbackHost > 0);
 
   static final CoverHostConcurrencyLimiter shared =
       CoverHostConcurrencyLimiter();
 
   final int maxPerHost;
+  final int maxPerLoopbackHost;
   final Map<String, _HostBucket> _buckets = <String, _HostBucket>{};
+
+  static bool isLoopbackHost(String host) {
+    final lower = host.trim().toLowerCase();
+    return lower == 'localhost' ||
+        lower == '127.0.0.1' ||
+        lower == '::1' ||
+        (InternetAddress.tryParse(lower)?.isLoopback ?? false);
+  }
+
+  int limitForHost(String host) =>
+      isLoopbackHost(host) ? maxPerLoopbackHost : maxPerHost;
 
   Future<T> run<T>(String host, Future<T> Function() action) async {
     final key = host.toLowerCase();
+    final limit = limitForHost(key);
     final bucket = _buckets.putIfAbsent(key, _HostBucket.new);
-    if (bucket.inFlight >= maxPerHost) {
+    if (bucket.inFlight >= limit) {
       final waiter = Completer<void>();
       bucket.waiters.addLast(waiter);
       await waiter.future;
@@ -151,8 +170,7 @@ class _CoverNetworkImage extends ImageProvider<NetworkImage>
         : HttpClient.findProxyFromEnvironment(uri);
 
   static bool _isLoopback(Uri uri) =>
-      uri.host == 'localhost' ||
-      (InternetAddress.tryParse(uri.host)?.isLoopback ?? false);
+      CoverHostConcurrencyLimiter.isLoopbackHost(uri.host);
 
   Future<HttpClientRequest> _open(Uri uri) {
     var expired = false;

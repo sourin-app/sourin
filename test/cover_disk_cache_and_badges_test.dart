@@ -71,6 +71,32 @@ void main() {
       expect(await cache.get('https://cdn.example.com/a.jpg'), equals(tenBytesA));
       expect(await cache.get('https://cdn.example.com/c.jpg'), equals(tenBytesC));
     });
+
+    test('uses stable proxy-cover:<k> cache key across loopback proxy ports and tokens', () async {
+      const proxyA = 'http://127.0.0.1:51234/s/token-session-1?k=0123456789abcdef';
+      const proxyB = 'http://127.0.0.1:62345/s/token-session-2?k=0123456789abcdef';
+      const proxyLocalhost = 'http://localhost:9999/s/token-session-3?k=0123456789abcdef';
+      const proxyOtherKey = 'http://127.0.0.1:62345/s/token-session-2?k=fedcba9876543210';
+      const proxyNoKeyA = 'http://127.0.0.1:51234/s/token-session-1';
+      const proxyNoKeyB = 'http://127.0.0.1:62345/s/token-session-2';
+      const remoteWithKeyA = 'https://img.example.com/s/a.jpg?k=0123456789abcdef';
+      const remoteWithKeyB = 'https://img.example.com/s/b.jpg?k=0123456789abcdef';
+
+      expect(
+        CoverDiskCache.cacheKeyInputForUrl(proxyA),
+        'proxy-cover:0123456789abcdef',
+      );
+      expect(CoverDiskCache.keyForUrl(proxyA), CoverDiskCache.keyForUrl(proxyB));
+      expect(CoverDiskCache.keyForUrl(proxyA), CoverDiskCache.keyForUrl(proxyLocalhost));
+      expect(CoverDiskCache.keyForUrl(proxyA), isNot(CoverDiskCache.keyForUrl(proxyOtherKey)));
+      expect(CoverDiskCache.keyForUrl(proxyNoKeyA), isNot(CoverDiskCache.keyForUrl(proxyNoKeyB)));
+      expect(CoverDiskCache.keyForUrl(remoteWithKeyA), isNot(CoverDiskCache.keyForUrl(remoteWithKeyB)));
+
+      final payload = Uint8List.fromList([7, 8, 9, 10]);
+      await CoverDiskCache.instance.put(proxyA, payload);
+      expect(await CoverDiskCache.instance.get(proxyB), equals(payload));
+      expect(await CoverDiskCache.instance.get(proxyLocalhost), equals(payload));
+    });
   });
 
   group('Douban fallback chain & host concurrency limiter', () {
@@ -133,6 +159,41 @@ void main() {
       }
       await Future.wait(futures);
       expect(limiter.inFlightForHost('img9.doubanio.com'), 0);
+    });
+
+    test('uses higher loopback concurrency limit so local proxy covers do not queue behind remote limit', () async {
+      final limiter = CoverHostConcurrencyLimiter(
+        maxPerHost: 2,
+        maxPerLoopbackHost: 12,
+      );
+      var activeLoopback = 0;
+      var peakLoopback = 0;
+      final gates = List<Completer<void>>.generate(10, (_) => Completer<void>());
+
+      final futures = <Future<void>>[
+        for (var i = 0; i < 10; i++)
+          limiter.run('127.0.0.1', () async {
+            activeLoopback++;
+            if (activeLoopback > peakLoopback) peakLoopback = activeLoopback;
+            await gates[i].future;
+            activeLoopback--;
+          }),
+      ];
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(peakLoopback, 10);
+      expect(limiter.inFlightForHost('127.0.0.1'), 10);
+      expect(limiter.queuedForHost('127.0.0.1'), 0);
+      expect(CoverHostConcurrencyLimiter.shared.limitForHost('127.0.0.1'), kCoverLoopbackConcurrencyLimit);
+      expect(CoverHostConcurrencyLimiter.shared.limitForHost('localhost'), kCoverLoopbackConcurrencyLimit);
+      expect(CoverHostConcurrencyLimiter.shared.limitForHost('::1'), kCoverLoopbackConcurrencyLimit);
+      expect(CoverHostConcurrencyLimiter.shared.limitForHost('img9.doubanio.com'), kCoverHostConcurrencyLimit);
+
+      for (final g in gates) {
+        g.complete();
+      }
+      await Future.wait(futures);
+      expect(limiter.inFlightForHost('127.0.0.1'), 0);
     });
 
     testWidgets('coverImage serves subsequent loads from CoverDiskCache', (

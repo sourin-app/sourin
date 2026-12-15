@@ -150,6 +150,9 @@ void main() {
         )
         ..debugEndSearch();
       await tester.pumpAndSettle();
+      // 方案 A 默认进入「按作品」聚合视图；切换到「按源」视图以验证按源分组标题中的网盘徽标。
+      await tester.tap(find.byKey(const ValueKey<String>('search-view-mode-source')));
+      await tester.pumpAndSettle();
       if (child == _github) {
         await _checkBadgeRefresh(tester, width > 720 ? 2 : 1);
         expect(searches, 0);

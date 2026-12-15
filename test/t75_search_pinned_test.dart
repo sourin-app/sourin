@@ -72,12 +72,11 @@ const Size kViewport = Size(1400, 900);
 /// 搜索框自身高度（`search_page.dart` 的 `_searchBarHeight`，实测 50）
 const double kBarH = 50;
 
-/// 展开时的顶距（`AppMetrics.homeTopPadding` = `Sp.x5` = 20）
-const double kPadTop = 20;
+/// 展开时的顶距（`Sp.x3` = 12，收紧顶部空白）
+const double kPadTop = 12;
 
-/// 页头 sliver 的高度。**不是常量**：由页头内容撑出来，实测 78。
-/// 断言里不写死它，而是**当场量**（见 `restTop`），避免以后改页头就假失败。
-const double kHeaderH = 78;
+/// 页头 sliver 的高度：紧凑单行标题（top 12 + 单行 xl 标题），静止态动态核验上界。
+const double kMaxHeaderH = 56;
 
 /// 内容内边距 = `AppMetrics.contentPadding` = `Sp.x6` = 24
 ///
@@ -246,8 +245,13 @@ void main() {
       );
       expect(
         r.top,
-        kHeaderH + kPadTop,
-        reason: '静止态 top = 页头高 + 顶距 = $kHeaderH + $kPadTop（实测）',
+        greaterThan(kPadTop),
+        reason: '静止态搜索框应位于紧凑页头下方',
+      );
+      expect(
+        r.top,
+        lessThanOrEqualTo(kMaxHeaderH + kPadTop),
+        reason: '顶部页头已收紧，静止态 top 不应再回到旧版 98px 过高空白（实测 ${r.top}）',
       );
       /*
        * ══════════════════════════════════════════════════════════════════
@@ -397,22 +401,22 @@ void main() {
     testWidgets('C1[阳性对照] 下面的内容**真的在滚** —— 页头滚走 + 卡片上移', (t) async {
       final (_, pos) = await seeded(t);
 
-      const subtitle = '同时搜索全部已启用内容源';
+      final headerTitle = find.byKey(const ValueKey<String>('search-page-title'));
 
       await at(t, pos, 0);
       expect(
-        find.text(subtitle),
+        headerTitle,
         findsOneWidget,
-        reason: '前置条件：静止态下页头副标题必须在树上（否则下面的"滚走"是空通过）',
+        reason: '前置条件：静止态下页头标题必须在树上（否则下面的"滚走"是空通过）',
       );
       final cardTop0 = t.getRect(find.byType(PosterCard).first).top;
 
       await at(t, pos, 98);
       expect(
-        find.text(subtitle),
+        headerTitle,
         findsNothing,
         reason:
-            '★ 阳性对照：滚到 98 后页头副标题必须**离开视口**'
+            '★ 阳性对照：滚到 98 后页头标题必须**离开视口**'
             '（sliver 被回收 ⇒ finder 找不到）。'
             '它若还在，说明内容根本没滚 —— 那么"搜索框 top 恒为 0"'
             '就可能是"整页滚不动"造成的假通过',

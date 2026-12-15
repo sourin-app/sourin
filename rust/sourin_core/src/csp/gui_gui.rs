@@ -82,8 +82,8 @@ const SEARCH_BASE: &str = "https://api.guiguiya.com/api/video/duanju?act=search&
 /// 只是"**能力存在 ≠ 接起来就对**"（网盘直链要 Referer/UA/Range，且是 302 链）——那条还没验。
 /// ⇒ 说成"没有转发服务"是**把事实说错**，会让后来的人去找一个**其实存在**的东西。
 /// ```
-pub const PAN_CHAIN_REASON: &str =
-    "该链路依赖 Pan 基类的网盘工具链（本批契约明确不做 mProxy）";
+/// 网盘分享资源统一提示文案
+pub const PAN_CHAIN_REASON: &str = "网盘分享资源，需登录对应网盘账号后播放";
 
 // ═══════════════════════════════════════════════════════════════════════
 //  解析（纯函数，全部可离线测）
@@ -391,9 +391,7 @@ impl CspSite for GuiGui {
                             id: id.to_string(),
                             title: name,
                             cover: o.get("cover").and_then(|x| x.as_str()).map(String::from),
-                            description: Some(format!(
-                                "网盘分享页：{url}（{PAN_CHAIN_REASON}）"
-                            )),
+                            description: Some(PAN_CHAIN_REASON.to_string()),
                             episodes: vec![super::CspEpisode {
                                 id: format!("{id}|{url}"),
                                 title: "网盘分享页".to_string(),
@@ -601,15 +599,15 @@ mod tests {
     fn pan_chain_reason_is_verbatim_and_does_not_deny_the_capability() {
         assert_eq!(
             PAN_CHAIN_REASON,
-            "该链路依赖 Pan 基类的网盘工具链（本批契约明确不做 mProxy）",
-            "★ 文案必须逐字来自裁定"
+            "网盘分享资源，需登录对应网盘账号后播放",
+            "★ 文案应面向用户清晰可读"
         );
         assert!(
             !PAN_CHAIN_REASON.contains("没有转发服务"),
             "★ 不许把事实说错（转发服务是存在的，只是没接起来）"
         );
-        assert!(PAN_CHAIN_REASON.contains("Pan 基类"), "{PAN_CHAIN_REASON}");
-        assert!(PAN_CHAIN_REASON.contains("mProxy"), "{PAN_CHAIN_REASON}");
+        assert!(!PAN_CHAIN_REASON.contains("Pan 基类"), "{PAN_CHAIN_REASON}");
+        assert!(!PAN_CHAIN_REASON.contains("mProxy"), "{PAN_CHAIN_REASON}");
     }
 
     /// ★★ 四段的行为：`search` 真做；`list` 报 Pan 链路缺口；

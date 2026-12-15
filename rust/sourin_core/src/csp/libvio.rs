@@ -135,9 +135,8 @@ pub const POW_COOKIE: &str = "__cdn_pow";
 /// ```
 pub const VERIFIED_COOKIE: &str = "__cdn_verified";
 
-/// 「网盘链路」统一文案（与 GuiGui / HDMoli **逐字同一条**）
-pub const PAN_CHAIN_REASON: &str =
-    "该链路依赖 Pan 基类的网盘工具链（本批契约明确不做 mProxy）";
+/// 网盘分享资源统一提示文案
+pub const PAN_CHAIN_REASON: &str = "网盘分享资源，需登录对应网盘账号后播放";
 
 /// DEX 里逐条列出的**网盘宿主**（用于识别详情页里的网盘链接）
 pub const PAN_HOSTS: &[&str] = &[

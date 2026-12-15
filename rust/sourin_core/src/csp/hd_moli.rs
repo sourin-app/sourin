@@ -111,9 +111,8 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 /// DEX `get()` 里拼死的站点前缀
 pub const SITE: &str = "https://www.hdmoli.com";
 
-/// 「网盘链路」的统一文案（与 csp_GuiGui **逐字同一条**，Lead 裁定的口径）
-pub const PAN_CHAIN_REASON: &str =
-    "该链路依赖 Pan 基类的网盘工具链（本批契约明确不做 mProxy）";
+/// 网盘分享资源统一提示文案
+pub const PAN_CHAIN_REASON: &str = "网盘分享资源，需登录对应网盘账号后播放";
 
 // ═══════════════════════════════════════════════════════════════════════
 //  纯函数层（DEX 正则的等价实现；全部可离线测）
@@ -709,7 +708,7 @@ mod tests {
     fn pan_reason_is_verbatim_and_no_danmaku_proxy() {
         assert_eq!(
             PAN_CHAIN_REASON,
-            "该链路依赖 Pan 基类的网盘工具链（本批契约明确不做 mProxy）"
+            "网盘分享资源，需登录对应网盘账号后播放"
         );
         assert!(!PAN_CHAIN_REASON.contains("没有转发服务"), "★ 不许把事实说错");
         let src = include_str!("hd_moli.rs");

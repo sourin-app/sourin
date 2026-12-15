@@ -133,7 +133,8 @@ import '../core/pip.dart';
 import '../core/player_gestures.dart';
 import '../core/playback_entry_snapshot.dart';
 import '../core/progress_origin.dart';
-import '../core/source_origin_display.dart' show normalizeVideoHeight;
+import '../core/source_origin_display.dart'
+    show SourceQualityCache, normalizeVideoHeight;
 import '../core/sourin_api.dart';
 // ★ ②（2026-11-01）：候选「空 / 被摘」的留痕要读 `StreamPreparer` 的两个静态
 //   字段（它们**不在** `sourin_api.dart` 的导出链里 —— 那边只 export models.dart）。
@@ -7074,6 +7075,15 @@ class _PlayerPageState extends State<PlayerPage>
       height: normalizedHeight,
       width: width,
     );
+    final qualityProviderKey = SourceQualityCache.availabilityKeyForProvider(
+      _provider,
+      _contentId,
+    );
+    SourceQualityCache.recordMeasuredHeight(
+      qualityProviderKey,
+      height: normalizedHeight,
+      width: width,
+    );
   }
 
   void _recordFailedLineQuality({
@@ -7230,9 +7240,18 @@ class _PlayerPageState extends State<PlayerPage>
     final errorKind = _errorKind ?? classified?.kind.name;
     final proxyDiagnostic = _formatProxyDiagnostic(_startFailureProxyDiagnostic);
 
+    String? appVersion;
+    try {
+      final v = SourinApi.version.trim();
+      if (v.isNotEmpty) appVersion = v;
+    } catch (_) {
+      appVersion = null;
+    }
+
     String report;
     try {
       report = await AppLog.buildPlaybackDiagnosticReportWithDiskLogs(
+        appVersion: appVersion,
         deviceKind: Device.kind.name,
         mediaTitle: _title,
         mediaId: _contentId,
@@ -7250,6 +7269,7 @@ class _PlayerPageState extends State<PlayerPage>
       );
     } catch (_) {
       report = AppLog.buildPlaybackDiagnosticReport(
+        appVersion: appVersion,
         deviceKind: Device.kind.name,
         mediaTitle: _title,
         mediaId: _contentId,

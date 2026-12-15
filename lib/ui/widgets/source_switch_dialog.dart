@@ -142,6 +142,52 @@ class SwitchCandidate {
   bool get likely => score >= 0.42;
 }
 
+int _switchSimilarityTier(double score) {
+  if (score >= 0.85) return 3;
+  if (score >= 0.55) return 2;
+  if (score >= 0.42) return 1;
+  return 0;
+}
+
+String _switchAvailabilityKey(SwitchCandidate candidate) {
+  if (candidate.items.isEmpty) return candidate.provider;
+  return SourceQualityCache.availabilityKeyForProvider(
+    candidate.provider,
+    candidate.items.first.id,
+  );
+}
+
+List<String?> _switchQualityHints(SwitchCandidate candidate) {
+  final first = candidate.items.isEmpty ? null : candidate.items.first;
+  return <String?>[
+    candidate.providerName,
+    if (first != null) first.note,
+    if (first != null) ...first.badges,
+    if (first != null) first.title,
+  ];
+}
+
+List<SwitchCandidate> rankSwitchCandidates(List<SwitchCandidate> candidates) {
+  final indexed = candidates.indexed.toList();
+  indexed.sort((a, b) {
+    final tierCmp = _switchSimilarityTier(
+      b.$2.score,
+    ).compareTo(_switchSimilarityTier(a.$2.score));
+    if (tierCmp != 0) return tierCmp;
+    final qualityCmp = SourceQualityCache.compareRankedSource(
+      a: _switchAvailabilityKey(a.$2),
+      b: _switchAvailabilityKey(b.$2),
+      hintsA: _switchQualityHints(a.$2),
+      hintsB: _switchQualityHints(b.$2),
+    );
+    if (qualityCmp != 0) return qualityCmp;
+    final scoreCmp = b.$2.score.compareTo(a.$2.score);
+    if (scoreCmp != 0) return scoreCmp;
+    return a.$1.compareTo(b.$1);
+  });
+  return [for (final item in indexed) item.$2];
+}
+
 /// 换源结果
 class SwitchPick {
   const SwitchPick({
@@ -451,7 +497,8 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
       );
     }
 
-    final sorted = stableRankDesc(candidates, (c) => c.score);
+    final byScore = stableRankDesc(candidates, (c) => c.score);
+    final sorted = rankSwitchCandidates(byScore);
 
     /*
      * ★ 2026-10-16：外壳改走全仓统一的 `AppDialogShell`

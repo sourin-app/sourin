@@ -292,7 +292,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     return 0;
   }
 
-  static int _compareCandidates(
+  int _compareCandidates(
     _DetailSourceCandidate a,
     _DetailSourceCandidate b,
   ) {
@@ -302,9 +302,15 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     final tierCmp =
         _similarityTier(b.similarity).compareTo(_similarityTier(a.similarity));
     if (tierCmp != 0) return tierCmp;
-    final availCmp = SourceQualityCache.compareWithAvailability(
-      a.availabilityKey,
-      b.availabilityKey,
+    final nameA = _displayNameFor(a);
+    final nameB = _displayNameFor(b);
+    final availCmp = SourceQualityCache.compareRankedSource(
+      a: a.availabilityKey,
+      b: b.availabilityKey,
+      hintsA: [nameA, a.note, ...a.rawItem.badges, a.title],
+      hintsB: [nameB, b.note, ...b.rawItem.badges, b.title],
+      needsLoginA: _needsPanLogin(a, nameA),
+      needsLoginB: _needsPanLogin(b, nameB),
     );
     if (availCmp != 0) return availCmp;
     final simCmp = b.similarity.compareTo(a.similarity);
@@ -1116,10 +1122,37 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
 
   void _handleLineQualitySnapshot(LineQualitySnapshot snapshot) {
     if (_disposed || !mounted || _loadingDetail) return;
-    if (_manualLinePickedKey != null) return;
     final candidate = _selectedCandidate;
     final detail = _selectedDetail;
-    if (candidate == null || detail == null || _lines.length < 2) return;
+    if (candidate == null || detail == null) return;
+
+    var bestMeasuredHeight = 0;
+    int? bestLatencyMs;
+    for (final reading in snapshot.readings.values) {
+      if (reading.failed || reading.height <= 0) continue;
+      final normalized = normalizeVideoHeight(height: reading.height);
+      if (normalized > bestMeasuredHeight ||
+          (normalized == bestMeasuredHeight &&
+              reading.latencyMs < (bestLatencyMs ?? 0x7fffffff))) {
+        bestMeasuredHeight = normalized;
+        if (reading.latencyMs > 0 && reading.latencyMs < 0x7fffffff) {
+          bestLatencyMs = reading.latencyMs;
+        }
+      }
+    }
+    if (bestMeasuredHeight > 0) {
+      final updated = SourceQualityCache.recordMeasuredHeight(
+        candidate.availabilityKey,
+        height: bestMeasuredHeight,
+        latencyMs: bestLatencyMs,
+      );
+      if (updated && mounted) {
+        setState(() {});
+      }
+    }
+
+    if (_manualLinePickedKey != null) return;
+    if (_lines.length < 2) return;
     if (!snapshot.hasMeasuredHeight) return;
     if (_isHistoryLockedOnCandidate(candidate, detail)) return;
 

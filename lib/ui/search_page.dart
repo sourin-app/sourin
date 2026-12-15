@@ -106,6 +106,24 @@ typedef SearchHitGroup = ({
 /// ★ 但**只有这个函数被测是不够的**（那是"测了个没人用的东西"）——
 ///   所以另有 `debugFeedHit` 让真 widget 树走**同一条代码路径**
 ///   （`_addHit`），用 `tester.getRect` 读坐标断言渲染顺序。
+List<String?> _groupQualityHints(String keyword, SearchHitGroup group) {
+  MediaItem? bestItem;
+  var bestScore = -1.0;
+  for (final item in group.items) {
+    final score = titleSimilarity(keyword, item.title);
+    if (score > bestScore) {
+      bestScore = score;
+      bestItem = item;
+    }
+  }
+  return <String?>[
+    group.name,
+    if (bestItem != null) bestItem.note,
+    if (bestItem != null) ...bestItem.badges,
+    if (bestItem != null) bestItem.title,
+  ];
+}
+
 List<SearchHitGroup> rankHitGroups(
   String keyword,
   List<SearchHitGroup> groups,
@@ -120,7 +138,12 @@ List<SearchHitGroup> rankHitGroups(
     if (scoreCmp != 0) return scoreCmp;
     final keyA = _groupProvider(a.$2.provider, a.$2.items) ?? a.$2.provider;
     final keyB = _groupProvider(b.$2.provider, b.$2.items) ?? b.$2.provider;
-    final qualityCmp = SourceQualityCache.compareWithAvailability(keyA, keyB);
+    final qualityCmp = SourceQualityCache.compareRankedSource(
+      a: keyA,
+      b: keyB,
+      hintsA: _groupQualityHints(keyword, a.$2),
+      hintsB: _groupQualityHints(keyword, b.$2),
+    );
     if (qualityCmp != 0) return qualityCmp;
     return a.$1.compareTo(b.$1);
   });
@@ -1739,19 +1762,33 @@ List<AggregatedSearchWork> aggregateSearchHits(
           keyword,
           a.$2.item,
           provider: a.$2.provider,
+          sourceName: a.$2.sourceName,
         );
         final scoreB = _entryPriorityScore(
           keyword,
           b.$2.item,
           provider: b.$2.provider,
+          sourceName: b.$2.sourceName,
         );
         final cmp = scoreB.compareTo(scoreA);
         if (cmp != 0) return cmp;
         final keyA = _entryAvailabilityKey(a.$2.provider, a.$2.item.id);
         final keyB = _entryAvailabilityKey(b.$2.provider, b.$2.item.id);
-        final qualityCmp = SourceQualityCache.compareWithAvailability(
-          keyA,
-          keyB,
+        final qualityCmp = SourceQualityCache.compareRankedSource(
+          a: keyA,
+          b: keyB,
+          hintsA: [
+            a.$2.sourceName,
+            a.$2.item.note,
+            ...a.$2.item.badges,
+            a.$2.item.title,
+          ],
+          hintsB: [
+            b.$2.sourceName,
+            b.$2.item.note,
+            ...b.$2.item.badges,
+            b.$2.item.title,
+          ],
         );
         if (qualityCmp != 0) return qualityCmp;
         return a.$1.compareTo(b.$1);
@@ -1903,24 +1940,44 @@ double _entryPriorityScore(
   String keyword,
   MediaItem item, {
   String? provider,
+  String? sourceName,
 }) {
   final similarity = titleSimilarity(keyword, item.title);
   final hasCover = WorkCoverCache.firstNonEmpty([item.cover]) != null;
   final hasStatus = formatMediaStatusBadge(item) != null;
   final hasNote = (item.note?.trim().isNotEmpty ?? false);
+  final hints = <String?>[sourceName, item.note, ...item.badges, item.title];
   double qualityBonus = 0.0;
   if (provider != null && provider.trim().isNotEmpty) {
     final availKey = _entryAvailabilityKey(provider, item.id);
+    final status = SourceAvailabilityStore.of(availKey)?.status;
     if (SourceQualityCache.isMarkedInvalid(availKey)) {
       qualityBonus = -50.0;
+    } else if (status == SourceAvailabilityStatus.catalogOnly ||
+        status == SourceAvailabilityStatus.demoReadonly ||
+        hasWebOnlySourceHint(hints)) {
+      qualityBonus = -30.0;
+    } else if (status == SourceAvailabilityStatus.loginRequired) {
+      qualityBonus = -15.0;
     } else {
       final rec = SourceQualityCache.of(availKey);
       if (rec != null && rec.available && rec.qualityTier > 0) {
-        qualityBonus = rec.qualityTier * 2.0;
+        qualityBonus = rec.qualityTier * 2.0 + 0.5;
+      } else {
+        final hintTier = qualityTierForHeight(
+          parseQualityHeightFromHints(hints),
+        );
+        if (hintTier >= 5) {
+          qualityBonus = 6.0;
+        } else if (hintTier == 4) {
+          qualityBonus = 3.0;
+        } else if (hintTier > 0) {
+          qualityBonus = hintTier * 0.25;
+        }
       }
     }
   }
-  // 标题相似度为主键，其次优先可用高清晰度源、有效封面与状态元数据，无效源沉底。
+  // 标题相似度为主键，其次优先可用高清晰度源、有效封面与状态元数据，无效/仅网页/需登录源沉底。
   return similarity * 100 +
       qualityBonus +
       (hasCover ? 1.0 : 0.0) +

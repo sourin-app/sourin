@@ -449,7 +449,7 @@ final RegExp _resolutionPairPattern = RegExp(
   r'(\d{3,4})\s*[xX×]\s*(\d{3,4})',
 );
 final RegExp _qualityTokenPattern = RegExp(
-  r'(?:4\s*k|2160\s*p?|uhd|2\s*k|1440\s*p?|1080\s*p?|fhd|720\s*p?|480\s*p?|360\s*p?)',
+  r'(?:4\s*k|2160\s*p?|(?<![a-z])uhd(?![a-z])|2\s*k|1440\s*p?|1080\s*p?|(?<![a-z])fhd(?![a-z])|蓝光|720\s*p?|(?<![a-z])hd(?![a-z])|480\s*p?|360\s*p?)',
   caseSensitive: false,
 );
 
@@ -466,8 +466,8 @@ int parseQualityHeightFromText(String? raw) {
     final h = switch (token) {
       '4k' || '2160' || '2160p' || 'uhd' => 2160,
       '2k' || '1440' || '1440p' => 1440,
-      '1080' || '1080p' || 'fhd' => 1080,
-      '720' || '720p' => 720,
+      '1080' || '1080p' || 'fhd' || '蓝光' => 1080,
+      '720' || '720p' || 'hd' => 720,
       '480' || '480p' => 480,
       '360' || '360p' => 360,
       _ => 0,
@@ -475,6 +475,34 @@ int parseQualityHeightFromText(String? raw) {
     best = math.max(best, h);
   }
   return best;
+}
+
+int parseQualityHeightFromHints(Iterable<String?> hints) {
+  var best = 0;
+  for (final hint in hints) {
+    final h = parseQualityHeightFromText(hint);
+    if (h > best) {
+      best = h;
+      if (best >= 2160) break;
+    }
+  }
+  return best;
+}
+
+bool isWebOnlySourceHint(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return false;
+  final lower = raw.trim().toLowerCase();
+  return lower.contains('仅网页浏览') ||
+      lower.contains('仅网页') ||
+      lower.contains('webonly') ||
+      lower.contains('web_only');
+}
+
+bool hasWebOnlySourceHint(Iterable<String?> hints) {
+  for (final hint in hints) {
+    if (isWebOnlySourceHint(hint)) return true;
+  }
+  return false;
 }
 
 @immutable
@@ -620,6 +648,55 @@ class SourceQualityCache {
     revision.value++;
   }
 
+  static String availabilityKeyForProvider(String provider, String rawItemId) {
+    final p = provider.trim();
+    if (p != 'tvbox_agg') return p;
+    var rest = rawItemId.trim();
+    if (rest.startsWith('tvbox_agg:')) {
+      rest = rest.substring('tvbox_agg:'.length);
+    }
+    final sep = rest.indexOf('::');
+    if (sep > 0) {
+      final child = rest.substring(0, sep).trim();
+      if (child.isNotEmpty) return child;
+    }
+    return p;
+  }
+
+  static bool recordMeasuredHeight(
+    String providerId, {
+    required int height,
+    int width = 0,
+    int? latencyMs,
+    DateTime? now,
+  }) {
+    final id = providerId.trim();
+    if (id.isEmpty) return false;
+    final normalizedHeight = normalizeVideoHeight(width: width, height: height);
+    if (normalizedHeight <= 0) return false;
+    _ensureSynced();
+    final existing = of(id, now: now);
+    final mergedHeight = (existing != null && existing.available)
+        ? math.max(existing.maxHeight, normalizedHeight)
+        : normalizedHeight;
+    final mergedLatency = latencyMs ?? existing?.latencyMs;
+    if (existing != null &&
+        existing.available &&
+        existing.maxHeight == mergedHeight &&
+        existing.latencyMs == mergedLatency) {
+      return false;
+    }
+    record(
+      id,
+      maxHeight: mergedHeight,
+      available: true,
+      latencyMs: mergedLatency,
+      speedMbPerSec: existing?.speedMbPerSec,
+      now: now,
+    );
+    return true;
+  }
+
   static bool isMarkedInvalid(String providerId) {
     final rec = of(providerId);
     if (rec != null && !rec.available) return true;
@@ -627,22 +704,75 @@ class SourceQualityCache {
     return avail?.status == SourceAvailabilityStatus.unavailable;
   }
 
-  /// Unified cross-source comparator:
-  /// available (!invalid) > quality tier desc (4K > 2K > 1080P > 720P > SD > unknown)
-  /// > SourceAvailabilityStore priority (latency asc) > cached latency asc > invalid sink.
-  static int compareWithAvailability(String a, String b) {
+  static int _playabilityRank(
+    String providerId, {
+    Iterable<String?> hints = const <String?>[],
+    bool webOnly = false,
+    bool needsLogin = false,
+  }) {
+    if (isMarkedInvalid(providerId)) return 3;
+    final status = SourceAvailabilityStore.of(providerId)?.status;
+    if (webOnly ||
+        status == SourceAvailabilityStatus.catalogOnly ||
+        status == SourceAvailabilityStatus.demoReadonly ||
+        hasWebOnlySourceHint(hints)) {
+      return 2;
+    }
+    if (needsLogin || status == SourceAvailabilityStatus.loginRequired) {
+      return 1;
+    }
+    return 0;
+  }
+
+  /// Unified cross-source 4K-first comparator:
+  /// 1. Playability: direct playable > loginRequired > webOnly > invalid
+  /// 2. Quality tier desc: 4K > 2K > 1080P > 720P > SD > unknown
+  ///    (measured cache first; otherwise parsed from source/item hints;
+  ///    within the same tier, measured beats hint-only)
+  /// 3. Latency asc (SourceAvailabilityStore priority, then cached latency).
+  static int compareRankedSource({
+    required String a,
+    required String b,
+    Iterable<String?> hintsA = const <String?>[],
+    Iterable<String?> hintsB = const <String?>[],
+    bool webOnlyA = false,
+    bool webOnlyB = false,
+    bool needsLoginA = false,
+    bool needsLoginB = false,
+  }) {
+    final playA = _playabilityRank(
+      a,
+      hints: hintsA,
+      webOnly: webOnlyA,
+      needsLogin: needsLoginA,
+    );
+    final playB = _playabilityRank(
+      b,
+      hints: hintsB,
+      webOnly: webOnlyB,
+      needsLogin: needsLoginB,
+    );
+    if (playA != playB) {
+      return playA.compareTo(playB);
+    }
+
     final qa = of(a);
     final qb = of(b);
-    final invalidA = isMarkedInvalid(a);
-    final invalidB = isMarkedInvalid(b);
-    if (invalidA != invalidB) {
-      return invalidA ? 1 : -1;
-    }
-    final tierA = (qa != null && qa.available) ? qa.qualityTier : 0;
-    final tierB = (qb != null && qb.available) ? qb.qualityTier : 0;
+    final measuredA = qa != null && qa.available && qa.qualityTier > 0;
+    final measuredB = qb != null && qb.available && qb.qualityTier > 0;
+    final tierA = measuredA
+        ? qa.qualityTier
+        : qualityTierForHeight(parseQualityHeightFromHints(hintsA));
+    final tierB = measuredB
+        ? qb.qualityTier
+        : qualityTierForHeight(parseQualityHeightFromHints(hintsB));
     if (tierA != tierB) {
       return tierB.compareTo(tierA);
     }
+    if (tierA > 0 && measuredA != measuredB) {
+      return measuredA ? -1 : 1;
+    }
+
     final availCmp = SourceAvailabilityStore.comparePriority(a, b);
     if (availCmp != 0) return availCmp;
     if (qa?.latencyMs != null && qb?.latencyMs != null) {
@@ -651,6 +781,10 @@ class SourceQualityCache {
     }
     return 0;
   }
+
+  /// Unified cross-source comparator (backwards-compatible entry point).
+  static int compareWithAvailability(String a, String b) =>
+      compareRankedSource(a: a, b: b);
 
   @visibleForTesting
   static void debugReset() {

@@ -7,11 +7,134 @@ use reqwest::{header, StatusCode, Url};
 const BUDGET: usize = 64 * 1024;
 const PREFIX: usize = 16 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProbeOutcome {
+    Resolved { height: u32, declared: bool },
+    Failed,
+    Unknown,
+}
+
+pub(crate) fn effective_height(width: u32, height: u32) -> u32 {
+    if width >= 3840 || height >= 2160 {
+        height.max(2160)
+    } else if width >= 2560 || height >= 1440 {
+        height.max(1440)
+    } else if width >= 1920 || height >= 1080 {
+        height.max(1080)
+    } else if width >= 1280 || height >= 720 {
+        height.max(720)
+    } else {
+        height
+    }
+}
+
 struct Sample {
     url: Url,
     bytes: Vec<u8>,
     complete: bool,
     range_total: Option<u64>,
+}
+
+enum ReadResult {
+    Ok(Sample),
+    Failed,
+    Ignored,
+}
+
+async fn read_range_with_client(
+    client: &reqwest::Client,
+    url: &Url,
+    headers: &[(String, String)],
+    start: u64,
+    limit: usize,
+    policy: Option<&ScopedHlsQueryPolicy>,
+) -> ReadResult {
+    let Some(end) = limit.checked_sub(1).and_then(|n| start.checked_add(n as u64)) else {
+        return ReadResult::Ignored;
+    };
+    let mut request = client.get(url.clone());
+    for (key, value) in headers {
+        let Ok(name) = header::HeaderName::from_bytes(key.as_bytes()) else {
+            return ReadResult::Ignored;
+        };
+        match name.as_str() {
+            "host" | "connection" | "content-length" | "transfer-encoding" | "proxy-authorization"
+            | "range" | "if-range" | "accept-encoding" => continue,
+            _ => request = request.header(name, value),
+        }
+    }
+    let mut response = match request
+        .header(header::RANGE, format!("bytes={start}-{end}"))
+        .header(header::ACCEPT_ENCODING, "identity")
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(_) => return ReadResult::Failed,
+    };
+    let url = response.url().clone();
+    let response_headers = response.headers();
+    if policy.is_some_and(|p| !p.allows(&url)) {
+        return ReadResult::Ignored;
+    }
+    let status = response.status();
+    if status.is_client_error() || status.is_server_error() {
+        return ReadResult::Failed;
+    }
+    if response_headers
+        .get(header::CONTENT_ENCODING)
+        .is_some_and(|v| !v.as_bytes().eq_ignore_ascii_case(b"identity"))
+    {
+        return ReadResult::Ignored;
+    }
+    let mime = response_headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if mime.contains("html") || mime.contains("json") || mime.contains("xml") {
+        return ReadResult::Ignored;
+    }
+    let length = response.content_length();
+    let (range_total, expected) = match status {
+        StatusCode::OK if start == 0 => (None, length),
+        StatusCode::PARTIAL_CONTENT => {
+            let Some(range) = response_headers
+                .get(header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+            else {
+                return ReadResult::Ignored;
+            };
+            let Some((first, last, total)) = parse_content_range(range) else {
+                return ReadResult::Ignored;
+            };
+            if first != start || last > end || last >= total {
+                return ReadResult::Ignored;
+            }
+            let count = last - first + 1;
+            if length.is_some_and(|n| n != count) {
+                return ReadResult::Ignored;
+            }
+            ((!range.trim_end().ends_with('*')).then_some(total), Some(count))
+        }
+        _ => return ReadResult::Ignored,
+    };
+    let mut bytes = Vec::new();
+    while bytes.len() < limit {
+        match response.chunk().await {
+            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk[..chunk.len().min(limit - bytes.len())]),
+            Ok(None) => break,
+            Err(_) => return ReadResult::Failed,
+        }
+    }
+    if bytes.is_empty() || expected.is_some_and(|n| bytes.len() as u64 != n.min(limit as u64)) {
+        return ReadResult::Ignored;
+    }
+    let complete = match status {
+        StatusCode::PARTIAL_CONTENT => range_total == Some(start + bytes.len() as u64),
+        _ => length.map_or(bytes.len() < limit, |n| bytes.len() as u64 == n),
+    };
+    ReadResult::Ok(Sample { url, bytes, complete, range_total })
 }
 
 async fn read(
@@ -20,115 +143,174 @@ async fn read(
     headers: &[(String, String)],
     start: u64,
     limit: usize,
-) -> Option<Sample> {
+) -> ReadResult {
     if !crate::source_discovery::public_url(url) {
-        return None;
+        return ReadResult::Ignored;
     }
-    let policy = ScopedHlsQueryPolicy::new(url.as_str(), &[])?;
-    let client = proxy.resolution_client(&policy).ok()?;
-    let end = start.checked_add(limit.checked_sub(1)? as u64)?;
-    let mut request = client.get(url.clone());
-    for (key, value) in headers {
-        let name = header::HeaderName::from_bytes(key.as_bytes()).ok()?;
-        match name.as_str() {
-            "host" | "connection" | "content-length" | "transfer-encoding" | "proxy-authorization"
-            | "range" | "if-range" | "accept-encoding" => continue,
-            _ => request = request.header(name, value),
-        }
-    }
-    let mut response = request
-        .header(header::RANGE, format!("bytes={start}-{end}"))
-        .header(header::ACCEPT_ENCODING, "identity")
-        .send().await.ok()?;
-    let url = response.url().clone();
-    let response_headers = response.headers();
-    if !policy.allows(&url) || response_headers.get(header::CONTENT_ENCODING)
-        .is_some_and(|v| !v.as_bytes().eq_ignore_ascii_case(b"identity")) {
-        return None;
-    }
-    let mime = response_headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
-        .unwrap_or("").to_ascii_lowercase();
-    if mime.contains("html") || mime.contains("json") || mime.contains("xml") {
-        return None;
-    }
-    let length = response.content_length();
-    let (range_total, expected) = match response.status() {
-        StatusCode::OK if start == 0 => (None, length),
-        StatusCode::PARTIAL_CONTENT => {
-            let range = response_headers.get(header::CONTENT_RANGE)?.to_str().ok()?;
-            let (first, last, total) = parse_content_range(range)?;
-            if first != start || last > end || last >= total {
-                return None;
-            }
-            let count = last - first + 1;
-            if length.is_some_and(|n| n != count) { return None; }
-            ((!range.trim_end().ends_with('*')).then_some(total), Some(count))
-        }
-        _ => return None,
+    let Some(policy) = ScopedHlsQueryPolicy::new(url.as_str(), &[]) else {
+        return ReadResult::Ignored;
     };
-    let mut bytes = Vec::new();
-    while bytes.len() < limit {
-        let Some(chunk) = response.chunk().await.ok()? else { break; };
-        bytes.extend_from_slice(&chunk[..chunk.len().min(limit - bytes.len())]);
-    }
-    if bytes.is_empty() || expected.is_some_and(|n| bytes.len() as u64 != n.min(limit as u64)) {
-        return None;
-    }
-    let complete = match response.status() {
-        StatusCode::PARTIAL_CONTENT => range_total == Some(start + bytes.len() as u64),
-        _ => length.map_or(bytes.len() < limit, |n| bytes.len() as u64 == n),
+    let Ok(client) = proxy.resolution_client(&policy) else {
+        return ReadResult::Failed;
     };
-    Some(Sample { url, bytes, complete, range_total })
+    read_range_with_client(&client, url, headers, start, limit, Some(&policy)).await
 }
 
 pub(crate) async fn probe(proxy: &StreamProxy, candidate: &StreamCandidate) -> Option<(u32, bool)> {
-    if candidate.drm_protected || candidate.needs_host_resolve
-        || !matches!(candidate.kind, StreamKind::Hls | StreamKind::Mp4) {
-        return None;
+    match probe_outcome(proxy, candidate).await {
+        ProbeOutcome::Resolved { height, declared } => Some((height, declared)),
+        ProbeOutcome::Failed | ProbeOutcome::Unknown => None,
     }
-    let url = Url::parse(&candidate.url).ok()?;
+}
+
+pub(crate) async fn probe_outcome(proxy: &StreamProxy, candidate: &StreamCandidate) -> ProbeOutcome {
+    if candidate.drm_protected
+        || candidate.needs_host_resolve
+        || !matches!(candidate.kind, StreamKind::Hls | StreamKind::Mp4)
+    {
+        return ProbeOutcome::Unknown;
+    }
+    let Ok(url) = Url::parse(&candidate.url) else {
+        return ProbeOutcome::Unknown;
+    };
     if candidate.hls_query_policy.as_ref().is_some_and(|policy| !policy.allows(&url)) {
-        return None;
+        return ProbeOutcome::Unknown;
     }
-    let mut head = read(proxy, &url, &candidate.headers, 0, PREFIX).await?;
+    let mut head = match read(proxy, &url, &candidate.headers, 0, PREFIX).await {
+        ReadResult::Ok(sample) => sample,
+        ReadResult::Failed => return ProbeOutcome::Failed,
+        ReadResult::Ignored => return ProbeOutcome::Unknown,
+    };
     let remaining = BUDGET - head.bytes.len();
     let prefix = head.bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&head.bytes);
     if prefix.starts_with(b"#EXTM3U") {
-        let lines = if head.complete { prefix } else { &prefix[..prefix.iter().rposition(|&b| b == b'\n')?] };
-        let text = std::str::from_utf8(lines).ok()?;
-        if text.lines().next()?.trim() != "#EXTM3U" { return None; }
-        if text.lines().any(|l| l.trim().starts_with("#EXT-X-STREAM-INF:")) {
-            if !head.complete { return None; }
-            return master_height(&head.url, text).map(|h| (h, true));
+        let lines = if head.complete {
+            prefix
+        } else {
+            let Some(pos) = prefix.iter().rposition(|&b| b == b'\n') else {
+                return ProbeOutcome::Unknown;
+            };
+            &prefix[..pos]
+        };
+        let Ok(text) = std::str::from_utf8(lines) else {
+            return ProbeOutcome::Unknown;
+        };
+        if text.lines().next().map(str::trim) != Some("#EXTM3U") {
+            return ProbeOutcome::Unknown;
         }
-        let (uri, is_map, range) = media_resource(text)?;
+        if text.lines().any(|l| l.trim().starts_with("#EXT-X-STREAM-INF:")) {
+            if !head.complete {
+                return ProbeOutcome::Unknown;
+            }
+            return match master_height(&head.url, text) {
+                Some(height) => ProbeOutcome::Resolved { height, declared: true },
+                None => ProbeOutcome::Unknown,
+            };
+        }
+        let Some((uri, is_map, range)) = media_resource(text) else {
+            return ProbeOutcome::Unknown;
+        };
         let child = match &candidate.hls_query_policy {
-            Some(policy) => Url::parse(&policy.resolve(head.url.as_str(), uri, !is_map).ok()?).ok()?,
-            None => head.url.join(uri).ok()?,
+            Some(policy) => match policy.resolve(head.url.as_str(), uri, !is_map).ok().and_then(|u| Url::parse(&u).ok()) {
+                Some(u) => u,
+                None => return ProbeOutcome::Unknown,
+            },
+            None => match head.url.join(uri) {
+                Ok(u) => u,
+                Err(_) => return ProbeOutcome::Unknown,
+            },
         };
         let headers = if child.origin() == url.origin() { candidate.headers.as_slice() } else { &[] };
         let (start, limit) = match range {
             Some(range) => {
-                let (length, offset) = range.split_once('@')?;
-                (offset.parse().ok()?, length.parse::<usize>().ok()?.min(remaining))
+                let Some((length, offset)) = range.split_once('@') else {
+                    return ProbeOutcome::Unknown;
+                };
+                let (Ok(offset), Ok(length)) = (offset.parse(), length.parse::<usize>()) else {
+                    return ProbeOutcome::Unknown;
+                };
+                (offset, length.min(remaining))
             }
             None => (0, remaining),
         };
-        let sample = read(proxy, &child, headers, start, limit).await?;
-        return height(&sample.bytes).map(|h| (h, false));
+        let sample = match read(proxy, &child, headers, start, limit).await {
+            ReadResult::Ok(sample) => sample,
+            ReadResult::Failed => return ProbeOutcome::Failed,
+            ReadResult::Ignored => return ProbeOutcome::Unknown,
+        };
+        return match height(&sample.bytes) {
+            Some(height) => ProbeOutcome::Resolved { height, declared: false },
+            None => ProbeOutcome::Unknown,
+        };
     }
-    if let Some(h) = height(&head.bytes) { return Some((h, false)); }
-    let total = head.range_total?;
-    let offset = continuation(&head.bytes)?;
-    let size = total.checked_sub(offset)?.min(remaining as u64) as usize;
-    let extra = read(proxy, &head.url, &candidate.headers, offset, size).await?;
-    if extra.range_total != Some(total) { return None; }
-    if offset == head.bytes.len() as u64 {
+    if let Some(h) = height(&head.bytes) {
+        return ProbeOutcome::Resolved { height: h, declared: false };
+    }
+    let Some(total) = head.range_total else {
+        return ProbeOutcome::Unknown;
+    };
+    let Some(offset) = continuation(&head.bytes) else {
+        return ProbeOutcome::Unknown;
+    };
+    let Some(size) = total.checked_sub(offset).map(|n| n.min(remaining as u64) as usize) else {
+        return ProbeOutcome::Unknown;
+    };
+    let extra = match read(proxy, &head.url, &candidate.headers, offset, size).await {
+        ReadResult::Ok(sample) => sample,
+        ReadResult::Failed => return ProbeOutcome::Failed,
+        ReadResult::Ignored => return ProbeOutcome::Unknown,
+    };
+    if extra.range_total != Some(total) {
+        return ProbeOutcome::Unknown;
+    }
+    let h = if offset == head.bytes.len() as u64 {
         head.bytes.extend(extra.bytes);
         mp4_height(&head.bytes)
     } else {
         mp4_height(&extra.bytes)
-    }.map(|h| (h, false))
+    };
+    match h {
+        Some(height) => ProbeOutcome::Resolved { height, declared: false },
+        None => ProbeOutcome::Unknown,
+    }
+}
+
+pub(crate) async fn probe_mp4_duration_with_client(
+    client: &reqwest::Client,
+    url: &Url,
+    headers: &[(String, String)],
+) -> Option<u64> {
+    let mut head = match read_range_with_client(client, url, headers, 0, PREFIX, None).await {
+        ReadResult::Ok(sample) => sample,
+        ReadResult::Failed | ReadResult::Ignored => return None,
+    };
+    let prefix = head.bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&head.bytes);
+    if prefix.starts_with(b"#EXTM3U") {
+        return None;
+    }
+    if let Some(ms) = mp4_duration_ms(&head.bytes) {
+        return Some(ms);
+    }
+    let remaining = BUDGET.saturating_sub(head.bytes.len());
+    if remaining == 0 {
+        return None;
+    }
+    let total = head.range_total?;
+    let offset = continuation(&head.bytes)?;
+    let size = total.checked_sub(offset)?.min(remaining as u64) as usize;
+    let extra = match read_range_with_client(client, &head.url, headers, offset, size, None).await {
+        ReadResult::Ok(sample) => sample,
+        ReadResult::Failed | ReadResult::Ignored => return None,
+    };
+    if extra.range_total != Some(total) {
+        return None;
+    }
+    if offset == head.bytes.len() as u64 {
+        head.bytes.extend(extra.bytes);
+        mp4_duration_ms(&head.bytes)
+    } else {
+        mp4_duration_ms(&extra.bytes)
+    }
 }
 
 fn master_height(url: &Url, text: &str) -> Option<u32> {
@@ -193,7 +375,7 @@ fn child<'a>(bytes: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
     boxes(bytes).find(|(kind, _, _)| *kind == name).map(|(_, _, body)| body)
 }
 
-fn mp4_height(bytes: &[u8]) -> Option<u32> {
+fn mp4_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     let movie = child(bytes, b"moov")?;
     boxes(movie).filter(|(kind, _, _)| *kind == b"trak").find_map(|(_, _, track)| {
         let handler = child(child(track, b"mdia")?, b"hdlr")?;
@@ -201,10 +383,47 @@ fn mp4_height(bytes: &[u8]) -> Option<u32> {
         let header = child(track, b"tkhd")?;
         let offset = match header.first()? { 0 => 76, 1 => 88, _ => return None };
         let dimensions = header.get(offset..offset + 8)?;
-        let width = u16::from_be_bytes([dimensions[0], dimensions[1]]);
-        let height = u16::from_be_bytes([dimensions[4], dimensions[5]]);
-        (width != 0 && height != 0).then_some(height as u32)
+        let width = u16::from_be_bytes([dimensions[0], dimensions[1]]) as u32;
+        let height = u16::from_be_bytes([dimensions[4], dimensions[5]]) as u32;
+        (width != 0 && height != 0).then_some((width, height))
     })
+}
+
+fn mp4_height(bytes: &[u8]) -> Option<u32> {
+    mp4_dimensions(bytes).map(|(w, h)| effective_height(w, h))
+}
+
+pub(crate) fn mp4_duration_ms(bytes: &[u8]) -> Option<u64> {
+    let movie = child(bytes, b"moov")?;
+    let header = child(movie, b"mvhd")?;
+    let (timescale, duration): (u32, u64) = match *header.first()? {
+        0 => {
+            let timescale = u32::from_be_bytes(header.get(12..16)?.try_into().ok()?);
+            let duration = u32::from_be_bytes(header.get(16..20)?.try_into().ok()?);
+            if duration == u32::MAX {
+                return None;
+            }
+            (timescale, duration as u64)
+        }
+        1 => {
+            let timescale = u32::from_be_bytes(header.get(20..24)?.try_into().ok()?);
+            let duration = u64::from_be_bytes(header.get(24..32)?.try_into().ok()?);
+            if duration == u64::MAX {
+                return None;
+            }
+            (timescale, duration)
+        }
+        _ => return None,
+    };
+    if timescale == 0 || duration == 0 {
+        return None;
+    }
+    let scale = timescale as u128;
+    let ms = ((duration as u128).saturating_mul(1000) + scale / 2) / scale;
+    if ms == 0 || ms > u64::MAX as u128 {
+        return None;
+    }
+    Some(ms as u64)
 }
 
 fn continuation(bytes: &[u8]) -> Option<u64> {

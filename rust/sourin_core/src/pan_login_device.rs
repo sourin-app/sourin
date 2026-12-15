@@ -470,22 +470,7 @@ fn in_test_process() -> bool {
 }
 
 fn log_file_path() -> Option<std::path::PathBuf> {
-    if let Ok(p) = std::env::var("SOURIN_LOG_FILE") {
-        if !p.trim().is_empty() {
-            return Some(std::path::PathBuf::from(p));
-        }
-    }
-    if in_test_process() {
-        return None;
-    }
-    let base = std::env::var("APPDATA").ok()?;
-    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
-    Some(
-        std::path::PathBuf::from(base)
-            .join("app.sourin.player")
-            .join("logs")
-            .join(format!("sourin-{day}.log")),
-    )
+    crate::applog::log_file_path()
 }
 
 /// 追加一行（失败静默 —— 日志不该影响功能）

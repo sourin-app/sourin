@@ -209,9 +209,10 @@ pub(crate) fn parse_stream_inf_attr<'a>(attrs: &'a str, key: &str) -> Option<&'a
 }
 
 fn parse_resolution_height(val: &str) -> Option<u32> {
-    let (_, h) = val.split_once(['x', 'X'])?;
+    let (w, h) = val.split_once(['x', 'X'])?;
+    let width = w.trim().parse::<u32>().ok()?;
     let height = h.trim().parse::<u32>().ok()?;
-    (height > 0).then_some(height)
+    (width > 0 && height > 0).then(|| crate::media_resolution::effective_height(width, height))
 }
 
 fn quality_label_for_variant(
@@ -502,6 +503,32 @@ async fn probe_playlist_using(source: &ProbeClient, url: &str, headers: &[(Strin
     out
 }
 
+async fn probe_mp4_duration_using(
+    source: &ProbeClient,
+    url: &str,
+    headers: &[(String, String)],
+) -> PlaylistProbe {
+    let mut out = PlaylistProbe::default();
+    let work = async {
+        let client = match source {
+            ProbeClient::Direct => probe_client().clone(),
+            ProbeClient::Stream(proxy) => proxy.probe_client(url).ok()?,
+        };
+        let parsed = reqwest::Url::parse(url).ok()?;
+        out.total_ms = crate::media_resolution::probe_mp4_duration_with_client(&client, &parsed, headers).await;
+        Some(())
+    };
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(PROBE_BUDGET_MS), work).await;
+    out
+}
+
+fn should_probe_mp4_duration(c: &crate::model::StreamCandidate) -> bool {
+    !c.drm_protected
+        && !c.needs_host_resolve
+        && matches!(c.kind, crate::model::StreamKind::Mp4)
+        && (c.url.starts_with("http://") || c.url.starts_with("https://"))
+}
+
 /// URL 是否**明显是 HLS 清单**（客观事实：去 query/fragment 后 path 以 `.m3u8` 结尾）
 ///
 /// # 为什么只有 kind==Hls 不够（2026-10-30 真机实测）
@@ -584,13 +611,22 @@ async fn probe_candidates_using(list: &mut [crate::model::StreamCandidate], sour
     let targets: Vec<ProbeTarget> = list
         .iter()
         .enumerate()
-        .filter(|(_, c)| should_probe_candidate(&c.kind, &c.url))
-        .map(|(i, c)| ProbeTarget {
-            idx: i,
-            url: c.url.clone(),
-            headers: c.headers.clone(),
-            total_ms: None,
-            discontinuous: false,
+        .filter_map(|(i, c)| {
+            let mode = if should_probe_candidate(&c.kind, &c.url) {
+                ProbeMode::Hls
+            } else if should_probe_mp4_duration(c) {
+                ProbeMode::Mp4
+            } else {
+                return None;
+            };
+            Some(ProbeTarget {
+                idx: i,
+                url: c.url.clone(),
+                headers: c.headers.clone(),
+                mode,
+                total_ms: None,
+                discontinuous: false,
+            })
         })
         .collect();
     if targets.is_empty() {
@@ -609,6 +645,12 @@ async fn probe_candidates_using(list: &mut [crate::model::StreamCandidate], sour
     //    代价是最多多耗几个后台任务的网络往返，不影响起播（起播不等它们）。
 }
 
+#[derive(Clone, Copy)]
+enum ProbeMode {
+    Hls,
+    Mp4,
+}
+
 /// 一个待探测候选（spawn 的 future 必须 'static ⇒ 字段全 owned）
 ///
 /// `total_ms`/`discontinuous` 由探测任务回填；初值 None/false 就是约束③的语义
@@ -618,8 +660,16 @@ struct ProbeTarget {
     idx: usize,
     url: String,
     headers: Vec<(String, String)>,
+    mode: ProbeMode,
     total_ms: Option<u64>,
     discontinuous: bool,
+}
+
+async fn run_target_probe(source: &ProbeClient, target: &ProbeTarget) -> PlaylistProbe {
+    match target.mode {
+        ProbeMode::Hls => probe_playlist_using(source, &target.url, &target.headers).await,
+        ProbeMode::Mp4 => probe_mp4_duration_using(source, &target.url, &target.headers).await,
+    }
 }
 
 /// 并发探测并把结果回填到 list[idx]，限流 max_in_flight
@@ -631,7 +681,7 @@ async fn drain_probes(list: &mut [crate::model::StreamCandidate], targets: Vec<P
         let source = source.clone();
         launched += 1;
         set.spawn(async move {
-            let probe = probe_playlist_using(&source, &t.url, &t.headers).await;
+            let probe = run_target_probe(&source, &t).await;
             t.total_ms = probe.total_ms;
             t.discontinuous = probe.discontinuous;
             t
@@ -675,7 +725,7 @@ async fn drain_probes(list: &mut [crate::model::StreamCandidate], targets: Vec<P
             let source = source.clone();
             launched += 1;
             set.spawn(async move {
-                let probe = probe_playlist_using(&source, &t.url, &t.headers).await;
+                let probe = run_target_probe(&source, &t).await;
                 t.total_ms = probe.total_ms;
                 t.discontinuous = probe.discontinuous;
                 t
@@ -850,5 +900,110 @@ https://cdn.example.com/1080/index.m3u8\n\
         assert_eq!(list[1].url, format!("http://{addr}/1080/index.m3u8"));
         assert_eq!(list[2].quality.as_deref(), Some("720P"));
         assert_eq!(list[2].url, format!("http://{addr}/720/index.m3u8"));
+    }
+
+    #[test]
+    fn parse_master_variants_classifies_widescreen_4k_ahead_of_1080p() {
+        let master = "#EXTM3U\n\
+#EXT-X-STREAM-INF:BANDWIDTH=3200000,RESOLUTION=1920x1080\n\
+1080/index.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=3840x1600\n\
+4k/index.m3u8\n";
+        let variants = parse_master_variants("https://cdn.example.com/master.m3u8", master);
+        assert_eq!(variants.len(), 2);
+        assert_eq!(variants[0].quality, "4K");
+        assert_eq!(variants[0].height, Some(2160));
+        assert_eq!(variants[1].quality, "1080P");
+        assert_eq!(variants[1].height, Some(1080));
+    }
+
+    #[tokio::test]
+    async fn probe_candidates_with_proxy_reads_mp4_mvhd_duration_via_range() {
+        fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let size = (body.len() as u32 + 8).to_be_bytes();
+            [size.as_slice(), kind, body].concat()
+        }
+        let mut mvhd_v0 = vec![0u8; 100];
+        mvhd_v0[12..16].copy_from_slice(&1000u32.to_be_bytes());
+        mvhd_v0[16..20].copy_from_slice(&15_000u32.to_be_bytes());
+        let front_mp4 = [
+            atom(b"ftyp", b"isom"),
+            atom(b"moov", &atom(b"mvhd", &mvhd_v0)),
+            atom(b"mdat", &vec![0u8; 128 * 1024]),
+        ]
+        .concat();
+
+        let mut mvhd_v1 = vec![0u8; 112];
+        mvhd_v1[0] = 1;
+        mvhd_v1[20..24].copy_from_slice(&1000u32.to_be_bytes());
+        mvhd_v1[24..32].copy_from_slice(&2_700_000u64.to_be_bytes());
+        let tail_mp4 = [
+            atom(b"ftyp", b"isom"),
+            atom(b"mdat", &vec![0u8; 32 * 1024]),
+            atom(b"moov", &atom(b"mvhd", &mvhd_v1)),
+        ]
+        .concat();
+
+        let ranges = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let ranges_ref = ranges.clone();
+        let front_arc = std::sync::Arc::new(front_mp4);
+        let tail_arc = std::sync::Arc::new(tail_mp4);
+        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let ranges = ranges_ref.clone();
+            let front = front_arc.clone();
+            let tail = tail_arc.clone();
+            async move {
+                let body = match req.uri().path() {
+                    "/preview.mp4" => front,
+                    "/stream/noext" => tail,
+                    _ => return axum::response::Response::builder().status(404).body(axum::body::Body::empty()).unwrap(),
+                };
+                let range_hdr = req
+                    .headers()
+                    .get(reqwest::header::RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                ranges.lock().unwrap().push(range_hdr.clone());
+                let (start, end) = range_hdr
+                    .strip_prefix("bytes=")
+                    .and_then(|s| s.split_once('-'))
+                    .map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap().min(body.len() - 1)))
+                    .unwrap();
+                axum::response::Response::builder()
+                    .status(206)
+                    .header(
+                        reqwest::header::CONTENT_RANGE,
+                        format!("bytes {start}-{end}/{}", body.len()),
+                    )
+                    .body(axum::body::Body::from(body[start..=end].to_vec()))
+                    .unwrap()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let proxy = std::sync::Arc::new(crate::streamproxy::StreamProxy::new());
+        let mut list = vec![
+            crate::model::StreamCandidate::new(
+                format!("http://{addr}/preview.mp4"),
+                crate::model::StreamKind::Mp4,
+            ),
+            crate::model::StreamCandidate::new(
+                format!("http://{addr}/stream/noext"),
+                crate::model::StreamKind::Mp4,
+            ),
+        ];
+        probe_candidates_with_proxy(&mut list, proxy).await;
+        server.abort();
+        assert_eq!(list[0].playlist_total_ms, Some(15_000));
+        assert!(!list[0].playlist_discontinuous);
+        assert_eq!(list[1].playlist_total_ms, Some(2_700_000));
+        assert!(!list[1].playlist_discontinuous);
+        let seen = ranges.lock().unwrap();
+        assert!(seen.iter().all(|r| r.starts_with("bytes=")));
+        assert_eq!(seen.len(), 3, "front=1 range request, tail=2 range requests");
     }
 }

@@ -10,10 +10,10 @@ fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     [size.as_slice(), kind, body].concat()
 }
 
-fn track(handler: &[u8; 4], height: u16, version: u8) -> Vec<u8> {
+fn track_with_size(handler: &[u8; 4], width: u16, height: u16, version: u8) -> Vec<u8> {
     let mut header = vec![0; if version == 0 { 76 } else { 88 }];
     header[0] = version;
-    header.extend((1920u32 << 16).to_be_bytes());
+    header.extend(((width as u32) << 16).to_be_bytes());
     header.extend(((height as u32) << 16).to_be_bytes());
     let mut hdlr = vec![0; 8];
     hdlr.extend(handler);
@@ -21,8 +21,33 @@ fn track(handler: &[u8; 4], height: u16, version: u8) -> Vec<u8> {
     atom(b"trak", &[atom(b"tkhd", &header), mdia].concat())
 }
 
+fn track(handler: &[u8; 4], height: u16, version: u8) -> Vec<u8> {
+    let width = ((height as u32) * 16 / 9).max(1).min(u16::MAX as u32) as u16;
+    track_with_size(handler, width, height, version)
+}
+
 fn movie(height: u16) -> Vec<u8> {
     atom(b"moov", &[track(b"soun", 4320, 0), track(b"vide", height, 1)].concat())
+}
+
+fn movie_with_size(width: u16, height: u16) -> Vec<u8> {
+    atom(b"moov", &[track(b"soun", 4320, 0), track_with_size(b"vide", width, height, 1)].concat())
+}
+
+fn mvhd_v0(timescale: u32, duration: u32) -> Vec<u8> {
+    let mut body = vec![0u8; 100];
+    body[0] = 0;
+    body[12..16].copy_from_slice(&timescale.to_be_bytes());
+    body[16..20].copy_from_slice(&duration.to_be_bytes());
+    atom(b"mvhd", &body)
+}
+
+fn mvhd_v1(timescale: u32, duration: u64) -> Vec<u8> {
+    let mut body = vec![0u8; 112];
+    body[0] = 1;
+    body[20..24].copy_from_slice(&timescale.to_be_bytes());
+    body[24..32].copy_from_slice(&duration.to_be_bytes());
+    atom(b"mvhd", &body)
 }
 
 const REMOTE: &str = "#EXTM3U\n#EXTINF:9,\nhttp://cdn.invalid/init.mp4\n";
@@ -39,6 +64,10 @@ async fn respond(State(hits): State<Hits>, req: Request<Body>) -> Response {
         "/init-range.mp4" => [vec![0; 32], movie(480)].concat(),
         "/single" => SINGLE.as_bytes().to_vec(),
         "/master" => format!("{SINGLE}#EXT-X-STREAM-INF:BANDWIDTH=900,RESOLUTION=3840x2160\nhi.m3u8\n").into_bytes(),
+        "/widescreen-master" => b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900,RESOLUTION=3840x1600\nhi.m3u8\n".to_vec(),
+        "/encrypted-master" => b"#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"key\"\n#EXT-X-STREAM-INF:BANDWIDTH=900,RESOLUTION=3840x1608\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\nencrypted_child.m3u8\n".to_vec(),
+        "/widescreen.mp4" => [atom(b"ftyp", b"isom"), movie_with_size(3840, 1600), atom(b"mdat", &vec![1; 64])].concat(),
+        "/err500" => return response.status(500).body(Body::empty()).unwrap(),
         "/missing" => b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000,NAME=4K\n2160p.m3u8\n".to_vec(),
         "/invalid" => b"#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=badx1080\nx\n".to_vec(),
         "/remote" => REMOTE.as_bytes().to_vec(),
@@ -151,7 +180,9 @@ async fn strips_foreign_headers_and_respects_scoped_origin_and_budget() {
 async fn ignored_range_is_cut_off_even_with_late_metadata() {
     let (proxy, hits) = fixture().await;
     assert_eq!(probe(&proxy, &candidate("ignore")).await, Some((720, false)));
-    let sample = read(&proxy, &Url::parse(&candidate("over").url).unwrap(), &[], 0, PREFIX).await.unwrap();
+    let ReadResult::Ok(sample) = read(&proxy, &Url::parse(&candidate("over").url).unwrap(), &[], 0, PREFIX).await else {
+        panic!("expected Ok sample for /over");
+    };
     assert_eq!(sample.bytes.len(), PREFIX);
     assert!(!sample.complete);
     assert_eq!(probe(&proxy, &candidate("over")).await, None);
@@ -167,4 +198,54 @@ fn rejects_truncation_and_non_video_tracks() {
     assert_eq!(mp4_height(&atom(b"mdat", &header)), None);
     assert_eq!(mp4_height(&movie(0)), None);
     assert_eq!(mp4_height(&[0, 0, 0, 1, b'm', b'o', b'o', b'v']), None);
+}
+
+#[test]
+fn effective_height_normalizes_widescreen_tiers() {
+    assert_eq!(effective_height(3840, 1600), 2160);
+    assert_eq!(effective_height(3840, 1608), 2160);
+    assert_eq!(effective_height(3840, 2160), 2160);
+    assert_eq!(effective_height(7680, 4320), 4320);
+    assert_eq!(effective_height(2560, 1080), 1440);
+    assert_eq!(effective_height(2560, 1440), 1440);
+    assert_eq!(effective_height(1920, 800), 1080);
+    assert_eq!(effective_height(1920, 1080), 1080);
+    assert_eq!(effective_height(1280, 534), 720);
+    assert_eq!(effective_height(1280, 720), 720);
+    assert_eq!(effective_height(854, 480), 480);
+    assert_eq!(effective_height(416, 234), 234);
+}
+
+#[test]
+fn mp4_mvhd_duration_parses_v0_and_v1_and_rejects_invalid() {
+    let v0 = atom(b"moov", &mvhd_v0(1000, 90_500));
+    assert_eq!(mp4_duration_ms(&v0), Some(90_500));
+    let v0_90k = atom(b"moov", &mvhd_v0(90_000, 90_000 * 125));
+    assert_eq!(mp4_duration_ms(&v0_90k), Some(125_000));
+    let v1 = atom(b"moov", &mvhd_v1(10_000_000, 36_000_000_000));
+    assert_eq!(mp4_duration_ms(&v1), Some(3_600_000));
+    // Unknown / zero / invalid timescale or duration sentinel values
+    assert_eq!(mp4_duration_ms(&atom(b"moov", &mvhd_v0(0, 1000))), None);
+    assert_eq!(mp4_duration_ms(&atom(b"moov", &mvhd_v0(1000, 0))), None);
+    assert_eq!(mp4_duration_ms(&atom(b"moov", &mvhd_v0(1000, u32::MAX))), None);
+    assert_eq!(mp4_duration_ms(&atom(b"moov", &mvhd_v1(1000, u64::MAX))), None);
+    // Truncated mvhd
+    let short_v0 = atom(b"moov", &atom(b"mvhd", &[0; 19]));
+    assert_eq!(mp4_duration_ms(&short_v0), None);
+    let short_v1 = atom(b"moov", &atom(b"mvhd", &[1; 31]));
+    assert_eq!(mp4_duration_ms(&short_v1), None);
+}
+
+#[tokio::test]
+async fn widescreen_and_encrypted_master_and_failure_semantics() {
+    let (proxy, hits) = fixture().await;
+    assert_eq!(probe(&proxy, &candidate("widescreen-master")).await, Some((2160, true)));
+    assert_eq!(probe(&proxy, &candidate("encrypted-master")).await, Some((2160, true)));
+    assert_eq!(probe(&proxy, &candidate("widescreen.mp4")).await, Some((2160, false)));
+    assert_eq!(probe_outcome(&proxy, &candidate("err500")).await, ProbeOutcome::Failed);
+    assert_eq!(probe_outcome(&proxy, &candidate("not-found")).await, ProbeOutcome::Failed);
+    assert_eq!(probe_outcome(&proxy, &candidate("encrypted")).await, ProbeOutcome::Unknown);
+    // encrypted-master must not fetch encrypted_child.m3u8
+    let seen = hits.lock().unwrap();
+    assert!(!seen.iter().any(|(u, _)| u.contains("encrypted_child.m3u8")));
 }

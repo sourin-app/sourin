@@ -94,6 +94,18 @@ async fn write_file_log_lands_in_redirected_file() {
 
     let _ = std::fs::remove_file(&path);
     std::env::remove_var("SOURIN_LOG_FILE");
+
+    // ③ SOURIN_LOG_DIR：目录不存在时自动创建并落盘到 sourin-YYYY-MM-DD.log
+    let nested_dir = dir.join("nested").join("logs");
+    let _ = std::fs::remove_dir_all(dir.join("nested"));
+    std::env::set_var("SOURIN_LOG_DIR", &nested_dir);
+    write_file_log("PLAY", "log_dir 自动建目录校验");
+    std::env::remove_var("SOURIN_LOG_DIR");
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let daily_path = nested_dir.join(format!("sourin-{day}.log"));
+    let daily_text = std::fs::read_to_string(&daily_path).expect("SOURIN_LOG_DIR 应自动创建目录并写入按天日志文件");
+    assert!(daily_text.contains("[PLAY] log_dir 自动建目录校验"), "{daily_text:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 接线断言：两处调用点必须真的调用 write_file_log（防"函数存在但没人用"）

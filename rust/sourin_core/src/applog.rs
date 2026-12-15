@@ -27,31 +27,73 @@
 //    （pan_login.rs:200-204 记过同款教训）。门禁 tests/file_log_gate.rs 全程重定向。
 // ```
 
-/// 与 `pan_login.rs:205-208` 同款的测试进程判据（**重复副本，待统一**）
-fn in_test_process() -> bool {
+/// 与 `pan_login.rs` 同款的测试进程判据
+pub(crate) fn in_test_process() -> bool {
     cfg!(test)
         || matches!(std::env::var("FLUTTER_TEST").as_deref(), Ok("true") | Ok("1"))
         || std::env::var("DART_TEST").is_ok()
         || std::env::var("SOURIN_TEST_LOG").is_ok()
 }
 
-/// 今天的日志文件路径（SOURIN_LOG_FILE 覆盖优先；测试进程 ⇒ None 不写）
-fn log_file_path() -> Option<std::path::PathBuf> {
-    if let Ok(p) = std::env::var("SOURIN_LOG_FILE") {
-        if !p.trim().is_empty() {
-            return Some(std::path::PathBuf::from(p));
-        }
+pub(crate) fn default_data_dir_with(
+    appdata: Option<&str>,
+    home: Option<&str>,
+    is_windows: bool,
+) -> Option<std::path::PathBuf> {
+    let base = if is_windows {
+        appdata
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| home.map(str::trim).filter(|s| !s.is_empty()))
+    } else {
+        home.map(str::trim).filter(|s| !s.is_empty())
+    }?;
+    Some(std::path::PathBuf::from(base).join("app.sourin.player"))
+}
+
+pub(crate) fn default_data_dir() -> Option<std::path::PathBuf> {
+    let appdata = std::env::var("APPDATA").ok();
+    let home = std::env::var("HOME").ok();
+    default_data_dir_with(appdata.as_deref(), home.as_deref(), cfg!(windows))
+}
+
+pub(crate) fn resolve_log_file_path_with(
+    log_file: Option<&str>,
+    log_dir: Option<&str>,
+    appdata: Option<&str>,
+    home: Option<&str>,
+    is_windows: bool,
+    is_test_process: bool,
+    day: &str,
+) -> Option<std::path::PathBuf> {
+    if let Some(p) = log_file.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(std::path::PathBuf::from(p));
     }
-    if in_test_process() {
+    if let Some(d) = log_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(std::path::PathBuf::from(d).join(format!("sourin-{day}.log")));
+    }
+    if is_test_process {
         return None;
     }
-    let base = std::env::var("APPDATA").ok()?;
+    let data_dir = default_data_dir_with(appdata, home, is_windows)?;
+    Some(data_dir.join("logs").join(format!("sourin-{day}.log")))
+}
+
+/// 今天的日志文件路径（SOURIN_LOG_FILE > SOURIN_LOG_DIR > 测试进程早退 > 平台默认 logs 目录）
+pub(crate) fn log_file_path() -> Option<std::path::PathBuf> {
+    let log_file = std::env::var("SOURIN_LOG_FILE").ok();
+    let log_dir = std::env::var("SOURIN_LOG_DIR").ok();
+    let appdata = std::env::var("APPDATA").ok();
+    let home = std::env::var("HOME").ok();
     let day = chrono::Local::now().format("%Y-%m-%d").to_string();
-    Some(
-        std::path::PathBuf::from(base)
-            .join("app.sourin.player")
-            .join("logs")
-            .join(format!("sourin-{day}.log")),
+    resolve_log_file_path_with(
+        log_file.as_deref(),
+        log_dir.as_deref(),
+        appdata.as_deref(),
+        home.as_deref(),
+        cfg!(windows),
+        in_test_process(),
+        &day,
     )
 }
 
@@ -157,5 +199,62 @@ pub fn write_file_log(tag: &str, msg: &str) {
     {
         use std::io::Write as _;
         let _ = f.write_all(line.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn resolve_log_file_path_priority_and_cross_platform_defaults() {
+        let day = "2026-12-15";
+        // 1. SOURIN_LOG_FILE wins even in test process and when SOURIN_LOG_DIR is set.
+        assert_eq!(
+            resolve_log_file_path_with(
+                Some("/tmp/custom.log"),
+                Some("/tmp/logdir"),
+                Some("C:\\AppData"),
+                Some("/Users/demo"),
+                false,
+                true,
+                day,
+            ),
+            Some(PathBuf::from("/tmp/custom.log"))
+        );
+        // 2. SOURIN_LOG_DIR wins over default data dir and test guard.
+        assert_eq!(
+            resolve_log_file_path_with(
+                Some("   "),
+                Some("/tmp/logdir"),
+                Some("C:\\AppData"),
+                Some("/Users/demo"),
+                false,
+                true,
+                day,
+            ),
+            Some(PathBuf::from("/tmp/logdir").join("sourin-2026-12-15.log"))
+        );
+        // 3. Test process returns None when neither SOURIN_LOG_FILE nor SOURIN_LOG_DIR is set.
+        assert_eq!(
+            resolve_log_file_path_with(None, None, Some("C:\\AppData"), Some("/Users/demo"), false, true, day),
+            None
+        );
+        // 4. macOS/Linux uses $HOME/app.sourin.player/logs/sourin-YYYY-MM-DD.log even without APPDATA.
+        assert_eq!(
+            resolve_log_file_path_with(None, None, None, Some("/Users/demo"), false, false, day),
+            Some(PathBuf::from("/Users/demo").join("app.sourin.player").join("logs").join("sourin-2026-12-15.log"))
+        );
+        // 5. Windows uses %APPDATA%/app.sourin.player/logs/sourin-YYYY-MM-DD.log.
+        assert_eq!(
+            resolve_log_file_path_with(None, None, Some("C:\\AppData"), Some("/Users/demo"), true, false, day),
+            Some(PathBuf::from("C:\\AppData").join("app.sourin.player").join("logs").join("sourin-2026-12-15.log"))
+        );
+        // 6. Missing HOME on non-Windows returns None cleanly.
+        assert_eq!(
+            resolve_log_file_path_with(None, None, Some("C:\\AppData"), None, false, false, day),
+            None
+        );
     }
 }

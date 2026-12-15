@@ -209,22 +209,7 @@ fn in_test_process() -> bool {
 }
 
 fn log_file_path() -> Option<std::path::PathBuf> {
-    if let Ok(p) = std::env::var("SOURIN_LOG_FILE") {
-        if !p.trim().is_empty() {
-            return Some(std::path::PathBuf::from(p));
-        }
-    }
-    if in_test_process() {
-        return None;
-    }
-    let base = std::env::var("APPDATA").ok()?;
-    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
-    Some(
-        std::path::PathBuf::from(base)
-            .join("app.sourin.player")
-            .join("logs")
-            .join(format!("sourin-{day}.log")),
-    )
+    crate::applog::log_file_path()
 }
 
 /// 追加一行（失败静默 —— 日志不该影响功能）
@@ -256,10 +241,7 @@ fn dump_pan_body(kind: &str, body: &str) -> Option<String> {
     if in_test_process() {
         return None;
     }
-    let base = std::env::var("APPDATA").ok()?;
-    let dir = std::path::PathBuf::from(base)
-        .join("app.sourin.player")
-        .join("exports");
+    let dir = crate::applog::default_data_dir()?.join("exports");
     std::fs::create_dir_all(&dir).ok()?;
     let stamp = chrono::Local::now().format("%H%M%S%.3f");
     let path = dir.join(format!("pan-{kind}-body-{stamp}.json"));

@@ -6,13 +6,15 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::task::JoinSet;
 use tokio::time::{timeout_at, Instant};
 
-pub(crate) const CONCURRENCY: usize = 3;
+pub(crate) const CONCURRENCY: usize = 5;
 
 #[derive(serde::Serialize)]
 pub(crate) struct Quality {
     height: u32,
     declared: bool,
     latency_ms: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    failed: bool,
 }
 
 pub(crate) async fn probe(
@@ -20,7 +22,7 @@ pub(crate) async fn probe(
     id: MediaId,
     lines: HashMap<String, String>,
 ) -> HashMap<String, Quality> {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(5);
     // Only probe episodes returned by this core. A cache miss must not trigger share expansion.
     let episodes = crate::playback::cached_probe_episodes(state, &id, &lines);
     run(state.registry.clone(), state.stream_proxy.clone(), id, episodes, deadline).await
@@ -49,9 +51,20 @@ async fn run(
                 let start = Instant::now();
                 if start >= deadline || !Arc::ptr_eq(&provider, &registry.get_enabled(&id.provider)?) { return None; }
                 let candidate = provider.probe_candidate(&id, &episode).await?;
-                let (height, declared) = crate::media_resolution::probe(&proxy, &candidate).await?;
+                let outcome = crate::media_resolution::probe_outcome(&proxy, &candidate).await;
                 let latency_ms = start.elapsed().as_millis() as u64;
-                Some((episode.flag.trim().to_owned(), Quality { height, declared, latency_ms }))
+                let flag = episode.flag.trim().to_owned();
+                match outcome {
+                    crate::media_resolution::ProbeOutcome::Resolved { height, declared } => Some((
+                        flag,
+                        Quality { height, declared, latency_ms, failed: false },
+                    )),
+                    crate::media_resolution::ProbeOutcome::Failed => Some((
+                        flag,
+                        Quality { height: 0, declared: false, latency_ms, failed: true },
+                    )),
+                    crate::media_resolution::ProbeOutcome::Unknown => None,
+                }
             });
         }
         match timeout_at(deadline, active.join_next()).await {
@@ -100,7 +113,7 @@ mod tests {
         let registry = Arc::new(Registry::new());
         registry.register(Arc::new(TvboxAppleCmsProvider::new("cms", "cms", "http://cms.invalid", vec![]).unwrap()));
         let id = MediaId::new("cms", "123");
-        let episodes: Vec<_> = ["page.html", "ok.m3u8", "a.mp4", "b.mp4", "c.mp4", "d.mp4"]
+        let episodes: Vec<_> = ["page.html", "ok.m3u8", "a.mp4", "b.mp4", "c.mp4", "d.mp4", "e.mp4", "f.mp4"]
             .into_iter().map(|name| Episode {
                 id: format!("http://media.invalid/{name}"), flag: name.into(), title: "1".into(),
                 player_id: None, order: 1,
@@ -109,10 +122,63 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result["ok.m3u8"].height, 1080);
         assert!(result["ok.m3u8"].declared);
-        assert_eq!(hits.load(Ordering::Relaxed), 4);
+        assert!(!result["ok.m3u8"].failed);
+        assert_eq!(hits.load(Ordering::Relaxed), CONCURRENCY + 1);
         registry.set_enabled("cms", false);
         let disabled = run(registry, proxy, id, episodes, Instant::now() + Duration::from_secs(1)).await;
         assert!(disabled.is_empty());
-        assert_eq!(hits.load(Ordering::Relaxed), 4);
+        assert_eq!(hits.load(Ordering::Relaxed), CONCURRENCY + 1);
+    }
+
+    #[tokio::test]
+    async fn distinguishes_resolved_failed_and_unprobed_lines() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = Router::new().fallback(|req: Request| async move {
+            match req.uri().path() {
+                "/4k.m3u8" => axum::response::Response::builder()
+                    .status(200)
+                    .body(axum::body::Body::from(
+                        "#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"k\"\n#EXT-X-STREAM-INF:RESOLUTION=3840x1600,BANDWIDTH=8000000\nchild.m3u8\n",
+                    ))
+                    .unwrap(),
+                "/dead.m3u8" => axum::response::Response::builder()
+                    .status(404)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+                _ => {
+                    std::future::pending::<()>().await;
+                    unreachable!()
+                }
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let store = Arc::new(ProxyStore::new());
+        store.set(GLOBAL_PROXY, ProxyConfig {
+            mode: ProxyMode::Custom, scope: ProxyScope::All,
+            url: Some(format!("http://{address}")), ..Default::default()
+        }).unwrap();
+        let proxy = Arc::new(StreamProxy::with_proxy_store(store));
+        let registry = Arc::new(Registry::new());
+        registry.register(Arc::new(TvboxAppleCmsProvider::new("cms", "cms", "http://cms.invalid", vec![]).unwrap()));
+        let id = MediaId::new("cms", "456");
+        let episodes: Vec<_> = ["4k.m3u8", "dead.m3u8", "slow.m3u8"]
+            .into_iter().map(|name| Episode {
+                id: format!("http://media.invalid/{name}"), flag: name.into(), title: "1".into(),
+                player_id: None, order: 1,
+            }).collect();
+        let result = run(registry, proxy, id, episodes, Instant::now() + Duration::from_millis(500)).await;
+        assert_eq!(result["4k.m3u8"].height, 2160);
+        assert!(result["4k.m3u8"].declared);
+        assert!(!result["4k.m3u8"].failed);
+        assert_eq!(result["dead.m3u8"].height, 0);
+        assert!(result["dead.m3u8"].failed);
+        assert!(!result.contains_key("slow.m3u8"));
+        // Verify JSON serialization omits `failed` when false and includes it when true.
+        let ok_json = serde_json::to_value(&result["4k.m3u8"]).unwrap();
+        assert!(ok_json.get("failed").is_none());
+        let fail_json = serde_json::to_value(&result["dead.m3u8"]).unwrap();
+        assert_eq!(fail_json["failed"], serde_json::json!(true));
+        assert_eq!(fail_json["height"], serde_json::json!(0));
     }
 }

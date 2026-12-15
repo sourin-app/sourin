@@ -294,13 +294,20 @@ impl CspSite for QuPanSo {
         true // 真实现且真网验证过（三体 → 2 条）
     }
 
-    /// 纯搜索源：没有详情页（搜索结果本身就是网盘分享页）
     async fn detail(&self, id: &str, _ext: &str) -> Result<CspDetail, String> {
-        Err(format!(
-            "QuPanSo 没有详情页：搜索结果本身就是网盘分享页（id={}），\
-             请直接用该 id 取播放（play）",
-            id.chars().take(48).collect::<String>()
-        ))
+        let (url, kind) = super::pan_sou::share_url(id)
+            .ok_or_else(|| "条目缺少有效的网盘分享地址".to_string())?;
+        Ok(CspDetail {
+            id: id.trim().to_string(),
+            title: kind.display().to_string(),
+            cover: icon_of(url.as_str()).map(str::to_owned),
+            episodes: vec![super::CspEpisode {
+                id: url.to_string(),
+                title: "查看分享文件".into(),
+                flag: kind.display().into(),
+            }],
+            ..Default::default()
+        })
     }
 
     /// 取"流"：**网盘分享页**（不是直链）
@@ -456,8 +463,19 @@ mod tests {
         let d = s
             .detail("https://pan.quark.cn/s/x", "")
             .await
-            .expect_err("没有详情页");
-        assert!(d.contains("没有详情页"), "{d}");
+            .expect("合法网盘分享链接应包装为单集详情供上层展开");
+        assert_eq!(d.id, "https://pan.quark.cn/s/x");
+        assert_eq!(d.title, "夸克网盘");
+        assert_eq!(d.cover.as_deref(), Some(ICON_QUARK));
+        assert_eq!(d.episodes.len(), 1);
+        assert_eq!(d.episodes[0].id, "https://pan.quark.cn/s/x");
+        assert_eq!(d.episodes[0].title, "查看分享文件");
+        assert_eq!(d.episodes[0].flag, "夸克网盘");
+        let bad = s
+            .detail("https://example.com/video.mp4", "")
+            .await
+            .expect_err("非网盘分享链接应拒绝");
+        assert!(bad.contains("有效的网盘分享地址"), "{bad}");
         assert!(s.supports_search(), "★ search 真实现且真网验证过");
         // 空关键词在网络前就拦掉
         assert!(s.search("  ", 1, "").await.is_err());

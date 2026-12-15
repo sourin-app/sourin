@@ -758,6 +758,22 @@ impl CspSite for AppYsV2 {
         Self::CLASS
     }
 
+    fn line_has_site_parser(&self, flag: &str) -> bool {
+        let Ok(guard) = self.last_detail.lock() else {
+            return false;
+        };
+        let Some(v) = guard.as_ref() else {
+            return false;
+        };
+        find_player_meta(v, flag)
+            .and_then(|meta| meta.parse_api)
+            .is_some_and(|api| {
+                api.split(',')
+                    .map(str::trim)
+                    .any(|base| base.starts_with("http://") || base.starts_with("https://"))
+            })
+    }
+
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
         let base = base_of(ext);
         // 分类表：`nav?token=`（**这一步失败就是硬错** —— 没有分类这个源没法用）
@@ -1320,8 +1336,36 @@ mod tests {
             .headers
             .iter()
             .any(|(k, v)| k == "Referer" && v == "https://ref.example/"));
+        assert!(site.line_has_site_parser("web_line"));
+        assert!(site.line_has_site_parser("网页线路"));
+        assert!(!site.line_has_site_parser("unknown_line"));
 
         server.abort();
+    }
+
+    #[test]
+    fn line_has_site_parser_checks_http_parse_api_in_last_detail() {
+        let site = AppYsV2::new();
+        assert!(!site.line_has_site_parser("with_http"));
+        let detail_json = serde_json::json!({
+            "code": 1,
+            "data": {
+                "vod_name": "测试",
+                "vod_url_with_player": [
+                    {"code": "with_http", "name": "线路A", "parse_api": "https://jx.example/?url="},
+                    {"code": "with_multi", "name": "线路B", "parse_api": "invalid, http://jx2.example/?url="},
+                    {"code": "empty_api", "name": "线路C", "parse_api": ""},
+                    {"code": "non_http", "name": "线路D", "parse_api": "javascript:void(0)"}
+                ]
+            }
+        });
+        *site.last_detail.lock().unwrap() = Some(detail_json);
+        assert!(site.line_has_site_parser("with_http"));
+        assert!(site.line_has_site_parser("线路A"));
+        assert!(site.line_has_site_parser("with_multi"));
+        assert!(!site.line_has_site_parser("empty_api"));
+        assert!(!site.line_has_site_parser("non_http"));
+        assert!(!site.line_has_site_parser("missing"));
     }
 
     // ── 真网络（CSP_LIVE=1 + --ignored）──

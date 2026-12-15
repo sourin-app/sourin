@@ -139,6 +139,9 @@ async fn quark_video_fallback_same_fid_default_quality_and_rotated_cookie() {
     let fixture = replay(PanKind::Quark, 23018, video()).await;
     let result = fixture.drive.play("", "EXACT-SECOND-COPY", "").await.unwrap();
     assert_eq!(result[0].url, "https://fixture.invalid/high.mp4");
+    assert_eq!(result[0].label.as_deref(), Some("高清"));
+    assert_eq!(result[1].url, "https://fixture.invalid/low.m3u8");
+    assert_eq!(result[1].label.as_deref(), Some("流畅"));
     assert_eq!(result.len(), 2, "Only ready authorized variants may be exposed");
     let cookie = &result[0].headers.iter().find(|(key, _)| key == "Cookie").unwrap().1;
     assert!(cookie.contains("__puus=video-session"));
@@ -293,4 +296,68 @@ async fn quark_stale_download_token_cannot_start_download() {
     );
     assert_eq!(result.unwrap_err(), "播放解析请求已过期");
     assert_eq!(fixture.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn quark_video_fallback_prefers_highest_resolution_over_default_high() {
+    let _serial = FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let payload = serde_json::json!({
+        "code": 0,
+        "data": {
+            "default_resolution": "high",
+            "video_list": [
+                {"resolution": "low", "accessable": true, "trans_status": "success", "video_info": {"url": "https://fixture.invalid/low.m3u8"}},
+                {"resolution": "high", "accessable": true, "trans_status": "success", "video_info": {"url": "https://fixture.invalid/high.m3u8"}},
+                {"resolution": "super", "accessable": true, "trans_status": "success", "video_info": {"url": "https://fixture.invalid/super.m3u8"}},
+                {"resolution": "2k", "accessable": true, "trans_status": "success", "video_info": {"url": "https://fixture.invalid/2k.m3u8"}},
+                {"resolution": "4k", "accessable": true, "trans_status": "success", "video_info": {"url": "https://fixture.invalid/4k.m3u8"}},
+                {"resolution": "normal", "accessable": true, "trans_status": "success", "video_info": {"url": "https://fixture.invalid/normal.mp4"}}
+            ]
+        }
+    });
+    let fixture = replay(PanKind::Quark, 23018, payload).await;
+    let result = fixture.drive.play("", "EXACT-SECOND-COPY", "").await.unwrap();
+    let urls: Vec<&str> = result.iter().map(|p| p.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://fixture.invalid/normal.mp4",
+            "https://fixture.invalid/4k.m3u8",
+            "https://fixture.invalid/2k.m3u8",
+            "https://fixture.invalid/super.m3u8",
+            "https://fixture.invalid/high.m3u8",
+            "https://fixture.invalid/low.m3u8",
+        ]
+    );
+
+    let payload_without_normal = serde_json::json!({
+        "code": 0,
+        "data": {
+            "default_resolution": "high",
+            "video_list": [
+                {"resolution": "high", "accessable": true, "trans_status": "success", "video_info": {"url": "https://fixture.invalid/high.m3u8"}},
+                {"resolution": "super", "accessable": true, "trans_status": "success", "video_info": {"url": "https://fixture.invalid/super.m3u8"}},
+                {"resolution": "2k", "accessable": true, "trans_status": "success", "video_info": {"url": "https://fixture.invalid/2k.m3u8"}},
+                {"resolution": "4k", "accessable": true, "trans_status": "success", "video_info": {"url": "https://fixture.invalid/4k.m3u8"}}
+            ]
+        }
+    });
+    let fixture2 = replay(PanKind::Quark, 23018, payload_without_normal).await;
+    let result2 = fixture2.drive.play("", "EXACT-SECOND-COPY", "").await.unwrap();
+    assert_eq!(result2[0].url, "https://fixture.invalid/4k.m3u8");
+    assert_eq!(result2[0].label.as_deref(), Some("4K"));
+
+    let payload_tie_unknown = serde_json::json!({
+        "code": 0,
+        "data": {
+            "default_resolution": "custom_b",
+            "video_list": [
+                {"resolution": "custom_a", "accessable": true, "trans_status": "success", "video_info": {"url": "https://fixture.invalid/a.m3u8"}},
+                {"resolution": "custom_b", "accessable": true, "trans_status": "success", "video_info": {"url": "https://fixture.invalid/b.m3u8"}}
+            ]
+        }
+    });
+    let fixture3 = replay(PanKind::Quark, 23018, payload_tie_unknown).await;
+    let result3 = fixture3.drive.play("", "EXACT-SECOND-COPY", "").await.unwrap();
+    assert_eq!(result3[0].url, "https://fixture.invalid/b.m3u8");
 }

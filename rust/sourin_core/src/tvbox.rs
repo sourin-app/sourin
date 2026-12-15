@@ -2760,6 +2760,25 @@ async fn import_tvbox_inner(
     for site in cfg["sites"].as_array().into_iter().flatten() {
         *original_key_counts.entry(jstr(site, "key")).or_insert(0) += 1;
     }
+    const BUILTIN_DOUBAN_ID: &str = "csp-douban";
+    let builtin_douban_name = state
+        .registry
+        .get(BUILTIN_DOUBAN_ID)
+        .map(|p| p.manifest().name.clone());
+    let mut reused_builtin_douban = false;
+    let mut imported_douban_this_run = false;
+    let existing_other_douban_id = state.third_party.read().ok().and_then(|list| {
+        list.iter().find_map(|p| match p {
+            crate::model::PersistedProvider::Tvbox { id, api, .. }
+                if crate::csp::class_of(&normalize_api_url(api))
+                    == Some(crate::csp::douban::Douban::CLASS)
+                    && !import_candidate_ids.iter().any(|cand| cand == id) =>
+            {
+                Some(id.clone())
+            }
+            _ => None,
+        })
+    });
     for (idx, job) in jobs.iter().enumerate() {
         // ★ 探测失败但"配置还在"的 csp 源：照样往下走（见 keep_ext_on_probe_failure）
         let mut probe_failed: Option<String> = None;
@@ -2803,6 +2822,43 @@ async fn import_tvbox_inner(
                 continue;
             }
         };
+        if job.csp.as_deref() == Some(crate::csp::douban::Douban::CLASS) {
+            if let Some(builtin_name) = builtin_douban_name.as_deref() {
+                if !reused_builtin_douban {
+                    reused_builtin_douban = true;
+                    imported.push(serde_json::json!({
+                        "id": BUILTIN_DOUBAN_ID,
+                        "name": builtin_name,
+                        "api": normalize_api_url(&job.api),
+                        "categories": ok.classes.len(),
+                        "total": ok.total,
+                        "persisted": true,
+                        "kindTag": "csp",
+                        "extLen": job.ext.trim().len(),
+                        "probeFailed": probe_failed,
+                        "reusedBuiltin": true,
+                    }));
+                } else {
+                    skipped.push(serde_json::json!({
+                        "name": job.name,
+                        "type": job.kind,
+                        "stage": "duplicate",
+                        "reason": "软件已内置豆瓣源，已跳过重复条目",
+                    }));
+                }
+                continue;
+            }
+            if existing_other_douban_id.is_some() || imported_douban_this_run {
+                skipped.push(serde_json::json!({
+                    "name": job.name,
+                    "type": job.kind,
+                    "stage": "duplicate",
+                    "reason": "已存在豆瓣源，已跳过重复导入",
+                }));
+                continue;
+            }
+            imported_douban_this_run = true;
+        }
         // ★ csp 源用"与顺序无关"的 id（见 csp_id_base）；其余沿用 to_id
         let candidate_ids: Vec<_> = if job.csp.as_deref() == Some(crate::csp::local_file::LocalFile::CLASS) {
             import_candidate_ids.iter().filter(|id| old_metas.get(*id).is_some_and(|meta|
@@ -4980,7 +5036,17 @@ async fn update_tvbox_source_inner(
 
     let rule_urls = tvbox_rule_urls(&cfg, &actual_url);
     let rule_failures = hydrate_tvbox_rules(&mut cfg, &actual_url, &state.proxy).await;
-    let (jobs, mut skipped, lives) = collect_sites_inner(&cfg, &actual_url, false, &rule_failures, &rule_urls);
+    let (mut jobs, mut skipped, lives) = collect_sites_inner(&cfg, &actual_url, false, &rule_failures, &rule_urls);
+    let local_has_douban = locals
+        .iter()
+        .any(|site| crate::csp::class_of(&site.api) == Some(crate::csp::douban::Douban::CLASS));
+    let global_has_douban = state.registry.get("csp-douban").is_some()
+        || sources
+            .iter()
+            .any(|(_, _, api, _, _)| crate::csp::class_of(api) == Some(crate::csp::douban::Douban::CLASS));
+    if !local_has_douban && global_has_douban {
+        jobs.retain(|job| job.csp.as_deref() != Some(crate::csp::douban::Douban::CLASS));
+    }
     skipped.retain(|row| row["stage"] != "probe");
     let (tools, non_tools): (Vec<_>, Vec<_>) = skipped.into_iter()
         .partition(|row| row["stage"] == "tool");
@@ -11288,6 +11354,131 @@ mod t_ext_import {
             assert_eq!(streams2[0].url, "https://cdn.example/from-sub-parser.m3u8");
 
             server.abort();
+        }
+
+        #[tokio::test]
+        async fn multi_subscription_import_and_update_do_not_duplicate_builtin_douban() {
+            use axum::{routing::get, Router};
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let b1 = base.clone();
+            let b2 = base.clone();
+            let app = Router::new()
+                .route(
+                    "/sub1.json",
+                    get(move || {
+                        let b = b1.clone();
+                        async move {
+                            serde_json::json!({
+                                "sites": [
+                                    {"key": "db1", "name": "豆瓣推荐A", "type": 3, "api": "csp_Douban"},
+                                    {"key": "db1_dup", "name": "豆瓣推荐A重复", "type": 3, "api": "csp_Douban"},
+                                    {"key": "cms1", "name": "站点A", "type": 1, "api": format!("{b}/cms1")}
+                                ]
+                            })
+                            .to_string()
+                        }
+                    }),
+                )
+                .route(
+                    "/sub2.json",
+                    get(move || {
+                        let b = b2.clone();
+                        async move {
+                            serde_json::json!({
+                                "sites": [
+                                    {"key": "db2", "name": "豆瓣推荐B", "type": 3, "api": "csp_Douban"},
+                                    {"key": "cms2", "name": "站点B", "type": 1, "api": format!("{b}/cms2")}
+                                ]
+                            })
+                            .to_string()
+                        }
+                    }),
+                )
+                .route(
+                    "/cms1",
+                    get(|| async {
+                        r#"{"code":1,"class":[{"type_id":1,"type_name":"电影"}],"list":[{"vod_id":1,"vod_name":"影片A"}],"total":1}"#
+                    }),
+                )
+                .route(
+                    "/cms2",
+                    get(|| async {
+                        r#"{"code":1,"class":[{"type_id":1,"type_name":"电影"}],"list":[{"vod_id":2,"vod_name":"影片B"}],"total":1}"#
+                    }),
+                );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+
+            let dir = std::env::temp_dir().join(format!(
+                "sourin-douban-dedup-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let state = crate::state::AppState::bootstrap(dir.clone()).await.unwrap();
+
+            let r1 = super::import_tvbox_config(&state, &format!("{base}/sub1.json"))
+                .await
+                .unwrap();
+            let r2 = super::import_tvbox_config(&state, &format!("{base}/sub2.json"))
+                .await
+                .unwrap();
+
+            assert_eq!(r1["skipped"].as_array().unwrap().len(), 1);
+            assert_eq!(r1["skipped"][0]["stage"], "duplicate");
+            assert!(r2["skipped"].as_array().unwrap().is_empty());
+
+            let douban_providers: Vec<String> = state
+                .registry
+                .manifests()
+                .into_iter()
+                .filter(|m| {
+                    state
+                        .registry
+                        .get(&m.id)
+                        .and_then(|p| p.csp_class())
+                        == Some(crate::csp::douban::Douban::CLASS)
+                })
+                .map(|m| m.id)
+                .collect();
+            assert_eq!(douban_providers, vec!["csp-douban".to_string()]);
+
+            let persisted_douban = state
+                .third_party
+                .read()
+                .unwrap()
+                .iter()
+                .filter(|p| match p {
+                    crate::model::PersistedProvider::Tvbox { api, .. } => {
+                        crate::csp::class_of(&super::normalize_api_url(api))
+                            == Some(crate::csp::douban::Douban::CLASS)
+                    }
+                    _ => false,
+                })
+                .count();
+            assert_eq!(persisted_douban, 0);
+
+            let cms1_id = r1["imported"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == "站点A")
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let upd = super::update_tvbox_source(&state, &cms1_id, true, false)
+                .await
+                .unwrap();
+            assert!(upd["added"].as_array().unwrap().is_empty(), "{upd}");
+
+            server.abort();
+            drop(state);
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }

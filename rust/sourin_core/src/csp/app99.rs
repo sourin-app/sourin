@@ -326,6 +326,8 @@ pub struct App99 {
     client: super::http_context::CspHttpContext,
     /// 握手后才有；`None` 表示还没 init
     state: Mutex<Option<Handshaken>>,
+    /// 已通过媒体响应探测识别为 HLS 的动态 URL（有界缓存，供 CspProvider 标为 StreamKind::Hls）
+    detected_hls_urls: Mutex<std::collections::VecDeque<String>>,
 }
 
 struct Handshaken {
@@ -429,6 +431,20 @@ impl App99 {
         Self {
             client,
             state: Mutex::new(None),
+            detected_hls_urls: Mutex::new(std::collections::VecDeque::new()),
+        }
+    }
+
+    fn record_detected_hls(&self, url: &str) {
+        const MAX_DETECTED_HLS_URLS: usize = 64;
+        if let Ok(mut urls) = self.detected_hls_urls.lock() {
+            if urls.iter().any(|existing| existing == url) {
+                return;
+            }
+            if urls.len() >= MAX_DETECTED_HLS_URLS {
+                urls.pop_front();
+            }
+            urls.push_back(url.to_string());
         }
     }
 
@@ -981,7 +997,7 @@ impl App99 {
         })
     }
 
-    async fn verify_media_response(&self, url: &str) -> Result<(), String> {
+    async fn verify_media_response(&self, url: &str) -> Result<bool, String> {
         let mut response = self.client.client()?.get(url).header("Range", "bytes=0-511")
             .send().await.map_err(|error| Self::transport_failure("媒体探测", &error))?;
         if !response.status().is_success() {
@@ -992,8 +1008,9 @@ impl App99 {
         if content_type.contains("text/html") || content_type.contains("application/json") {
             return Err("parse: 这条线路返回的是播放网页，没有可播放的媒体，请切换线路".to_string());
         }
+        let is_hls_content_type = content_type.contains("mpegurl");
         let media_type = content_type.starts_with("video/") || content_type.starts_with("audio/")
-            || content_type.contains("mpegurl");
+            || is_hls_content_type;
         // HTTP chunks are transport fragments, not complete media signatures.
         // Keep the existing 512-byte range bound even when a server ignores it.
         let mut prefix = Vec::with_capacity(512);
@@ -1004,11 +1021,16 @@ impl App99 {
             };
             let take = chunk.len().min(512 - prefix.len());
             prefix.extend_from_slice(&chunk[..take]);
-            let magic = prefix.starts_with(b"#EXTM3U") || prefix.get(4..8) == Some(b"ftyp")
+            let is_hls_magic = prefix.starts_with(b"#EXTM3U");
+            let magic = is_hls_magic || prefix.get(4..8) == Some(b"ftyp")
                 || prefix.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
                 || (prefix.first() == Some(&0x47) && prefix.get(188) == Some(&0x47));
             if !prefix.is_empty() && (media_type || magic) {
-                return Ok(());
+                let is_hls = is_hls_content_type || is_hls_magic;
+                if is_hls {
+                    self.record_detected_hls(url);
+                }
+                return Ok(is_hls);
             }
         }
         Err(if prefix.is_empty() {
@@ -1074,6 +1096,14 @@ impl CspSite for App99 {
 
     fn class(&self) -> &'static str {
         Self::CLASS
+    }
+
+    fn detected_stream_kind(&self, url: &str) -> Option<crate::model::StreamKind> {
+        self.detected_hls_urls
+            .lock()
+            .ok()
+            .is_some_and(|urls| urls.iter().any(|existing| existing == url))
+            .then_some(crate::model::StreamKind::Hls)
     }
 
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
@@ -2574,6 +2604,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn verify_media_response_marks_dynamic_hls_for_detected_stream_kind() {
+        use axum::{http::header::CONTENT_TYPE, routing::get, Router};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/stream/dynamic-magic",
+                get(|| async {
+                    (
+                        [(CONTENT_TYPE, "application/octet-stream")],
+                        "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg0.ts\n#EXT-X-ENDLIST\n",
+                    )
+                }),
+            )
+            .route(
+                "/stream/dynamic-header",
+                get(|| async {
+                    (
+                        [(CONTENT_TYPE, "application/vnd.apple.mpegurl; charset=utf-8")],
+                        "playlist-bytes",
+                    )
+                }),
+            )
+            .route(
+                "/stream/dynamic-mp4",
+                get(|| async {
+                    (
+                        [(CONTENT_TYPE, "video/mp4")],
+                        vec![0x00u8, 0x00, 0x00, 0x18, b'f', b't', b'y', b'p'],
+                    )
+                }),
+            );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let site = App99::new();
+        let magic_url = format!("{base}/stream/dynamic-magic");
+        let header_url = format!("{base}/stream/dynamic-header");
+        let mp4_url = format!("{base}/stream/dynamic-mp4");
+
+        assert!(site.verify_media_response(&magic_url).await.unwrap());
+        assert_eq!(
+            site.detected_stream_kind(&magic_url),
+            Some(crate::model::StreamKind::Hls)
+        );
+
+        assert!(site.verify_media_response(&header_url).await.unwrap());
+        assert_eq!(
+            site.detected_stream_kind(&header_url),
+            Some(crate::model::StreamKind::Hls)
+        );
+
+        assert!(!site.verify_media_response(&mp4_url).await.unwrap());
+        assert_eq!(site.detected_stream_kind(&mp4_url), None);
+
+        server.abort();
     }
 }
 

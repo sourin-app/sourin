@@ -437,8 +437,17 @@ impl PanDrive {
         if result.is_empty() {
             return Err("夸克视频播放没有可用画质（可能正在转码或账号无权限），请稍后重试或换一条线路".into());
         }
+        let quality_rank = |resolution: &str| match resolution {
+            "normal" => 0u8,
+            "4k" => 1,
+            "2k" => 2,
+            "super" => 3,
+            "high" => 4,
+            "low" => 5,
+            _ => 6,
+        };
         let preferred = data.get("default_resolution").and_then(serde_json::Value::as_str);
-        result.sort_by_key(|(resolution, _)| Some(*resolution) != preferred);
+        result.sort_by_key(|(resolution, _)| (quality_rank(resolution), Some(*resolution) != preferred));
         Ok(result.into_iter().map(|(_, play)| play).collect())
     }
 

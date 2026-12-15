@@ -54,6 +54,39 @@ fn line_code(flag: &str) -> &str {
     if flag.is_empty() { "default" } else { flag }
 }
 
+fn episode_embedded_url(episode_id: &str) -> Option<&str> {
+    let trimmed = episode_id.trim();
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return Some(trimmed);
+    }
+    if let Some((_, rest)) = trimmed.split_once('|') {
+        if let Some((idx, url)) = rest.split_once('|') {
+            if idx.parse::<usize>().is_ok() && !url.is_empty() {
+                return Some(url);
+            }
+        }
+    }
+    if let Some((_, tail)) = trimmed.rsplit_once('\u{1}') {
+        if !tail.is_empty() {
+            return Some(tail);
+        }
+    }
+    None
+}
+
+fn is_pan_share_url(url: &str) -> bool {
+    let share = crate::pan::parse_share(url);
+    share.kind != crate::pan::PanKind::Unknown && !share.share_id.is_empty()
+}
+
+fn is_unparsed_web_page_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        && !super::app_ys_v2::is_direct_media_url(trimmed)
+        && !is_pan_share_url(trimmed)
+        && super::app_get::needs_parse(trimmed)
+}
+
 fn episode_has_direct_media_url(episode_id: &str) -> bool {
     if super::app_ys_v2::is_direct_media_url(episode_id) {
         return true;
@@ -321,6 +354,48 @@ impl CspProvider {
         log::debug!("CSP {} current categories: {}, imported snapshot: {}",
             self.manifest.id, categories.len(), self.classes.len());
         Ok(categories)
+    }
+
+    fn filter_unparsed_web_lines(&self, episodes: &mut Vec<super::CspEpisode>) {
+        if !self.parsers.is_empty() || episodes.is_empty() {
+            return;
+        }
+        // (line_code, raw_flag, has_direct, has_web_page)
+        let mut lines: Vec<(String, String, bool, bool)> = Vec::new();
+        let mut line_index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for ep in episodes.iter() {
+            let code = line_code(&ep.flag).to_string();
+            let direct = episode_has_direct_media_url(&ep.id);
+            let web_page = episode_embedded_url(&ep.id).is_some_and(is_unparsed_web_page_url);
+            if let Some(&idx) = line_index.get(&code) {
+                lines[idx].2 |= direct;
+                lines[idx].3 |= web_page;
+            } else {
+                line_index.insert(code.clone(), lines.len());
+                lines.push((code, ep.flag.clone(), direct, web_page));
+            }
+        }
+        if !lines.iter().any(|(_, _, has_direct, _)| *has_direct) {
+            return;
+        }
+        let drop_codes: std::collections::HashSet<String> = lines
+            .into_iter()
+            .filter(|(_, flag, has_direct, has_web_page)| {
+                !*has_direct && *has_web_page && !self.site.line_has_site_parser(flag)
+            })
+            .map(|(code, _, _, _)| code)
+            .collect();
+        if drop_codes.is_empty() {
+            return;
+        }
+        let retained_count = episodes
+            .iter()
+            .filter(|ep| !drop_codes.contains(line_code(&ep.flag)))
+            .count();
+        if retained_count == 0 {
+            return;
+        }
+        episodes.retain(|ep| !drop_codes.contains(line_code(&ep.flag)));
     }
 
     fn parser_http_client(&self) -> Option<reqwest::Client> {
@@ -630,11 +705,34 @@ impl MediaProvider for CspProvider {
             return Err(ProviderError::unsupported("订阅配置不允许此源参与搜索"));
         }
         let page = if page == 0 { 1 } else { page };
-        let out = self
+        let mut out = self
             .site
             .search(keyword, page, &self.ext)
             .await
             .map_err(|e| classify_err(self.site.class(), e))?;
+        let share_urls: Vec<String> = out
+            .items
+            .iter()
+            .filter_map(|item| crate::pan_check::extract_share_url_from_item_id(&item.id))
+            .collect();
+        if !share_urls.is_empty() {
+            let states = crate::pan_check::check_share_urls_fast(
+                self.pan_routing.as_ref(),
+                &share_urls,
+                std::time::Duration::from_secs(3),
+                std::time::Duration::from_millis(3500),
+            )
+            .await;
+            if !states.is_empty() {
+                out.items.retain(|item| {
+                    let Some(url) = crate::pan_check::extract_share_url_from_item_id(&item.id)
+                    else {
+                        return true;
+                    };
+                    states.get(&url).copied() != Some(crate::pan_check::CheckState::Bad)
+                });
+            }
+        }
         // 空结果与 list 同口径：返回**空页**（让 registry 记成"命中但 0 条"），
         // 不报错 —— 搜索没有结果是正常结果，不是故障。
         Ok(self.page_of(out))
@@ -733,10 +831,24 @@ impl MediaProvider for CspProvider {
             .detail(&id.native, &self.ext)
             .await
             .map_err(|e| classify_err(self.site.class(), e))?;
-        let mut d = super::pan_episode_select::expand_detail_with_budget(
-            d, self.pan_routing.as_ref(), self.site.share_expansion_budget(),
-        ).await;
+        let expanded = super::pan_episode_select::expand_detail_with_options(
+            d,
+            self.pan_routing.as_ref(),
+            self.site.share_expansion_budget(),
+            true,
+        )
+        .await;
+        if expanded.detail.episodes.is_empty() {
+            if let Some(reason) = expanded.all_dead_reason {
+                return Err(ProviderError::new(
+                    ErrorKind::NotFound,
+                    format!("该源的网盘分享链接均已失效（{reason}），请切换其他播放源"),
+                ));
+            }
+        }
+        let mut d = expanded.detail;
         prioritize_direct_detail_episodes(&mut d.episodes);
+        self.filter_unparsed_web_lines(&mut d.episodes);
         let mut line_orders = std::collections::HashMap::<String, u32>::new();
         let episodes: Vec<Episode> = d
             .episodes
@@ -855,6 +967,7 @@ impl MediaProvider for CspProvider {
                 d, self.pan_routing.as_ref(), self.site.share_expansion_budget(),
             ).await;
             prioritize_direct_detail_episodes(&mut d.episodes);
+        self.filter_unparsed_web_lines(&mut d.episodes);
             let default_group = source == Some("default") && explicit_flag.is_none()
                 && d.episodes.iter().any(|e| e.flag.is_empty() || e.flag == "default");
             if xbpq && !flag.is_empty() && !default_group && !d.episodes.is_empty()
@@ -996,7 +1109,6 @@ impl MediaProvider for CspProvider {
             }
             let mut resolved_url = p.url;
             let mut resolved_origin = origin;
-            let mut parsed_indirect = false;
             if !self.site.is_audio_only()
                 && !self.parsers.is_empty()
                 && (resolved_url.starts_with("http://") || resolved_url.starts_with("https://"))
@@ -1005,17 +1117,29 @@ impl MediaProvider for CspProvider {
                 if let Some((parsed_url, parsed_origin)) = self.try_parse_indirect_url(&resolved_url).await {
                     resolved_url = parsed_url;
                     resolved_origin = parsed_origin;
-                    parsed_indirect = true;
                 }
+            }
+            let line_flag = if !flag.is_empty() {
+                flag.as_str()
+            } else {
+                p.label.as_deref().unwrap_or("")
+            };
+            if !self.site.is_audio_only()
+                && self.parsers.is_empty()
+                && !self.site.line_has_site_parser(line_flag)
+                && is_unparsed_web_page_url(&resolved_url)
+            {
+                return Err(ProviderError::new(
+                    ErrorKind::Unsupported,
+                    "该线路为第三方播放网页，当前未配置可用解析服务，请切换其他播放源",
+                ));
             }
             let kind = if self.site.is_audio_only() {
                 StreamKind::AudioOnly
-            } else if parsed_indirect {
-                xbpq_stream_kind(&resolved_url)
-            } else if xbpq {
-                xbpq_stream_kind(&resolved_url)
+            } else if let Some(detected) = self.site.detected_stream_kind(&resolved_url) {
+                detected
             } else {
-                StreamKind::Mp4
+                xbpq_stream_kind(&resolved_url)
             };
             let mut c = StreamCandidate::new(resolved_url, kind).with_headers(p.headers).with_origin(resolved_origin);
             c.hls_query_policy = self.site.hls_query_policy(&c.url, &self.ext);
@@ -1830,13 +1954,172 @@ mod tests {
             },
         ];
         let site = episode_fixture(episodes);
-        let provider = CspProvider::for_test("multi-line", site, "");
+        let provider = CspProvider::for_test("multi-line", site, "")
+            .with_parsers(vec!["https://jx.example/?url=".into()]);
         let detail = provider.detail(&MediaId::new("multi-line", "1")).await.unwrap();
         let source_codes: Vec<&str> = detail.sources.iter().map(|s| s.code.as_str()).collect();
         assert_eq!(source_codes, vec!["direct_1", "direct_2", "web_a", "web_b"]);
         assert_eq!(detail.episodes[0].flag, "direct_1");
         assert_eq!(detail.episodes[1].flag, "direct_1");
         assert_eq!(detail.episodes[2].flag, "direct_2");
+    }
+
+    #[tokio::test]
+    async fn detail_filters_unparsed_web_lines_when_direct_line_exists_without_parsers() {
+        struct ParserAwareFixture {
+            episodes: Vec<crate::csp::CspEpisode>,
+            parsed_flags: Vec<String>,
+        }
+        #[async_trait]
+        impl CspSite for ParserAwareFixture {
+            fn class(&self) -> &'static str { "ParserAwareFixture" }
+            fn supports_search(&self) -> bool { false }
+            fn line_has_site_parser(&self, flag: &str) -> bool {
+                self.parsed_flags.iter().any(|f| f == flag)
+            }
+            async fn home(&self, _: &str) -> std::result::Result<crate::csp::CspHome, String> { unreachable!() }
+            async fn list(&self, _: &str, _: u32, _: &str) -> std::result::Result<CspList, String> { unreachable!() }
+            async fn search(&self, _: &str, _: u32, _: &str) -> std::result::Result<CspList, String> { unreachable!() }
+            async fn detail(&self, id: &str, _: &str) -> std::result::Result<crate::csp::CspDetail, String> {
+                Ok(crate::csp::CspDetail {
+                    id: id.into(),
+                    title: "多线路过滤测试".into(),
+                    cover: None,
+                    description: None,
+                    episodes: self.episodes.clone(),
+                })
+            }
+            async fn play(&self, _: &str, id: &str, _: &str) -> std::result::Result<Vec<crate::csp::CspPlay>, String> {
+                let url = episode_embedded_url(id).unwrap_or(id).to_string();
+                Ok(vec![crate::csp::CspPlay {
+                    url,
+                    headers: vec![],
+                    label: Some("line".into()),
+                }])
+            }
+        }
+
+        let episodes = vec![
+            crate::csp::CspEpisode {
+                id: "web_no_parser|0|https://web.example/watch/1.html".into(),
+                title: "第1集".into(),
+                flag: "web_no_parser".into(),
+            },
+            crate::csp::CspEpisode {
+                id: "web_with_site_parser|0|https://web.example/watch/2.html".into(),
+                title: "第1集".into(),
+                flag: "web_with_site_parser".into(),
+            },
+            crate::csp::CspEpisode {
+                id: "pan_line|0|https://www.123pan.com/s/abc123456789.html".into(),
+                title: "网盘版".into(),
+                flag: "pan_line".into(),
+            },
+            crate::csp::CspEpisode {
+                id: "direct_line|0|https://cdn.example/1/index.m3u8".into(),
+                title: "第1集".into(),
+                flag: "direct_line".into(),
+            },
+        ];
+        let site = Arc::new(ParserAwareFixture {
+            episodes,
+            parsed_flags: vec!["web_with_site_parser".into()],
+        });
+        let provider = CspProvider::for_test("filter-web", site, "");
+        let detail = provider.detail(&MediaId::new("filter-web", "1")).await.unwrap();
+        let source_codes: Vec<&str> = detail.sources.iter().map(|s| s.code.as_str()).collect();
+        assert_eq!(source_codes, vec!["direct_line", "web_with_site_parser", "pan_line"]);
+
+        // All-web-page detail keeps all lines instead of returning empty detail,
+        // and resolve reports Unsupported when no parser is configured.
+        let web_only = Arc::new(ParserAwareFixture {
+            episodes: vec![crate::csp::CspEpisode {
+                id: "web_only|0|https://web.example/play/99.html".into(),
+                title: "正片".into(),
+                flag: "web_only".into(),
+            }],
+            parsed_flags: vec![],
+        });
+        let web_only_provider = CspProvider::for_test("web-only", web_only, "");
+        let web_detail = web_only_provider.detail(&MediaId::new("web-only", "1")).await.unwrap();
+        assert_eq!(web_detail.sources.len(), 1);
+        assert_eq!(web_detail.sources[0].code, "web_only");
+        let err = web_only_provider
+            .resolve(
+                &MediaId::new("web-only", "1"),
+                &PlayRequest {
+                    episode_id: Some("web_only|0|https://web.example/play/99.html".into()),
+                    flag: Some("web_only".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Unsupported);
+        assert_eq!(
+            err.message,
+            "该线路为第三方播放网页，当前未配置可用解析服务，请切换其他播放源"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_marks_m3u8_and_site_detected_dynamic_hls_as_hls() {
+        struct StreamKindFixture {
+            url: String,
+            detected: Option<StreamKind>,
+        }
+        #[async_trait]
+        impl CspSite for StreamKindFixture {
+            fn class(&self) -> &'static str { "StreamKindFixture" }
+            fn supports_search(&self) -> bool { false }
+            fn detected_stream_kind(&self, url: &str) -> Option<StreamKind> {
+                (url == self.url).then(|| self.detected.clone()).flatten()
+            }
+            async fn home(&self, _: &str) -> std::result::Result<crate::csp::CspHome, String> { unreachable!() }
+            async fn list(&self, _: &str, _: u32, _: &str) -> std::result::Result<CspList, String> { unreachable!() }
+            async fn search(&self, _: &str, _: u32, _: &str) -> std::result::Result<CspList, String> { unreachable!() }
+            async fn detail(&self, _: &str, _: &str) -> std::result::Result<crate::csp::CspDetail, String> { unreachable!() }
+            async fn play(&self, _: &str, _: &str, _: &str) -> std::result::Result<Vec<crate::csp::CspPlay>, String> {
+                Ok(vec![crate::csp::CspPlay {
+                    url: self.url.clone(),
+                    headers: vec![],
+                    label: Some("默认".into()),
+                }])
+            }
+        }
+
+        let req = PlayRequest {
+            episode_id: Some("line|0|ep".into()),
+            ..Default::default()
+        };
+
+        let m3u8_provider = CspProvider::for_test(
+            "m3u8-src",
+            Arc::new(StreamKindFixture {
+                url: "https://cdn.example/video/index.m3u8?token=abc".into(),
+                detected: None,
+            }),
+            "",
+        );
+        let m3u8_streams = m3u8_provider
+            .resolve(&MediaId::new("m3u8-src", "1"), &req)
+            .await
+            .unwrap();
+        assert_eq!(m3u8_streams[0].kind, StreamKind::Hls);
+
+        let dynamic_hls_provider = CspProvider::for_test(
+            "dynamic-hls-src",
+            Arc::new(StreamKindFixture {
+                url: "https://cdn.example/play/stream?id=42".into(),
+                detected: Some(StreamKind::Hls),
+            }),
+            "",
+        );
+        let dynamic_streams = dynamic_hls_provider
+            .resolve(&MediaId::new("dynamic-hls-src", "1"), &req)
+            .await
+            .unwrap();
+        assert_eq!(dynamic_streams[0].kind, StreamKind::Hls);
     }
 
     #[tokio::test]

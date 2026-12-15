@@ -10,7 +10,7 @@ use super::{CspDetail, CspEpisode, CspPlay};
 
 const FILE_PREFIX: &str = "panfile:";
 
-pub(crate) type PanRouting = (std::sync::Arc<crate::proxy::ProxyStore>, String);
+pub type PanRouting = (std::sync::Arc<crate::proxy::ProxyStore>, String);
 
 tokio::task_local! {
     static SHARE_OPERATION: PanChecker;
@@ -301,18 +301,81 @@ pub(crate) async fn family_episodes_at_with_routing(url: &str, flag: &str, folde
     family_episodes_using(url, flag, folder, &checker).await
 }
 
-async fn family_episodes_using(url: &str, flag: &str, folder: &str, checker: &PanChecker) -> Result<Vec<CspEpisode>, String> {
-    let share = super::pan_share_play::parse_share_page(url).ok_or("网盘分享地址无效")?;
-    check_before_listing(checker, url, &share.passcode).await?;
-    let mut drive = super::pan_share_play::drive_for(share.kind).ok_or("该网盘的分享解析尚未接入")?;
+#[derive(Debug, Clone)]
+pub struct ExpandDetailOutcome {
+    pub detail: CspDetail,
+    pub dropped_dead_count: usize,
+    pub all_dead_reason: Option<String>,
+}
+
+enum ShareExpandFailure {
+    Dead(String),
+    Retain(String),
+}
+
+impl ShareExpandFailure {
+    fn into_message(self) -> String {
+        match self {
+            ShareExpandFailure::Dead(msg) | ShareExpandFailure::Retain(msg) => msg,
+        }
+    }
+}
+
+async fn check_before_listing_classified(
+    checker: &PanChecker,
+    url: &str,
+    pwd: &str,
+) -> Result<CheckOutcome, ShareExpandFailure> {
+    let (outcome, _, _) = checker.check_one(url, Some(pwd)).await;
+    match outcome.state {
+        CheckState::Bad => Err(ShareExpandFailure::Dead(format!(
+            "网盘链接无效：{}",
+            outcome.summary
+        ))),
+        CheckState::Locked => Err(ShareExpandFailure::Retain(format!(
+            "这个网盘分享需要正确的提取码：{}",
+            outcome.summary
+        ))),
+        CheckState::Ok | CheckState::Uncertain | CheckState::Unsupported => Ok(outcome),
+    }
+}
+
+fn classify_listing_error(err: String) -> ShareExpandFailure {
+    if crate::pan_check::is_dead_upstream_text(&err) {
+        ShareExpandFailure::Dead(err)
+    } else {
+        ShareExpandFailure::Retain(err)
+    }
+}
+
+async fn family_episodes_using_classified(
+    url: &str,
+    flag: &str,
+    folder: &str,
+    checker: &PanChecker,
+) -> Result<Vec<CspEpisode>, ShareExpandFailure> {
+    let share = super::pan_share_play::parse_share_page(url)
+        .ok_or_else(|| ShareExpandFailure::Dead("网盘分享地址无效".into()))?;
+    check_before_listing_classified(checker, url, &share.passcode).await?;
+    let mut drive = super::pan_share_play::drive_for(share.kind)
+        .ok_or_else(|| ShareExpandFailure::Retain("该网盘的分享解析尚未接入".into()))?;
     if let Some(client) = checker.drive_client() { drive = drive.with_client(client); }
     // 浏览分享无需账号；取流入口再要求登录。
-    let files = drive.share_video_files("", &share.share_id, &share.passcode, folder).await?;
+    let files = drive
+        .share_video_files("", &share.share_id, &share.passcode, folder)
+        .await
+        .map_err(classify_listing_error)?;
     Ok(files.into_iter().map(|f| CspEpisode {
         id: encode_file_id(share.kind, &share.share_id, &share.passcode, &f.fid),
         title: f.name,
         flag: flag.to_string(),
     }).collect())
+}
+
+async fn family_episodes_using(url: &str, flag: &str, folder: &str, checker: &PanChecker) -> Result<Vec<CspEpisode>, String> {
+    family_episodes_using_classified(url, flag, folder, checker)
+        .await
+        .map_err(ShareExpandFailure::into_message)
 }
 
 pub async fn share_episodes(url: &str, flag: &str) -> Result<Vec<CspEpisode>, String> {
@@ -324,31 +387,53 @@ pub(crate) async fn share_episodes_with_routing(url: &str, flag: &str, routing: 
     share_episodes_using(url, flag, &checker).await
 }
 
-async fn share_episodes_using(url: &str, flag: &str, checker: &PanChecker) -> Result<Vec<CspEpisode>, String> {
+async fn share_episodes_using_classified(
+    url: &str,
+    flag: &str,
+    checker: &PanChecker,
+) -> Result<Vec<CspEpisode>, ShareExpandFailure> {
     if super::pan_share_play::parse_share_page(url).is_some() {
-        return family_episodes_using(url, flag, "0", checker).await;
+        return family_episodes_using_classified(url, flag, "0", checker).await;
     }
     let share = crate::pan::parse_share(url);
     let passcode = share.pwd_in_url.as_deref().unwrap_or("");
-    let outcome = check_before_listing(checker, url, passcode).await?;
+    let outcome = check_before_listing_classified(checker, url, passcode).await?;
     match share.kind {
         PanKind::Baidu => {
-            let files = super::pan_baidu_play::list_share_files_with_client(&super::pan_baidu_play::BaiduEndpoints::default(), &share.share_id, passcode, checker.baidu_client()).await?;
+            let files = super::pan_baidu_play::list_share_files_with_client(
+                &super::pan_baidu_play::BaiduEndpoints::default(),
+                &share.share_id,
+                passcode,
+                checker.baidu_client(),
+            )
+            .await
+            .map_err(classify_listing_error)?;
             Ok(baidu_episodes(&share.share_id, passcode, flag, files))
         }
         PanKind::Xunlei => {
             let files = match checker.xunlei_client() {
-                Some(client) => super::pan_xunlei_play::list_share_files_with_client(&share.share_id, passcode, client).await?,
-                None => super::pan_xunlei_play::list_share_files(&share.share_id, passcode).await?,
-            };
+                Some(client) => super::pan_xunlei_play::list_share_files_with_client(&share.share_id, passcode, client).await,
+                None => super::pan_xunlei_play::list_share_files(&share.share_id, passcode).await,
+            }
+            .map_err(classify_listing_error)?;
             Ok(files.into_iter().map(|f| CspEpisode {
                 id: encode_file_id(share.kind, &share.share_id, passcode, &f.id),
                 title: f.name,
                 flag: flag.to_string(),
             }).collect())
         }
-        _ => Err(format!("{}的分享文件列表尚未接入：{}", share.kind.display(), outcome.summary)),
+        _ => Err(ShareExpandFailure::Retain(format!(
+            "{}的分享文件列表尚未接入：{}",
+            share.kind.display(),
+            outcome.summary
+        ))),
     }
+}
+
+async fn share_episodes_using(url: &str, flag: &str, checker: &PanChecker) -> Result<Vec<CspEpisode>, String> {
+    share_episodes_using_classified(url, flag, checker)
+        .await
+        .map_err(ShareExpandFailure::into_message)
 }
 
 pub(crate) fn baidu_episodes(share_id: &str, passcode: &str, flag: &str, files: Vec<DriveEntry>) -> Vec<CspEpisode> {
@@ -373,7 +458,20 @@ pub(crate) async fn expand_detail_with_routing(detail: CspDetail, routing: Optio
     expand_detail_with_budget(detail, routing, std::time::Duration::from_secs(75)).await
 }
 
-pub(crate) async fn expand_detail_with_budget(mut detail: CspDetail, routing: Option<&PanRouting>, budget: std::time::Duration) -> CspDetail {
+pub(crate) async fn expand_detail_with_budget(
+    detail: CspDetail,
+    routing: Option<&PanRouting>,
+    budget: std::time::Duration,
+) -> CspDetail {
+    expand_detail_with_options(detail, routing, budget, false).await.detail
+}
+
+pub(crate) async fn expand_detail_with_options(
+    mut detail: CspDetail,
+    routing: Option<&PanRouting>,
+    budget: std::time::Duration,
+    drop_all_bad: bool,
+) -> ExpandDetailOutcome {
     let mut join = tokio::task::JoinSet::new();
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
     let mut shares = std::collections::HashMap::<String, Vec<usize>>::new();
@@ -383,12 +481,14 @@ pub(crate) async fn expand_detail_with_budget(mut detail: CspDetail, routing: Op
         if !matches!(share.kind, PanKind::Quark | PanKind::Uc | PanKind::Xunlei | PanKind::Baidu) || share.share_id.is_empty() { continue; }
         shares.entry(url).or_default().push(index);
     }
-    if shares.is_empty() { return detail; }
+    if shares.is_empty() {
+        return ExpandDetailOutcome { detail, dropped_dead_count: 0, all_dead_reason: None };
+    }
     let checker = match operation_checker(routing) {
         Ok(checker) => checker,
         Err(_) => {
             crate::applog::write_file_log("PAN", "分享文件网络配置不可用，保留待检查的分享入口");
-            return detail;
+            return ExpandDetailOutcome { detail, dropped_dead_count: 0, all_dead_reason: None };
         }
     };
     // Prioritize the first visible choices rather than HashMap iteration order.
@@ -399,10 +499,12 @@ pub(crate) async fn expand_detail_with_budget(mut detail: CspDetail, routing: Op
         let checker = checker.clone();
         join.spawn(async move {
             let _permit = sem.acquire_owned().await;
-            (indexes, share_episodes_using(&url, "", &checker).await)
+            (indexes, share_episodes_using_classified(&url, "", &checker).await)
         });
     }
     let mut expanded = std::collections::HashMap::new();
+    let mut dead_indices = std::collections::HashSet::new();
+    let mut first_dead_reason: Option<String> = None;
     let deadline = tokio::time::Instant::now() + budget;
     while !join.is_empty() {
         let done = match tokio::time::timeout_at(deadline, join.join_next()).await {
@@ -422,8 +524,14 @@ pub(crate) async fn expand_detail_with_budget(mut detail: CspDetail, routing: Op
                     expanded.insert(index, episodes);
                 }
             }
+            Ok((indexes, Err(ShareExpandFailure::Dead(reason)))) => {
+                first_dead_reason.get_or_insert(reason);
+                for index in indexes {
+                    dead_indices.insert(index);
+                }
+            }
             // 上游错误可能带分享地址或 token，只记类别和保留入口的事实。
-            Ok((indexes, Err(_))) => crate::applog::write_file_log("PAN", &format!(
+            Ok((indexes, Err(ShareExpandFailure::Retain(_)))) => crate::applog::write_file_log("PAN", &format!(
                 "分享文件展开失败，保留 {} 个入口；点击时需重新检查", indexes.len()
             )),
             Err(_) => crate::applog::write_file_log("PAN", "分享文件展开任务异常，保留待检查的分享入口"),
@@ -431,13 +539,42 @@ pub(crate) async fn expand_detail_with_budget(mut detail: CspDetail, routing: Op
     }
     let mut episodes = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for (index, episode) in detail.episodes.into_iter().enumerate() {
-        for ep in expanded.remove(&index).unwrap_or_else(|| vec![episode]) {
-            if seen.insert((ep.flag.clone(), ep.id.clone())) { episodes.push(ep); }
+    for (index, episode) in detail.episodes.iter().enumerate() {
+        if dead_indices.contains(&index) {
+            continue;
+        }
+        if let Some(list) = expanded.remove(&index) {
+            for ep in list {
+                if seen.insert((ep.flag.clone(), ep.id.clone())) { episodes.push(ep); }
+            }
+        } else if seen.insert((episode.flag.clone(), episode.id.clone())) {
+            episodes.push(episode.clone());
         }
     }
+    if !dead_indices.is_empty() && episodes.is_empty() {
+        if drop_all_bad {
+            let dropped = dead_indices.len();
+            crate::applog::write_file_log("PAN", &format!("分享链接全部失效，已剔除 {dropped} 个无效入口"));
+            detail.episodes = Vec::new();
+            return ExpandDetailOutcome {
+                detail,
+                dropped_dead_count: dropped,
+                all_dead_reason: Some(first_dead_reason.unwrap_or_else(|| "网盘分享链接均已失效".into())),
+            };
+        }
+        crate::applog::write_file_log("PAN", &format!(
+            "全部 {} 个分享入口失效，当前调用保留原始条目供上层处理", dead_indices.len()
+        ));
+        return ExpandDetailOutcome { detail, dropped_dead_count: 0, all_dead_reason: None };
+    }
+    let dropped_dead_count = dead_indices.len();
+    if dropped_dead_count > 0 {
+        crate::applog::write_file_log("PAN", &format!(
+            "分享文件展开剔除 {dropped_dead_count} 个已失效链接"
+        ));
+    }
     detail.episodes = episodes;
-    detail
+    ExpandDetailOutcome { detail, dropped_dead_count, all_dead_reason: None }
 }
 
 #[cfg(test)]
@@ -571,6 +708,106 @@ mod tests {
         }
         // 放行预检不确定态不是放行媒体；没有真实文件仍然不可选。
         assert!(pick_episode_file(&EpisodeSpec::default(), &[], None).is_err());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn expand_detail_drops_dead_share_when_other_entries_remain_and_preserves_single_by_default() {
+        use axum::response::IntoResponse;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(|req: axum::extract::Request| async move {
+                let path = req.uri().path().to_string();
+                if path.contains("/page/") {
+                    return "share page".into_response();
+                }
+                if path.contains("/token") {
+                    let body = axum::body::to_bytes(req.into_body(), 4096).await.unwrap();
+                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                    let id = v["pwd_id"].as_str().unwrap_or("");
+                    return match id {
+                        "deadShare" => r#"{"status":41003,"message":"分享已过期"}"#.into_response(),
+                        "lockedShare" => r#"{"status":41009,"message":"需要提取码"}"#.into_response(),
+                        _ => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "busy").into_response(),
+                    };
+                }
+                axum::http::StatusCode::NOT_FOUND.into_response()
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        let checker = Box::leak(Box::new(PanChecker::with_endpoints(
+            crate::pan_check::PanEndpoints {
+                quark_page: format!("{base}/page"),
+                quark_token: format!("{base}/token"),
+                quark_detail: format!("{base}/detail"),
+                ..Default::default()
+            },
+        )));
+        let _guard = crate::pan_check::override_global_checker_for_tests(checker);
+
+        // 1. 多条链接中含明确死链 + 需提取码 + 瞬态失败 + 直链 ⇒ 仅剔除死链
+        let mixed = CspDetail {
+            id: "m1".into(),
+            title: "混合详情".into(),
+            episodes: vec![
+                CspEpisode {
+                    id: "https://pan.quark.cn/s/deadShare".into(),
+                    title: "死链".into(),
+                    flag: "夸克1".into(),
+                },
+                CspEpisode {
+                    id: "https://pan.quark.cn/s/lockedShare".into(),
+                    title: "加密".into(),
+                    flag: "夸克2".into(),
+                },
+                CspEpisode {
+                    id: "https://pan.quark.cn/s/transientShare".into(),
+                    title: "瞬态".into(),
+                    flag: "夸克3".into(),
+                },
+                CspEpisode {
+                    id: "https://cdn.example/video.mp4".into(),
+                    title: "直链".into(),
+                    flag: "直链".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        let out = expand_detail_with_options(mixed, None, std::time::Duration::from_secs(5), true).await;
+        assert_eq!(out.dropped_dead_count, 1);
+        assert!(out.all_dead_reason.is_none());
+        let ids: Vec<&str> = out.detail.episodes.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "https://pan.quark.cn/s/lockedShare",
+                "https://pan.quark.cn/s/transientShare",
+                "https://cdn.example/video.mp4",
+            ]
+        );
+
+        // 2. 全部失效：drop_all_bad=false（默认/resolve 二跳兼容）保留原条目；drop_all_bad=true 剔除并返回明确原因
+        let single_dead = CspDetail {
+            id: "m2".into(),
+            title: "单失效详情".into(),
+            episodes: vec![CspEpisode {
+                id: "https://pan.quark.cn/s/deadShare".into(),
+                title: "死链".into(),
+                flag: "夸克".into(),
+            }],
+            ..Default::default()
+        };
+        let kept = expand_detail_with_budget(single_dead.clone(), None, std::time::Duration::from_secs(5)).await;
+        assert_eq!(kept.episodes.len(), 1);
+        assert_eq!(kept.episodes[0].id, "https://pan.quark.cn/s/deadShare");
+
+        let dropped = expand_detail_with_options(single_dead, None, std::time::Duration::from_secs(5), true).await;
+        assert!(dropped.detail.episodes.is_empty());
+        assert_eq!(dropped.dropped_dead_count, 1);
+        assert!(dropped.all_dead_reason.as_deref().is_some_and(|r| r.contains("无效")));
+
+        server.abort();
+        let _ = server.await;
     }
 }
 

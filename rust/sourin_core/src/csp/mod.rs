@@ -401,6 +401,16 @@ pub trait CspSite: Send + Sync {
         None
     }
 
+    /// Whether the site provides its own parser API for the given playback line flag.
+    fn line_has_site_parser(&self, _flag: &str) -> bool {
+        false
+    }
+
+    /// Stream kind detected from an already-verified media response when the URL lacks a manifest suffix.
+    fn detected_stream_kind(&self, _url: &str) -> Option<crate::model::StreamKind> {
+        None
+    }
+
     /// 类名（= api 去掉 `csp_` 前缀，注册表键）
     fn class(&self) -> &'static str;
 

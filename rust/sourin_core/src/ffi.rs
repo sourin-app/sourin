@@ -3469,7 +3469,11 @@ fn classify_error(msg: &str) -> &'static str {
      * ⚠️ 必须在前缀之后：否则正文里的「401」「timeout」会抢走
      *    带前缀消息的判定。
      */
-    if m.contains("timeout") || m.contains("网络") || m.contains("请求失败") || m.contains("连接")
+    if m.contains("timeout")
+        || m.contains("超时")
+        || m.contains("网络")
+        || m.contains("请求失败")
+        || m.contains("连接")
     {
         "network"
     } else if m.contains("登录") || m.contains("401") || m.contains("unauthor") {
@@ -4283,6 +4287,8 @@ mod tests {
     fn error_classification_matches_frontend_rules() {
         // 对照 src/api/index.ts:69-72 的四条规则
         assert_eq!(classify_error("请求超时 timeout"), "network");
+        assert_eq!(classify_error("超时"), "network");
+        assert_eq!(classify_error("弹幕请求超时"), "network");
         assert_eq!(classify_error("网络连接失败"), "network");
         assert_eq!(classify_error("登录已过期 401"), "unauthorized");
         assert_eq!(classify_error("unsupported 不支持该格式"), "unsupported");

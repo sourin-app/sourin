@@ -435,7 +435,7 @@ pub fn detail_from(v: &Value, id: &str) -> Result<CspDetail, String> {
         .and_then(|x| x.as_str())
         .unwrap_or(id)
         .to_string();
-    let episodes = episode_list_of(d.get("episodeList"));
+    let episodes = episode_list_of(d.get("episodeList"), id);
     if episodes.is_empty() {
         return Err(format!(
             "上游视频详情 {id} 的 episodeList 解析出 0 集（键名可能变了）"
@@ -454,8 +454,8 @@ pub fn detail_from(v: &Value, id: &str) -> Result<CspDetail, String> {
     })
 }
 
-/// `episodeList[]` → 剧集（DEX：`name` 是集名，`nid` 是集 id）
-pub fn episode_list_of(v: Option<&Value>) -> Vec<CspEpisode> {
+/// `episodeList[]` → 剧集（DEX：`name` 是集名，`nid` 是集 id；编码为 `{vodId}@{nid}` 供 play 直接取流）
+pub fn episode_list_of(v: Option<&Value>, vod_id: &str) -> Vec<CspEpisode> {
     let mut out = Vec::new();
     if let Some(arr) = v.and_then(|x| x.as_array()) {
         for (i, e) in arr.iter().enumerate() {
@@ -471,7 +471,7 @@ pub fn episode_list_of(v: Option<&Value>) -> Vec<CspEpisode> {
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| format!("第{}集", i + 1));
             out.push(CspEpisode {
-                id: nid,
+                id: format!("{vod_id}@{nid}"),
                 title: name,
                 // 单线路源：flag 固定「在线播放」（DEX detailContent 里那条 const-string）
                 flag: "在线播放".to_string(),
@@ -681,6 +681,11 @@ impl CspSite for Jpys {
 
     fn supports_search(&self) -> bool {
         true
+    }
+
+    fn accepts_selected_episode_id(&self, id: &str) -> bool {
+        id.split_once('@')
+            .is_some_and(|(vid, nid)| !vid.is_empty() && !nid.is_empty())
     }
 
     async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
@@ -1050,7 +1055,8 @@ mod tests {
         let d = detail_from(&v, "147748").expect("应成功");
         assert_eq!(d.title, "大力水手4：复活");
         assert_eq!(d.episodes.len(), 2);
-        assert_eq!(d.episodes[0].id, "9001", "★ 集 id 是 nid 不是下标");
+        assert_eq!(d.episodes[0].id, "147748@9001", "★ 集 id 必须带 vodId@nid 供 play 直接取流");
+        assert_eq!(d.episodes[1].id, "147748@9002");
         assert_eq!(d.episodes[0].title, "正片");
         assert_eq!(d.episodes[0].flag, "在线播放");
         assert_eq!(d.description.as_deref(), Some("简介"));
@@ -1068,8 +1074,24 @@ mod tests {
         .unwrap();
         let d2 = detail_from(&miss, "1").expect("应成功");
         assert_eq!(d2.episodes.len(), 2);
-        assert_eq!(d2.episodes[0].id, "1");
-        assert_eq!(d2.episodes[1].id, "2");
+        assert_eq!(d2.episodes[0].id, "1@1");
+        assert_eq!(d2.episodes[1].id, "1@2");
+    }
+
+    #[test]
+    fn detail_episode_ids_satisfy_accepts_selected_episode_id() {
+        let site = Jpys::new();
+        let v: Value = serde_json::from_str(
+            r#"{"code":200,"data":{"vodName":"片名","episodeList":[{"name":"第1集","nid":1326360}]}}"#,
+        )
+        .unwrap();
+        let detail = detail_from(&v, "147748").expect("应成功");
+        assert_eq!(detail.episodes[0].id, "147748@1326360");
+        assert!(site.accepts_selected_episode_id(&detail.episodes[0].id));
+        assert!(!site.accepts_selected_episode_id("147748"));
+        assert!(!site.accepts_selected_episode_id("147748@"));
+        assert!(!site.accepts_selected_episode_id("@1326360"));
+        assert!(!site.accepts_selected_episode_id(""));
     }
 
     #[test]
@@ -1147,7 +1169,7 @@ https://m.sizhengxt.com,https://m.9zhoukj.com,https://m.jiabaide.cn";
         let d = s.detail(&l.items[0].id, ext).await.expect("detail 应成功");
         eprintln!("[LIVE] detail: {} 集，首集={}", d.episodes.len(), d.episodes[0].title);
         let p = s
-            .play("在线播放", &format!("{}@{}", l.items[0].id, d.episodes[0].id), ext)
+            .play("在线播放", &d.episodes[0].id, ext)
             .await
             .expect("play 应成功");
         eprintln!("[LIVE] play: {}", p[0].url);

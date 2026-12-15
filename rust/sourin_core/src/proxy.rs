@@ -495,7 +495,8 @@ impl ProxyStore {
                         "未检测到系统代理，请检查全局代理设置",
                     )
                 })?;
-                let proxy = reqwest::Proxy::all(url)
+                let upgraded = upgrade_socks_remote_dns(&url);
+                let proxy = reqwest::Proxy::all(&upgraded)
                     .map_err(|_| {
                         ProviderError::new(crate::model::ErrorKind::Other, "系统代理地址无效")
                     })?
@@ -503,8 +504,9 @@ impl ProxyStore {
                 builder = builder.no_proxy().proxy(proxy);
             }
             ProxyMode::Custom => {
+                let upgraded = upgrade_socks_remote_dns(cfg.url.as_deref().unwrap_or(""));
                 let mut proxy =
-                    reqwest::Proxy::all(cfg.url.as_deref().unwrap_or("")).map_err(|_| {
+                    reqwest::Proxy::all(&upgraded).map_err(|_| {
                         ProviderError::new(crate::model::ErrorKind::Other, "全局代理地址无效")
                     })?;
                 if let Some(user) = cfg.username.as_deref().filter(|s| !s.is_empty()) {
@@ -712,11 +714,17 @@ impl ProxyStore {
         } else {
             self.client_for(GLOBAL_PROXY, None)
         }
-        .map_err(|_| "无法建立网络连接")?;
+        .map_err(|e| {
+            if e.message.trim().is_empty() {
+                "无法建立网络连接".to_string()
+            } else {
+                e.message
+            }
+        })?;
         let timeout = args["timeoutMs"]
             .as_u64()
             .unwrap_or(15000)
-            .clamp(500, 30000);
+            .clamp(500, 45000);
         let mut request = client
             .request(method, url)
             .timeout(Duration::from_millis(timeout));
@@ -757,6 +765,7 @@ impl ProxyStore {
         decompress: AutoDecompress,
     ) -> Result<reqwest::Client, ProviderError> {
         let mut b = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(20))
             .user_agent(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
@@ -805,7 +814,8 @@ impl ProxyStore {
                         "未检测到系统代理，请检查全局代理设置",
                     )
                 })?;
-                let proxy = reqwest::Proxy::all(url)
+                let upgraded = upgrade_socks_remote_dns(&url);
+                let proxy = reqwest::Proxy::all(&upgraded)
                     .map_err(|_| {
                         ProviderError::new(crate::model::ErrorKind::Other, "系统代理地址无效")
                     })?
@@ -820,7 +830,8 @@ impl ProxyStore {
                         "自定义代理未配置地址",
                     ));
                 } else {
-                    let mut proxy = reqwest::Proxy::all(raw).map_err(|e| {
+                    let upgraded = upgrade_socks_remote_dns(raw);
+                    let mut proxy = reqwest::Proxy::all(&upgraded).map_err(|e| {
                         ProviderError::new(
                             crate::model::ErrorKind::Other,
                             format!("代理地址无效（{raw}）: {e}"),
@@ -914,6 +925,27 @@ fn describe(cfg: &ProxyConfig) -> String {
 }
 
 /// 把 reqwest 的错误压成一句人话（区分超时/DNS/拒绝连接）
+fn upgrade_socks_remote_dns(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Ok(mut url) = reqwest::Url::parse(trimmed) else {
+        return trimmed.to_string();
+    };
+    match url.scheme() {
+        "socks5" => {
+            if url.set_scheme("socks5h").is_ok() {
+                return url.to_string();
+            }
+        }
+        "socks4" => {
+            if url.set_scheme("socks4a").is_ok() {
+                return url.to_string();
+            }
+        }
+        _ => {}
+    }
+    trimmed.to_string()
+}
+
 fn summarize_err(e: &reqwest::Error) -> String {
     if e.is_timeout() {
         "超时".into()
@@ -1093,6 +1125,101 @@ mod tests {
             !json.contains("password"),
             "配置序列化不应含密码字段: {json}"
         );
+    }
+
+    #[test]
+    fn socks_proxy_schemes_upgrade_to_remote_dns_and_apply_cleanly() {
+        assert_eq!(
+            upgrade_socks_remote_dns("socks5://127.0.0.1:1080"),
+            "socks5h://127.0.0.1:1080"
+        );
+        assert_eq!(
+            upgrade_socks_remote_dns("SOCKS5://127.0.0.1:1080"),
+            "socks5h://127.0.0.1:1080"
+        );
+        assert_eq!(
+            upgrade_socks_remote_dns("socks4://127.0.0.1:1080"),
+            "socks4a://127.0.0.1:1080"
+        );
+        assert_eq!(
+            upgrade_socks_remote_dns("socks5h://127.0.0.1:1080"),
+            "socks5h://127.0.0.1:1080"
+        );
+        assert_eq!(
+            upgrade_socks_remote_dns("http://127.0.0.1:7890"),
+            "http://127.0.0.1:7890"
+        );
+
+        let store = ProxyStore::new();
+        for url in ["socks5://127.0.0.1:1080", "socks4://127.0.0.1:1080"] {
+            store
+                .set(
+                    GLOBAL_PROXY,
+                    ProxyConfig {
+                        mode: ProxyMode::Custom,
+                        url: Some(url.into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert!(store.client_for(GLOBAL_PROXY, None).is_ok(), "url={url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn text_request_preserves_provider_error_and_accepts_45s_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // 冲突迁移场景下，client_for 返回具体 ProviderError.message，text_request 不应吞掉原因
+        let dir = std::env::temp_dir().join(format!(
+            "sourin-proxy-text-err-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("ui-prefs.json"),
+            r#"{"dsh.danmaku.proxy.mode":"custom","dsh.danmaku.proxy.url":"http://127.0.0.1:7890"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("github-discovery.json"),
+            r#"{"proxyUrl":"http://127.0.0.1:8080"}"#,
+        )
+        .unwrap();
+        let conflicted = ProxyStore::open(&dir).unwrap();
+        let err = conflicted
+            .text_request(serde_json::json!({
+                "url": "http://danmaku.invalid/api/v2/comment/1",
+                "timeoutMs": 45000
+            }))
+            .await
+            .unwrap_err();
+        assert_ne!(err, "无法建立网络连接");
+        assert!(err.contains("代理"), "应透传真实配置原因: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 回环验证 45000ms 超时参数可正常请求
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        });
+        let store = ProxyStore::new();
+        let resp = store
+            .text_request(serde_json::json!({ "url": url, "timeoutMs": 45000 }))
+            .await
+            .unwrap();
+        assert_eq!(resp["statusCode"], 200);
+        assert_eq!(resp["body"], "ok");
+        let _ = server.await;
     }
 
     #[tokio::test]

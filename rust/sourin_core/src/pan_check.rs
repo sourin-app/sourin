@@ -154,12 +154,57 @@ fn map_upstream_text(text: &str) -> Option<CheckOutcome> {
     if MISSING.iter().any(|k| t.contains(k)) {
         return Some(CheckOutcome::new(CheckState::Bad, TEXT_MISSING));
     }
-    const DEAD: [&str; 7] =
-        ["失效", "过期", "取消", "违规", "shareexpirederror", "expired", "cancel"];
+    const DEAD: [&str; 10] = [
+        "失效",
+        "过期",
+        "取消",
+        "违规",
+        "已删除",
+        "被删除",
+        "deleted",
+        "shareexpirederror",
+        "expired",
+        "cancel",
+    ];
     if DEAD.iter().any(|k| t.contains(k)) {
         return Some(CheckOutcome::new(CheckState::Bad, TEXT_DEAD));
     }
     None
+}
+
+pub(crate) fn is_dead_upstream_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.starts_with("NEED_LOGIN:") {
+        return false;
+    }
+    if trimmed.starts_with("网盘链接无效") {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+    const NON_DEAD: [&str; 18] = [
+        "登录",
+        "未授权",
+        "认证",
+        "验证码",
+        "captcha",
+        "unauthorized",
+        "not logged",
+        "login",
+        "cookie",
+        "session",
+        "credential",
+        "bduss",
+        "超时",
+        "timeout",
+        "请求失败",
+        "连接",
+        "网络",
+        "token",
+    ];
+    if NON_DEAD.iter().any(|k| lower.contains(k)) {
+        return false;
+    }
+    map_upstream_text(&lower).is_some_and(|outcome| outcome.state == CheckState::Bad)
 }
 
 fn quark_family_response_failure(http_status: u16, body: &str) -> Option<CheckOutcome> {
@@ -272,6 +317,9 @@ const CACHE_TTL: Duration = Duration::from_secs(600); // 10 分钟
 
 /// 单次命令允许的**最大条数**（超出截断并标注 truncated——批量扇出要有闸，P3-5）
 pub const MAX_CHECK_ITEMS: usize = 100;
+
+/// 搜索结果并发快速验活单次最多校验的去重有效网盘链接数
+pub const MAX_FAST_CHECK_URLS: usize = 15;
 
 // ══════════════════════════════════════════════════════════════════════
 //  执行器
@@ -514,18 +562,153 @@ impl PanChecker {
         outs.into_iter().flatten().collect()
     }
 
+    pub async fn check_urls_with_budget(
+        &self,
+        urls: &[String],
+        per_req_timeout: Duration,
+        total_budget: Duration,
+    ) -> HashMap<String, CheckState> {
+        let mut results = HashMap::new();
+        if urls.is_empty() || per_req_timeout.is_zero() || total_budget.is_zero() {
+            return results;
+        }
+        let candidates = collect_fast_check_candidates(urls);
+        if candidates.is_empty() {
+            return results;
+        }
+        let mut join = tokio::task::JoinSet::new();
+        for url in candidates {
+            let checker = self.clone();
+            join.spawn(async move {
+                let state = checker.check_one_budgeted(&url, None, per_req_timeout).await;
+                (url, state)
+            });
+        }
+        let deadline = tokio::time::Instant::now() + total_budget;
+        while !join.is_empty() {
+            match tokio::time::timeout_at(deadline, join.join_next()).await {
+                Ok(Some(Ok((url, Some(state))))) => {
+                    results.insert(url, state);
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) => {
+                    join.abort_all();
+                    break;
+                }
+            }
+        }
+        results
+    }
+
+    fn cached_outcome(&self, key: &CacheKey) -> Option<CheckOutcome> {
+        let mut c = self.shared.cache.lock().ok()?;
+        let now = Instant::now();
+        c.retain(|k, (_, until)| {
+            *until > now && k.policy.as_ref().is_none_or(PolicyNamespace::is_current)
+        });
+        c.get(key)
+            .filter(|(_, until)| *until > now)
+            .map(|(outcome, _)| outcome.clone())
+    }
+
+    fn in_cooldown(&self, host: &CooldownKey) -> bool {
+        let Ok(mut cd) = self.shared.cooldown.lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        cd.retain(|k, until| {
+            *until > now && k.policy.as_ref().is_none_or(PolicyNamespace::is_current)
+        });
+        cd.get(host).is_some_and(|until| *until > now)
+    }
+
+    async fn probe_implemented(
+        &self,
+        kind: PanKind,
+        share_id: &str,
+        pwd: Option<&str>,
+    ) -> CheckOutcome {
+        match kind {
+            PanKind::Quark => self.check_quark(share_id, pwd).await,
+            PanKind::Uc => self.check_uc(share_id, pwd).await,
+            PanKind::Baidu => self.check_baidu(share_id, pwd).await,
+            PanKind::Aliyun => self.check_aliyun(share_id).await,
+            PanKind::Xunlei => self.check_xunlei(share_id, pwd).await,
+            _ => unreachable!("外层 match 已收窄"),
+        }
+    }
+
+    fn record_outcome(&self, key: CacheKey, host: CooldownKey, outcome: &CheckOutcome) {
+        if !self.policy_is_current() {
+            return;
+        }
+        if outcome.state == CheckState::Uncertain && outcome.summary == TEXT_UNVERIFIABLE {
+            if let Ok(mut cd) = self.shared.cooldown.lock() {
+                cd.insert(host, Instant::now() + COOLDOWN);
+            }
+        }
+        if outcome.cacheable {
+            if let Ok(mut c) = self.shared.cache.lock() {
+                c.insert(key, (outcome.clone(), Instant::now() + CACHE_TTL));
+            }
+        }
+    }
+
+    async fn check_one_budgeted(
+        &self,
+        url: &str,
+        pwd: Option<&str>,
+        per_req_timeout: Duration,
+    ) -> Option<CheckState> {
+        let share = crate::pan::parse_share(url);
+        let kind = share.kind;
+        let share_id = share.share_id;
+        if !is_implemented(kind) || share_id.is_empty() {
+            return None;
+        }
+        let passcode: Option<String> = pwd.map(|s| s.to_string()).or(share.pwd_in_url);
+        let key = CacheKey {
+            policy: self.policy(),
+            url: url.trim().to_string(),
+            password: passcode.as_deref().unwrap_or("").to_string(),
+        };
+        if let Some(outcome) = self.cached_outcome(&key) {
+            return Some(outcome.state);
+        }
+        let host = CooldownKey { policy: self.policy(), host: host_of(url.trim()) };
+        if self.in_cooldown(&host) {
+            return Some(CheckState::Uncertain);
+        }
+        let _permit = self.shared.sem.clone().acquire_owned().await.ok()?;
+        if let Some(outcome) = self.cached_outcome(&key) {
+            return Some(outcome.state);
+        }
+        if self.in_cooldown(&host) {
+            return Some(CheckState::Uncertain);
+        }
+        let outcome = tokio::time::timeout(
+            per_req_timeout,
+            self.probe_implemented(kind, &share_id, passcode.as_deref()),
+        )
+        .await
+        .ok()?;
+        self.record_outcome(key, host, &outcome);
+        Some(outcome.state)
+    }
+
     /// 单条预检（分类 → 缓存 → 冷却 → 分发）
     pub(crate) async fn check_one(&self, url: &str, pwd: Option<&str>) -> (CheckOutcome, PanKind, String) {
         let share = crate::pan::parse_share(url);
         let kind = share.kind;
         let share_id = share.share_id.clone();
         // 提取码：调用方显式给的 > URL/正文里抓的
-        let pwd_owned: Option<String> = pwd.map(|s| s.to_string()).or(share.pwd_in_url);
+        let passcode: Option<String> = pwd.map(|s| s.to_string()).or(share.pwd_in_url);
         // 同一链接补提取码后必须重新检查，不能沿用无码时的 locked 缓存。
         let key = CacheKey {
             policy: self.policy(),
             url: url.trim().to_string(),
-            password: pwd_owned.as_deref().unwrap_or("").to_string(),
+            password: passcode.as_deref().unwrap_or("").to_string(),
         };
 
         // ① 分类层第一刀：**不是分享链接**（认不出网盘）⇒ bad + 链接格式无效（hp0.d）
@@ -543,63 +726,27 @@ impl PanChecker {
             return (CheckOutcome::new(CheckState::Bad, TEXT_INVALID), kind, share_id);
         }
         // ④ 缓存（写也在本层：调用方走 check() 批层或直接 check_one 语义一致）
-        if let Ok(mut c) = self.shared.cache.lock() {
-            let now = Instant::now();
-            c.retain(|key, (_, until)| {
-                *until > now && key.policy.as_ref().is_none_or(PolicyNamespace::is_current)
-            });
-            if let Some((outcome, until)) = c.get(&key) {
-                if *until > Instant::now() {
-                    return (outcome.clone(), kind, share_id);
-                }
-            }
+        if let Some(outcome) = self.cached_outcome(&key) {
+            return (outcome, kind, share_id);
         }
         // ⑤ 该 host 冷却中 ⇒ 直接 uncertain（退避，不是硬重试）
         let host = CooldownKey { policy: self.policy(), host: host_of(url.trim()) };
-        if let Ok(mut cd) = self.shared.cooldown.lock() {
-            let now = Instant::now();
-            cd.retain(|key, until| {
-                *until > now && key.policy.as_ref().is_none_or(PolicyNamespace::is_current)
-            });
-            if let Some(until) = cd.get(&host) {
-                if *until > Instant::now() {
-                    return (
-                        CheckOutcome::new(CheckState::Uncertain, TEXT_UNVERIFIABLE),
-                        kind,
-                        share_id,
-                    );
-                }
-            }
+        if self.in_cooldown(&host) {
+            return (
+                CheckOutcome::new(CheckState::Uncertain, TEXT_UNVERIFIABLE),
+                kind,
+                share_id,
+            );
         }
         // ⑥ 分发（unsupported 的盘不发请求）
         let outcome = match kind {
             PanKind::Quark | PanKind::Uc | PanKind::Baidu | PanKind::Aliyun | PanKind::Xunlei => {
                 let _permit = self.shared.sem.clone().acquire_owned().await;
-                let out = match kind {
-                    PanKind::Quark => self.check_quark(&share_id, pwd_owned.as_deref()).await,
-                    PanKind::Uc => self.check_uc(&share_id, pwd_owned.as_deref()).await,
-                    PanKind::Baidu => self.check_baidu(&share_id, pwd_owned.as_deref()).await,
-                    PanKind::Aliyun => self.check_aliyun(&share_id).await,
-                    PanKind::Xunlei => self.check_xunlei(&share_id, pwd_owned.as_deref()).await,
-                    _ => unreachable!("外层 match 已收窄"),
-                };
-                // 风控/签名被拒（unverifiable）⇒ 该 host 进冷却
-                if out.state == CheckState::Uncertain && out.summary == TEXT_UNVERIFIABLE
-                    && self.policy_is_current()
-                {
-                    if let Ok(mut cd) = self.shared.cooldown.lock() {
-                        cd.insert(host, Instant::now() + COOLDOWN);
-                    }
-                }
-                out
+                self.probe_implemented(kind, &share_id, passcode.as_deref()).await
             }
             _ => unreachable!("② 已拦截未接入的盘"),
         };
-        if outcome.cacheable && self.policy_is_current() {
-            if let Ok(mut c) = self.shared.cache.lock() {
-                c.insert(key, (outcome.clone(), Instant::now() + CACHE_TTL));
-            }
-        }
+        self.record_outcome(key, host, &outcome);
         (outcome, kind, share_id)
     }
 
@@ -935,6 +1082,79 @@ fn xunlei_verdict(v: &Value) -> CheckOutcome {
 /// 的端点在参考实现里被字符串加密，如实不做——不许猜）
 fn is_implemented(kind: PanKind) -> bool {
     matches!(kind, PanKind::Quark | PanKind::Uc | PanKind::Baidu | PanKind::Aliyun | PanKind::Xunlei)
+}
+
+fn is_http_url(text: &str) -> bool {
+    text.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || text.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+}
+
+fn collect_fast_check_candidates(urls: &[String]) -> Vec<String> {
+    let mut candidates = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in urls {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let share = crate::pan::parse_share(trimmed);
+        if !is_implemented(share.kind) || share.share_id.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_string()) {
+            candidates.push(trimmed.to_string());
+            if candidates.len() >= MAX_FAST_CHECK_URLS {
+                break;
+            }
+        }
+    }
+    candidates
+}
+
+pub fn extract_share_url_from_item_id(id: &str) -> Option<String> {
+    let trimmed = id.trim();
+    let candidate = if is_http_url(trimmed) {
+        trimmed.to_string()
+    } else {
+        let payload = trimmed
+            .strip_prefix("pansou:")
+            .or_else(|| trimmed.strip_prefix("mipansou:"))
+            .or_else(|| trimmed.strip_prefix("juheso:"))?;
+        let arr: Vec<Value> = serde_json::from_str(payload).ok()?;
+        let first = arr.first()?.as_str()?.trim();
+        if !is_http_url(first) {
+            return None;
+        }
+        first.to_string()
+    };
+    let share = crate::pan::parse_share(&candidate);
+    if share.kind == PanKind::Unknown || share.share_id.is_empty() {
+        return None;
+    }
+    Some(candidate)
+}
+
+pub async fn check_share_urls_fast(
+    routing: Option<&crate::csp::pan_episode_select::PanRouting>,
+    urls: &[String],
+    per_req_timeout: Duration,
+    total_budget: Duration,
+) -> HashMap<String, CheckState> {
+    if urls.is_empty() || per_req_timeout.is_zero() || total_budget.is_zero() {
+        return HashMap::new();
+    }
+    if collect_fast_check_candidates(urls).is_empty() {
+        return HashMap::new();
+    }
+    let checker = global_checker();
+    let checker = match routing {
+        Some((proxy, provider)) => match checker.for_share_operation(proxy.clone(), provider) {
+            Ok(c) => c,
+            Err(_) => return HashMap::new(),
+        },
+        None => checker.clone(),
+    };
+    checker.check_urls_with_budget(urls, per_req_timeout, total_budget).await
 }
 
 /// 从 URL 取 host（小写、不含端口；与 pan.rs::host_of 同判据，此处私有小抄）
@@ -1786,5 +2006,206 @@ mod tests {
         let v2 = command_check(&items2).await.unwrap();
         assert_eq!(v2["truncated"], 0);
         assert_eq!(v2["results"].as_array().unwrap().len(), MAX_CHECK_ITEMS);
+    }
+
+    #[test]
+    fn extract_share_url_from_item_id_supports_qupanso_and_prefixed_json() {
+        assert_eq!(
+            extract_share_url_from_item_id("https://pan.quark.cn/s/90e6692f0e25"),
+            Some("https://pan.quark.cn/s/90e6692f0e25".into())
+        );
+        assert_eq!(
+            extract_share_url_from_item_id(
+                r#"pansou:["https://pan.quark.cn/s/abc123?pwd=8x2k","三体","quark"]"#
+            ),
+            Some("https://pan.quark.cn/s/abc123?pwd=8x2k".into())
+        );
+        assert_eq!(
+            extract_share_url_from_item_id(
+                r#"mipansou:["https://drive.uc.cn/s/uc999","标题","uc"]"#
+            ),
+            Some("https://drive.uc.cn/s/uc999".into())
+        );
+        assert_eq!(
+            extract_share_url_from_item_id(
+                r#"juheso:["https://pan.baidu.com/s/1AbCd","标题","baidu"]"#
+            ),
+            Some("https://pan.baidu.com/s/1AbCd".into())
+        );
+        // 非网盘 URL / 非法 JSON / 普通条目 id 一律返回 None
+        assert_eq!(extract_share_url_from_item_id("https://example.com/detail/1"), None);
+        assert_eq!(extract_share_url_from_item_id("https://pan.quark.cn/"), None);
+        assert_eq!(extract_share_url_from_item_id("pansou:not-json"), None);
+        assert_eq!(extract_share_url_from_item_id("pansou:[]"), None);
+        assert_eq!(extract_share_url_from_item_id("12345"), None);
+    }
+
+    #[test]
+    fn is_dead_upstream_text_distinguishes_dead_from_auth_and_transient() {
+        assert!(is_dead_upstream_text("网盘链接无效：链接失效"));
+        assert!(is_dead_upstream_text("分享已过期"));
+        assert!(is_dead_upstream_text("该分享已被取消"));
+        assert!(is_dead_upstream_text("分享因违规审核未通过"));
+        assert!(is_dead_upstream_text("分享链接不存在"));
+        assert!(is_dead_upstream_text("分享已被删除"));
+
+        assert!(!is_dead_upstream_text("登录已过期，请重新登录"));
+        assert!(!is_dead_upstream_text("NEED_LOGIN:quark|未登录夸克账号"));
+        assert!(!is_dead_upstream_text("token 已失效"));
+        assert!(!is_dead_upstream_text("请求超时"));
+        assert!(!is_dead_upstream_text("请输入提取码"));
+        assert!(!is_dead_upstream_text("请求过于频繁，分享已过期"));
+    }
+
+    #[tokio::test]
+    async fn check_urls_with_budget_dedups_caps_15_skips_unsupported_and_caches_token_dead() {
+        use axum::response::IntoResponse;
+        let token_hits = Arc::new(AtomicUsize::new(0));
+        let detail_hits = Arc::new(AtomicUsize::new(0));
+        let th = token_hits.clone();
+        let dh = detail_hits.clone();
+        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let th = th.clone();
+            let dh = dh.clone();
+            async move {
+                let path = req.uri().path().to_string();
+                if path.contains("/qpage/") {
+                    return "page".into_response();
+                }
+                if path.contains("/qtoken") {
+                    th.fetch_add(1, Ordering::SeqCst);
+                    let body = axum::body::to_bytes(req.into_body(), 4096).await.unwrap();
+                    let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    let id = v["pwd_id"].as_str().unwrap_or("");
+                    if id.starts_with("dead") {
+                        return r#"{"status":41003,"message":"分享已过期"}"#.into_response();
+                    }
+                    if id.starts_with("lock") {
+                        return r#"{"status":41009,"message":"需要提取码"}"#.into_response();
+                    }
+                    return QTOKEN_OK.into_response();
+                }
+                if path.contains("/qdetail") {
+                    dh.fetch_add(1, Ordering::SeqCst);
+                    return QDETAIL_OK.into_response();
+                }
+                axum::http::StatusCode::NOT_FOUND.into_response()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let checker = PanChecker::with_endpoints(endpoints_at(&base));
+
+        // 前 4 条未实现/无效链接不占 15 条额度，重复项也不占额度
+        let mut urls = vec![
+            "https://115.com/s/skip1".to_string(),
+            "https://www.123pan.com/s/skip2".to_string(),
+            "https://example.com/not-pan".to_string(),
+            "https://pan.quark.cn/s/dead0".to_string(),
+            "https://pan.quark.cn/s/dead0".to_string(),
+            "https://pan.quark.cn/s/lock1".to_string(),
+        ];
+        for i in 2..18 {
+            urls.push(format!("https://pan.quark.cn/s/dead{i}"));
+        }
+
+        let res = checker
+            .check_urls_with_budget(&urls, Duration::from_secs(3), Duration::from_secs(5))
+            .await;
+        assert_eq!(res.len(), MAX_FAST_CHECK_URLS);
+        assert_eq!(res.get("https://pan.quark.cn/s/dead0"), Some(&CheckState::Bad));
+        assert_eq!(res.get("https://pan.quark.cn/s/lock1"), Some(&CheckState::Locked));
+        assert_eq!(res.get("https://pan.quark.cn/s/dead14"), Some(&CheckState::Bad));
+        assert!(!res.contains_key("https://pan.quark.cn/s/dead15"));
+        assert!(!res.contains_key("https://115.com/s/skip1"));
+        assert_eq!(detail_hits.load(Ordering::SeqCst), 0, "dead/locked 必须在 token 步短路，不请求 detail");
+
+        // 再次校验同一批 dead/locked 链接：命中 10 分钟 TTL 缓存，不再发请求
+        let hits_before = token_hits.load(Ordering::SeqCst);
+        let cached = checker
+            .check_urls_with_budget(
+                &["https://pan.quark.cn/s/dead0".into(), "https://pan.quark.cn/s/lock1".into()],
+                Duration::from_secs(3),
+                Duration::from_secs(5),
+            )
+            .await;
+        assert_eq!(cached.get("https://pan.quark.cn/s/dead0"), Some(&CheckState::Bad));
+        assert_eq!(cached.get("https://pan.quark.cn/s/lock1"), Some(&CheckState::Locked));
+        assert_eq!(token_hits.load(Ordering::SeqCst), hits_before);
+
+        // 正常有效链接走完整 detail 保持准确
+        let alive = checker
+            .check_urls_with_budget(
+                &["https://pan.quark.cn/s/alive0".into()],
+                Duration::from_secs(3),
+                Duration::from_secs(5),
+            )
+            .await;
+        assert_eq!(alive.get("https://pan.quark.cn/s/alive0"), Some(&CheckState::Ok));
+        assert_eq!(detail_hits.load(Ordering::SeqCst), 1);
+
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn check_urls_with_budget_aborts_slow_items_fail_open_and_fast_wrapper_shares_cache() {
+        use axum::response::IntoResponse;
+        let token_hits = Arc::new(AtomicUsize::new(0));
+        let th = token_hits.clone();
+        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let th = th.clone();
+            async move {
+                let path = req.uri().path().to_string();
+                if path.contains("/qpage/") {
+                    if path.contains("slow") {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                    return "page".into_response();
+                }
+                if path.contains("/qtoken") {
+                    th.fetch_add(1, Ordering::SeqCst);
+                    return r#"{"status":41003,"message":"分享已过期"}"#.into_response();
+                }
+                axum::http::StatusCode::NOT_FOUND.into_response()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let checker = Box::leak(Box::new(PanChecker::with_endpoints(endpoints_at(&base))));
+        let _override = override_global_checker_for_tests(checker);
+
+        let started = Instant::now();
+        let urls = vec![
+            "https://pan.quark.cn/s/fastdead".to_string(),
+            "https://pan.quark.cn/s/slowhang".to_string(),
+        ];
+        let res = check_share_urls_fast(
+            None,
+            &urls,
+            Duration::from_millis(200),
+            Duration::from_millis(350),
+        )
+        .await;
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(res.get("https://pan.quark.cn/s/fastdead"), Some(&CheckState::Bad));
+        assert!(!res.contains_key("https://pan.quark.cn/s/slowhang"), "超时项不入 map，调用方按 fail-open 保留");
+
+        // 进程级共享缓存复用验证
+        let before = token_hits.load(Ordering::SeqCst);
+        let res2 = check_share_urls_fast(
+            None,
+            &["https://pan.quark.cn/s/fastdead".to_string()],
+            Duration::from_secs(1),
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(res2.get("https://pan.quark.cn/s/fastdead"), Some(&CheckState::Bad));
+        assert_eq!(token_hits.load(Ordering::SeqCst), before);
+
+        server.abort();
+        let _ = server.await;
     }
 }

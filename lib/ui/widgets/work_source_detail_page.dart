@@ -224,6 +224,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   int _arrivalCounter = 0;
   int _searchEpoch = 0;
   int _detailEpoch = 0;
+  int _candidateEpoch = 0;
   bool _disposed = false;
 
   String? _selectedKey;
@@ -232,7 +233,9 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   MediaDetail? _selectedDetail;
   List<_LineOption> _lines = const <_LineOption>[];
   String? _selectedLineKey;
+  String? _manualLinePickedKey;
   List<Episode> _episodes = const <Episode>[];
+  Map<String, List<Episode>> _extraLineEpisodes = const <String, List<Episode>>{};
 
   bool _synopsisExpanded = false;
   bool _favorited = false;
@@ -385,6 +388,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     _disposed = true;
     _searchEpoch++;
     _detailEpoch++;
+    _candidateEpoch++;
     super.dispose();
   }
 
@@ -809,13 +813,16 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       return;
     }
     final epoch = ++_detailEpoch;
+    final candidateEpoch = ++_candidateEpoch;
     setState(() {
       _selectedKey = candidate.key;
       _loadingDetail = true;
       _detailError = null;
       _lines = const <_LineOption>[];
       _selectedLineKey = null;
+      _manualLinePickedKey = null;
       _episodes = const <Episode>[];
+      _extraLineEpisodes = const <String, List<Episode>>{};
     });
 
     MediaDetail detail;
@@ -855,6 +862,18 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       line: firstLine,
       epoch: epoch,
     );
+
+    if (_disposed || !mounted || candidateEpoch != _candidateEpoch) return;
+    if (lines.length >= 2) {
+      unawaited(
+        _prefetchOtherLinesForProbe(
+          candidate: candidate,
+          detail: detail,
+          lines: lines,
+          candidateEpoch: candidateEpoch,
+        ),
+      );
+    }
   }
 
   List<_LineOption> _buildLines(MediaDetail detail) {
@@ -906,61 +925,259 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     return const <_LineOption>[];
   }
 
+  String _probeFlagForLine(
+    _DetailSourceCandidate candidate,
+    MediaDetail detail,
+    _LineOption line,
+  ) {
+    final explicitFlag = line.flag?.trim() ?? '';
+    if (explicitFlag.isNotEmpty) return explicitFlag;
+    final code = line.sourceCode?.trim() ?? '';
+    final label = line.label.trim();
+    if (code.isNotEmpty) {
+      var hasCodeMatch = false;
+      var hasLabelMatch = false;
+      for (final ep in detail.episodes) {
+        if (ep.id.trim().isEmpty) continue;
+        final epFlag = ep.flag?.trim() ?? '';
+        if (epFlag.isEmpty) continue;
+        if (epFlag == code) {
+          hasCodeMatch = true;
+          break;
+        }
+        if (label.isNotEmpty && epFlag == label) {
+          hasLabelMatch = true;
+        }
+      }
+      if (hasCodeMatch) return code;
+      if (hasLabelMatch) return label;
+
+      final cached = _episodesCache['${candidate.key}|$code'];
+      if (cached != null && cached.isNotEmpty) {
+        for (final ep in cached) {
+          final epFlag = ep.flag?.trim() ?? '';
+          if (epFlag.isNotEmpty) return epFlag;
+        }
+      }
+      return code;
+    }
+    return label;
+  }
+
+  List<Episode>? _resolveInlineOrCachedEpisodes(
+    _DetailSourceCandidate candidate,
+    MediaDetail detail,
+    _LineOption? line,
+  ) {
+    if (line == null) {
+      return detail.episodes
+          .where((e) => e.id.trim().isNotEmpty)
+          .toList(growable: false);
+    }
+    if (line.flag != null) {
+      final targetFlag = line.flag!.trim();
+      return detail.episodes
+          .where(
+            (e) => e.id.trim().isNotEmpty && e.flag?.trim() == targetFlag,
+          )
+          .toList(growable: false);
+    }
+    if (line.sourceCode != null) {
+      final code = line.sourceCode!.trim();
+      final label = line.label.trim();
+      final cacheKey = '${candidate.key}|$code';
+      final cachedEps = _episodesCache[cacheKey];
+      if (cachedEps != null) return cachedEps;
+      final inlineMatched = detail.episodes
+          .where(
+            (e) =>
+                e.id.trim().isNotEmpty &&
+                (e.flag?.trim() == code ||
+                    (label.isNotEmpty && e.flag?.trim() == label)),
+          )
+          .toList(growable: false);
+      if (inlineMatched.isNotEmpty) {
+        _episodesCache[cacheKey] = inlineMatched;
+        return inlineMatched;
+      }
+      if (detail.episodes.isNotEmpty && _lines.length == 1) {
+        final all = detail.episodes
+            .where((e) => e.id.trim().isNotEmpty)
+            .toList(growable: false);
+        _episodesCache[cacheKey] = all;
+        return all;
+      }
+      return null;
+    }
+    return detail.episodes
+        .where((e) => e.id.trim().isNotEmpty)
+        .toList(growable: false);
+  }
+
+  Map<String, List<Episode>> _buildExtraLineEpisodes(
+    _DetailSourceCandidate candidate,
+    MediaDetail detail,
+    List<_LineOption> lines,
+  ) {
+    final merged = <String, List<Episode>>{};
+    for (final line in lines.take(6)) {
+      final code = line.sourceCode?.trim();
+      if (code == null || code.isEmpty) continue;
+      final cached = _episodesCache['${candidate.key}|$code'];
+      if (cached == null || cached.isEmpty) continue;
+      final flag = _probeFlagForLine(candidate, detail, line);
+      if (flag.isEmpty) continue;
+      merged[flag] = cached;
+    }
+    return merged.isEmpty ? const <String, List<Episode>>{} : merged;
+  }
+
+  Future<void> _prefetchOtherLinesForProbe({
+    required _DetailSourceCandidate candidate,
+    required MediaDetail detail,
+    required List<_LineOption> lines,
+    required int candidateEpoch,
+  }) async {
+    if (lines.length < 2) return;
+
+    final inlineFlags = <String>{};
+    for (final ep in detail.episodes) {
+      final flag = ep.flag?.trim() ?? '';
+      if (flag.isNotEmpty && ep.id.trim().isNotEmpty) {
+        inlineFlags.add(flag);
+      }
+    }
+    if (inlineFlags.length >= 2) return;
+
+    final toFetch = <_LineOption>[];
+    for (final line in lines.take(6)) {
+      final code = line.sourceCode?.trim() ?? '';
+      if (code.isEmpty) continue;
+      final cacheKey = '${candidate.key}|$code';
+      if (_episodesCache.containsKey(cacheKey)) continue;
+      final inlineMatched = _resolveInlineOrCachedEpisodes(
+        candidate,
+        detail,
+        line,
+      );
+      if (inlineMatched != null && inlineMatched.isNotEmpty) continue;
+      toFetch.add(line);
+    }
+
+    if (toFetch.isNotEmpty) {
+      await Future.wait([
+        for (final line in toFetch)
+          () async {
+            final code = line.sourceCode!.trim();
+            final cacheKey = '${candidate.key}|$code';
+            try {
+              final fetched = await widget.resolver.fetchEpisodes(
+                candidate.provider,
+                candidate.mediaId,
+                code,
+              );
+              final nonEmpty = fetched
+                  .where((e) => e.id.trim().isNotEmpty)
+                  .toList(growable: false);
+              if (nonEmpty.isNotEmpty) {
+                _episodesCache[cacheKey] = nonEmpty;
+              }
+            } catch (_) {
+              // Ignore individual background prefetch failure.
+            }
+          }(),
+      ]);
+    }
+
+    if (_disposed || !mounted || candidateEpoch != _candidateEpoch) return;
+    final merged = _buildExtraLineEpisodes(candidate, detail, lines);
+    if (merged.length >= 2) {
+      setState(() {
+        _extraLineEpisodes = merged;
+      });
+    }
+  }
+
+  bool _isHistoryLockedOnCandidate(
+    _DetailSourceCandidate candidate,
+    MediaDetail detail,
+  ) {
+    final progress = _matchedProgress;
+    if (progress == null) return false;
+    final wantId = progress.episodeId?.trim() ?? '';
+    if (wantId.isEmpty) return false;
+    if (progress.provider.trim() != candidate.provider ||
+        progress.nativeId.trim() != candidate.mediaId) {
+      return false;
+    }
+    if (_episodes.any((e) => e.id.trim() == wantId)) return true;
+    return detail.episodes.any((e) => e.id.trim() == wantId);
+  }
+
+  void _handleLineQualitySnapshot(LineQualitySnapshot snapshot) {
+    if (_disposed || !mounted || _loadingDetail) return;
+    if (_manualLinePickedKey != null) return;
+    final candidate = _selectedCandidate;
+    final detail = _selectedDetail;
+    if (candidate == null || detail == null || _lines.length < 2) return;
+    if (!snapshot.hasMeasuredHeight) return;
+    if (_isHistoryLockedOnCandidate(candidate, detail)) return;
+
+    final sorted = snapshot.sorted(
+      _lines,
+      (line) => _probeFlagForLine(candidate, detail, line),
+    );
+    if (sorted.isEmpty) return;
+    final bestLine = sorted.first;
+    if (bestLine.key == _selectedLineKey) return;
+
+    final bestReading = snapshot.readingOf(
+      _probeFlagForLine(candidate, detail, bestLine),
+    );
+    if (bestReading == null || bestReading.height <= 0) return;
+
+    final currentLine = _selectedLine;
+    if (currentLine != null) {
+      final currentReading = snapshot.readingOf(
+        _probeFlagForLine(candidate, detail, currentLine),
+      );
+      if (currentReading != null) {
+        final betterHeight = bestReading.height > currentReading.height;
+        final sameHeightFaster =
+            bestReading.height == currentReading.height &&
+            bestReading.latencyMs < currentReading.latencyMs;
+        if (!betterHeight && !sameHeightFaster) return;
+      }
+    }
+
+    unawaited(_selectLine(bestLine, userInitiated: false));
+  }
+
   Future<void> _loadLineEpisodes({
     required _DetailSourceCandidate candidate,
     required MediaDetail detail,
     required _LineOption? line,
     required int epoch,
   }) async {
+    final syncResolved = _resolveInlineOrCachedEpisodes(candidate, detail, line);
     List<Episode> resolvedEpisodes;
-    if (line == null) {
-      resolvedEpisodes = detail.episodes
-          .where((e) => e.id.trim().isNotEmpty)
-          .toList(growable: false);
-    } else if (line.flag != null) {
-      resolvedEpisodes = detail.episodes
-          .where(
-            (e) =>
-                e.id.trim().isNotEmpty && e.flag?.trim() == line.flag!.trim(),
-          )
-          .toList(growable: false);
-    } else if (line.sourceCode != null) {
-      final code = line.sourceCode!;
+    if (syncResolved != null) {
+      resolvedEpisodes = syncResolved;
+    } else if (line?.sourceCode != null) {
+      final code = line!.sourceCode!.trim();
       final cacheKey = '${candidate.key}|$code';
-      final cachedEps = _episodesCache[cacheKey];
-      if (cachedEps != null) {
-        resolvedEpisodes = cachedEps;
-      } else {
-        final inlineMatched = detail.episodes
-            .where(
-              (e) =>
-                  e.id.trim().isNotEmpty &&
-                  (e.flag?.trim() == code || e.flag?.trim() == line.label),
-            )
+      try {
+        final fetched = await widget.resolver.fetchEpisodes(
+          candidate.provider,
+          candidate.mediaId,
+          code,
+        );
+        resolvedEpisodes = fetched
+            .where((e) => e.id.trim().isNotEmpty)
             .toList(growable: false);
-        if (inlineMatched.isNotEmpty) {
-          resolvedEpisodes = inlineMatched;
-          _episodesCache[cacheKey] = resolvedEpisodes;
-        } else if (detail.episodes.isNotEmpty && _lines.length == 1) {
-          resolvedEpisodes = detail.episodes
-              .where((e) => e.id.trim().isNotEmpty)
-              .toList(growable: false);
-          _episodesCache[cacheKey] = resolvedEpisodes;
-        } else {
-          try {
-            final fetched = await widget.resolver.fetchEpisodes(
-              candidate.provider,
-              candidate.mediaId,
-              code,
-            );
-            resolvedEpisodes = fetched
-                .where((e) => e.id.trim().isNotEmpty)
-                .toList(growable: false);
-            _episodesCache[cacheKey] = resolvedEpisodes;
-          } catch (_) {
-            resolvedEpisodes = const <Episode>[];
-          }
-        }
+        _episodesCache[cacheKey] = resolvedEpisodes;
+      } catch (_) {
+        resolvedEpisodes = const <Episode>[];
       }
     } else {
       resolvedEpisodes = detail.episodes
@@ -969,17 +1186,39 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     }
 
     if (_disposed || !mounted || epoch != _detailEpoch) return;
+    final mergedExtra = _buildExtraLineEpisodes(candidate, detail, _lines);
     setState(() {
       _episodes = resolvedEpisodes;
+      if (mergedExtra.length >= 2) {
+        _extraLineEpisodes = mergedExtra;
+      }
       _loadingDetail = false;
       _detailError = resolvedEpisodes.isEmpty ? '当前线路暂无可播剧集' : null;
     });
   }
 
-  Future<void> _selectLine(_LineOption line) async {
+  Future<void> _selectLine(
+    _LineOption line, {
+    bool userInitiated = true,
+  }) async {
     final candidate = _selectedCandidate;
     final detail = _selectedDetail;
-    if (candidate == null || detail == null || _selectedLineKey == line.key) {
+    if (candidate == null || detail == null) return;
+    if (userInitiated) {
+      _manualLinePickedKey = line.key;
+    }
+    if (_selectedLineKey == line.key) {
+      return;
+    }
+    final syncEpisodes = _resolveInlineOrCachedEpisodes(candidate, detail, line);
+    if (syncEpisodes != null) {
+      ++_detailEpoch;
+      setState(() {
+        _selectedLineKey = line.key;
+        _episodes = syncEpisodes;
+        _loadingDetail = false;
+        _detailError = syncEpisodes.isEmpty ? '当前线路暂无可播剧集' : null;
+      });
       return;
     }
     final epoch = ++_detailEpoch;
@@ -2056,21 +2295,28 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
             provider: candidate.provider,
             contentId: candidate.mediaId,
             episodes: detail.episodes,
+            extraLineEpisodes: _extraLineEpisodes,
             current: _loadingDetail || _episodes.isEmpty
                 ? null
                 : _episodes[watchedIdx ?? 0],
+            onSnapshot: _handleLineQualitySnapshot,
             builder: (context, quality) => SingleChildScrollView(
               key: const ValueKey<String>('work-detail-lines-bar'),
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  for (final line in quality.sorted(_lines, (l) => l.lineCode))
+                  for (final line in quality.sorted(
+                    _lines,
+                    (l) => _probeFlagForLine(candidate, detail, l),
+                  ))
                     Padding(
                       key: ValueKey(line.key),
                       padding: const EdgeInsets.only(right: Sp.x2),
                       child: _buildLinePill(
                         line: line,
-                        quality: quality.label(line.lineCode),
+                        quality: quality.label(
+                          _probeFlagForLine(candidate, detail, line),
+                        ),
                         selected: line.key == _selectedLineKey,
                         colors: colors,
                       ),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -10,6 +11,7 @@ import 'package:sourin_spike/core/source_origin_display.dart';
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/widgets/line_quality_builder.dart';
 import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 import 'package:sourin_spike/ui/widgets/source_origin_badge.dart';
 import 'package:sourin_spike/ui/widgets/source_pan_badge.dart';
@@ -43,9 +45,13 @@ void main() {
     SourceAvailabilityStore.clear();
     DoubanAutoPlayResolver.debugResetRunners();
     WorkSourceDetailPage.debugResetRunners();
+    LineQualityBuilder.debugProbeRunner = null;
+    LineQualityBuilder.debugClearCache();
   });
 
   tearDown(() {
+    LineQualityBuilder.debugProbeRunner = null;
+    LineQualityBuilder.debugClearCache();
     WorkSourceDetailPage.debugResetRunners();
     DoubanAutoPlayResolver.debugResetRunners();
     SourceOriginRegistry.debugReset();
@@ -724,6 +730,298 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('共 1 个可用源'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('6. 多线路源详情页自动探测画质（兼容 label/flag 映射）、自动切换最高 4K 线路并直播 4K', (
+    tester,
+  ) async {
+    LineQualityBuilder.debugProbeRunner = (provider, contentId, lines) async {
+      expect(provider, 'csp-multi');
+      expect(contentId, '901');
+      expect(lines, {'R蓝光': 'ep-r-1', 'B超高清': 'ep-b-1', '高清4k': 'ep-4k-1'});
+      return const {
+        'R蓝光': (height: 720, declared: false, latencyMs: 60),
+        'B超高清': (height: 1080, declared: false, latencyMs: 90),
+        '高清4k': (height: 2160, declared: false, latencyMs: 110),
+      };
+    };
+
+    final played = <DoubanAutoPlayMatch>[];
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async => MediaDetail(
+        id: '$provider:$id',
+        title: '沙丘2',
+        sources: const [
+          PlaySource(code: 'src_r', title: 'R蓝光'),
+          PlaySource(code: 'src_b', title: 'B超高清'),
+          PlaySource(code: 'src_4k', title: '高清4k'),
+        ],
+        episodes: const [
+          Episode(id: 'ep-r-1', title: '第1集', index: 1, flag: 'R蓝光'),
+          Episode(id: 'ep-b-1', title: '第1集', index: 1, flag: 'B超高清'),
+          Episode(id: 'ep-4k-1', title: '第1集', index: 1, flag: '高清4k'),
+        ],
+      ),
+    );
+
+    await tester.pumpWidget(
+      _host(
+        WorkSourceDetailPage(
+          item: const MediaItem(
+            id: 'csp-multi:901',
+            provider: 'csp-multi',
+            title: '沙丘2',
+          ),
+          preferProvider: 'csp-multi',
+          resolver: resolver,
+          historyRunner: ({limit = 100}) async => const [],
+          favoritesRunner: () async => const [],
+          providerNameRunner: (id) async => '多线影视源',
+          searchRunner: (_, onEvent) async {
+            onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+          },
+          onPlayEpisode: played.add,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 线路 pill 展示探测清晰度并按分辨率排序（4K 在最前）
+    expect(find.text('高清4k · 4K'), findsOneWidget);
+    expect(find.text('B超高清 · 1080P'), findsOneWidget);
+    expect(find.text('R蓝光 · 720P'), findsOneWidget);
+
+    final k4Left = tester.getTopLeft(
+      find.byKey(const ValueKey<String>('work-detail-line-src:src_4k')),
+    ).dx;
+    final bLeft = tester.getTopLeft(
+      find.byKey(const ValueKey<String>('work-detail-line-src:src_b')),
+    ).dx;
+    final rLeft = tester.getTopLeft(
+      find.byKey(const ValueKey<String>('work-detail-line-src:src_r')),
+    ).dx;
+    expect(k4Left, lessThan(bLeft));
+    expect(bLeft, lessThan(rLeft));
+
+    // 自动选中 4K 线路，点击立即播放直播 4K 条目
+    await tester.tap(
+      find.byKey(const ValueKey<String>('work-detail-primary-play')),
+    );
+    await tester.pumpAndSettle();
+    expect(played.length, 1);
+    expect(played.single.episodeId, 'ep-4k-1');
+    expect(played.single.sourceCode, 'src_4k');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('7. 按需拉取线路剧集的多线路源在后台预取其余线路并触发探测与自动优选 4K', (
+    tester,
+  ) async {
+    final fetchedCodes = <String>[];
+    LineQualityBuilder.debugProbeRunner = (provider, contentId, lines) async {
+      expect(lines.keys.toSet(), {'line1', 'line2', 'line3'});
+      return const {
+        'line1': (height: 720, declared: false, latencyMs: 70),
+        'line2': (height: 1080, declared: false, latencyMs: 90),
+        'line3': (height: 2160, declared: false, latencyMs: 120),
+      };
+    };
+
+    final played = <DoubanAutoPlayMatch>[];
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async => MediaDetail(
+        id: '$provider:$id',
+        title: '三体动画',
+        sources: const [
+          PlaySource(code: 'line1', title: '默认线路', count: 2),
+          PlaySource(code: 'line2', title: '高清线路', count: 2),
+          PlaySource(code: 'line3', title: '4K臻彩', count: 2),
+        ],
+      ),
+      episodesRunner: (provider, id, code) async {
+        fetchedCodes.add(code);
+        return [
+          Episode(id: '$code-ep1', title: '第1集', index: 1, flag: code),
+          Episode(id: '$code-ep2', title: '第2集', index: 2, flag: code),
+        ];
+      },
+    );
+
+    await tester.pumpWidget(
+      _host(
+        WorkSourceDetailPage(
+          item: const MediaItem(
+            id: 'csp-lazy:404',
+            provider: 'csp-lazy',
+            title: '三体动画',
+          ),
+          preferProvider: 'csp-lazy',
+          resolver: resolver,
+          historyRunner: ({limit = 100}) async => const [],
+          favoritesRunner: () async => const [],
+          providerNameRunner: (id) async => '分页多线源',
+          searchRunner: (_, onEvent) async {
+            onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+          },
+          onPlayEpisode: played.add,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(fetchedCodes.toSet(), {'line1', 'line2', 'line3'});
+    expect(find.text('4K臻彩 (2) · 4K'), findsOneWidget);
+    expect(find.text('高清线路 (2) · 1080P'), findsOneWidget);
+    expect(find.text('默认线路 (2) · 720P'), findsOneWidget);
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('work-detail-primary-play')),
+    );
+    await tester.pumpAndSettle();
+    expect(played.length, 1);
+    expect(played.single.episodeId, 'line3-ep1');
+    expect(played.single.sourceCode, 'line3');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('8. 用户手动切换线路后不被后续探测结果覆盖', (tester) async {
+    final probeCompleter = Completer<Map<String, LineQualityReading>>();
+    LineQualityBuilder.debugProbeRunner = (_, _, _) => probeCompleter.future;
+
+    final played = <DoubanAutoPlayMatch>[];
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async => MediaDetail(
+        id: '$provider:$id',
+        title: '流浪地球',
+        episodes: const [
+          Episode(id: 'ep-a-1', title: '正片', index: 1, flag: 'lineA'),
+          Episode(id: 'ep-b-1', title: '正片', index: 1, flag: 'lineB'),
+          Episode(id: 'ep-c-1', title: '正片', index: 1, flag: 'lineC'),
+        ],
+      ),
+    );
+
+    await tester.pumpWidget(
+      _host(
+        WorkSourceDetailPage(
+          item: const MediaItem(
+            id: 'csp-manual:77',
+            provider: 'csp-manual',
+            title: '流浪地球',
+          ),
+          preferProvider: 'csp-manual',
+          resolver: resolver,
+          historyRunner: ({limit = 100}) async => const [],
+          favoritesRunner: () async => const [],
+          providerNameRunner: (id) async => '测试源',
+          searchRunner: (_, onEvent) async {
+            onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+          },
+          onPlayEpisode: played.add,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 用户在探测返回前手动点击 lineB
+    await tester.tap(
+      find.byKey(const ValueKey<String>('work-detail-line-flag:lineB')),
+    );
+    await tester.pumpAndSettle();
+
+    // 探测结果返回 lineC 为 4K，不应抢走用户手动选中的 lineB
+    probeCompleter.complete(const {
+      'lineA': (height: 720, declared: false, latencyMs: 80),
+      'lineB': (height: 1080, declared: false, latencyMs: 100),
+      'lineC': (height: 2160, declared: false, latencyMs: 60),
+    });
+    await tester.pumpAndSettle();
+
+    expect(find.text('lineC (1) · 4K'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('work-detail-primary-play')),
+    );
+    await tester.pumpAndSettle();
+    expect(played.length, 1);
+    expect(played.single.episodeId, 'ep-b-1');
+    expect(played.single.sourceCode, 'lineB');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('9. 历史记录明确绑定当前源 episodeId 时不因探测结果自动切换线路', (
+    tester,
+  ) async {
+    LineQualityBuilder.debugProbeRunner = (_, _, _) async => const {
+      'lineA': (height: 720, declared: false, latencyMs: 90),
+      'lineB': (height: 2160, declared: false, latencyMs: 50),
+    };
+
+    final played = <DoubanAutoPlayMatch>[];
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async => MediaDetail(
+        id: '$provider:$id',
+        title: '漫长的季节',
+        episodes: const [
+          Episode(id: 'hist-a-1', title: '第1集', index: 1, flag: 'lineA'),
+          Episode(id: 'hist-a-2', title: '第2集', index: 2, flag: 'lineA'),
+          Episode(id: 'hist-b-1', title: '第1集', index: 1, flag: 'lineB'),
+          Episode(id: 'hist-b-2', title: '第2集', index: 2, flag: 'lineB'),
+        ],
+      ),
+    );
+
+    await tester.pumpWidget(
+      _host(
+        WorkSourceDetailPage(
+          item: const MediaItem(
+            id: 'csp-hist:55',
+            provider: 'csp-hist',
+            title: '漫长的季节',
+          ),
+          preferProvider: 'csp-hist',
+          resolver: resolver,
+          historyRunner: ({limit = 100}) async => const [
+            HistoryEntry(
+              key: 'csp-hist:55',
+              provider: 'csp-hist',
+              nativeId: '55',
+              title: '漫长的季节',
+              episodeTitle: '第2集',
+              position: 320,
+              duration: 3600,
+              watchedAt: 9000,
+            ),
+          ],
+          progressRunner: (provider, id) async => const Progress(
+            key: 'csp-hist:55:hist-a-2',
+            provider: 'csp-hist',
+            nativeId: '55',
+            title: '漫长的季节',
+            episodeId: 'hist-a-2',
+            episodeTitle: '第2集',
+            position: 325,
+            duration: 3600,
+          ),
+          favoritesRunner: () async => const [],
+          providerNameRunner: (id) async => '历史源',
+          searchRunner: (_, onEvent) async {
+            onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+          },
+          onPlayEpisode: played.add,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('work-detail-primary-play')),
+    );
+    await tester.pumpAndSettle();
+    expect(played.length, 1);
+    expect(played.single.episodeId, 'hist-a-2');
+    expect(played.single.sourceCode, 'lineA');
+    expect(played.single.fromHistory, isTrue);
     expect(tester.takeException(), isNull);
   });
 }

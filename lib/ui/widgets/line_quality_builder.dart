@@ -33,8 +33,13 @@ class LineQualitySnapshot {
   const LineQualitySnapshot(this.readings);
   final Map<String, LineQualityReading> readings;
 
+  LineQualityReading? readingOf(String flag) =>
+      readings[flag] ?? readings[flag.trim()];
+
+  bool get hasMeasuredHeight => readings.values.any((r) => r.height > 0);
+
   String? label(String flag) {
-    final value = readings[flag];
+    final value = readingOf(flag);
     if (value == null) return null;
     final size = switch (value.height) {
       2160 => '4K',
@@ -47,8 +52,8 @@ class LineQualitySnapshot {
   List<T> sorted<T>(Iterable<T> items, String Function(T) flagOf) {
     final indexed = items.indexed.toList();
     indexed.sort((a, b) {
-      final left = readings[flagOf(a.$2)];
-      final right = readings[flagOf(b.$2)];
+      final left = readingOf(flagOf(a.$2));
+      final right = readingOf(flagOf(b.$2));
       final size = (right?.height ?? 0).compareTo(left?.height ?? 0);
       if (size != 0) return size;
       final latency = (left?.latencyMs ?? 0).compareTo(right?.latencyMs ?? 0);
@@ -60,7 +65,12 @@ class LineQualitySnapshot {
 
 class _LineCache extends ChangeNotifier {
   final _entries = <_Key, _Entry>{};
-  final _pending = <_Key>{};
+  final _inFlight = <_Key, Future<void>>{};
+
+  void clear() {
+    _entries.clear();
+    _inFlight.clear();
+  }
 
   _Entry? _get(_Key key) {
     final value = _entries[key];
@@ -98,43 +108,68 @@ class _LineCache extends ChangeNotifier {
   });
 
   Future<void> request(List<_Key> keys) async {
-    if (keys.length < 2 || !SourinCore.isLoaded) return;
+    final runner = LineQualityBuilder.debugProbeRunner;
+    if (keys.length < 2 || (runner == null && !SourinCore.isLoaded)) return;
     final scope = keys.first.scope;
-    final batch = keys
-        .where((key) => _get(key) == null && _pending.add(key))
-        .toList();
-    if (batch.isEmpty) return;
-    Map<String, LineQualityReading> results;
-    try {
-      results = await SourinApi.probeLineQualities(
-        scope.provider,
-        scope.contentId,
-        {for (final key in batch) key.flag: key.episodeId},
-      );
-    } on SourinCoreException {
-      results = const {};
-    } on StateError {
-      return;
-    } finally {
-      _pending.removeAll(batch);
-    }
-    if (scope != _scope(scope.provider, scope.contentId)) return;
-    for (final key in batch) {
-      final previous = _get(key);
-      final result = results[key.flag];
-      if (previous?.decoded == true) {
-        if (result != null) {
-          _put(key, (
-            height: previous!.reading!.height,
-            declared: false,
-            latencyMs: result.latencyMs,
-          ), decoded: true);
-        }
+    final existingInFlight = <Future<void>>[];
+    final batch = <_Key>[];
+    for (final key in keys) {
+      if (_get(key) != null) continue;
+      final pending = _inFlight[key];
+      if (pending != null) {
+        existingInFlight.add(pending);
       } else {
-        _put(key, result, decoded: false);
+        batch.add(key);
       }
     }
-    notifyListeners();
+    if (batch.isNotEmpty) {
+      final completer = Completer<void>();
+      for (final key in batch) {
+        _inFlight[key] = completer.future;
+      }
+      Map<String, LineQualityReading>? results;
+      try {
+        results = await (runner ?? SourinApi.probeLineQualities)(
+          scope.provider,
+          scope.contentId,
+          {for (final key in batch) key.flag: key.episodeId},
+        );
+      } on SourinCoreException {
+        results = const {};
+      } on StateError {
+        results = null;
+      } catch (_) {
+        results = const {};
+      } finally {
+        for (final key in batch) {
+          if (identical(_inFlight[key], completer.future)) {
+            _inFlight.remove(key);
+          }
+        }
+        if (!completer.isCompleted) completer.complete();
+      }
+      if (results != null && scope == _scope(scope.provider, scope.contentId)) {
+        for (final key in batch) {
+          final previous = _get(key);
+          final result = results[key.flag];
+          if (previous?.decoded == true) {
+            if (result != null) {
+              _put(key, (
+                height: previous!.reading!.height,
+                declared: false,
+                latencyMs: result.latencyMs,
+              ), decoded: true);
+            }
+          } else {
+            _put(key, result, decoded: false);
+          }
+        }
+        notifyListeners();
+      }
+    }
+    if (existingInFlight.isNotEmpty) {
+      await Future.wait(existingInFlight);
+    }
   }
 }
 
@@ -146,15 +181,152 @@ class LineQualityBuilder extends StatefulWidget {
     required this.episodes,
     required this.current,
     required this.builder,
+    this.extraLineEpisodes,
+    this.onSnapshot,
   });
 
   final String provider;
   final String contentId;
   final List<Episode> episodes;
   final Episode? current;
+  final Map<String, List<Episode>>? extraLineEpisodes;
+  final void Function(LineQualitySnapshot snapshot)? onSnapshot;
   final Widget Function(BuildContext, LineQualitySnapshot) builder;
 
+  @visibleForTesting
+  static Future<Map<String, LineQualityReading>> Function(
+    String provider,
+    String contentId,
+    Map<String, String> lines,
+  )?
+  debugProbeRunner;
+
+  @visibleForTesting
+  static void debugClearCache() => _cache.clear();
+
   static final _cache = _LineCache();
+
+  static final _featureTitle = RegExp(
+    r'^(?:正片|电影|全\s*1\s*集|第\s*1\s*集|蓝光|超清|高清|标清|原画|国语|粤语|英语|中字|中英双字|双语|原声|无删减|加长版|导演剪辑版|HD|BD|SD|4K|2K|2160P|1440P|1080P|720P)(?:[\s._-]*(?:正片|电影|全\s*1\s*集|第\s*1\s*集|蓝光|超清|高清|标清|原画|国语|粤语|英语|中字|中英双字|双语|原声|无删减|加长版|导演剪辑版|HD|BD|SD|4K|2K|2160P|1440P|1080P|720P))*$',
+    caseSensitive: false,
+  );
+
+  static Map<String, Episode> sameEpisodeByLine({
+    required List<Episode> episodes,
+    required Episode current,
+    Map<String, List<Episode>>? extraLineEpisodes,
+  }) {
+    if (current.id.isEmpty) return const {};
+    final groups = <String, List<Episode>>{};
+    final seenIdsByFlag = <String, Set<String>>{};
+
+    void addEpisode(String rawFlag, Episode episode) {
+      final flag = rawFlag.trim();
+      if (flag.isEmpty || episode.id.isEmpty) return;
+      final seen = seenIdsByFlag.putIfAbsent(flag, () => <String>{});
+      if (seen.add(episode.id)) {
+        (groups[flag] ??= []).add(episode);
+      }
+    }
+
+    for (final episode in episodes) {
+      addEpisode(episode.flag ?? '', episode);
+    }
+    if (extraLineEpisodes != null) {
+      for (final entry in extraLineEpisodes.entries) {
+        for (final episode in entry.value) {
+          addEpisode(entry.key, episode);
+        }
+      }
+    }
+    if (groups.length < 2) return const {};
+
+    var currentFlag = current.flag?.trim() ?? '';
+    var currentLine = currentFlag.isEmpty ? null : groups[currentFlag];
+    if (currentLine == null || !currentLine.any((e) => e.id == current.id)) {
+      currentLine = null;
+      currentFlag = '';
+      for (final entry in groups.entries) {
+        if (entry.value.any((e) => e.id == current.id)) {
+          currentFlag = entry.key;
+          currentLine = entry.value;
+          break;
+        }
+      }
+    }
+    if (currentLine == null) return const {};
+
+    final feature =
+        currentLine.length == 1 && _featureTitle.hasMatch(current.title.trim());
+    final matched = <String, Episode>{};
+    for (final group in groups.entries) {
+      final line = group.value;
+      final episode = group.key == currentFlag
+          ? current
+          : feature &&
+                line.length == 1 &&
+                _featureTitle.hasMatch(line.single.title.trim())
+          ? line.single
+          : matchingEpisodeOnLine(current, line);
+      if (episode != null) {
+        matched[group.key] = episode;
+      }
+    }
+    return matched;
+  }
+
+  static List<_Key> _collectKeys({
+    required _Scope scope,
+    required List<Episode> episodes,
+    required Episode? current,
+    Map<String, List<Episode>>? extraLineEpisodes,
+  }) {
+    if (current == null ||
+        current.id.isEmpty ||
+        scope.contentId.isEmpty ||
+        scope.provider.isEmpty) {
+      return const [];
+    }
+    final matched = sameEpisodeByLine(
+      episodes: episodes,
+      current: current,
+      extraLineEpisodes: extraLineEpisodes,
+    );
+    if (matched.length < 2) return const [];
+    return [
+      for (final entry in matched.entries)
+        (scope: scope, flag: entry.key, episodeId: entry.value.id),
+    ];
+  }
+
+  static Future<LineQualitySnapshot> probeSameEpisode({
+    required String provider,
+    required String contentId,
+    required List<Episode> episodes,
+    required Episode current,
+    Map<String, List<Episode>>? extraLineEpisodes,
+    Duration? timeout,
+  }) async {
+    final scope = _scope(provider, contentId);
+    final keys = _collectKeys(
+      scope: scope,
+      episodes: episodes,
+      current: current,
+      extraLineEpisodes: extraLineEpisodes,
+    );
+    if (keys.length < 2) return const LineQualitySnapshot({});
+    final future = _cache.request(keys);
+    if (timeout != null) {
+      try {
+        await future.timeout(timeout);
+      } on TimeoutException {
+        // Return any readings already cached before timeout.
+      }
+    } else {
+      await future;
+    }
+    return _cache.snapshot(keys);
+  }
 
   static void recordDecoded({
     required String provider,
@@ -182,24 +354,61 @@ class LineQualityBuilder extends StatefulWidget {
 }
 
 class _LineQualityBuilderState extends State<LineQualityBuilder> {
-  static final _featureTitle = RegExp(
-    r'^(?:正片|电影|蓝光|超清|高清|国语|粤语|中字|中英双字|原声|HD|BD|SD|4K|2160P|1080P|720P)+$',
-    caseSensitive: false,
-  );
-
   late _Scope _identity;
   List<_Key> _keys = const [];
+  String _lastNotifiedSignature = '';
+
+  static bool _keysEqual(List<_Key> a, List<_Key> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static String _snapshotSignature(LineQualitySnapshot snapshot) {
+    final keys = snapshot.readings.keys.toList()..sort();
+    return [
+      for (final k in keys)
+        '$k:${snapshot.readings[k]!.height}:${snapshot.readings[k]!.declared}:${snapshot.readings[k]!.latencyMs}',
+    ].join('|');
+  }
 
   @override
   void initState() {
     super.initState();
-    _refresh();
+    _identity = _scope(widget.provider, widget.contentId);
+    _refresh(force: true);
+    LineQualityBuilder._cache.addListener(_onCacheChanged);
     SourceHealthStore.instance.addListener(_onConfiguration);
   }
 
   void _onConfiguration() {
     if (_identity != _scope(widget.provider, widget.contentId)) {
-      setState(_refresh);
+      setState(() => _refresh(force: true));
+    }
+  }
+
+  void _onCacheChanged() {
+    if (!mounted) return;
+    _notifySnapshotIfChanged(postFrame: false);
+  }
+
+  void _notifySnapshotIfChanged({required bool postFrame}) {
+    final callback = widget.onSnapshot;
+    if (callback == null || _keys.isEmpty) return;
+    final snapshot = LineQualityBuilder._cache.snapshot(_keys);
+    if (snapshot.readings.isEmpty) return;
+    final signature = _snapshotSignature(snapshot);
+    if (signature == _lastNotifiedSignature) return;
+    _lastNotifiedSignature = signature;
+    if (postFrame) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        widget.onSnapshot?.call(LineQualityBuilder._cache.snapshot(_keys));
+      });
+    } else {
+      callback(snapshot);
     }
   }
 
@@ -208,53 +417,35 @@ class _LineQualityBuilderState extends State<LineQualityBuilder> {
     super.didUpdateWidget(oldWidget);
     if (widget.current != oldWidget.current ||
         widget.episodes != oldWidget.episodes ||
+        widget.extraLineEpisodes != oldWidget.extraLineEpisodes ||
         _identity != _scope(widget.provider, widget.contentId)) {
       _refresh();
     }
   }
 
-  void _refresh() {
-    _identity = _scope(widget.provider, widget.contentId);
-    _keys = [];
-    final current = widget.current;
-    if (current == null ||
-        current.id.isEmpty ||
-        widget.contentId.isEmpty ||
-        widget.provider.isEmpty) {
+  void _refresh({bool force = false}) {
+    final nextIdentity = _scope(widget.provider, widget.contentId);
+    final computedKeys = LineQualityBuilder._collectKeys(
+      scope: nextIdentity,
+      episodes: widget.episodes,
+      current: widget.current,
+      extraLineEpisodes: widget.extraLineEpisodes,
+    );
+    if (!force && _identity == nextIdentity && _keysEqual(_keys, computedKeys)) {
       return;
     }
-    final groups = <String, List<Episode>>{};
-    for (final episode in widget.episodes) {
-      final flag = episode.flag?.trim() ?? '';
-      if (flag.isNotEmpty && episode.id.isNotEmpty) {
-        (groups[flag] ??= []).add(episode);
-      }
+    _identity = nextIdentity;
+    _keys = computedKeys;
+    _lastNotifiedSignature = '';
+    if (_keys.length >= 2) {
+      unawaited(LineQualityBuilder._cache.request(_keys));
+      _notifySnapshotIfChanged(postFrame: true);
     }
-    if (groups.length < 2) return;
-    final currentLine = groups[current.flag];
-    if (currentLine == null || !currentLine.any((e) => e.id == current.id)) {
-      return;
-    }
-    final feature =
-        currentLine.length == 1 && _featureTitle.hasMatch(current.title.trim());
-    for (final group in groups.entries) {
-      final line = group.value;
-      final episode = group.key == current.flag
-          ? current
-          : feature &&
-                line.length == 1 &&
-                _featureTitle.hasMatch(line.single.title.trim())
-          ? line.single
-          : matchingEpisodeOnLine(current, line);
-      if (episode != null) {
-        _keys.add((scope: _identity, flag: group.key, episodeId: episode.id));
-      }
-    }
-    unawaited(LineQualityBuilder._cache.request(_keys));
   }
 
   @override
   void dispose() {
+    LineQualityBuilder._cache.removeListener(_onCacheChanged);
     SourceHealthStore.instance.removeListener(_onConfiguration);
     super.dispose();
   }

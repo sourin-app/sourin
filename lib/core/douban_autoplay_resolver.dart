@@ -4,6 +4,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
+import '../ui/widgets/line_quality_builder.dart';
 import 'ffi.dart' show SourinCore;
 import 'provider_display.dart';
 import 'source_origin_display.dart';
@@ -53,6 +54,14 @@ typedef DoubanProgressRunner = Future<Progress?> Function(
 typedef DoubanEnabledProvidersRunner = Future<Set<String>?> Function();
 
 typedef DoubanPanAuthStatusRunner = Future<Set<String>?> Function();
+
+typedef DoubanProbeLineQualitiesRunner = Future<LineQualitySnapshot> Function({
+  required String provider,
+  required String contentId,
+  required List<Episode> episodes,
+  required Episode current,
+  Duration? timeout,
+});
 
 const Map<String, String> _kPanKindAliases = <String, String>{
   'quark': 'quark',
@@ -545,6 +554,7 @@ class DoubanAutoPlayResolver {
     this.progressRunner,
     this.enabledProvidersRunner,
     this.panAuthStatusRunner,
+    this.probeLineQualitiesRunner,
     this.initialWaitWindow = const Duration(milliseconds: 1200),
     this.probeTimeout = const Duration(seconds: 5),
     this.historyProbeTimeout = const Duration(seconds: 4),
@@ -579,6 +589,9 @@ class DoubanAutoPlayResolver {
   @visibleForTesting
   static DoubanPanAuthStatusRunner? debugPanAuthStatusRunner;
 
+  @visibleForTesting
+  static DoubanProbeLineQualitiesRunner? debugProbeLineQualitiesRunner;
+
   static const Duration _kAuthCacheTtl = Duration(seconds: 30);
   static Set<String>? _cachedPanAuthKinds;
   static DateTime? _cachedPanAuthAt;
@@ -605,6 +618,7 @@ class DoubanAutoPlayResolver {
     debugProgressRunner = null;
     debugEnabledProvidersRunner = null;
     debugPanAuthStatusRunner = null;
+    debugProbeLineQualitiesRunner = null;
     invalidatePanAuthCache();
     invalidateEnabledProvidersCache();
     WorkSearchMemoryCache.clear();
@@ -618,6 +632,7 @@ class DoubanAutoPlayResolver {
   final DoubanProgressRunner? progressRunner;
   final DoubanEnabledProvidersRunner? enabledProvidersRunner;
   final DoubanPanAuthStatusRunner? panAuthStatusRunner;
+  final DoubanProbeLineQualitiesRunner? probeLineQualitiesRunner;
   final Duration initialWaitWindow;
   final Duration probeTimeout;
   final Duration historyProbeTimeout;
@@ -626,6 +641,20 @@ class DoubanAutoPlayResolver {
   final int maxConcurrency;
   final bool useSearchCache;
   final Set<String> catalogOnlyProviderIds;
+
+  static Future<LineQualitySnapshot> _defaultProbeLineQualitiesRunner({
+    required String provider,
+    required String contentId,
+    required List<Episode> episodes,
+    required Episode current,
+    Duration? timeout,
+  }) => LineQualityBuilder.probeSameEpisode(
+    provider: provider,
+    contentId: contentId,
+    episodes: episodes,
+    current: current,
+    timeout: timeout,
+  );
 
   static Future<List<HistoryEntry>> _defaultHistoryRunner({
     int limit = 100,
@@ -951,6 +980,9 @@ class DoubanAutoPlayResolver {
         debugEnabledProvidersRunner ??
         _defaultEnabledProvidersRunner;
     final activePanAuthRunner = panAuthStatusRunner ?? debugPanAuthStatusRunner;
+    final runProbeLineQualities = probeLineQualitiesRunner ??
+        debugProbeLineQualitiesRunner ??
+        _defaultProbeLineQualitiesRunner;
 
     var stopSearch = false;
     var searchDone = false;
@@ -1131,6 +1163,7 @@ class DoubanAutoPlayResolver {
                 runDetail: runDetail,
                 runEpisodes: runEpisodes,
                 runResolve: runResolve,
+                runProbeLineQualities: runProbeLineQualities,
                 isCancelled: cancelled,
                 loggedInPanKinds: loggedInPanKinds,
                 preloadedDetail: preloadedDetail,
@@ -1272,6 +1305,7 @@ class DoubanAutoPlayResolver {
           runDetail: runDetail,
           runEpisodes: runEpisodes,
           runResolve: runResolve,
+          runProbeLineQualities: runProbeLineQualities,
           isCancelled: cancelled,
           loggedInPanKinds: loggedInPanKinds,
         );
@@ -1518,6 +1552,7 @@ class DoubanAutoPlayResolver {
           runDetail: runDetail,
           runEpisodes: runEpisodes,
           runResolve: runResolve,
+          runProbeLineQualities: runProbeLineQualities,
           isCancelled: probeCancelled,
           loggedInPanKinds: loggedInPanKinds,
         ).then((attemptOutcome) {
@@ -1693,6 +1728,7 @@ class DoubanAutoPlayResolver {
     required DoubanDetailRunner runDetail,
     required DoubanEpisodesRunner runEpisodes,
     required DoubanResolveRunner runResolve,
+    required DoubanProbeLineQualitiesRunner runProbeLineQualities,
     required bool Function() isCancelled,
     required Set<String>? loggedInPanKinds,
     MediaDetail? preloadedDetail,
@@ -1850,53 +1886,174 @@ class DoubanAutoPlayResolver {
     }
     if (isCancelled()) return (match: null, failureReason: '已取消');
 
-    final targetIndex = _findEpisodeIndex(
+    var targetIndex = _findEpisodeIndex(
       episodes,
       targetEpisodeId: targetEpisodeId,
       targetEpisodeTitle: targetEpisodeTitle,
     );
-    final targetEpisode = episodes[targetIndex];
+    var targetEpisode = episodes[targetIndex];
     sourceCode ??= _firstSourceCode(detail, targetEpisode);
 
-    final resolveBudget = nextTimeout();
-    if (resolveBudget <= Duration.zero) {
-      return (match: null, failureReason: '解析播放流超时');
-    }
-    List<StreamCandidate> streams;
-    try {
-      streams = await runResolve(
-        candidate.provider,
-        targetEpisode.id,
-        req: PlayRequest(
-          sourceCode: sourceCode,
-          episodeId: targetEpisode.id,
-          flag: targetEpisode.flag,
-          episodeTitle: targetEpisode.title,
-          episodeOrder: targetEpisode.index,
-        ),
-      ).timeout(resolveBudget);
-    } on TimeoutException {
-      return (match: null, failureReason: '解析播放流超时');
-    } catch (_) {
-      return (match: null, failureReason: '解析播放流失败');
-    }
-    if (isCancelled()) return (match: null, failureReason: '已取消');
+    Episode? fallbackEpisode;
+    int? fallbackIndex;
+    String? fallbackSourceCode;
 
-    final playable = streams.where((s) {
-      if (!s.isPlayable || s.url.trim().isEmpty) return false;
-      final urlKind = detectPanKindForEpisodeOrLine(url: s.url);
-      if (_isUnloggedPanKind(urlKind, loggedInPanKinds)) {
-        skippedUnloggedPan = true;
-        return false;
+    final isLockedEpisodeId = targetEpisodeId?.trim().isNotEmpty ?? false;
+    if (!isLockedEpisodeId) {
+      final nonPanFlags = <String>{};
+      for (final ep in episodes) {
+        final flag = ep.flag?.trim() ?? '';
+        if (flag.isEmpty) continue;
+        final kind = detectPanKindForEpisodeOrLine(
+          flag: flag,
+          episodeId: ep.id,
+        );
+        if (kind == null) {
+          nonPanFlags.add(flag);
+        }
       }
-      return true;
-    }).toList(growable: false);
-    if (playable.isEmpty) {
+      final remainingForProbe = nextTimeout();
+      if (nonPanFlags.length >= 2 &&
+          remainingForProbe > const Duration(milliseconds: 600)) {
+        final sameEpisodeMap = LineQualityBuilder.sameEpisodeByLine(
+          episodes: episodes,
+          current: targetEpisode,
+        );
+        final candidateFlags = [
+          for (final flag in sameEpisodeMap.keys)
+            if (nonPanFlags.contains(flag)) flag,
+        ];
+        if (candidateFlags.length >= 2) {
+          const maxLineProbeTimeout = Duration(seconds: 3);
+          final probeCap = stepTimeout != null
+              ? remainingForProbe - const Duration(milliseconds: 500)
+              : remainingForProbe;
+          final probeLimit = probeCap < maxLineProbeTimeout
+              ? probeCap
+              : maxLineProbeTimeout;
+          if (probeLimit > Duration.zero) {
+            LineQualitySnapshot? qualitySnapshot;
+            try {
+              qualitySnapshot = await runProbeLineQualities(
+                provider: candidate.provider,
+                contentId: candidate.mediaId,
+                episodes: episodes,
+                current: targetEpisode,
+                timeout: probeLimit,
+              ).timeout(probeLimit);
+            } catch (_) {
+              qualitySnapshot = null;
+            }
+            if (isCancelled()) return (match: null, failureReason: '已取消');
+            if (qualitySnapshot != null && qualitySnapshot.hasMeasuredHeight) {
+              final sortedFlags =
+                  qualitySnapshot.sorted(candidateFlags, (f) => f);
+              final bestFlag = sortedFlags.isEmpty ? null : sortedFlags.first;
+              final bestReading =
+                  bestFlag == null ? null : qualitySnapshot.readingOf(bestFlag);
+              if (bestFlag != null &&
+                  bestReading != null &&
+                  bestReading.height > 0) {
+                final bestEpisode = sameEpisodeMap[bestFlag];
+                final origFlag = targetEpisode.flag?.trim() ?? '';
+                final origReading = origFlag.isEmpty
+                    ? null
+                    : qualitySnapshot.readingOf(origFlag);
+                final isBetter = origReading == null ||
+                    bestReading.height > origReading.height ||
+                    (bestReading.height == origReading.height &&
+                        bestReading.latencyMs < origReading.latencyMs);
+                if (bestEpisode != null &&
+                    bestEpisode.id != targetEpisode.id &&
+                    isBetter) {
+                  fallbackEpisode = targetEpisode;
+                  fallbackIndex = targetIndex;
+                  fallbackSourceCode = sourceCode;
+                  targetEpisode = bestEpisode;
+                  final bestIdx =
+                      episodes.indexWhere((e) => e.id == bestEpisode.id);
+                  if (bestIdx >= 0) {
+                    targetIndex = bestIdx;
+                  }
+                  sourceCode = bestFlag;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    Future<({List<StreamCandidate> playable, String? failureReason})>
+    tryResolveEpisode(Episode ep, String? code) async {
+      final resolveBudget = nextTimeout();
+      if (resolveBudget <= Duration.zero) {
+        return (
+          playable: const <StreamCandidate>[],
+          failureReason: '解析播放流超时',
+        );
+      }
+      List<StreamCandidate> streams;
+      try {
+        streams = await runResolve(
+          candidate.provider,
+          ep.id,
+          req: PlayRequest(
+            sourceCode: code,
+            episodeId: ep.id,
+            flag: ep.flag,
+            episodeTitle: ep.title,
+            episodeOrder: ep.index,
+          ),
+        ).timeout(resolveBudget);
+      } on TimeoutException {
+        return (
+          playable: const <StreamCandidate>[],
+          failureReason: '解析播放流超时',
+        );
+      } catch (_) {
+        return (
+          playable: const <StreamCandidate>[],
+          failureReason: '解析播放流失败',
+        );
+      }
+      if (isCancelled()) {
+        return (playable: const <StreamCandidate>[], failureReason: '已取消');
+      }
+      final playable = streams.where((s) {
+        if (!s.isPlayable || s.url.trim().isEmpty) return false;
+        final urlKind = detectPanKindForEpisodeOrLine(url: s.url);
+        if (_isUnloggedPanKind(urlKind, loggedInPanKinds)) {
+          skippedUnloggedPan = true;
+          return false;
+        }
+        return true;
+      }).toList(growable: false);
+      if (playable.isEmpty) {
+        return (
+          playable: const <StreamCandidate>[],
+          failureReason: skippedUnloggedPan ? '需登录对应网盘' : '无有效可播放流',
+        );
+      }
+      return (playable: playable, failureReason: null);
+    }
+
+    var resolvedOutcome = await tryResolveEpisode(targetEpisode, sourceCode);
+    if (isCancelled()) return (match: null, failureReason: '已取消');
+    if (resolvedOutcome.playable.isEmpty && fallbackEpisode != null) {
+      targetEpisode = fallbackEpisode;
+      targetIndex = fallbackIndex!;
+      sourceCode = fallbackSourceCode;
+      resolvedOutcome = await tryResolveEpisode(targetEpisode, sourceCode);
+      if (isCancelled()) return (match: null, failureReason: '已取消');
+    }
+    if (resolvedOutcome.playable.isEmpty) {
       return (
         match: null,
-        failureReason: skippedUnloggedPan ? '需登录对应网盘' : '无有效可播放流',
+        failureReason: resolvedOutcome.failureReason ?? '无有效可播放流',
       );
     }
+    final playable = resolvedOutcome.playable;
 
     final resolvedTitle =
         detail.title.trim().isNotEmpty ? detail.title.trim() : candidate.title;

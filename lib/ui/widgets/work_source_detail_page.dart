@@ -1197,7 +1197,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     final mergedExtra = _buildExtraLineEpisodes(candidate, detail, _lines);
     setState(() {
       _episodes = resolvedEpisodes;
-      if (mergedExtra.length >= 2) {
+      if (mergedExtra.isNotEmpty) {
         _extraLineEpisodes = mergedExtra;
       }
       _loadingDetail = false;
@@ -2280,35 +2280,45 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     final watchedIdx = _watchedEpisodeIndex;
     final cols = math.max(2, math.min(8, (availableWidth / 128).floor()));
 
+    Widget buildHeaderRow({String? singleQuality, bool singleFailed = false}) {
+      return Row(
+        children: [
+          Text(
+            '选集',
+            style: TextStyle(
+              fontSize: FontSizes.base,
+              fontWeight: FontWeights.semibold,
+              letterSpacing: 0,
+              color: colors.onSurface,
+            ),
+          ),
+          if (_episodes.isNotEmpty) ...[
+            const SizedBox(width: Sp.x2),
+            Text(
+              '共 ${_episodes.length} 集',
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                letterSpacing: 0,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ],
+          if (singleQuality != null && singleQuality.isNotEmpty) ...[
+            const SizedBox(width: Sp.x2),
+            _buildSingleLineQualityBadge(
+              quality: singleQuality,
+              isInvalid: singleFailed || singleQuality == '无效',
+              colors: colors,
+            ),
+          ],
+        ],
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Text(
-              '选集',
-              style: TextStyle(
-                fontSize: FontSizes.base,
-                fontWeight: FontWeights.semibold,
-                letterSpacing: 0,
-                color: colors.onSurface,
-              ),
-            ),
-            if (_episodes.isNotEmpty) ...[
-              const SizedBox(width: Sp.x2),
-              Text(
-                '共 ${_episodes.length} 集',
-                style: TextStyle(
-                  fontSize: FontSizes.cap,
-                  letterSpacing: 0,
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ],
-        ),
-        if (_lines.length > 1 && candidate != null && detail != null) ...[
-          const SizedBox(height: Sp.x3),
+        if (_lines.isNotEmpty && candidate != null && detail != null)
           LineQualityBuilder(
             provider: candidate.provider,
             contentId: candidate.mediaId,
@@ -2318,32 +2328,53 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                 ? null
                 : _episodes[watchedIdx ?? 0],
             onSnapshot: _handleLineQualitySnapshot,
-            builder: (context, quality) => SingleChildScrollView(
-              key: const ValueKey<String>('work-detail-lines-bar'),
-              scrollDirection: Axis.horizontal,
-              child: Row(
+            builder: (context, quality) {
+              if (_lines.length == 1) {
+                final singleFlag = _probeFlagForLine(
+                  candidate,
+                  detail,
+                  _lines.single,
+                );
+                return buildHeaderRow(
+                  singleQuality: quality.label(singleFlag),
+                  singleFailed: quality.isFailed(singleFlag),
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (final line in quality.sorted(
-                    _lines,
-                    (l) => _probeFlagForLine(candidate, detail, l),
-                  ))
-                    Padding(
-                      key: ValueKey(line.key),
-                      padding: const EdgeInsets.only(right: Sp.x2),
-                      child: _buildLinePill(
-                        line: line,
-                        quality: quality.label(
-                          _probeFlagForLine(candidate, detail, line),
-                        ),
-                        selected: line.key == _selectedLineKey,
-                        colors: colors,
-                      ),
+                  buildHeaderRow(),
+                  const SizedBox(height: Sp.x3),
+                  SingleChildScrollView(
+                    key: const ValueKey<String>('work-detail-lines-bar'),
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final line in quality.sorted(
+                          _lines,
+                          (l) => _probeFlagForLine(candidate, detail, l),
+                        ))
+                          Padding(
+                            key: ValueKey(line.key),
+                            padding: const EdgeInsets.only(right: Sp.x2),
+                            child: _buildLinePill(
+                              line: line,
+                              quality: quality.label(
+                                _probeFlagForLine(candidate, detail, line),
+                              ),
+                              selected: line.key == _selectedLineKey,
+                              colors: colors,
+                            ),
+                          ),
+                      ],
                     ),
+                  ),
                 ],
-              ),
-            ),
-          ),
-        ],
+              );
+            },
+          )
+        else
+          buildHeaderRow(),
         const SizedBox(height: Sp.x3),
         if (_loadingDetail)
           Padding(
@@ -2470,6 +2501,34 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
             },
           ),
       ],
+    );
+  }
+
+  Widget _buildSingleLineQualityBadge({
+    required String quality,
+    required bool isInvalid,
+    required ColorScheme colors,
+  }) {
+    return Container(
+      key: const ValueKey<String>('work-detail-single-line-quality'),
+      padding: const EdgeInsets.symmetric(horizontal: Sp.x2, vertical: 2),
+      decoration: BoxDecoration(
+        color: isInvalid
+            ? colors.errorContainer.withValues(alpha: 0.75)
+            : colors.primary.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        quality,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: FontSizes.cap,
+          fontWeight: FontWeights.semibold,
+          letterSpacing: 0,
+          color: isInvalid ? colors.onErrorContainer : colors.primary,
+        ),
+      ),
     );
   }
 

@@ -12,6 +12,7 @@ import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/detail_page.dart';
 import 'package:sourin_spike/ui/media_session.dart';
 import 'package:sourin_spike/ui/widgets/detail_raw_meta.dart';
+import 'package:sourin_spike/ui/widgets/line_quality_builder.dart';
 
 // Real DetailPage parent updates and original source/episode transport. There
 // is no injected State, native player, external network or playback operation.
@@ -79,6 +80,8 @@ void main() {
     detailOwnsCatalogue = false;
     detailLineCount = 2;
     detailFailure = null;
+    LineQualityBuilder.debugProbeRunner = null;
+    LineQualityBuilder.debugClearCache();
     UiPrefs.debugResetForTest({});
     SourinCore.debugCallAsyncTransport = (command, args) async {
       final work = (args?['id'] ?? 'work').toString();
@@ -149,6 +152,8 @@ void main() {
       }
     }
     SourinCore.debugCallAsyncTransport = previousTransport;
+    LineQualityBuilder.debugProbeRunner = null;
+    LineQualityBuilder.debugClearCache();
     UiPrefs.debugResetForTest();
   });
 
@@ -802,6 +807,76 @@ void main() {
       expect(find.text('work line-b 中字').hitTestable(), findsOneWidget);
       expect(calls, ['work:line-b']);
       expectSilent();
+      expect(tester.takeException(), isNull);
+    } finally {
+      await finish(tester);
+    }
+  });
+
+  testWidgets('playing detail ignores failed source quality snapshots and never auto-switches', (tester) async {
+    LineQualityBuilder.debugProbeRunner = (_, _, _) async => const {
+      'line-a': (height: 0, declared: false, latencyMs: 120, failed: true),
+      'line-b': (height: 1080, declared: false, latencyMs: 60, failed: false),
+      'line-c': (height: 720, declared: false, latencyMs: 80, failed: false),
+    };
+    try {
+      await mount(tester, 'work:line-a:1');
+      LineQualityBuilder.recordFailed(
+        provider: _provider,
+        contentId: 'work',
+        episode: const Episode(
+          id: 'work:line-a:1',
+          title: 'work line-a 正片',
+          flag: 'line-a',
+        ),
+      );
+      await _advance(tester);
+      expect(
+        tester.widget<DetailSourcePicker>(find.byType(DetailSourcePicker)).active,
+        'line-a',
+      );
+      expect(calls, ['work:line-a']);
+      expect(find.textContaining('已切换到'), findsNothing);
+      expectSilent();
+      expect(tester.takeException(), isNull);
+    } finally {
+      await finish(tester);
+    }
+  });
+
+  testWidgets('standalone detail stops after trying failed sources once and never flashes on auto-switch', (tester) async {
+    _numberedEpisodes = true;
+    LineQualityBuilder.debugProbeRunner = (_, _, _) async => const {
+      'line-a': (height: 0, declared: false, latencyMs: 100, failed: true),
+      'line-b': (height: 1080, declared: false, latencyMs: 60, failed: false),
+      'line-c': (height: 0, declared: false, latencyMs: 90, failed: true),
+    };
+    try {
+      await mount(tester, null);
+      expect(
+        tester.widget<DetailSourcePicker>(find.byType(DetailSourcePicker)).active,
+        'line-b',
+      );
+      expect(find.textContaining('已切换到'), findsNothing);
+      expect(calls, ['work:line-a', 'work:line-b']);
+
+      // 备用源也失败后，所有候选均已失败或尝试过，不应再发生切换循环
+      LineQualityBuilder.recordFailed(
+        provider: _provider,
+        contentId: 'work',
+        episode: const Episode(
+          id: 'work:line-b:1',
+          title: '第01集',
+          flag: 'line-b',
+        ),
+      );
+      await _advance(tester);
+      expect(
+        tester.widget<DetailSourcePicker>(find.byType(DetailSourcePicker)).active,
+        'line-b',
+      );
+      expect(calls, ['work:line-a', 'work:line-b']);
+      expect(find.textContaining('已切换到'), findsNothing);
       expect(tester.takeException(), isNull);
     } finally {
       await finish(tester);

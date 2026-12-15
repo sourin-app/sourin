@@ -1024,4 +1024,117 @@ void main() {
     expect(played.single.fromHistory, isTrue);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('10. 单线路源触发清晰度探测并在选集行展示清晰度徽章且不展示多线路条', (
+    tester,
+  ) async {
+    var probedCount = 0;
+    LineQualityBuilder.debugProbeRunner = (provider, contentId, lines) async {
+      probedCount++;
+      expect(provider, 'csp-single');
+      expect(contentId, '808');
+      expect(lines.keys.toSet(), {'秒播'});
+      return const {
+        '秒播': (height: 1080, declared: false, latencyMs: 65, failed: false),
+      };
+    };
+
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async => MediaDetail(
+        id: '$provider:$id',
+        title: '小苹果单线电影',
+        sources: const [PlaySource(code: 'miaobo', title: '秒播', count: 1)],
+        episodes: const [
+          Episode(id: 'ep-tc-1', title: 'TC超清版', index: 1, flag: '秒播'),
+        ],
+      ),
+    );
+
+    await tester.pumpWidget(
+      _host(
+        WorkSourceDetailPage(
+          item: const MediaItem(
+            id: 'csp-single:808',
+            provider: 'csp-single',
+            title: '小苹果单线电影',
+          ),
+          preferProvider: 'csp-single',
+          resolver: resolver,
+          historyRunner: ({limit = 100}) async => const [],
+          favoritesRunner: () async => const [],
+          providerNameRunner: (id) async => '小苹果',
+          searchRunner: (_, onEvent) async {
+            onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+          },
+          onPlayEpisode: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(probedCount, 1);
+    expect(
+      find.byKey(const ValueKey<String>('work-detail-lines-bar')),
+      findsNothing,
+    );
+    final badge = find.byKey(
+      const ValueKey<String>('work-detail-single-line-quality'),
+    );
+    expect(badge, findsOneWidget);
+    expect(find.descendant(of: badge, matching: find.text('1080P')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('11. 单线路源探测失败时展示无效徽章', (tester) async {
+    LineQualityBuilder.debugProbeRunner = (provider, contentId, lines) async {
+      expect(lines.keys.toSet(), {'miaobo'});
+      return const {
+        'miaobo': (height: 0, declared: false, latencyMs: 120, failed: true),
+      };
+    };
+
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async => MediaDetail(
+        id: '$provider:$id',
+        title: '失效单线片',
+        sources: const [PlaySource(code: 'miaobo', title: '秒播', count: 1)],
+      ),
+      episodesRunner: (provider, id, code) async => const [
+        Episode(id: 'ep-bad-1', title: 'TC超清版', index: 1),
+      ],
+    );
+
+    await tester.pumpWidget(
+      _host(
+        WorkSourceDetailPage(
+          item: const MediaItem(
+            id: 'csp-single-bad:909',
+            provider: 'csp-single-bad',
+            title: '失效单线片',
+          ),
+          preferProvider: 'csp-single-bad',
+          resolver: resolver,
+          historyRunner: ({limit = 100}) async => const [],
+          favoritesRunner: () async => const [],
+          providerNameRunner: (id) async => '失效单线源',
+          searchRunner: (_, onEvent) async {
+            onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+          },
+          onPlayEpisode: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey<String>('work-detail-lines-bar')),
+      findsNothing,
+    );
+    final badge = find.byKey(
+      const ValueKey<String>('work-detail-single-line-quality'),
+    );
+    expect(badge, findsOneWidget);
+    expect(find.descendant(of: badge, matching: find.text('无效')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

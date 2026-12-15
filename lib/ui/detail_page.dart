@@ -1280,6 +1280,9 @@ class _DetailPageState extends State<DetailPage> {
   String? _browsedLineFlag;
   bool _manualSourcePicked = false;
   bool _manualLinePicked = false;
+  bool _autoSwitchInFlight = false;
+  final Set<String> _autoTriedSourceCodes = <String>{};
+  final Set<String> _autoTriedLineFlags = <String>{};
 
   String? get _currentLineFlag {
     if (_browsedLineFlag != null &&
@@ -1724,6 +1727,9 @@ class _DetailPageState extends State<DetailPage> {
     if (old.provider != widget.provider || old.id != widget.id) {
       _manualSourcePicked = false;
       _manualLinePicked = false;
+      _autoSwitchInFlight = false;
+      _autoTriedSourceCodes.clear();
+      _autoTriedLineFlags.clear();
     }
     if (old.playbackProgress != widget.playbackProgress) {
       old.playbackProgress?.removeListener(_observePlaybackProgress);
@@ -2649,7 +2655,9 @@ class _DetailPageState extends State<DetailPage> {
       _pruneEpisodeKeys();
     });
     // 记住偏好，下次进这个作品自动选中
-    UiPrefs.setSourcePref(widget.provider, widget.id, s.code);
+    if (userInitiated) {
+      UiPrefs.setSourcePref(widget.provider, widget.id, s.code);
+    }
     final generation = _episodeLoadGeneration + 1;
     final loaded = await _loadEpisodes(s.code);
     if (!mounted ||
@@ -2657,7 +2665,9 @@ class _DetailPageState extends State<DetailPage> {
         _activeSource != s.code ||
         widget.currentEpisodeId != playerEpisode) return;
     if (!loaded) {
-      _flash('这条线路的剧集加载失败，请重试或换线');
+      if (userInitiated) {
+        _flash('这条线路的剧集加载失败，请重试或换线');
+      }
       return;
     }
     if (widget.embedded && widget.onPlay != null) {
@@ -2672,7 +2682,9 @@ class _DetailPageState extends State<DetailPage> {
                   : catalogueLineIndex,
             );
       if (target == null) {
-        _flash('这条线路没有当前集，请选择其他集');
+        if (userInitiated) {
+          _flash('这条线路没有当前集，请选择其他集');
+        }
         return;
       }
       final seconds = _resume?.episodeId == current?.id
@@ -2690,7 +2702,9 @@ class _DetailPageState extends State<DetailPage> {
      * ⚠️ 修好 `PlaySource.title` 之前这里会显示成「已切换到「」」——
      *    空壳提示（因为旧字段 `name` 读的键后端从不下发）。
      */
-    _flash('已切换到「${s.label}」');
+    if (userInitiated) {
+      _flash('已切换到「${s.label}」');
+    }
   }
 
   /// ★★★ 收藏 / 取消收藏
@@ -4020,7 +4034,13 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   void _handleSourceQualitySnapshot(LineQualitySnapshot snapshot) {
-    if (!mounted || _manualSourcePicked || _sourceNodes.length < 2) return;
+    if (!mounted ||
+        widget.currentEpisodeId != null ||
+        _manualSourcePicked ||
+        _autoSwitchInFlight ||
+        _sourceNodes.length < 2) {
+      return;
+    }
     final remembered = UiPrefs.sourcePref(widget.provider, widget.id).trim();
     final hasValidRemembered =
         remembered.isNotEmpty &&
@@ -4030,12 +4050,20 @@ class _DetailPageState extends State<DetailPage> {
         !snapshot.isFailed(remembered);
     if (hasValidRemembered) return;
     final activeFailed = snapshot.isFailed(_activeSource);
-    if (!activeFailed &&
-        (widget.currentEpisodeId != null || !snapshot.hasMeasuredHeight)) {
+    if (!activeFailed && !snapshot.hasMeasuredHeight) {
       return;
     }
+    if (activeFailed && _activeSource.isNotEmpty) {
+      _autoTriedSourceCodes.add(_activeSource);
+    }
     final sorted = snapshot.sorted(_sourceNodes, (s) => s.code);
-    final best = sorted.where((s) => !snapshot.isFailed(s.code)).firstOrNull;
+    final best = sorted
+        .where(
+          (s) =>
+              !snapshot.isFailed(s.code) &&
+              !_autoTriedSourceCodes.contains(s.code),
+        )
+        .firstOrNull;
     if (best == null || best.code == _activeSource) return;
     final bestReading = snapshot.readingOf(best.code);
     if (!activeFailed) {
@@ -4053,11 +4081,23 @@ class _DetailPageState extends State<DetailPage> {
         if (!betterTier && !sameHeightFaster) return;
       }
     }
-    unawaited(_pickSource(best, userInitiated: false));
+    _autoTriedSourceCodes.add(best.code);
+    _autoSwitchInFlight = true;
+    unawaited(
+      _pickSource(best, userInitiated: false).whenComplete(() {
+        _autoSwitchInFlight = false;
+      }),
+    );
   }
 
   void _handleLineQualitySnapshot(LineQualitySnapshot snapshot) {
-    if (!mounted || _manualLinePicked || _lineCount < 2) return;
+    if (!mounted ||
+        widget.currentEpisodeId != null ||
+        _manualLinePicked ||
+        _autoSwitchInFlight ||
+        _lineCount < 2) {
+      return;
+    }
     final flags = <String>[
       for (final flag
           in _episodes
@@ -4075,19 +4115,25 @@ class _DetailPageState extends State<DetailPage> {
         flags.contains(remembered) &&
         !snapshot.isFailed(remembered);
     if (hasValidRemembered) {
-      if (widget.currentEpisodeId == null && currentFlag != remembered) {
+      if (currentFlag != remembered) {
         setState(() => _browsedLineFlag = remembered);
       }
       return;
     }
     final currentFailed =
         currentFlag.isNotEmpty && snapshot.isFailed(currentFlag);
-    if (!currentFailed &&
-        (widget.currentEpisodeId != null || !snapshot.hasMeasuredHeight)) {
+    if (!currentFailed && !snapshot.hasMeasuredHeight) {
       return;
     }
+    if (currentFailed) {
+      _autoTriedLineFlags.add(currentFlag);
+    }
     final sorted = snapshot.sorted(flags, (f) => f);
-    final bestFlag = sorted.where((f) => !snapshot.isFailed(f)).firstOrNull;
+    final bestFlag = sorted
+        .where(
+          (f) => !snapshot.isFailed(f) && !_autoTriedLineFlags.contains(f),
+        )
+        .firstOrNull;
     if (bestFlag == null || bestFlag == currentFlag) return;
     if (!currentFailed) {
       final bestReading = snapshot.readingOf(bestFlag);
@@ -4105,6 +4151,7 @@ class _DetailPageState extends State<DetailPage> {
         if (!betterTier && !sameHeightFaster) return;
       }
     }
+    _autoTriedLineFlags.add(bestFlag);
     setState(() => _browsedLineFlag = bestFlag);
     widget.onPickLine?.call(bestFlag);
   }

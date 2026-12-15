@@ -6,6 +6,7 @@ use reqwest::{header, StatusCode, Url};
 
 const BUDGET: usize = 64 * 1024;
 const PREFIX: usize = 16 * 1024;
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProbeOutcome {
@@ -66,6 +67,7 @@ async fn read_range_with_client(
     let mut response = match request
         .header(header::RANGE, format!("bytes={start}-{end}"))
         .header(header::ACCEPT_ENCODING, "identity")
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await
     {
@@ -93,7 +95,7 @@ async fn read_range_with_client(
         .unwrap_or("")
         .to_ascii_lowercase();
     if mime.contains("html") || mime.contains("json") || mime.contains("xml") {
-        return ReadResult::Ignored;
+        return ReadResult::Failed;
     }
     let length = response.content_length();
     let (range_total, expected) = match status {

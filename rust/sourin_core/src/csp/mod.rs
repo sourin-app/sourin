@@ -507,6 +507,18 @@ pub trait CspSite: Send + Sync {
         None
     }
 
+    /// Distinguishes sites that opt into direct probe_play (returning Some(Ok/Err)) from sites
+    /// that do not override it (returning None so CspProvider may fall back to play()).
+    async fn probe_play_result(
+        &self,
+        content: &str,
+        flag: &str,
+        id: &str,
+        ext: &str,
+    ) -> Option<Result<CspPlay, String>> {
+        self.probe_play(content, flag, id, ext).await.map(Ok)
+    }
+
     /// Resolve playback candidates with explicit upstream origin metadata.
     /// Adapters that route selected lines through parser services override this.
     async fn play_resolved(

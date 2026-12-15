@@ -6,7 +6,9 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::task::JoinSet;
 use tokio::time::{timeout_at, Instant};
 
-pub(crate) const CONCURRENCY: usize = 5;
+pub(crate) const CONCURRENCY: usize = 6;
+const BATCH_TIMEOUT: Duration = Duration::from_secs(6);
+const ITEM_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(serde::Serialize)]
 pub(crate) struct Quality {
@@ -22,7 +24,7 @@ pub(crate) async fn probe(
     id: MediaId,
     lines: HashMap<String, String>,
 ) -> HashMap<String, Quality> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + BATCH_TIMEOUT;
     // Only probe episodes returned by this core. A cache miss must not trigger share expansion.
     let episodes = crate::playback::cached_probe_episodes(state, &id, &lines);
     run(state.registry.clone(), state.stream_proxy.clone(), id, episodes, deadline).await
@@ -33,6 +35,17 @@ async fn run(
     proxy: Arc<StreamProxy>,
     id: MediaId,
     episodes: Vec<Episode>,
+    deadline: Instant,
+) -> HashMap<String, Quality> {
+    run_with_item_timeout(registry, proxy, id, episodes, ITEM_TIMEOUT, deadline).await
+}
+
+async fn run_with_item_timeout(
+    registry: Arc<Registry>,
+    proxy: Arc<StreamProxy>,
+    id: MediaId,
+    episodes: Vec<Episode>,
+    item_timeout: Duration,
     deadline: Instant,
 ) -> HashMap<String, Quality> {
     let mut result = HashMap::new();
@@ -49,21 +62,33 @@ async fn run(
             active.spawn(async move {
                 let _permit = proxy.resolution_slots.acquire().await.ok()?;
                 let start = Instant::now();
-                if start >= deadline || !Arc::ptr_eq(&provider, &registry.get_enabled(&id.provider)?) { return None; }
-                let candidate = provider.probe_candidate(&id, &episode).await?;
-                let outcome = crate::media_resolution::probe_outcome(&proxy, &candidate).await;
-                let latency_ms = start.elapsed().as_millis() as u64;
+                if start >= deadline || !Arc::ptr_eq(&provider, &registry.get_enabled(&id.provider)?) {
+                    return None;
+                }
                 let flag = episode.flag.trim().to_owned();
-                match outcome {
-                    crate::media_resolution::ProbeOutcome::Resolved { height, declared } => Some((
+                let probed = tokio::time::timeout(item_timeout, async {
+                    match provider.probe_candidate_outcome(&id, &episode).await {
+                        crate::provider::ProbeCandidateOutcome::Candidate(candidate) => {
+                            Some(crate::media_resolution::probe_outcome(&proxy, &candidate).await)
+                        }
+                        crate::provider::ProbeCandidateOutcome::Failed => {
+                            Some(crate::media_resolution::ProbeOutcome::Failed)
+                        }
+                        crate::provider::ProbeCandidateOutcome::Unsupported => None,
+                    }
+                })
+                .await;
+                let latency_ms = start.elapsed().as_millis() as u64;
+                match probed {
+                    Ok(Some(crate::media_resolution::ProbeOutcome::Resolved { height, declared })) => Some((
                         flag,
                         Quality { height, declared, latency_ms, failed: false },
                     )),
-                    crate::media_resolution::ProbeOutcome::Failed => Some((
+                    Ok(Some(crate::media_resolution::ProbeOutcome::Failed)) | Err(_) => Some((
                         flag,
                         Quality { height: 0, declared: false, latency_ms, failed: true },
                     )),
-                    crate::media_resolution::ProbeOutcome::Unknown => None,
+                    Ok(Some(crate::media_resolution::ProbeOutcome::Unknown)) | Ok(None) => None,
                 }
             });
         }

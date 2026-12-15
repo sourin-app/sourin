@@ -503,11 +503,23 @@ impl CspSite for XpgApp {
     }
 
     async fn probe_play(&self, content: &str, flag: &str, id: &str, ext: &str) -> Option<CspPlay> {
-        let recipe = Recipe::parse(id).ok()?;
+        self.probe_play_result(content, flag, id, ext).await.and_then(Result::ok)
+    }
+
+    async fn probe_play_result(
+        &self,
+        content: &str,
+        flag: &str,
+        id: &str,
+        ext: &str,
+    ) -> Option<Result<CspPlay, String>> {
+        let Ok(recipe) = Recipe::parse(id) else {
+            return None;
+        };
         if recipe.content != content || recipe.config != fingerprint(ext) || recipe.flag != flag {
             return None;
         }
-        self.play_recipe(recipe, ext).await.ok()
+        Some(self.play_recipe(recipe, ext).await)
     }
 }
 

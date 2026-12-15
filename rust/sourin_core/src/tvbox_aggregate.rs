@@ -825,14 +825,45 @@ impl MediaProvider for TvboxAggregate {
     }
 
     async fn probe_candidate(&self, id: &MediaId, episode: &crate::model::Episode) -> Option<StreamCandidate> {
-        let (cid, native) = id.native.split_once(SEP)?;
-        if cid == AGGREGATE_ID { return None; }
-        let child = self.registry.get_enabled(cid)?;
-        let episode_id = episode.id.strip_prefix(&format!("{cid}{SEP}"))?;
+        match self.probe_candidate_outcome(id, episode).await {
+            crate::provider::ProbeCandidateOutcome::Candidate(candidate) => Some(candidate),
+            crate::provider::ProbeCandidateOutcome::Unsupported
+            | crate::provider::ProbeCandidateOutcome::Failed => None,
+        }
+    }
+
+    async fn probe_candidate_outcome(
+        &self,
+        id: &MediaId,
+        episode: &crate::model::Episode,
+    ) -> crate::provider::ProbeCandidateOutcome {
+        use crate::provider::ProbeCandidateOutcome;
+        let Some((cid, native)) = id.native.split_once(SEP) else {
+            return ProbeCandidateOutcome::Unsupported;
+        };
+        if cid == AGGREGATE_ID {
+            return ProbeCandidateOutcome::Unsupported;
+        }
+        let Some(child) = self.registry.get_enabled(cid) else {
+            return ProbeCandidateOutcome::Unsupported;
+        };
+        let Some(episode_id) = episode.id.strip_prefix(&format!("{cid}{SEP}")) else {
+            return ProbeCandidateOutcome::Unsupported;
+        };
         let mut selected = episode.clone();
         selected.id = episode_id.to_owned();
-        let candidate = child.probe_candidate(&MediaId::new(cid, native), &selected).await?;
-        Arc::ptr_eq(&child, &self.registry.get_enabled(cid)?).then_some(candidate)
+        let outcome = child
+            .probe_candidate_outcome(&MediaId::new(cid, native), &selected)
+            .await;
+        if self
+            .registry
+            .get_enabled(cid)
+            .is_some_and(|current| Arc::ptr_eq(&child, &current))
+        {
+            outcome
+        } else {
+            ProbeCandidateOutcome::Unsupported
+        }
     }
 
     async fn resolve(

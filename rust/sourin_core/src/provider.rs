@@ -214,6 +214,14 @@ pub struct UserRecord {
 
 // ─────────────────────────── 核心 Trait ───────────────────────────
 
+/// Outcome of preparing a background line-quality probe candidate.
+#[derive(Debug, Clone)]
+pub enum ProbeCandidateOutcome {
+    Candidate(StreamCandidate),
+    Unsupported,
+    Failed,
+}
+
 /// 媒体 Provider 契约
 ///
 /// **实现者注意**：
@@ -296,6 +304,17 @@ pub trait MediaProvider: Send + Sync {
     // Background probes must never enter interactive resolve or cloud transfer paths.
     async fn probe_candidate(&self, _id: &MediaId, _episode: &Episode) -> Option<StreamCandidate> {
         None
+    }
+
+    async fn probe_candidate_outcome(
+        &self,
+        id: &MediaId,
+        episode: &Episode,
+    ) -> ProbeCandidateOutcome {
+        match self.probe_candidate(id, episode).await {
+            Some(candidate) => ProbeCandidateOutcome::Candidate(candidate),
+            None => ProbeCandidateOutcome::Unsupported,
+        }
     }
 
     // ── 直播 ───────────────────────────────────────────────

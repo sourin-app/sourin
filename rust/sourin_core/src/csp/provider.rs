@@ -79,6 +79,65 @@ fn is_pan_share_url(url: &str) -> bool {
     share.kind != crate::pan::PanKind::Unknown && !share.share_id.is_empty()
 }
 
+fn is_pan_episode_id(episode_id: &str) -> bool {
+    let trimmed = episode_id.trim();
+    if super::pan_episode_select::is_file_id(trimmed)
+        || share_page_composite(trimmed)
+        || is_pan_share_url(trimmed)
+    {
+        return true;
+    }
+    if trimmed.strip_prefix("pan|").is_some_and(is_pan_share_url) {
+        return true;
+    }
+    let payload = super::pan_episode_select::share_page_payload(trimmed);
+    if is_pan_share_url(&payload) {
+        return true;
+    }
+    episode_embedded_url(trimmed).is_some_and(is_pan_share_url)
+}
+
+fn skips_play_fallback_probe(class: &str) -> bool {
+    login_kind_of_class(class).is_some()
+        || matches!(
+            class,
+            "PanBaidu"
+                | "PanShare"
+                | "PanWebShare"
+                | "PanSou"
+                | "Mipansou"
+                | "QuPanSo"
+                | "JuheSo"
+                | "SeedHub"
+                | "4KZhinan"
+                | "Wogg"
+                | "HJZhenCai"
+                | "Yidong4K"
+                | "Yinhai"
+                | "Sou4K"
+                | "XingGuang"
+                | "Qiwei"
+                | "HDMoli"
+                | "Libvio"
+                | "GuiGui"
+                | "Pomo"
+                | "GuanYing"
+                | "AList"
+                | "WebDAV"
+                | "LocalFile"
+                | "Push"
+                | "Config"
+                | "QingtingFM"
+                | "TingBokan"
+                | "TingShijie"
+                | "TingJinxia"
+        )
+}
+
+fn is_appget_parser_endpoint(class: &str, url: &str) -> bool {
+    class == super::app_get::AppGet::CLASS && (url.contains("?url=") || url.contains("?key="))
+}
+
 fn is_unparsed_web_page_url(url: &str) -> bool {
     let trimmed = url.trim();
     (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
@@ -917,17 +976,72 @@ impl MediaProvider for CspProvider {
     }
 
     async fn probe_candidate(&self, id: &MediaId, episode: &Episode) -> Option<StreamCandidate> {
-        if super::pan_episode_select::is_file_id(&episode.id) { return None; }
+        match self.probe_candidate_outcome(id, episode).await {
+            crate::provider::ProbeCandidateOutcome::Candidate(candidate) => Some(candidate),
+            crate::provider::ProbeCandidateOutcome::Unsupported
+            | crate::provider::ProbeCandidateOutcome::Failed => None,
+        }
+    }
+
+    async fn probe_candidate_outcome(
+        &self,
+        id: &MediaId,
+        episode: &Episode,
+    ) -> crate::provider::ProbeCandidateOutcome {
+        use crate::provider::ProbeCandidateOutcome;
+        if is_pan_episode_id(&episode.id) {
+            return ProbeCandidateOutcome::Unsupported;
+        }
+        let class = self.site.class();
         let (url, headers) = match episode_embedded_url(&episode.id) {
-            Some(url) if super::app_ys_v2::is_direct_media_url(url) => (url.to_owned(), vec![]),
-            _ => {
-                let play = self.site.probe_play(&id.native, &episode.flag, &episode.id, &self.ext).await?;
-                (play.url, play.headers)
+            Some(url)
+                if super::app_ys_v2::is_direct_media_url(url)
+                    && !is_appget_parser_endpoint(class, url) =>
+            {
+                (url.to_owned(), vec![])
             }
+            _ => match self
+                .site
+                .probe_play_result(&id.native, &episode.flag, &episode.id, &self.ext)
+                .await
+            {
+                Some(Ok(play)) => (play.url, play.headers),
+                Some(Err(_)) => return ProbeCandidateOutcome::Failed,
+                None => {
+                    if skips_play_fallback_probe(class) {
+                        return ProbeCandidateOutcome::Unsupported;
+                    }
+                    match self.site.play(&episode.flag, &episode.id, &self.ext).await {
+                        Ok(plays) => {
+                            if plays.iter().any(|p| is_pan_share_url(&p.url)) {
+                                return ProbeCandidateOutcome::Unsupported;
+                            }
+                            let Some(play) = plays.into_iter().find(|p| {
+                                let trimmed = p.url.trim();
+                                !trimmed.is_empty() && !is_unparsed_web_page_url(trimmed)
+                            }) else {
+                                return ProbeCandidateOutcome::Failed;
+                            };
+                            (play.url, play.headers)
+                        }
+                        Err(_) => return ProbeCandidateOutcome::Failed,
+                    }
+                }
+            },
         };
-        if is_pan_share_url(&url) { return None; }
-        let kind = if crate::hls_facts::looks_like_hls_url(&url) { StreamKind::Hls } else { StreamKind::Mp4 };
-        Some(StreamCandidate::new(url, kind).with_headers(headers))
+        let trimmed = url.trim();
+        if trimmed.is_empty() || is_unparsed_web_page_url(trimmed) {
+            return ProbeCandidateOutcome::Failed;
+        }
+        if is_pan_share_url(trimmed) {
+            return ProbeCandidateOutcome::Unsupported;
+        }
+        let kind = if crate::hls_facts::looks_like_hls_url(trimmed) {
+            StreamKind::Hls
+        } else {
+            StreamKind::Mp4
+        };
+        ProbeCandidateOutcome::Candidate(StreamCandidate::new(trimmed.to_owned(), kind).with_headers(headers))
     }
 
     async fn resolve(&self, id: &MediaId, req: &PlayRequest) -> Result<Vec<StreamCandidate>> {

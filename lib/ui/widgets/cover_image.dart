@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart';
 import '../../core/cover_disk_cache.dart';
 
 final _doubanImageHost = RegExp(r'^img[0-9]*\.(?:doubanio|douban)\.com$');
+final _doubanMobileImageHost = RegExp(r'^qnmob[0-9]*(?:-sign)?\.doubanio\.com$');
 const _doubanCoverHeaders = <String, String>{
   'Referer': 'https://m.douban.com/',
   'User-Agent':
@@ -33,6 +34,7 @@ String upgradeDoubanCoverUrl(String url) {
   final uri = Uri.tryParse(trimmed);
   if (uri == null ||
       (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.hasQuery ||
       !_doubanImageHost.hasMatch(uri.host)) {
     return trimmed;
   }
@@ -56,6 +58,7 @@ List<String> doubanCoverFallbackUrls(String url) {
   final uri = Uri.tryParse(trimmed);
   if (uri == null ||
       (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.hasQuery ||
       !_doubanImageHost.hasMatch(uri.host)) {
     return <String>[trimmed];
   }
@@ -139,7 +142,8 @@ Map<String, String>? _coverHeaders(String url) {
   final uri = Uri.tryParse(url);
   if (uri == null ||
       (uri.scheme != 'http' && uri.scheme != 'https') ||
-      !_doubanImageHost.hasMatch(uri.host)) {
+      !(_doubanImageHost.hasMatch(uri.host) ||
+          _doubanMobileImageHost.hasMatch(uri.host))) {
     return null;
   }
   // CSP recommendations expose public Douban URLs without cover_headers.

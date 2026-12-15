@@ -67,9 +67,11 @@ void main() {
       'https://img3.doubanio.com/view/photo/public/poster.jpg',
       'https://img9.doubanio.com/view/photo/public/poster.jpg',
       'http://img1.doubanio.com/view/photo/public/poster.jpg',
+      'https://qnmob3.doubanio.com/view/photo/large/public/still.jpg',
+      'https://qnmob3-sign.doubanio.com/view/photo/raw/public/still.jpg',
     ]) {
       final headers = provider(url).headers!;
-      expect(headers['Referer'], 'https://movie.douban.com/');
+      expect(headers['Referer'], 'https://m.douban.com/');
       expect(headers['User-Agent'], _expectedUserAgent);
       expect(headers.keys, unorderedEquals(['Referer', 'User-Agent']));
     }
@@ -80,6 +82,7 @@ void main() {
       'https://i0.hdslb.com/poster.jpg',
       'https://movie.douban.com/poster.jpg',
       'https://img3.doubanio.com.example.invalid/poster.jpg',
+      'https://qnmob3-sign.doubanio.com.example.invalid/still.jpg',
       'https://notimg3.doubanio.com/poster.jpg',
       'https://img3.doubanio.com@example.invalid/poster.jpg',
       'file://img3.doubanio.com/poster.jpg',
@@ -87,6 +90,13 @@ void main() {
       expect(provider(url).headers, isNull, reason: url);
     }
 
+    const signed = 'https://qnmob3-sign.doubanio.com/view/photo/raw/still.jpg?x=1';
+    expect(doubanCoverFallbackUrls(signed), [signed]);
+    expect(upgradeDoubanCoverUrl(signed), signed);
+    const signedImg =
+        'https://img3.doubanio.com/view/photo/l_ratio_poster/public/still.jpg?sig=1';
+    expect(doubanCoverFallbackUrls(signedImg), [signedImg]);
+    expect(upgradeDoubanCoverUrl(signedImg), signedImg);
     const url = 'https://img3.doubanio.com/key.jpg';
     expect(provider(url), provider(url));
     expect(provider(url).hashCode, provider(url).hashCode);
@@ -97,7 +107,7 @@ void main() {
     expect(cached.headers, same(cached.headers));
     expect(
       provider(url),
-      isNot(NetworkImage(url)),
+      isNot(const NetworkImage(url)),
       reason: 'A failed default-UA request must not share this image key',
     );
     final image = coverImage(
@@ -146,7 +156,7 @@ void main() {
           requestedHost = request.requestedUri.host;
           referer = request.headers.value(HttpHeaders.refererHeader);
           userAgents = request.headers[HttpHeaders.userAgentHeader];
-          if (referer != 'https://movie.douban.com/' ||
+          if (referer != 'https://m.douban.com/' ||
               userAgents?.length != 1 ||
               userAgents!.single != _expectedUserAgent) {
             request.response.statusCode = 418;
@@ -198,7 +208,7 @@ void main() {
       });
       expect(calls, 1);
       expect(requestedHost, 'img3.doubanio.com');
-      expect(referer, 'https://movie.douban.com/');
+      expect(referer, 'https://m.douban.com/');
       expect(userAgents, [
         _expectedUserAgent,
       ], reason: 'The Dart default must be replaced, not appended');
@@ -240,8 +250,9 @@ void main() {
                     .any(
                       (element) =>
                           (element.renderObject as RenderImage).image != null,
-                    ))
+                    )) {
               break;
+            }
           }
         });
       }

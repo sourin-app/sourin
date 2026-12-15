@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' show PointerDeviceKind;
+import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -134,6 +136,45 @@ Widget _buildHost({
     builder: (_, body) => AppThemeHost(data: theme, child: body!),
     home: Scaffold(body: child),
   );
+}
+
+Future<List<int>> _backdropPng(int width) async {
+  final recorder = ui.PictureRecorder();
+  ui.Canvas(recorder).drawColor(const Color(0xff28688c), ui.BlendMode.src);
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(width, 180);
+  try {
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    return png!.buffer.asUint8List();
+  } finally {
+    image.dispose();
+    picture.dispose();
+  }
+}
+
+Future<void> _waitForImage(
+  WidgetTester t,
+  bool Function() ready,
+  String reason,
+) async {
+  final watch = Stopwatch()..start();
+  while (!ready() && watch.elapsed < const Duration(seconds: 4)) {
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 30)),
+    );
+    await t.pump(const Duration(milliseconds: 30));
+  }
+  expect(ready(), isTrue, reason: reason);
+}
+
+MediaItem _currentHero(WidgetTester t, List<MediaItem> items) {
+  final titles = t.widgetList<Text>(
+    find.descendant(
+      of: find.byKey(const ValueKey('home-cinema-hero')),
+      matching: find.byType(Text),
+    ),
+  ).map((text) => text.data).toSet();
+  return items.singleWhere((item) => titles.contains(item.title));
 }
 
 void main() {
@@ -510,6 +551,744 @@ void main() {
   );
 
   testWidgets(
+    'preloads wide frames past consecutive misses and keeps rotation, drags and taps in sync',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 900);
+      addTearDown(t.view.reset);
+      final previousHttp = HttpOverrides.current;
+      HttpOverrides.global = _TestRealHttp();
+      addTearDown(() => HttpOverrides.global = previousHttp);
+
+      const widths = {1: 320, 9: 352, 10: 384};
+      final images = <int, List<int>>{};
+      final served = <int>{};
+      late HttpServer server;
+      await t.runAsync(() async {
+        for (final entry in widths.entries) {
+          images[entry.key] = await _backdropPng(entry.value);
+        }
+        images[4] = images[1]!.sublist(0, 32);
+        images[5] = await _backdropPng(120);
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((request) async {
+          final slot = int.parse(request.uri.pathSegments.single);
+          request.response.persistentConnection = false;
+          request.response.headers.contentType = ContentType('image', 'png');
+          request.response.add(images[slot]!);
+          await request.response.close();
+          served.add(slot);
+        });
+      });
+      addTearDown(() => server.close(force: true));
+
+      const interval = Duration(seconds: 30);
+      final items = [
+        for (var i = 1; i <= 10; i++) MediaItem(id: 'douban:$i', title: '推荐作品$i'),
+      ];
+      // Bind responses on first lookup so the gap survives any shuffle order.
+      final slots = <String, int>{};
+      final picked = <MediaItem>[];
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: HomeCinemaView(
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: _groups,
+            itemsOf: (_, section) => switch (section) {
+              'hot-movies' => items.sublist(0, 5),
+              'hot-series' => items.sublist(5),
+              _ => const [],
+            },
+            isSectionLoading: (_, __) => false,
+            onRefresh: () async {},
+            onPickSourceAndPlay: picked.add,
+            autoRotateInterval: interval,
+            random: math.Random(17),
+            fetchHeroBackdrop: (id) async {
+              final slot = slots.putIfAbsent('douban:$id', () => slots.length + 1);
+              if (slot == 3) throw const HttpException('Backdrop unavailable');
+              if (!images.containsKey(slot)) return null;
+              return 'http://127.0.0.1:${server.port}/$slot';
+            },
+          ),
+        ),
+      );
+
+      final hero = find.byKey(const ValueKey('home-cinema-hero'));
+      final frames = find.descendant(of: hero, matching: find.byType(RawImage));
+      await _waitForImage(
+        t,
+        () => served.containsAll(images.keys) &&
+            PaintingBinding.instance.imageCache.pendingImageCount == 0 &&
+            t.widgetList<RawImage>(frames).any((frame) => frame.image != null),
+        'The current frame and both upcoming wide frames must load before rotation',
+      );
+      await t.pumpAndSettle();
+
+      Future<String> checkHero() async {
+        final item = _currentHero(t, items);
+        final width = widths[slots[item.id]];
+        expect(width, isNotNull, reason: 'Unexpected hero ${item.id}');
+        expect(
+          t.widgetList<RawImage>(frames).map((frame) => frame.image?.width),
+          contains(width),
+          reason: 'The decoded frame must match ${item.title}',
+        );
+        final before = picked.length;
+        await t.tap(hero);
+        await t.pump();
+        expect(picked, hasLength(before + 1));
+        expect(picked.last.id, item.id);
+        return item.id;
+      }
+
+      final round = [await checkHero()];
+      for (var step = 0; step < widths.length; step++) {
+        await t.pump(interval);
+        await t.pumpAndSettle();
+        round.add(await checkHero());
+      }
+      expect(round.take(3).toSet(), {
+        for (final entry in slots.entries)
+          if (widths.containsKey(entry.value)) entry.key,
+      });
+      expect(round.last, round.first);
+
+      await t.drag(hero, const Offset(240, 0));
+      await t.pumpAndSettle();
+      expect(await checkHero(), round[2]);
+      await t.drag(hero, const Offset(-240, 0));
+      await t.pump();
+      await t.drag(hero, const Offset(-240, 0));
+      await t.pumpAndSettle();
+      expect(await checkHero(), round[1]);
+
+      await t.tap(find.byKey(const ValueKey('home-cinema-cat-hot-series')));
+      await t.pumpAndSettle();
+      for (final item in items.skip(5)) {
+        expect(
+          find.byKey(ValueKey('home-cinema-poster-hot-series-${item.id}')),
+          findsOneWidget,
+        );
+      }
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  for (final source in const ['douban', 'srca']) {
+    testWidgets('keeps rotating without usable backdrops for $source', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 900);
+      addTearDown(t.view.reset);
+      final items = [
+        for (var i = 1; i <= 3; i++) MediaItem(id: '$source:$i', title: '无横图作品$i'),
+      ];
+      final sectionId = source == 'douban' ? 'hot-movies' : 'srca-new';
+      final requested = <String>{};
+      final picked = <MediaItem>[];
+      const interval = Duration(seconds: 8);
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: HomeCinemaView(
+            enabledSources: _sources,
+            currentSource: source,
+            groups: _groups,
+            itemsOf: (_, section) => section == sectionId ? items : const [],
+            isSectionLoading: (_, __) => false,
+            onRefresh: () async {},
+            onPickSourceAndPlay: picked.add,
+            autoRotateInterval: interval,
+            random: math.Random(4),
+            fetchHeroBackdrop: (id) async {
+              requested.add(id);
+              return null;
+            },
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      final hero = find.byKey(const ValueKey('home-cinema-hero'));
+      final first = _currentHero(t, items);
+      await t.pump(interval);
+      await t.pumpAndSettle();
+      expect(_currentHero(t, items).id, isNot(first.id));
+      await t.drag(hero, const Offset(240, 0));
+      await t.pumpAndSettle();
+      expect(_currentHero(t, items).id, first.id);
+      await t.tap(hero);
+      await t.pump();
+      expect(picked.single.id, first.id);
+      expect(requested, source == 'douban' ? {'1', '2', '3'} : isEmpty);
+    });
+  }
+
+  testWidgets(
+    'hover prev/next buttons step bidirectionally across wide frames, reject 4:3 images, and still step without backdrops',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 900);
+      addTearDown(t.view.reset);
+      final previousHttp = HttpOverrides.current;
+      HttpOverrides.global = _TestRealHttp();
+      addTearDown(() => HttpOverrides.global = previousHttp);
+
+      final images = <int, List<int>>{};
+      final served = <int>{};
+      late HttpServer server;
+      await t.runAsync(() async {
+        images[1] = await _backdropPng(320); // 16:9 wide
+        images[2] = await _backdropPng(240); // 4:3 non-wide (must be rejected)
+        images[3] = await _backdropPng(120); // portrait (must be rejected)
+        images[4] = await _backdropPng(368); // wide
+        images[5] = await _backdropPng(400); // wide
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((request) async {
+          final slot = int.parse(request.uri.pathSegments.single);
+          request.response.persistentConnection = false;
+          request.response.headers.contentType = ContentType('image', 'png');
+          request.response.add(images[slot]!);
+          await request.response.close();
+          served.add(slot);
+        });
+      });
+      addTearDown(() => server.close(force: true));
+
+      final items = [
+        for (var i = 1; i <= 6; i++) MediaItem(id: 'douban:$i', title: '按钮测试$i'),
+      ];
+      final slots = <String, int>{};
+      final picked = <MediaItem>[];
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: HomeCinemaView(
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: _groups,
+            itemsOf: (_, section) => section == 'hot-movies' ? items : const [],
+            isSectionLoading: (_, __) => false,
+            onRefresh: () async {},
+            onPickSourceAndPlay: picked.add,
+            autoRotateInterval: Duration.zero,
+            random: math.Random(9),
+            fetchHeroBackdrop: (id) async {
+              final slot = slots.putIfAbsent('douban:$id', () => slots.length + 1);
+              if (!images.containsKey(slot)) return null;
+              return 'http://127.0.0.1:${server.port}/$slot';
+            },
+          ),
+        ),
+      );
+
+      final hero = find.byKey(const ValueKey('home-cinema-hero'));
+      final frames = find.descendant(of: hero, matching: find.byType(RawImage));
+      await _waitForImage(
+        t,
+        () => served.containsAll(images.keys) &&
+            PaintingBinding.instance.imageCache.pendingImageCount == 0 &&
+            t.widgetList<RawImage>(frames).any((frame) => frame.image != null),
+        'Wide backdrops must decode while rejecting 4:3 and portrait images',
+      );
+      await t.pumpAndSettle();
+
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(t.getCenter(hero));
+      await t.pumpAndSettle();
+
+      final prevBtn = find.byKey(const ValueKey('home-cinema-hero-prev'));
+      final nextBtn = find.byKey(const ValueKey('home-cinema-hero-next'));
+      const wideWidths = {1: 320, 4: 368, 5: 400};
+
+      String assertWideHero() {
+        final item = _currentHero(t, items);
+        final expectedWidth = wideWidths[slots[item.id]];
+        expect(expectedWidth, isNotNull, reason: 'Unexpected non-wide ${item.id}');
+        expect(
+          t.widgetList<RawImage>(frames).map((frame) => frame.image?.width),
+          contains(expectedWidth),
+        );
+        return item.id;
+      }
+
+      final first = assertWideHero();
+      await t.tap(nextBtn);
+      await t.pumpAndSettle();
+      final second = assertWideHero();
+      expect(second, isNot(first));
+
+      await t.tap(nextBtn);
+      await t.pumpAndSettle();
+      final third = assertWideHero();
+      expect({first, second, third}, hasLength(3));
+
+      // Wrap forward back to first, then step left across index 0 to third.
+      await t.tap(nextBtn);
+      await t.pumpAndSettle();
+      expect(assertWideHero(), first);
+
+      await t.tap(prevBtn);
+      await t.pumpAndSettle();
+      expect(assertWideHero(), third);
+
+      await t.tap(prevBtn);
+      await t.pumpAndSettle();
+      expect(assertWideHero(), second);
+
+      await t.tapAt(t.getTopLeft(hero) + const Offset(40, 40));
+      await t.pump();
+      expect(picked.single.id, second);
+
+      // Verify all-miss queue still responds to both < and > buttons.
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: HomeCinemaView(
+            key: const ValueKey('all-miss-hover-buttons'),
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: _groups,
+            itemsOf: (_, section) =>
+                section == 'hot-movies' ? items.take(3).toList() : const [],
+            isSectionLoading: (_, __) => false,
+            onRefresh: () async {},
+            onPickSourceAndPlay: (_) {},
+            autoRotateInterval: Duration.zero,
+            random: math.Random(5),
+            fetchHeroBackdrop: (_) async => null,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await mouse.moveTo(t.getCenter(hero));
+      await t.pumpAndSettle();
+      final fallbackFirst = _currentHero(t, items.take(3).toList()).id;
+      await t.tap(nextBtn);
+      await t.pumpAndSettle();
+      final fallbackSecond = _currentHero(t, items.take(3).toList()).id;
+      expect(fallbackSecond, isNot(fallbackFirst));
+      await t.tap(prevBtn);
+      await t.pumpAndSettle();
+      expect(_currentHero(t, items.take(3).toList()).id, fallbackFirst);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'probes past >10 consecutive misses on step and clears awaitingStep when no other wide hero exists',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 900);
+      addTearDown(t.view.reset);
+      final previousHttp = HttpOverrides.current;
+      HttpOverrides.global = _TestRealHttp();
+      addTearDown(() => HttpOverrides.global = previousHttp);
+
+      final images = <int, List<int>>{};
+      final served = <int>{};
+      late HttpServer server;
+      await t.runAsync(() async {
+        images[1] = await _backdropPng(320);
+        images[13] = await _backdropPng(368);
+        images[2] = await _backdropPng(352);
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((request) async {
+          final slot = int.parse(request.uri.pathSegments.single);
+          request.response.persistentConnection = false;
+          request.response.headers.contentType = ContentType('image', 'png');
+          request.response.add(images[slot]!);
+          await request.response.close();
+          served.add(slot);
+        });
+      });
+      addTearDown(() => server.close(force: true));
+
+      final items = [
+        for (var i = 1; i <= 14; i++) MediaItem(id: 'douban:$i', title: '长队列$i'),
+      ];
+      final slots = <String, int>{};
+      final slot13Gate = Completer<String?>();
+      final picked = <MediaItem>[];
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: HomeCinemaView(
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: _groups,
+            itemsOf: (_, section) => section == 'hot-movies' ? items : const [],
+            isSectionLoading: (_, __) => false,
+            onRefresh: () async {},
+            onPickSourceAndPlay: picked.add,
+            autoRotateInterval: Duration.zero,
+            random: math.Random(13),
+            fetchHeroBackdrop: (id) async {
+              final slot = slots.putIfAbsent('douban:$id', () => slots.length + 1);
+              if (slot == 1) return 'http://127.0.0.1:${server.port}/1';
+              if (slot == 13) return slot13Gate.future;
+              return null;
+            },
+          ),
+        ),
+      );
+
+      final hero = find.byKey(const ValueKey('home-cinema-hero'));
+      final frames = find.descendant(of: hero, matching: find.byType(RawImage));
+      await _waitForImage(
+        t,
+        () => served.contains(1) &&
+            slots.length == 10 &&
+            t.widgetList<RawImage>(frames).any((f) => f.image?.width == 320),
+        'Startup should stop after 10 attempts with slot 1 loaded',
+      );
+      await t.pumpAndSettle();
+
+      final slot1Item = _currentHero(t, items);
+      expect(slots[slot1Item.id], 1);
+
+      // Step forward: must stay on slot 1 while probing slots 11..13.
+      await t.drag(hero, const Offset(-240, 0));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 50));
+      expect(_currentHero(t, items).id, slot1Item.id);
+      await t.tap(hero);
+      await t.pump();
+      expect(picked.single.id, slot1Item.id);
+
+      // Release slot 13 -> hero advances to slot 13 once decoded.
+      slot13Gate.complete('http://127.0.0.1:${server.port}/13');
+      await _waitForImage(
+        t,
+        () => served.contains(13) &&
+            t.widgetList<RawImage>(frames).any((f) => f.image?.width == 368),
+        'Hero should switch to slot 13 once decoded',
+      );
+      await t.pumpAndSettle();
+      final slot13Item = _currentHero(t, items);
+      expect(slots[slot13Item.id], 13);
+      await t.tap(hero);
+      await t.pump();
+      expect(picked.last.id, slot13Item.id);
+
+      // Single-wide-hero queue: stepping clears awaitingStep cleanly when nothing can be fetched,
+      // so later cooldown recovery adds slot 2 without an unexpected unsolicited jump.
+      var now = DateTime(2026, 12, 15, 12, 0, 0);
+      var allowSlot2 = false;
+      final smallItems = items.take(3).toList();
+      final smallSlots = <String, int>{};
+      served.clear();
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: HomeCinemaView(
+            key: const ValueKey('single-wide-no-latch'),
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: _groups,
+            itemsOf: (_, section) =>
+                section == 'hot-movies' ? smallItems : const [],
+            isSectionLoading: (_, __) => false,
+            onRefresh: () async {},
+            onPickSourceAndPlay: (_) {},
+            autoRotateInterval: Duration.zero,
+            random: math.Random(2),
+            clock: () => now,
+            fetchHeroBackdrop: (id) async {
+              final slot = smallSlots.putIfAbsent(
+                'douban:$id',
+                () => smallSlots.length + 1,
+              );
+              if (slot == 1) return 'http://127.0.0.1:${server.port}/1';
+              if (slot == 2 && allowSlot2) {
+                return 'http://127.0.0.1:${server.port}/2';
+              }
+              return null;
+            },
+          ),
+        ),
+      );
+      await _waitForImage(
+        t,
+        () => smallSlots.length == 3 &&
+            t.widgetList<RawImage>(frames).any((f) => f.image?.width == 320),
+        'Slot 1 should load while slots 2 and 3 miss',
+      );
+      await t.pumpAndSettle();
+      final onlyWide = _currentHero(t, smallItems);
+      expect(smallSlots[onlyWide.id], 1);
+
+      // Drag when slots 2 and 3 are in cooldown: stays on slot 1 and clears awaitingStep.
+      await t.drag(hero, const Offset(-240, 0));
+      await t.pumpAndSettle();
+      expect(_currentHero(t, smallItems).id, onlyWide.id);
+
+      // After cooldown expires, slot 2 recovers in background without an unexpected jump.
+      allowSlot2 = true;
+      now = now.add(const Duration(seconds: 61));
+      await t.pump(const Duration(seconds: 61));
+      await _waitForImage(
+        t,
+        () => served.contains(2) &&
+            PaintingBinding.instance.imageCache.pendingImageCount == 0,
+        'Slot 2 should retry and decode after 60s cooldown',
+      );
+      await t.pumpAndSettle();
+      expect(_currentHero(t, smallItems).id, onlyWide.id);
+
+      // Now stepping switches immediately to recovered slot 2.
+      await t.drag(hero, const Offset(-240, 0));
+      await t.pumpAndSettle();
+      expect(smallSlots[_currentHero(t, smallItems).id], 2);
+      expect(
+        t.widgetList<RawImage>(frames).map((f) => f.image?.width),
+        contains(352),
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'recovers after cooldown without rotate timer and demotes runtime backdrop render failures',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 900);
+      addTearDown(t.view.reset);
+      final previousHttp = HttpOverrides.current;
+      HttpOverrides.global = _TestRealHttp();
+      addTearDown(() => HttpOverrides.global = previousHttp);
+
+      final images = <int, List<int>>{};
+      var failSlot1Http = false;
+      var slot1FailedHits = 0;
+      late HttpServer server;
+      await t.runAsync(() async {
+        images[1] = await _backdropPng(320);
+        images[2] = await _backdropPng(352);
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((request) async {
+          final slot = int.parse(request.uri.pathSegments.single);
+          request.response.persistentConnection = false;
+          if (slot == 1 && failSlot1Http) {
+            slot1FailedHits++;
+            request.response.statusCode = 503;
+            await request.response.close();
+            return;
+          }
+          request.response.headers.contentType = ContentType('image', 'png');
+          request.response.add(images[slot]!);
+          await request.response.close();
+        });
+      });
+      addTearDown(() => server.close(force: true));
+
+      var now = DateTime(2026, 12, 15, 14, 0, 0);
+      var failFetch = true;
+      var fetchCalls = 0;
+      final items = [
+        const MediaItem(id: 'douban:101', title: '恢复作品A'),
+        const MediaItem(id: 'douban:102', title: '恢复作品B'),
+      ];
+      final slots = <String, int>{};
+
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: HomeCinemaView(
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: _groups,
+            itemsOf: (_, section) => section == 'hot-movies' ? items : const [],
+            isSectionLoading: (_, __) => false,
+            onRefresh: () async {},
+            onPickSourceAndPlay: (_) {},
+            autoRotateInterval: Duration.zero,
+            random: math.Random(3),
+            clock: () => now,
+            fetchHeroBackdrop: (id) async {
+              fetchCalls++;
+              final slot = slots.putIfAbsent('douban:$id', () => slots.length + 1);
+              if (failFetch) {
+                throw const HttpException('temporary 503');
+              }
+              return 'http://127.0.0.1:${server.port}/$slot';
+            },
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(fetchCalls, 2);
+
+      // Before cooldown ends, no retry occurs.
+      now = now.add(const Duration(seconds: 30));
+      await t.pump(const Duration(seconds: 30));
+      expect(fetchCalls, 2);
+
+      // After cooldown expires, retry timer automatically recovers both wide frames.
+      failFetch = false;
+      now = now.add(const Duration(seconds: 31));
+      await t.pump(const Duration(seconds: 31));
+      final hero = find.byKey(const ValueKey('home-cinema-hero'));
+      final frames = find.descendant(of: hero, matching: find.byType(RawImage));
+      await _waitForImage(
+        t,
+        () => fetchCalls >= 4 &&
+            PaintingBinding.instance.imageCache.pendingImageCount == 0 &&
+            t.widgetList<RawImage>(frames).any((f) => f.image?.width == 320),
+        'Cooldown retry timer should recover wide backdrops automatically',
+      );
+      await t.pumpAndSettle();
+
+      // Step to slot 2, evict cache, fail slot 1 with HTTP 503, then step to slot 1 ->
+      // runtime onBackdropFailed must demote slot 1 and switch back to slot 2.
+      await t.drag(hero, const Offset(-240, 0));
+      await t.pumpAndSettle();
+      expect(slots[_currentHero(t, items).id], 2);
+
+      failSlot1Http = true;
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+
+      await t.drag(hero, const Offset(-240, 0));
+      await t.pump();
+      await _waitForImage(
+        t,
+        () {
+          if (slot1FailedHits == 0) return false;
+          final titles = t
+              .widgetList<Text>(
+                find.descendant(of: hero, matching: find.byType(Text)),
+              )
+              .map((text) => text.data)
+              .toSet();
+          final slot1Title = items
+              .singleWhere((item) => slots[item.id] == 1)
+              .title;
+          final slot2Title = items
+              .singleWhere((item) => slots[item.id] == 2)
+              .title;
+          return !titles.contains(slot1Title) &&
+              titles.contains(slot2Title) &&
+              t.widgetList<RawImage>(frames).any((f) => f.image?.width == 352);
+        },
+        'Runtime backdrop render failure must fall back to the other wide hero',
+      );
+      await t.pumpAndSettle();
+      expect(slot1FailedHits, greaterThan(0));
+      expect(slots[_currentHero(t, items).id], 2);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'cancels and isolates stale backdrop responses across source switches',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 900);
+      addTearDown(t.view.reset);
+      final previousHttp = HttpOverrides.current;
+      HttpOverrides.global = _TestRealHttp();
+      addTearDown(() => HttpOverrides.global = previousHttp);
+
+      final imageBytes = await t.runAsync(() => _backdropPng(320));
+      var httpHits = 0;
+      late HttpServer server;
+      await t.runAsync(() async {
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((request) async {
+          httpHits++;
+          request.response.persistentConnection = false;
+          request.response.headers.contentType = ContentType('image', 'png');
+          request.response.add(imageBytes!);
+          await request.response.close();
+        });
+      });
+      addTearDown(() => server.close(force: true));
+
+      const doubanItems = [
+        MediaItem(id: 'douban:501', title: '豆瓣源作品'),
+      ];
+      const srcaItems = [
+        MediaItem(id: 'srca:901', title: '星辰源作品'),
+      ];
+      final firstLookup = Completer<String?>();
+      var lookupCount = 0;
+      var currentSource = 'douban';
+      late StateSetter hostSetState;
+
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: StatefulBuilder(
+            builder: (context, setState) {
+              hostSetState = setState;
+              return HomeCinemaView(
+                enabledSources: _sources,
+                currentSource: currentSource,
+                groups: _groups,
+                itemsOf: (provider, section) {
+                  if (provider == 'douban' && section == 'hot-movies') {
+                    return doubanItems;
+                  }
+                  if (provider == 'srca' && section == 'srca-new') {
+                    return srcaItems;
+                  }
+                  return const [];
+                },
+                isSectionLoading: (_, __) => false,
+                onRefresh: () async {},
+                onPickSourceAndPlay: (_) {},
+                autoRotateInterval: Duration.zero,
+                random: math.Random(1),
+                fetchHeroBackdrop: (id) {
+                  lookupCount++;
+                  if (lookupCount == 1) return firstLookup.future;
+                  return Future<String?>.value(
+                    'http://127.0.0.1:${server.port}/fresh',
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      );
+      await t.pump();
+      expect(lookupCount, 1);
+
+      // Switch to srca while douban lookup is still in flight.
+      hostSetState(() => currentSource = 'srca');
+      await t.pumpAndSettle();
+      expect(_currentHero(t, srcaItems).id, 'srca:901');
+
+      // Complete stale douban request -> must be ignored without decoding or polluting srca.
+      firstLookup.complete('http://127.0.0.1:${server.port}/stale');
+      await t.pumpAndSettle();
+      expect(httpHits, 0);
+      expect(_currentHero(t, srcaItems).id, 'srca:901');
+
+      // Switch back to douban -> fresh lookup must run and decode cleanly.
+      hostSetState(() => currentSource = 'douban');
+      await t.pump();
+      final hero = find.byKey(const ValueKey('home-cinema-hero'));
+      final frames = find.descendant(of: hero, matching: find.byType(RawImage));
+      await _waitForImage(
+        t,
+        () => lookupCount == 2 &&
+            httpHits == 1 &&
+            t.widgetList<RawImage>(frames).any((f) => f.image?.width == 320),
+        'Returning to douban must start a fresh backdrop load',
+      );
+      await t.pumpAndSettle();
+      expect(_currentHero(t, doubanItems).id, 'douban:501');
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'prioritizes valid watch history categories, excludes watched title and catalog/disabled sources, and merges incremental items',
     (t) async {
       t.view.devicePixelRatio = 1;
@@ -836,18 +1615,8 @@ void main() {
       expect(initialOpacity.opacity, 0.0);
 
       // Once image fails (503), side poster collapses to SizedBox.shrink().
-      Future<void> waitUntil(bool Function() ready, String reason) async {
-        final watch = Stopwatch()..start();
-        while (!ready() && watch.elapsed < const Duration(seconds: 4)) {
-          await t.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 30)),
-          );
-          await t.pump(const Duration(milliseconds: 30));
-        }
-        expect(ready(), isTrue, reason: reason);
-      }
-
-      await waitUntil(
+      await _waitForImage(
+        t,
         () => find
             .descendant(
               of: find.byKey(sidePosterKey),
@@ -878,7 +1647,8 @@ void main() {
       const okSidePosterKey = ValueKey(
         'home-cinema-hero-side-poster:douban:w2',
       );
-      await waitUntil(
+      await _waitForImage(
+        t,
         () {
           final finder = find.descendant(
             of: find.byKey(okSidePosterKey),

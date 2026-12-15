@@ -23,6 +23,17 @@ import 'source_pan_badge.dart';
 const String _kAllCategoryId = '__all__';
 const Duration _kDefaultHeroRotateInterval = Duration(seconds: 30);
 const Duration _kHeroTransitionDuration = Duration(milliseconds: 480);
+const int _kBackdropAttemptsPerStep = 10;
+const Duration _kBackdropRetryCooldown = Duration(minutes: 1);
+const Duration _kBackdropFetchTimeout = Duration(seconds: 12);
+const Duration _kBackdropDecodeTimeout = Duration(seconds: 15);
+
+double _heroStageHeight(Size screenSize) {
+  final isNarrow = screenSize.width <= Layout.narrowBreakpoint;
+  return isNarrow
+      ? (screenSize.height * 0.46).clamp(320.0, 440.0)
+      : (screenSize.height * 0.56).clamp(440.0, 620.0);
+}
 final RegExp _kDigitsOnly = RegExp(r'^\d+$');
 final RegExp _kTitleNormalizePattern = RegExp(r'[\s·•:：\-—_（）()\[\]【】《》]+');
 final RegExp _kEpisodePattern = RegExp(
@@ -88,6 +99,7 @@ class HomeCinemaView extends StatefulWidget {
     this.watchHistory = const <HistoryEntry>[],
     this.autoRotateInterval = _kDefaultHeroRotateInterval,
     this.random,
+    this.clock,
     this.myShelf,
     this.discoveryNotice,
     this.onBrowse,
@@ -114,6 +126,7 @@ class HomeCinemaView extends StatefulWidget {
   final List<HistoryEntry> watchHistory;
   final Duration autoRotateInterval;
   final math.Random? random;
+  final DateTime Function()? clock;
   final Widget? myShelf;
   final Widget? discoveryNotice;
   final void Function(String provider, String sectionTitle, SectionSource src)?
@@ -141,9 +154,38 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
   Timer? _rotateTimer;
   DateTime _rotateStartedAt = DateTime.now();
   int _rotateEpoch = 0;
-  final Map<String, String?> _backdropByItemId = <String, String?>{};
+  final Map<String, String> _backdropByItemId = <String, String>{};
+  final Map<String, DateTime> _backdropRetryAt = <String, DateTime>{};
   final Set<String> _backdropInFlight = <String>{};
+  final Set<VoidCallback> _pendingBackdropCancels = <VoidCallback>{};
+  int _backdropEpoch = 0;
+  int _backdropAttemptsLeft = _kBackdropAttemptsPerStep;
+  bool _awaitingStep = false;
+  Timer? _backdropRetryTimer;
   final Map<String, String> _rememberedCovers = <String, String>{};
+
+  DateTime _now() => widget.clock?.call() ?? DateTime.now();
+
+  void _cancelPendingBackdrops() {
+    _backdropRetryTimer?.cancel();
+    _backdropRetryTimer = null;
+    for (final cancel in List<VoidCallback>.of(_pendingBackdropCancels)) {
+      cancel();
+    }
+    _pendingBackdropCancels.clear();
+  }
+
+  void _resetBackdropState({required bool clearCache}) {
+    _backdropEpoch++;
+    _cancelPendingBackdrops();
+    _backdropInFlight.clear();
+    _awaitingStep = false;
+    _backdropAttemptsLeft = _kBackdropAttemptsPerStep;
+    if (clearCache) {
+      _backdropByItemId.clear();
+      _backdropRetryAt.clear();
+    }
+  }
 
   void _rememberItemCover(MediaItem item, {String? fallbackProvider}) {
     final cover = item.cover?.trim() ?? '';
@@ -198,6 +240,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
     var resetQueue = false;
     if (oldWidget.currentSource != widget.currentSource) {
       _selectedCategoryId = _kAllCategoryId;
+      _resetBackdropState(clearCache: true);
       resetQueue = true;
     }
     final sections = _visibleSections();
@@ -212,22 +255,48 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
 
   @override
   void dispose() {
+    _backdropEpoch++;
+    _cancelPendingBackdrops();
+    _backdropInFlight.clear();
     _rotateTimer?.cancel();
     _rotateTimer = null;
     super.dispose();
   }
 
+  int? _nextWideHero(int direction) {
+    for (var offset = 1; offset < _heroQueue.length; offset++) {
+      final index = (_heroQueueIndex + direction * offset) % _heroQueue.length;
+      if (_backdropByItemId.containsKey(_heroQueue[index].item.id)) return index;
+    }
+    return null;
+  }
+
+  void _showHero(int index) {
+    _awaitingStep = false;
+    _heroQueueIndex = index;
+    _rotateEpoch++;
+    _restartRotateTimer();
+  }
+
   void _stepHero(int delta) {
     if (_heroQueue.length <= 1) return;
-    final len = _heroQueue.length;
-    setState(() {
-      _heroTransitionDirection = delta >= 0 ? 1 : -1;
-      _heroQueueIndex = (_heroQueueIndex + delta) % len;
-      if (_heroQueueIndex < 0) _heroQueueIndex += len;
-      _rotateStartedAt = DateTime.now();
-      _rotateEpoch++;
-    });
-    _restartRotateTimer();
+    final direction = delta < 0 ? -1 : 1;
+    _heroTransitionDirection = direction;
+    _backdropAttemptsLeft = _kBackdropAttemptsPerStep;
+    final next = _nextWideHero(direction);
+    final activeId = _heroQueue[_heroQueueIndex % _heroQueue.length].item.id;
+    if (next == null && _backdropByItemId.containsKey(activeId)) {
+      // Keep the current frame and its tap target together while looking ahead.
+      _awaitingStep = true;
+      _prepareBackdrops();
+      if (_backdropInFlight.isEmpty) {
+        _awaitingStep = false;
+      }
+      return;
+    }
+    setState(
+      () => _showHero(next ?? (_heroQueueIndex + direction) % _heroQueue.length),
+    );
   }
 
   void _restartRotateTimer() {
@@ -241,18 +310,15 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
     if (widget.autoRotateInterval <= Duration.zero || _heroQueue.length <= 1) {
       _rotateTimer?.cancel();
       _rotateTimer = null;
+      _scheduleBackdropRetryTimer();
       return;
     }
+    _backdropRetryTimer?.cancel();
+    _backdropRetryTimer = null;
     if (_rotateTimer != null && _rotateTimer!.isActive) return;
     _rotateStartedAt = DateTime.now();
     _rotateTimer = Timer.periodic(widget.autoRotateInterval, (_) {
-      if (!mounted || _heroQueue.length <= 1) return;
-      setState(() {
-        _heroTransitionDirection = 1;
-        _heroQueueIndex = (_heroQueueIndex + 1) % _heroQueue.length;
-        _rotateStartedAt = DateTime.now();
-        _rotateEpoch++;
-      });
+      if (mounted) _stepHero(1);
     });
   }
 
@@ -579,6 +645,8 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
     final pool = _collectHeroPool(sections);
     final candidates = pool.candidates;
     if (candidates.isEmpty) {
+      _awaitingStep = false;
+      _backdropAttemptsLeft = _kBackdropAttemptsPerStep;
       _heroQueue.clear();
       _heroQueueIds.clear();
       _heroQueueIndex = 0;
@@ -589,6 +657,8 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
     if (resetQueue ||
         _heroQueue.isEmpty ||
         _heroRecommendSource != pool.source) {
+      _awaitingStep = false;
+      _backdropAttemptsLeft = _kBackdropAttemptsPerStep;
       final shuffled = List<_HeroCandidate>.of(candidates)..shuffle(_random);
       _heroQueue
         ..clear()
@@ -627,6 +697,8 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
     }
 
     if (retained.isEmpty) {
+      _awaitingStep = false;
+      _backdropAttemptsLeft = _kBackdropAttemptsPerStep;
       final shuffled = List<_HeroCandidate>.of(candidates)..shuffle(_random);
       _heroQueue
         ..clear()
@@ -678,28 +750,219 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
     return idPart;
   }
 
-  void _ensureHeroBackdrop(MediaItem hero) {
-    final fetcher = widget.fetchHeroBackdrop;
-    if (fetcher == null) return;
-    if (_backdropByItemId.containsKey(hero.id) ||
-        _backdropInFlight.contains(hero.id)) {
-      return;
-    }
-    final subjectId = _extractDoubanSubjectId(hero);
-    if (subjectId == null) return;
-    _backdropInFlight.add(hero.id);
-    unawaited(() async {
-      String? url;
-      try {
-        url = await fetcher(subjectId);
-      } catch (_) {
-        url = null;
-      } finally {
-        _backdropInFlight.remove(hero.id);
+  Future<T> _awaitBackdropStep<T>(
+    Future<T> future,
+    Duration timeout,
+    T fallback,
+  ) {
+    final completer = Completer<T>();
+    Timer? timer;
+    late final VoidCallback cancel;
+    void finish(T value) {
+      timer?.cancel();
+      _pendingBackdropCancels.remove(cancel);
+      if (!completer.isCompleted) {
+        completer.complete(value);
       }
-      if (!mounted) return;
-      setState(() => _backdropByItemId[hero.id] = url?.trim());
-    }());
+    }
+
+    cancel = () => finish(fallback);
+    _pendingBackdropCancels.add(cancel);
+    timer = Timer(timeout, cancel);
+    future.then(
+      finish,
+      onError: (Object _, StackTrace __) => finish(fallback),
+    );
+    return completer.future;
+  }
+
+  Future<bool> _decodeBackdrop(
+    BuildContext context,
+    String url,
+    int epoch,
+  ) {
+    final screenSize = MediaQuery.sizeOf(context);
+    final renderObject = context.findRenderObject();
+    final stageWidth =
+        renderObject is RenderBox &&
+            renderObject.hasSize &&
+            renderObject.size.width > 0
+        ? renderObject.size.width
+        : screenSize.width;
+    final heroHeight = _heroStageHeight(screenSize);
+    final provider = coverImage(
+      context,
+      url: url,
+      layoutWidth: stageWidth,
+      layoutHeight: heroHeight,
+      preferHighRes: true,
+    ).image;
+    final stream = provider.resolve(createLocalImageConfiguration(context));
+    final completer = Completer<bool>();
+    Timer? timer;
+    late final ImageStreamListener listener;
+    late final VoidCallback cancel;
+    var closed = false;
+
+    void finish(bool result, {bool evict = false}) {
+      if (closed) return;
+      closed = true;
+      timer?.cancel();
+      _pendingBackdropCancels.remove(cancel);
+      stream.removeListener(listener);
+      if (evict) {
+        unawaited(provider.evict());
+      }
+      if (!completer.isCompleted) {
+        completer.complete(result);
+      }
+    }
+
+    cancel = () => finish(false);
+    listener = ImageStreamListener(
+      (ImageInfo info, bool _) {
+        final image = info.image;
+        final isWide =
+            image.height > 0 &&
+            image.width > image.height &&
+            image.width * 20 >= image.height * 27;
+        info.dispose();
+        final keep = isWide && mounted && epoch == _backdropEpoch;
+        finish(keep, evict: !isWide);
+      },
+      onError: (Object _, StackTrace? __) {
+        finish(false, evict: true);
+      },
+      reportErrors: false,
+    );
+    _pendingBackdropCancels.add(cancel);
+    timer = Timer(_kBackdropDecodeTimeout, cancel);
+    stream.addListener(listener);
+    return completer.future;
+  }
+
+  void _prepareBackdrops() {
+    if (widget.fetchHeroBackdrop == null || _heroQueue.isEmpty) return;
+    final now = _now();
+    final epoch = _backdropEpoch;
+    var prepared = 0;
+    for (var offset = 0; offset < _heroQueue.length; offset++) {
+      if (prepared >= 3 ||
+          _backdropInFlight.length >= 2 ||
+          _backdropAttemptsLeft == 0) {
+        break;
+      }
+      final index =
+          (_heroQueueIndex + _heroTransitionDirection * offset) %
+          _heroQueue.length;
+      final item = _heroQueue[index].item;
+      if (_backdropByItemId.containsKey(item.id) ||
+          _backdropInFlight.contains(item.id)) {
+        prepared++;
+        continue;
+      }
+      if (_backdropRetryAt[item.id]?.isAfter(now) == true) continue;
+      final subject = _extractDoubanSubjectId(item);
+      if (subject == null) continue;
+      prepared++;
+      _backdropAttemptsLeft--;
+      _backdropInFlight.add(item.id);
+      unawaited(_prepareBackdrop(item.id, subject, epoch));
+    }
+  }
+
+  Future<void> _prepareBackdrop(String id, String subject, int epoch) async {
+    String? ready;
+    try {
+      final url = (await _awaitBackdropStep<String?>(
+        Future<String?>.microtask(() => widget.fetchHeroBackdrop!(subject)),
+        _kBackdropFetchTimeout,
+        null,
+      ))?.trim();
+      if (mounted &&
+          epoch == _backdropEpoch &&
+          url != null &&
+          url.isNotEmpty &&
+          await _decodeBackdrop(context, url, epoch)) {
+        ready = url;
+      }
+    } on Object {
+      ready = null;
+    } finally {
+      if (epoch == _backdropEpoch) {
+        _backdropInFlight.remove(id);
+      }
+    }
+    if (!mounted || epoch != _backdropEpoch) return;
+    if (_heroQueueIds.contains(id)) {
+      if (ready == null) {
+        _deferBackdrop(id);
+      } else {
+        _backdropRetryAt.remove(id);
+        _backdropByItemId[id] = ready;
+        final active = _heroQueue[_heroQueueIndex % _heroQueue.length].item.id;
+        final targetIndex = _heroQueue.indexWhere((e) => e.item.id == id);
+        if (targetIndex >= 0 &&
+            (active == id ||
+                _awaitingStep ||
+                !_backdropByItemId.containsKey(active))) {
+          setState(() => _showHero(targetIndex));
+        }
+      }
+    }
+    _prepareBackdrops();
+    if (_awaitingStep && _backdropInFlight.isEmpty) {
+      _awaitingStep = false;
+    }
+  }
+
+  void _deferBackdrop(String id) {
+    _backdropByItemId.remove(id);
+    _backdropRetryAt[id] = _now().add(_kBackdropRetryCooldown);
+    _scheduleBackdropRetryTimer();
+  }
+
+  void _scheduleBackdropRetryTimer() {
+    if (_rotateTimer != null || _backdropRetryTimer != null) return;
+    if (_backdropRetryAt.isEmpty || _heroQueue.isEmpty) return;
+    if (widget.fetchHeroBackdrop == null) return;
+    final readyCount = _heroQueue
+        .where((entry) => _backdropByItemId.containsKey(entry.item.id))
+        .length;
+    if (readyCount >= math.min(3, _heroQueue.length)) return;
+    final now = _now();
+    DateTime? earliest;
+    for (final entry in _backdropRetryAt.entries) {
+      if (!_heroQueueIds.contains(entry.key)) continue;
+      if (!entry.value.isAfter(now)) continue;
+      if (earliest == null || entry.value.isBefore(earliest)) {
+        earliest = entry.value;
+      }
+    }
+    if (earliest == null) return;
+    final delay = earliest.difference(now) + const Duration(milliseconds: 50);
+    final epoch = _backdropEpoch;
+    _backdropRetryTimer = Timer(delay, () {
+      _backdropRetryTimer = null;
+      if (!mounted || epoch != _backdropEpoch) return;
+      _backdropAttemptsLeft = _kBackdropAttemptsPerStep;
+      _prepareBackdrops();
+      _scheduleBackdropRetryTimer();
+    });
+  }
+
+  void _onBackdropFailed(String id, String url) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _backdropByItemId[id] != url) return;
+      _deferBackdrop(id);
+      _backdropAttemptsLeft = _kBackdropAttemptsPerStep;
+      if (_heroQueue.isEmpty ||
+          _heroQueue[_heroQueueIndex % _heroQueue.length].item.id != id) {
+        return;
+      }
+      final next = _nextWideHero(_heroTransitionDirection);
+      setState(() => _showHero(next ?? _heroQueueIndex));
+    });
   }
 
   ({String label, bool isCatalogRank}) _resolveSourceBadge() {
@@ -759,12 +1022,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
 
     if (activeHero != null) {
       _rememberItemCover(activeHero);
-      _ensureHeroBackdrop(activeHero);
-      if (_heroQueue.length > 1) {
-        final nextHero =
-            _heroQueue[(_heroQueueIndex + 1) % _heroQueue.length].item;
-        _ensureHeroBackdrop(nextHero);
-      }
+      _prepareBackdrops();
     }
 
     final effectiveCategoryId = sections.any(
@@ -797,8 +1055,10 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
         SliverToBoxAdapter(
           child: _CinemaHeroStage(
             key: const ValueKey('home-cinema-hero'),
+            sourceKey: widget.currentSource,
             hero: activeHero,
             backdropUrl: _backdropByItemId[activeHero.id],
+            onBackdropFailed: _onBackdropFailed,
             sourceLabel: sourceBadge.label,
             recommendLabel: recommendLabel,
             isCatalogRank: sourceBadge.isCatalogRank,
@@ -1106,8 +1366,10 @@ const double _kCardFrameInset = 4;
 class _CinemaHeroStage extends StatefulWidget {
   const _CinemaHeroStage({
     super.key,
+    required this.sourceKey,
     required this.hero,
     this.backdropUrl,
+    this.onBackdropFailed,
     required this.sourceLabel,
     this.recommendLabel,
     required this.isCatalogRank,
@@ -1122,8 +1384,10 @@ class _CinemaHeroStage extends StatefulWidget {
     required this.rotateEpoch,
   });
 
+  final String sourceKey;
   final MediaItem hero;
   final String? backdropUrl;
+  final void Function(String id, String url)? onBackdropFailed;
   final String sourceLabel;
   final String? recommendLabel;
   final bool isCatalogRank;
@@ -1164,7 +1428,13 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
   @override
   void didUpdateWidget(covariant _CinemaHeroStage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.backdropUrl != widget.backdropUrl &&
+    if (oldWidget.sourceKey != widget.sourceKey) {
+      _failedBackdropIds.clear();
+      _lastLoadedBgUrl = null;
+      _lastLoadedBgIsWide = false;
+    }
+    if ((oldWidget.backdropUrl != widget.backdropUrl ||
+            oldWidget.hero.id != widget.hero.id) &&
         widget.backdropUrl != null &&
         widget.backdropUrl!.trim().isNotEmpty) {
       _failedBackdropIds.remove(widget.hero.id);
@@ -1191,11 +1461,17 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
     });
   }
 
-  void _markBackdropFailed(String heroId) {
+  void _markBackdropFailed(String heroId, String failedUrl) {
     if (_failedBackdropIds.contains(heroId)) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _failedBackdropIds.contains(heroId)) return;
-      setState(() => _failedBackdropIds.add(heroId));
+      setState(() {
+        _failedBackdropIds.add(heroId);
+        if (_lastLoadedBgUrl == failedUrl) {
+          _lastLoadedBgUrl = null;
+          _lastLoadedBgIsWide = false;
+        }
+      });
     });
   }
 
@@ -1312,9 +1588,7 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
     final screenSize = MediaQuery.sizeOf(context);
     final isNarrow = screenSize.width <= Layout.narrowBreakpoint;
     final topSafeInset = MediaQuery.paddingOf(context).top;
-    final heroHeight = isNarrow
-        ? (screenSize.height * 0.46).clamp(320.0, 440.0)
-        : (screenSize.height * 0.56).clamp(440.0, 620.0);
+    final heroHeight = _heroStageHeight(screenSize);
     final bg = theme.scaffoldBackgroundColor;
     final contentInset =
         Layout.horizontalInsetOf(context) + Layout.contentInsetOf(context);
@@ -1386,6 +1660,7 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                               layoutHeight: heroHeight,
                               fit: BoxFit.cover,
                               alignment: const Alignment(0, -0.25),
+                              preferHighRes: true,
                               errorBuilder: (_, __, ___) =>
                                   const SizedBox.shrink(),
                             )
@@ -1485,7 +1760,14 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                                         return child;
                                       },
                                       errorBuilder: (_, __, ___) {
-                                        _markBackdropFailed(hero.id);
+                                        _markBackdropFailed(
+                                          hero.id,
+                                          resolvedBackdrop,
+                                        );
+                                        widget.onBackdropFailed?.call(
+                                          hero.id,
+                                          resolvedBackdrop,
+                                        );
                                         return const SizedBox.shrink();
                                       },
                                     )

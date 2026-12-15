@@ -122,7 +122,9 @@ pub const PAGE_SIZE: u32 = 50;
 const LIST_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const LIST_CACHE_MAX_ENTRIES: usize = 256;
 const BACKDROP_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
+const BACKDROP_MISS_TTL: Duration = Duration::from_secs(60);
 const BACKDROP_CACHE_MAX_ENTRIES: usize = 512;
+const BACKDROP_PAGE_SIZES: [usize; 3] = [15, 50, 50];
 
 // ═══════════════════════════════════════════════════════════════════════
 //  分类表与旧 ID 兼容映射
@@ -233,7 +235,7 @@ struct CacheState<T> {
 }
 
 struct TtlInflightCache<T> {
-    ttl: Duration,
+    ttl: fn(&T) -> Duration,
     max_entries: usize,
     state: Mutex<CacheState<T>>,
 }
@@ -268,7 +270,7 @@ impl<'a, T: Clone> InflightGuard<'a, T> {
                     CacheEntry {
                         value: value.clone(),
                         inserted_at: now,
-                        expires_at: now + self.cache.ttl,
+                        expires_at: now + (self.cache.ttl)(value),
                     },
                 );
             }
@@ -292,7 +294,7 @@ impl<T: Clone> Drop for InflightGuard<'_, T> {
 }
 
 impl<T: Clone + Send + Sync + 'static> TtlInflightCache<T> {
-    fn new(ttl: Duration, max_entries: usize) -> Self {
+    fn new(ttl: fn(&T) -> Duration, max_entries: usize) -> Self {
         Self {
             ttl,
             max_entries: max_entries.max(1),
@@ -358,12 +360,17 @@ impl<T: Clone + Send + Sync + 'static> TtlInflightCache<T> {
 
 fn list_cache() -> &'static TtlInflightCache<Value> {
     static CACHE: OnceLock<TtlInflightCache<Value>> = OnceLock::new();
-    CACHE.get_or_init(|| TtlInflightCache::new(LIST_CACHE_TTL, LIST_CACHE_MAX_ENTRIES))
+    CACHE.get_or_init(|| TtlInflightCache::new(|_| LIST_CACHE_TTL, LIST_CACHE_MAX_ENTRIES))
 }
 
 fn backdrop_cache() -> &'static TtlInflightCache<Option<String>> {
     static CACHE: OnceLock<TtlInflightCache<Option<String>>> = OnceLock::new();
-    CACHE.get_or_init(|| TtlInflightCache::new(BACKDROP_CACHE_TTL, BACKDROP_CACHE_MAX_ENTRIES))
+    CACHE.get_or_init(|| {
+        TtlInflightCache::new(
+            |url| if url.is_some() { BACKDROP_CACHE_TTL } else { BACKDROP_MISS_TTL },
+            BACKDROP_CACHE_MAX_ENTRIES,
+        )
+    })
 }
 
 #[cfg(test)]
@@ -399,7 +406,8 @@ pub fn upgrade_douban_image_url(url: &str) -> String {
     if u.is_empty() {
         return String::new();
     }
-    if !u.contains("doubanio.com/") {
+    // 签名图床会校验路径和查询串，必须保留原地址。
+    if !u.contains("doubanio.com/") || u.contains('?') || u.contains("-sign.doubanio.com/") {
         return u.to_string();
     }
     for ratio in ["/s_ratio_poster/", "/m_ratio_poster/", "/l_ratio_poster/"] {
@@ -527,12 +535,16 @@ pub fn items_of(v: &Value, key: &str, what: &str) -> Result<Vec<CspItem>, String
 fn read_dim(v: &Value) -> Option<(u64, u64)> {
     let w = v.get("width").and_then(|x| x.as_u64())?;
     let h = v.get("height").and_then(|x| x.as_u64())?;
+    if w == 0 || h == 0 {
+        return None;
+    }
     Some((w, h))
 }
 
 /// 从豆瓣剧照列表 JSON 中挑选符合原生横版比例的剧照 URL（优先 `raw`，其次 `large`）
 pub fn pick_backdrop_url(v: &Value) -> Option<String> {
     let photos = v.get("photos").and_then(|x| x.as_array())?;
+    let mut fallback = None;
     for photo in photos {
         let image = photo.get("image");
         let fallback_dim = image
@@ -557,11 +569,14 @@ pub fn pick_backdrop_url(v: &Value) -> Option<String> {
                 continue;
             };
             if w >= 640 && h >= 320 && w.saturating_mul(5) >= h.saturating_mul(7) {
-                return Some(upgrade_douban_image_url(url));
+                if w >= 1280 && h >= 720 {
+                    return Some(upgrade_douban_image_url(url));
+                }
+                fallback.get_or_insert(url);
             }
         }
     }
-    None
+    fallback.map(upgrade_douban_image_url)
 }
 
 /// 从 ext 的 `q` 里取一个键的裸值（如 `榜单` / `tags` / `area`）
@@ -648,7 +663,7 @@ impl Douban {
         Self { client }
     }
 
-    async fn get_raw(&self, url: &str) -> Result<(reqwest::StatusCode, String), String> {
+    async fn get_raw(&self, url: &str) -> Result<(reqwest::StatusCode, reqwest::Url, String), String> {
         let resp = self
             .client
             .client()?
@@ -662,17 +677,18 @@ impl Douban {
             .await
             .map_err(|e| format!("请求豆瓣失败（{url}）：{e}"))?;
         let status = resp.status();
+        let response_url = resp.url().clone();
         let body = if self.client.is_discovery()? {
             super::http_context::bounded_response_text(resp, 2 * 1024 * 1024, "豆瓣").await?
         } else {
             resp.text().await.map_err(|e| format!("读取豆瓣响应失败（{url}）：{e}"))?
         };
-        Ok((status, body))
+        Ok((status, response_url, body))
     }
 
     /// 底层无缓存 JSON 请求（供代理测试与缓存回源使用）
     async fn get_json(&self, url: &str) -> Result<Value, String> {
-        let (status, body) = self.get_raw(url).await?;
+        let (status, _, body) = self.get_raw(url).await?;
         if !status.is_success() {
             let head = body.chars().take(80).collect::<String>();
             return Err(format!("豆瓣返回 HTTP {status}（{url}）：{head}"));
@@ -695,7 +711,7 @@ impl Douban {
             .await
     }
 
-    /// 获取豆瓣条目的原生横版剧照 URL（优先 `raw`，其次 `large`），带 60 分钟缓存与并发合并
+    /// 获取豆瓣条目的原生横版剧照 URL，合并并发请求，命中缓存 60 分钟，未命中缓存 1 分钟。
     pub async fn fetch_backdrop_url(&self, subject_id: &str) -> Result<Option<String>, String> {
         self.fetch_backdrop_url_with_base(API, subject_id).await
     }
@@ -721,35 +737,49 @@ impl Douban {
 
     async fn fetch_backdrop_uncached(&self, base: &str, id: &str) -> Result<Option<String>, String> {
         let encoded = urlencoding::encode(id);
-        let movie_url = format!("{base}/movie/{encoded}/photos?type=S&start=0&count=15&items_only=1");
-        let (status, body) = self.get_raw(&movie_url).await?;
-        if status.is_success() {
-            if let Ok(v) = serde_json::from_str::<Value>(&body) {
-                if v.get("photos").and_then(|x| x.as_array()).is_some() {
-                    return Ok(pick_backdrop_url(&v));
-                }
+        let tv_path = format!("/tv/{encoded}/photos");
+        let mut kind = "movie";
+        let mut start = 0;
+        let mut total = None;
+        let mut page = 0;
+        while let Some(&count) = BACKDROP_PAGE_SIZES.get(page) {
+            let url = format!("{base}/{kind}/{encoded}/photos?type=S&start={start}&count={count}&items_only=1");
+            let (status, response_url, body) = self.get_raw(&url).await?;
+            // 剧集的电影接口会重定向到 /tv，后续页直接访问剧集接口。
+            if response_url.path().ends_with(&tv_path) {
+                kind = "tv";
             }
-        } else if !matches!(status.as_u16(), 301 | 302 | 307 | 308 | 404) {
-            let head = body.chars().take(80).collect::<String>();
-            return Err(format!("豆瓣剧照返回 HTTP {status}（{movie_url}）：{head}"));
+            let try_tv = page == 0 && kind == "movie";
+            if try_tv && matches!(status.as_u16(), 301 | 302 | 307 | 308 | 404) {
+                kind = "tv";
+                continue;
+            }
+            if status == reqwest::StatusCode::NOT_FOUND && page == 0 {
+                return Ok(None);
+            }
+            if !status.is_success() {
+                return Err(format!("豆瓣剧照返回 HTTP {status}（{url}）"));
+            }
+            let v: Value = serde_json::from_str(&body)
+                .map_err(|e| format!("豆瓣剧照响应不是合法 JSON（{url}）：{e}"))?;
+            let Some(photos) = v.get("photos").and_then(Value::as_array) else {
+                if try_tv {
+                    kind = "tv";
+                    continue;
+                }
+                return Err(format!("豆瓣剧照响应缺少有效的 photos 数组（{url}）"));
+            };
+            if let Some(url) = pick_backdrop_url(&v) {
+                return Ok(Some(url));
+            }
+            start += photos.len() as u64;
+            total = v.get("total").and_then(Value::as_u64).or(total);
+            if photos.is_empty() || total.map_or(photos.len() < count, |n| start >= n) {
+                break;
+            }
+            page += 1;
         }
-
-        let tv_url = format!("{base}/tv/{encoded}/photos?type=S&start=0&count=15&items_only=1");
-        let (tv_status, tv_body) = self.get_raw(&tv_url).await?;
-        if tv_status == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if !tv_status.is_success() {
-            let head = tv_body.chars().take(80).collect::<String>();
-            return Err(format!("豆瓣剧集剧照返回 HTTP {tv_status}（{tv_url}）：{head}"));
-        }
-        let v: Value = serde_json::from_str(&tv_body).map_err(|e| {
-            format!(
-                "豆瓣剧集剧照响应不是合法 JSON（{tv_url}）：{e}；前 100 字：{}",
-                tv_body.chars().take(100).collect::<String>()
-            )
-        })?;
-        Ok(pick_backdrop_url(&v))
+        Ok(None)
     }
 
     /// `/peizhi.json` 取 `homePage`（裁剪用）；取不到 ⇒ 空串（= 不裁剪）
@@ -873,6 +903,7 @@ mod tests {
     use super::*;
     use crate::csp::http_context::test_support::serve;
     use axum::response::IntoResponse;
+    use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -1167,6 +1198,127 @@ mod tests {
             pick_backdrop_url(&large_only).as_deref(),
             Some("https://img1.doubanio.com/view/photo/l/public/still_large.jpg")
         );
+
+        let zero_raw_dim: Value = serde_json::from_str(
+            r#"{
+              "photos": [
+                {
+                  "image": {
+                    "raw": {"url": "", "width": 0, "height": 0},
+                    "large": {"url": "https://qnmob3-sign.doubanio.com/view/photo/l_ratio_poster/public/still.jpg"},
+                    "normal": {"width": 1280, "height": 720}
+                  }
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            pick_backdrop_url(&zero_raw_dim).as_deref(),
+            Some("https://qnmob3-sign.doubanio.com/view/photo/l_ratio_poster/public/still.jpg")
+        );
+    }
+
+    #[tokio::test]
+    async fn backdrop_pages_once_for_hd_and_coalesces_concurrent_lookups() {
+        const HD: &str = "https://img9.doubanio.com/view/photo/l/public/p2397722198.jpg";
+        let srv = serve(|req| {
+            assert_eq!(req.uri.path(), "/movie/4934987/photos");
+            let small = json!({"image":{"raw":null,"large":{"width":600,"height":457,"url":"https://img/s.jpg"}}});
+            let photos = match req.uri.query().unwrap() {
+                "type=S&start=0&count=15&items_only=1" => vec![small; 15],
+                "type=S&start=15&count=50&items_only=1" => {
+                    let mut photos = vec![small; 50];
+                    photos[5] = json!({"image":{"large":{"width":827,"height":472,"url":"https://img/m.jpg"}}});
+                    photos[21] = json!({"image":{"raw":null,"large":{"width":1600,"height":900,"url":HD}}});
+                    photos
+                }
+                _ => return axum::http::StatusCode::BAD_REQUEST.into_response(),
+            };
+            axum::Json(json!({"total": 290, "photos": photos})).into_response()
+        }).await;
+        let site = Douban::new();
+        let lookup = || site.fetch_backdrop_url_with_base(&srv.url, "4934987");
+        let (first, concurrent) = tokio::join!(lookup(), lookup());
+        assert_eq!(first.unwrap().as_deref(), Some(HD));
+        assert_eq!(concurrent.unwrap().as_deref(), Some(HD));
+        assert_eq!(lookup().await.unwrap().as_deref(), Some(HD));
+        assert_eq!(srv.hits.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn backdrop_paginates_on_redirected_tv_route_and_preserves_signed_large_url() {
+        const SIGNED: &str = "https://qnmob3-sign.doubanio.com/view/photo/l_ratio_poster/public/p.jpg?sa_cv=fixture&imageView2/2/q/80";
+        let srv = serve(|req| {
+            match (req.uri.path(), req.uri.query().unwrap()) {
+                ("/movie/series/photos", "type=S&start=0&count=15&items_only=1") => (
+                    axum::http::StatusCode::MOVED_PERMANENTLY,
+                    [("location", "/tv/series/photos?type=S&start=0&count=15&items_only=1")],
+                ).into_response(),
+                ("/tv/series/photos", "type=S&start=0&count=15&items_only=1") => {
+                    axum::Json(json!({"total": 344, "photos": [{}, {}]})).into_response()
+                }
+                ("/tv/series/photos", "type=S&start=2&count=50&items_only=1") => {
+                    axum::Json(json!({"photos": [{"image": {
+                        "raw": null, "large": {"width": 1600, "height": 900, "url": SIGNED}
+                    }}]})).into_response()
+                }
+                _ => axum::http::StatusCode::BAD_REQUEST.into_response(),
+            }
+        }).await;
+        let site = Douban::new();
+        let url = site.fetch_backdrop_url_with_base(&srv.url, "series").await.unwrap();
+        assert_eq!(url.as_deref(), Some(SIGNED));
+        assert_eq!(srv.hits.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn backdrop_bounds_pages_and_only_briefly_caches_misses() {
+        let srv = serve(|req| {
+            let first = req.uri.query() == Some("type=S&start=0&count=15&items_only=1");
+            let page = match req.uri.path() {
+                "/movie/no-total/photos" => json!({"photos":vec![json!({}); if first { 15 } else { 50 }]}),
+                "/movie/short/photos" => json!({"photos":[{}]}),
+                "/movie/complete/photos" => json!({"total":15,"photos":vec![json!({}); 15]}),
+                "/movie/empty/photos" => json!({"total":290,"photos":[]}),
+                _ => return axum::http::StatusCode::BAD_REQUEST.into_response(),
+            };
+            axum::Json(page).into_response()
+        }).await;
+        let site = Douban::new();
+        for (id, expected) in [("no-total", 3), ("short", 1), ("complete", 1), ("empty", 1)] {
+            let before = srv.hits.lock().unwrap().len();
+            for _ in 0..2 {
+                assert_eq!(site.fetch_backdrop_url_with_base(&srv.url, id).await.unwrap(), None);
+            }
+            assert_eq!(srv.hits.lock().unwrap().len() - before, expected, "{id}");
+            let state = backdrop_cache().state.lock().unwrap();
+            let entry = &state.entries[&format!("{}::backdrop::{id}", srv.url)];
+            assert_eq!(entry.expires_at - entry.inserted_at, Duration::from_secs(60));
+        }
+    }
+
+    #[tokio::test]
+    async fn backdrop_retries_after_a_failed_follow_up_without_caching_errors() {
+        let attempts = AtomicUsize::new(0);
+        let srv = serve(move |req| {
+            if req.uri.query() == Some("type=S&start=0&count=15&items_only=1") {
+                return axum::Json(json!({"photos":vec![json!({}); 15]})).into_response();
+            }
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            axum::Json(json!({"photos":[{"image":{"large":{
+                "width": 1000, "height": 560, "url":"https://img/retry.jpg"
+            }}}]})).into_response()
+        }).await;
+        let site = Douban::new();
+        let lookup = || site.fetch_backdrop_url_with_base(&srv.url, "retry");
+        let (first, concurrent) = tokio::join!(lookup(), lookup());
+        assert!(first.unwrap_err().contains("503"));
+        assert!(concurrent.unwrap_err().contains("503"));
+        assert_eq!(lookup().await.unwrap().as_deref(), Some("https://img/retry.jpg"));
+        assert_eq!(srv.hits.lock().unwrap().len(), 4);
     }
 
     #[tokio::test]
@@ -1216,7 +1368,7 @@ mod tests {
 
     #[tokio::test]
     async fn ttl_cache_dedups_concurrent_requests_and_evicts_over_capacity() {
-        let cache = Arc::new(TtlInflightCache::<String>::new(Duration::from_secs(60), 2));
+        let cache = Arc::new(TtlInflightCache::<String>::new(|_| Duration::from_secs(60), 2));
         let calls = Arc::new(AtomicUsize::new(0));
 
         let mut handles = Vec::new();

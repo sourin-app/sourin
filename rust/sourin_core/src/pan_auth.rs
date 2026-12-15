@@ -42,6 +42,22 @@
 //! 不做多账号 —— 本仓没有"切换网盘账号"的用例，加多账号是无用例的机制。
 
 use crate::pan::PanKind;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, OnceLock};
+
+const BUNDLE_ENTRY: &str = "pan/bundle";
+
+const ALL_PAN_KINDS: &[PanKind] = &[
+    PanKind::Quark,
+    PanKind::Uc,
+    PanKind::Baidu,
+    PanKind::Aliyun,
+    PanKind::Pan123,
+    PanKind::Pan115,
+    PanKind::Tianyi,
+    PanKind::Guangya,
+    PanKind::Xunlei,
+];
 
 /// 钥匙串服务名（与 `proxy.rs` 的服务名并列，互不干扰）
 ///
@@ -89,9 +105,66 @@ impl PanCredential {
     }
 }
 
-fn entry(kind: PanKind) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(&service_name()?, &format!("pan/{}", kind.code()))
-        .map_err(|e| format!("系统钥匙串不可用：{e}"))
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredPanCred {
+    account: String,
+    cookie: String,
+    saved_at: i64,
+    expires_at: Option<i64>,
+}
+
+trait KeyringBackend {
+    fn get(&self, service: &str, user: &str) -> Result<Option<String>, String>;
+    fn set(&self, service: &str, user: &str, value: &str) -> Result<(), String>;
+}
+
+struct OsKeyring;
+
+impl KeyringBackend for OsKeyring {
+    fn get(&self, service: &str, user: &str) -> Result<Option<String>, String> {
+        let entry = keyring::Entry::new(service, user)
+            .map_err(|e| format!("系统钥匙串不可用：{e}"))?;
+        match entry.get_password() {
+            Ok(val) => Ok(Some(val)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(format!("读取钥匙串失败：{e}")),
+        }
+    }
+
+    fn set(&self, service: &str, user: &str, value: &str) -> Result<(), String> {
+        let entry = keyring::Entry::new(service, user)
+            .map_err(|e| format!("系统钥匙串不可用：{e}"))?;
+        entry
+            .set_password(value)
+            .map_err(|e| format!("写入钥匙串失败：{e}"))
+    }
+}
+
+type ServiceCredMap = HashMap<&'static str, PanCredential>;
+
+static CACHE: OnceLock<Mutex<HashMap<String, ServiceCredMap>>> = OnceLock::new();
+
+fn cache() -> &'static Mutex<HashMap<String, ServiceCredMap>> {
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn kind_from_code(code: &str) -> Option<PanKind> {
+    match code {
+        "quark" => Some(PanKind::Quark),
+        "uc" => Some(PanKind::Uc),
+        "baidu" => Some(PanKind::Baidu),
+        "aliyun" => Some(PanKind::Aliyun),
+        "123" => Some(PanKind::Pan123),
+        "115" => Some(PanKind::Pan115),
+        "tianyi" => Some(PanKind::Tianyi),
+        // ★ 2026-10-28：光鸭/迅雷的扫码接通后**必须**能解码回来
+        //   （`save` 写进去、`load` 读不出来 ⇒ 钥匙串里有凭据，UI 却永远说"未登录"。
+        //    这是"存得进、读不出"的典型静默失败，device-login 交回时点出来的。
+        //    门禁：`pan_auth::tests::every_code_roundtrips_through_decode`）
+        "guangya" => Some(PanKind::Guangya),
+        "xunlei" => Some(PanKind::Xunlei),
+        _ => None,
+    }
 }
 
 /// 序列化成一个可放钥匙串的字符串
@@ -99,6 +172,7 @@ fn entry(kind: PanKind) -> Result<keyring::Entry, String> {
 /// 用 `\u{1f}`（单元分隔符）拼，而不是 JSON：
 /// 少一次依赖、也不会因为 JSON 转义让 cookie 里的引号出问题。
 /// 代价是字段顺序固定 —— 这里只有 5 个字段，可接受。
+#[cfg(test)]
 fn encode(c: &PanCredential) -> String {
     format!(
         "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
@@ -115,22 +189,7 @@ fn decode(raw: &str) -> Option<PanCredential> {
     if parts.len() != 5 {
         return None;
     }
-    let kind = match parts[0] {
-        "quark" => PanKind::Quark,
-        "uc" => PanKind::Uc,
-        "baidu" => PanKind::Baidu,
-        "aliyun" => PanKind::Aliyun,
-        "123" => PanKind::Pan123,
-        "115" => PanKind::Pan115,
-        "tianyi" => PanKind::Tianyi,
-        // ★ 2026-10-28：光鸭/迅雷的扫码接通后**必须**能解码回来
-        //   （`save` 写进去、`load` 读不出来 ⇒ 钥匙串里有凭据，UI 却永远说"未登录"。
-        //    这是"存得进、读不出"的典型静默失败，device-login 交回时点出来的。
-        //    门禁：`pan_auth::tests::every_code_roundtrips_through_decode`）
-        "guangya" => PanKind::Guangya,
-        "xunlei" => PanKind::Xunlei,
-        _ => return None,
-    };
+    let kind = kind_from_code(parts[0])?;
     Some(PanCredential {
         kind,
         account: parts[3].to_string(),
@@ -140,17 +199,140 @@ fn decode(raw: &str) -> Option<PanCredential> {
     })
 }
 
+fn encode_bundle(map: &ServiceCredMap) -> Result<String, String> {
+    let mut stored = BTreeMap::new();
+    for (&code, cred) in map {
+        if cred.cookie.trim().is_empty() {
+            continue;
+        }
+        stored.insert(
+            code.to_string(),
+            StoredPanCred {
+                account: cred.account.clone(),
+                cookie: cred.cookie.clone(),
+                saved_at: cred.saved_at,
+                expires_at: cred.expires_at,
+            },
+        );
+    }
+    serde_json::to_string(&stored).map_err(|e| format!("序列化网盘凭据失败：{e}"))
+}
+
+fn decode_bundle(raw: &str) -> Option<ServiceCredMap> {
+    let stored: BTreeMap<String, StoredPanCred> = serde_json::from_str(raw).ok()?;
+    let mut map = HashMap::new();
+    for (code, item) in stored {
+        let Some(kind) = kind_from_code(&code) else {
+            continue;
+        };
+        if item.cookie.trim().is_empty() {
+            continue;
+        }
+        map.insert(
+            kind.code(),
+            PanCredential {
+                kind,
+                account: item.account,
+                cookie: item.cookie,
+                saved_at: item.saved_at,
+                expires_at: item.expires_at,
+            },
+        );
+    }
+    Some(map)
+}
+
+fn init_service_cache(service: &str, backend: &dyn KeyringBackend) -> ServiceCredMap {
+    match backend.get(service, BUNDLE_ENTRY) {
+        Ok(Some(raw)) => {
+            if let Some(map) = decode_bundle(&raw) {
+                return map;
+            }
+        }
+        Ok(None) => {}
+        // 钥匙串不可用或被拒时直接返回空缓存，避免继续探测旧分条触发连续弹窗
+        Err(_) => return HashMap::new(),
+    }
+
+    let mut migrated = HashMap::new();
+    for &kind in ALL_PAN_KINDS {
+        let key = format!("pan/{}", kind.code());
+        if let Ok(Some(raw)) = backend.get(service, &key) {
+            if let Some(cred) = decode(&raw).filter(|c| !c.cookie.trim().is_empty()) {
+                migrated.insert(kind.code(), cred);
+            }
+        }
+    }
+    if !migrated.is_empty() {
+        if let Ok(payload) = encode_bundle(&migrated) {
+            let _ = backend.set(service, BUNDLE_ENTRY, &payload);
+        }
+    }
+    migrated
+}
+
+fn save_with_backend(
+    service: &str,
+    cred: &PanCredential,
+    backend: &dyn KeyringBackend,
+) -> Result<(), String> {
+    let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+    let current = guard
+        .entry(service.to_string())
+        .or_insert_with(|| init_service_cache(service, backend));
+
+    let mut next = current.clone();
+    if cred.cookie.trim().is_empty() {
+        next.remove(cred.kind.code());
+    } else if cred.kind != PanKind::Unknown {
+        next.insert(cred.kind.code(), cred.clone());
+    }
+
+    let payload = encode_bundle(&next)?;
+    backend.set(service, BUNDLE_ENTRY, &payload)?;
+    *current = next;
+    Ok(())
+}
+
+fn load_with_backend(
+    service: &str,
+    kind: PanKind,
+    backend: &dyn KeyringBackend,
+) -> Option<PanCredential> {
+    if kind == PanKind::Unknown {
+        return None;
+    }
+    let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+    let current = guard
+        .entry(service.to_string())
+        .or_insert_with(|| init_service_cache(service, backend));
+    current.get(kind.code()).cloned()
+}
+
+fn clear_with_backend(
+    service: &str,
+    kind: PanKind,
+    backend: &dyn KeyringBackend,
+) -> Result<(), String> {
+    let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+    let current = guard
+        .entry(service.to_string())
+        .or_insert_with(|| init_service_cache(service, backend));
+
+    let mut next = current.clone();
+    next.remove(kind.code());
+    let payload = encode_bundle(&next)?;
+    backend.set(service, BUNDLE_ENTRY, &payload)?;
+    *current = next;
+    Ok(())
+}
+
 /// 保存凭据（覆盖同盘旧值）
 ///
 /// 空 cookie ⇒ 视为"登出"，直接清除。
 pub fn save(cred: &PanCredential) -> Result<(), String> {
-    let e = entry(cred.kind)?;
-    if cred.cookie.trim().is_empty() {
-        let _ = e.delete_credential();
-        return Ok(());
-    }
-    e.set_password(&encode(cred))
-        .map_err(|e| format!("写入钥匙串失败：{e}"))
+    let service = service_name()?;
+    save_with_backend(&service, cred, &OsKeyring)
 }
 
 /// 读取凭据（没有/钥匙串不可用 ⇒ `None`）
@@ -161,16 +343,14 @@ pub fn load(kind: PanKind) -> Option<PanCredential> {
     }) {
         return credential;
     }
-    let e = entry(kind).ok()?;
-    let raw = e.get_password().ok()?;
-    decode(&raw).filter(|c| !c.cookie.trim().is_empty())
+    let service = service_name().ok()?;
+    load_with_backend(&service, kind, &OsKeyring)
 }
 
 /// 清除凭据
 pub fn clear(kind: PanKind) -> Result<(), String> {
-    let e = entry(kind)?;
-    let _ = e.delete_credential();
-    Ok(())
+    let service = service_name()?;
+    clear_with_backend(&service, kind, &OsKeyring)
 }
 
 /// 钥匙串是否可用（供 UI 决定要不要显示登录入口）
@@ -474,5 +654,171 @@ mod tests {
         );
         clear(PanKind::Pan115).ok();
         clear(PanKind::Tianyi).ok();
+    }
+
+    struct InMemoryKeyring {
+        entries: Mutex<HashMap<(String, String), String>>,
+        get_calls: std::sync::atomic::AtomicUsize,
+        set_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl InMemoryKeyring {
+        fn new() -> Self {
+            Self {
+                entries: Mutex::new(HashMap::new()),
+                get_calls: std::sync::atomic::AtomicUsize::new(0),
+                set_calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn insert_raw(&self, service: &str, user: &str, value: &str) {
+            self.entries
+                .lock()
+                .unwrap()
+                .insert((service.to_string(), user.to_string()), value.to_string());
+        }
+
+        fn raw_value(&self, service: &str, user: &str) -> Option<String> {
+            self.entries
+                .lock()
+                .unwrap()
+                .get(&(service.to_string(), user.to_string()))
+                .cloned()
+        }
+
+        fn gets(&self) -> usize {
+            self.get_calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn sets(&self) -> usize {
+            self.set_calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl KeyringBackend for InMemoryKeyring {
+        fn get(&self, service: &str, user: &str) -> Result<Option<String>, String> {
+            self.get_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(self
+                .entries
+                .lock()
+                .unwrap()
+                .get(&(service.to_string(), user.to_string()))
+                .cloned())
+        }
+
+        fn set(&self, service: &str, user: &str, value: &str) -> Result<(), String> {
+            self.set_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.entries
+                .lock()
+                .unwrap()
+                .insert((service.to_string(), user.to_string()), value.to_string());
+            Ok(())
+        }
+    }
+
+    fn reset_service_cache(service: &str) {
+        cache().lock().unwrap().remove(service);
+    }
+
+    #[test]
+    fn bundle_roundtrip_and_clear_store_single_entry() {
+        let svc = "pan-auth-unit-bundle-roundtrip";
+        reset_service_cache(svc);
+        let backend = InMemoryKeyring::new();
+
+        let quark = cred(PanKind::Quark, "q=1; s=2", Some(1_900_000_000));
+        let uc = cred(PanKind::Uc, "uc=ok", None);
+        save_with_backend(svc, &quark, &backend).unwrap();
+        save_with_backend(svc, &uc, &backend).unwrap();
+
+        assert!(backend.raw_value(svc, BUNDLE_ENTRY).is_some());
+        assert!(backend.raw_value(svc, "pan/quark").is_none());
+        assert!(backend.raw_value(svc, "pan/uc").is_none());
+
+        assert_eq!(load_with_backend(svc, PanKind::Quark, &backend), Some(quark.clone()));
+        assert_eq!(load_with_backend(svc, PanKind::Uc, &backend), Some(uc.clone()));
+
+        // 清空内存缓存后重新从单条 pan/bundle 读回
+        reset_service_cache(svc);
+        let gets_before = backend.gets();
+        assert_eq!(load_with_backend(svc, PanKind::Quark, &backend), Some(quark));
+        assert_eq!(load_with_backend(svc, PanKind::Uc, &backend), Some(uc));
+        assert_eq!(backend.gets() - gets_before, 1, "只应读一次 pan/bundle");
+
+        // 删除其中一个盘不影响另一个盘
+        clear_with_backend(svc, PanKind::Quark, &backend).unwrap();
+        assert!(load_with_backend(svc, PanKind::Quark, &backend).is_none());
+        assert!(load_with_backend(svc, PanKind::Uc, &backend).is_some());
+
+        // 空 cookie 视为登出
+        save_with_backend(svc, &cred(PanKind::Uc, "   ", None), &backend).unwrap();
+        assert!(load_with_backend(svc, PanKind::Uc, &backend).is_none());
+
+        reset_service_cache(svc);
+    }
+
+    #[test]
+    fn legacy_per_kind_entries_migrate_to_bundle_on_first_load() {
+        let svc = "pan-auth-unit-legacy-migrate";
+        reset_service_cache(svc);
+        let backend = InMemoryKeyring::new();
+
+        let quark = cred(PanKind::Quark, "legacy_q=1", Some(1_850_000_000));
+        let baidu = cred(PanKind::Baidu, "legacy_bd=2", None);
+        backend.insert_raw(svc, "pan/quark", &encode(&quark));
+        backend.insert_raw(svc, "pan/baidu", &encode(&baidu));
+
+        assert_eq!(load_with_backend(svc, PanKind::Quark, &backend), Some(quark.clone()));
+        assert_eq!(load_with_backend(svc, PanKind::Baidu, &backend), Some(baidu.clone()));
+        assert!(load_with_backend(svc, PanKind::Uc, &backend).is_none());
+
+        let bundle_raw = backend
+            .raw_value(svc, BUNDLE_ENTRY)
+            .expect("迁移后应写回 pan/bundle");
+        let parsed = decode_bundle(&bundle_raw).expect("pan/bundle 应可反序列化");
+        assert_eq!(parsed.get("quark"), Some(&quark));
+        assert_eq!(parsed.get("baidu"), Some(&baidu));
+        assert_eq!(backend.sets(), 1, "迁移应仅写入一次 pan/bundle");
+
+        // 模拟重启：清空内存缓存后直接命中 pan/bundle，只需 1 次底层读取
+        reset_service_cache(svc);
+        let gets_before = backend.gets();
+        assert_eq!(load_with_backend(svc, PanKind::Baidu, &backend), Some(baidu));
+        assert_eq!(load_with_backend(svc, PanKind::Quark, &backend), Some(quark));
+        assert_eq!(backend.gets() - gets_before, 1);
+
+        reset_service_cache(svc);
+    }
+
+    #[test]
+    fn repeated_loads_for_same_service_hit_memory_cache_with_single_keyring_read() {
+        let svc = "pan-auth-unit-cache-hit";
+        reset_service_cache(svc);
+        let backend = InMemoryKeyring::new();
+
+        let mut initial = HashMap::new();
+        let ali = cred(PanKind::Aliyun, "ali=tok", None);
+        initial.insert(PanKind::Aliyun.code(), ali.clone());
+        backend.insert_raw(svc, BUNDLE_ENTRY, &encode_bundle(&initial).unwrap());
+
+        for _ in 0..5 {
+            assert_eq!(load_with_backend(svc, PanKind::Aliyun, &backend), Some(ali.clone()));
+            assert!(load_with_backend(svc, PanKind::Quark, &backend).is_none());
+            assert!(load_with_backend(svc, PanKind::Pan115, &backend).is_none());
+        }
+        assert_eq!(backend.gets(), 1, "同一 service_name 多次读取只应访问底层 keyring 1 次");
+
+        // 空服务初始化后也不重复探测
+        let empty_svc = "pan-auth-unit-empty-cache";
+        reset_service_cache(empty_svc);
+        let empty_backend = InMemoryKeyring::new();
+        assert!(load_with_backend(empty_svc, PanKind::Quark, &empty_backend).is_none());
+        let gets_after_init = empty_backend.gets();
+        assert!(load_with_backend(empty_svc, PanKind::Uc, &empty_backend).is_none());
+        assert!(load_with_backend(empty_svc, PanKind::Baidu, &empty_backend).is_none());
+        assert_eq!(empty_backend.gets(), gets_after_init, "空服务初始化后不再重复探测");
+
+        reset_service_cache(svc);
+        reset_service_cache(empty_svc);
     }
 }

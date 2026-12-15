@@ -29,7 +29,7 @@ use crate::model::ProviderError;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 /// keyring 服务名（代理密码专用，与登录令牌分开命名空间）
@@ -258,35 +258,77 @@ pub fn validate_proxy_url(raw: &str) -> Result<String, String> {
 
 // ─────────────────────────── 密钥存储 ───────────────────────────
 
-fn keyring_entry(provider: &str) -> Result<keyring::Entry, String> {
-    let service = crate::credential_namespace::service_name(
+static PROXY_PASSWORD_CACHE: OnceLock<Mutex<HashMap<(String, String), Option<String>>>> =
+    OnceLock::new();
+
+fn proxy_password_cache() -> &'static Mutex<HashMap<(String, String), Option<String>>> {
+    PROXY_PASSWORD_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn keyring_service_name() -> Result<String, String> {
+    crate::credential_namespace::service_name(
         KEYRING_SERVICE,
         crate::credential_namespace::CredentialRole::Proxy,
-    )?;
-    keyring::Entry::new(&service, provider).map_err(|e| format!("钥匙串不可用: {e}"))
+    )
+}
+
+fn keyring_entry_for(service: &str, provider: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(service, provider).map_err(|e| format!("钥匙串不可用: {e}"))
 }
 
 /// 把代理密码写入系统钥匙串（**不落库、不进备份**）
 pub fn set_proxy_password(provider: &str, password: &str) -> Result<(), String> {
-    let entry = keyring_entry(provider)?;
+    let service = keyring_service_name()?;
+    let entry = keyring_entry_for(&service, provider)?;
+    let key = (service, provider.to_string());
     if password.is_empty() {
         let _ = entry.delete_credential();
+        proxy_password_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, None);
         return Ok(());
     }
     entry
         .set_password(password)
-        .map_err(|e| format!("写入钥匙串失败: {e}"))
+        .map_err(|e| format!("写入钥匙串失败: {e}"))?;
+    proxy_password_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, Some(password.to_string()));
+    Ok(())
 }
 
 /// 读取代理密码
 pub fn get_proxy_password(provider: &str) -> Option<String> {
-    keyring_entry(provider).ok()?.get_password().ok()
+    let service = keyring_service_name().ok()?;
+    let key = (service.clone(), provider.to_string());
+    if let Some(cached) = proxy_password_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+    {
+        return cached.clone();
+    }
+    let val = keyring_entry_for(&service, provider)
+        .ok()
+        .and_then(|entry| entry.get_password().ok());
+    proxy_password_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, val.clone());
+    val
 }
 
 /// 清除代理密码
 pub fn clear_proxy_password(provider: &str) -> Result<(), String> {
-    let entry = keyring_entry(provider)?;
+    let service = keyring_service_name()?;
+    let entry = keyring_entry_for(&service, provider)?;
     let _ = entry.delete_credential();
+    proxy_password_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((service, provider.to_string()), None);
     Ok(())
 }
 

@@ -95,7 +95,8 @@
 
 | 键 | 取值 | 说明 |
 |---|---|---|
-| `dsh.srcpref.<provider>:<id>` | 源 id | 每部剧**单独记住**上次用的源。换源之后下次打开还是那个源 |
+| `dsh.srcpref.<provider>:<id>` | 源 id / 线路 code | 每部剧**单独记住**上次用的源或线路。换源/切线后下次打开优先恢复并滚入可视区 |
+| `dsh.source.quality.v1` | JSON 映射 | 源级实测最高清晰度与有效/无效状态缓存（24 小时 TTL，用于搜索/详情/换源的清晰度优先排序） |
 | `dsh.bili.*` | — | 外部视频站相关（登录态、自动更新开关与间隔、上次同步时间） |
 
 ### 来源与备用地址（2026-11-09）
@@ -123,8 +124,9 @@ TVBox 订阅、直播订阅和远程 JS 插件各有一个主地址，最多八�
 | `dsh-media.db` | SQLite：收藏 / 历史 / 进度 / 片头片尾 | ⚠️ 建议只读 |
 | `plugins/*.js` | 已安装的插件 | ✅ 见 [PLUGINS.md](PLUGINS.md) |
 | `plugins/.data/*.json` | 插件的私有数据（如 外部视频站 cookie） | ⚠️ 含凭据 |
-| `logs/` | 运行日志（按天） | ✅ 排查问题看这个 |
-| `mpv-cache/` | 播放缓存 | ✅ 可随时删 |
+| `logs/` | 运行日志（Dart + Rust 按天合写，可在设置页或播放器面板一键打开所在位置/导出） | ✅ 排查问题看这个 |
+| `playback-cache-v1/` | 跨重启视频磁盘缓存（支持按影片分组清理与容量上限设置） | ⚠️ 使用「数据管理 → 管理缓存明细」清理 |
+| `mpv-cache/` | 播放器解复用缓存 | ✅ 可随时删 |
 | `clip-cache/` | 片段下载缓存 | ✅ 可随时删（设置页有「清空」） |
 
 ## ③ 环境变量
@@ -174,6 +176,9 @@ README、源码、issue 或截图。
 | `SOURIN_RENDERER` | `impeller` | Windows 默认使用 Skia 渲染；遇到显卡兼容问题时，设为 `impeller` 并重启可切回原后端。仅影响渲染，不改数据或界面偏好；Flutter 显式引擎开关优先。 |
 | `SOURIN_DRAG_SELFTEST` | `1` | 启动时跑一次「标题栏拖拽」自检然后退出。结果写到 `%TEMP%\sourin_drag_selftest.txt` |
 | `SOURIN_WF_DEPENDS_ON_SIZE` | `0` | 让窗口边框**不**注册尺寸依赖（模拟修复前的行为，用来复现「白角」）。**只用于验证** |
+| `SOURIN_LOG_DIR` | 目录路径 | 覆盖 Dart 与 Rust 侧按天日志输出目录（优先于默认 `<数据目录>/logs`） |
+| `SOURIN_LOG_FILE` | 文件路径 | 覆盖 Rust 侧完整日志文件路径（优先级高于 `SOURIN_LOG_DIR`） |
+| `SOURIN_KEYRING_SERVICE` | 服务名 | 覆盖系统钥匙串命名空间（隔离测试必用）；网盘凭据按 `pan/bundle` 单条聚合存储并做进程内内存缓存 |
 | `SOURIN_NO_REMOTE_AUTOSTART` | 任意 | 不自动启动手机遥控服务 |
 | `SOURIN_PREFETCH_DISABLE` | 任意 | 关掉流代理的预取。★ 在**构造** `StreamProxy` 时读一次并存进实例字段（2026-10-08 改）—— 改前是每次请求现读全局，会让并发跑的测试互相干扰（见 `streamproxy.rs` 的 `prefetch_switch_is_per_instance_not_process_global`） |
 | `SOURIN_PREFETCH_DEBUG` | 任意 | 打开预取的调试日志 |

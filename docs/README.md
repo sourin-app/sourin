@@ -52,6 +52,7 @@
 | [../PLAYER-CONTRACT.md](../PLAYER-CONTRACT.md) | 播放页交互契约（逐条带原版源码行号） |
 | [../INTERACTION-CONTRACT.md](../INTERACTION-CONTRACT.md) | 全应用交互契约（验收基准） |
 | [../MIGRATION-PLAN.md](../MIGRATION-PLAN.md) | 从 Tauri 版迁移的功能对等计划与规模盘点 |
+| [notes/archive-2026-11/](notes/archive-2026-11/) | 2026-11 历史阶段实施计划、性能分析与验收归档（只读留档） |
 
 ## 写文档的纪律（2026-10-15 定）
 

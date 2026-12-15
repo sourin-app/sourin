@@ -55,8 +55,9 @@
 ├── plugins/                    插件目录
 │   ├── *.js                    插件源码
 │   └── .data/*.json            插件私有数据（含凭据，注意保护）
-├── logs/                       按天滚动的日志
-├── mpv-cache/                  播放缓存
+├── logs/                       按天滚动的日志（Dart + Rust 跨平台统一写入 `sourin-YYYY-MM-DD.log`）
+├── playback-cache-v1/          跨重启视频磁盘缓存（数据管理页计入总占用，二级页按影片分组管理）
+├── mpv-cache/                  播放器解复用缓存
 ├── clip-cache/                 片段下载缓存
 └── transcode/                  转码临时文件
 ```

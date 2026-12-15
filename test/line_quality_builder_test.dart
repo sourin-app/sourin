@@ -4,6 +4,38 @@ import 'package:sourin_spike/core/models.dart';
 import 'package:sourin_spike/ui/widgets/line_quality_builder.dart';
 
 void main() {
+  testWidgets('单条正片允许 HD 与正片互认，不按画质名匹配预告或多集线路', (tester) async {
+    const episodes = [
+      Episode(id: '1', title: '正片', flag: 'a'),
+      Episode(id: '2', title: 'HD', flag: 'b'),
+      Episode(id: '3', title: 'HD中字', flag: 'c'),
+      Episode(id: '4', title: '高清预告', flag: 'd'),
+      Episode(id: '5', title: '高清', flag: 'e'),
+      Episode(id: '6', title: '第2集', flag: 'e'),
+    ];
+    for (final episode in episodes) {
+      LineQualityBuilder.recordDecoded(
+        provider: 'movie',
+        contentId: '1',
+        episode: episode,
+        height: 720,
+      );
+    }
+    await tester.pumpWidget(
+      LineQualityBuilder(
+        provider: 'movie',
+        contentId: '1',
+        episodes: episodes,
+        current: episodes.first,
+        builder: (_, quality) => Text(
+          quality.readings.keys.join(),
+          textDirection: TextDirection.ltr,
+        ),
+      ),
+    );
+    expect(find.text('abc'), findsOneWidget);
+  });
+
   test('按分辨率、延迟与原次序展示，清单标注最高档', () {
     const quality = LineQualitySnapshot({
       'a': (height: 720, declared: false, latencyMs: 90),

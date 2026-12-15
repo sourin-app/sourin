@@ -16,7 +16,11 @@ typedef _Scope = ({
 });
 typedef _Key = ({_Scope scope, String flag, String episodeId});
 typedef LineQualityReading = ({int height, bool declared, int latencyMs});
-typedef _Entry = ({LineQualityReading? reading, bool decoded, DateTime expires});
+typedef _Entry = ({
+  LineQualityReading? reading,
+  bool decoded,
+  DateTime expires,
+});
 
 _Scope _scope(String provider, String contentId) => (
   generation: DiskCache.dataDirGeneration,
@@ -178,6 +182,11 @@ class LineQualityBuilder extends StatefulWidget {
 }
 
 class _LineQualityBuilderState extends State<LineQualityBuilder> {
+  static final _featureTitle = RegExp(
+    r'^(?:正片|电影|蓝光|超清|高清|国语|粤语|中字|中英双字|原声|HD|BD|SD|4K|2160P|1080P|720P)+$',
+    caseSensitive: false,
+  );
+
   late _Scope _identity;
   List<_Key> _keys = const [];
 
@@ -222,10 +231,21 @@ class _LineQualityBuilderState extends State<LineQualityBuilder> {
       }
     }
     if (groups.length < 2) return;
+    final currentLine = groups[current.flag];
+    if (currentLine == null || !currentLine.any((e) => e.id == current.id)) {
+      return;
+    }
+    final feature =
+        currentLine.length == 1 && _featureTitle.hasMatch(current.title.trim());
     for (final group in groups.entries) {
+      final line = group.value;
       final episode = group.key == current.flag
-          ? group.value.where((e) => e.id == current.id).firstOrNull
-          : matchingEpisodeOnLine(current, group.value);
+          ? current
+          : feature &&
+                line.length == 1 &&
+                _featureTitle.hasMatch(line.single.title.trim())
+          ? line.single
+          : matchingEpisodeOnLine(current, line);
       if (episode != null) {
         _keys.add((scope: _identity, flag: group.key, episodeId: episode.id));
       }

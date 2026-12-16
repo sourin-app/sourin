@@ -24,16 +24,16 @@ class UpdateHttp {
   static const Duration _timeout = Duration(seconds: 20);
 
   /// 当前设备该用的平台 + ABI
-  static (UpdatePlatform, String?) currentTarget() {
-    if (Platform.isWindows) return (UpdatePlatform.windows, null);
-    if (Platform.isMacOS || Platform.isIOS) return (UpdatePlatform.macos, null);
-    if (Platform.isAndroid) {
-      final abi = _androidAbi();
-      // TV 与手机同一个 APK，用 arch 的 feature 区分不出来对我们没意义
-      return (UpdatePlatform.android, abi);
-    }
-    return (UpdatePlatform.windows, null);
-  }
+  static (UpdatePlatform, String?) currentTarget() =>
+      targetFor(Platform.operatingSystem);
+
+  static (UpdatePlatform, String?) targetFor(String operatingSystem) =>
+      switch (operatingSystem) {
+        'ios' => (UpdatePlatform.ios, null),
+        'macos' => (UpdatePlatform.macos, null),
+        'android' => (UpdatePlatform.android, _androidAbi()),
+        _ => (UpdatePlatform.windows, null),
+      };
 
   static String? _androidAbi() {
     // Android 上 `Platform.version` 形如 `Version 13`；ABI 只能从环境变量

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sourin_spike/core/app_update/client.dart';
 import 'package:sourin_spike/core/app_update/release.dart';
 import 'package:sourin_spike/core/app_update/route.dart';
 import 'package:sourin_spike/core/app_update/semver.dart';
@@ -137,7 +138,15 @@ void main() {
     });
 
     test('macOS 选 dmg', () {
-      expect(selectAsset(r, UpdatePlatform.macos)!.name, 'sourin-macos-v1.1.0.dmg');
+      final (platform, _) = UpdateHttp.targetFor('macos');
+      expect(platform, UpdatePlatform.macos);
+      expect(selectAsset(r, platform)!.name, 'sourin-macos-v1.1.0.dmg');
+    });
+
+    test('iOS 更新交给原安装渠道，不选择桌面或安卓安装包', () {
+      final (platform, abi) = UpdateHttp.targetFor('ios');
+      expect(platform, UpdatePlatform.ios);
+      expect(selectAsset(r, platform, abi: abi), isNull);
     });
 
     test('Android 按 ABI 选；未知 ABI 退回 arm64', () {

@@ -210,7 +210,7 @@ class AppUpdateController extends ChangeNotifier {
   /// 规则：开着 + 从没查过（或距上次超过 [_autoInterval]）+ 没在下载中。
   /// ★ 开发/探针构建**永远不自动查** —— 理由见 [isDevMode]。
   bool get shouldAutoCheck {
-    if (isDevMode) return false;
+    if (Platform.isIOS || isDevMode) return false;
     if (!_autoCheck || _checking || _download.active) return false;
     if (_lastCheckAt == null) return true;
     return DateTime.now().difference(_lastCheckAt!) >= _autoInterval;
@@ -287,6 +287,9 @@ class AppUpdateController extends ChangeNotifier {
 
   /// 查一次更新。[manual] 为 true 时忽略节流并把结果给 UI
   Future<UpdateCheckResult> check({bool manual = false}) async {
+    if (Platform.isIOS) {
+      return const UpdateCheckResult(checked: false, message: 'iOS 版本请通过原安装渠道更新');
+    }
     if (_checking) {
       return const UpdateCheckResult(checked: false, message: '正在检查…');
     }

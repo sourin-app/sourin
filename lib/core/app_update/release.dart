@@ -155,7 +155,7 @@ int _asInt(Object? v) {
 }
 
 /// 下载哪个平台
-enum UpdatePlatform { windows, android, androidTv, macos }
+enum UpdatePlatform { windows, android, androidTv, macos, ios }
 
 /// 按平台挑资产；挑不到返回 null（UI 据此显示「无可用安装包」）
 ///
@@ -184,6 +184,9 @@ ReleaseAsset? selectAsset(
   if (byName.isEmpty) return null;
 
   switch (platform) {
+    case UpdatePlatform.ios:
+      return null;
+
     case UpdatePlatform.windows:
       // 安装包优先 —— 免安装 zip 对普通用户是「不知道放哪」
       final setup = _firstWhere(byName, (a) {

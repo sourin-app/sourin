@@ -334,7 +334,6 @@ class SourinCore {
   /// Android → DynamicLibrary.open('libsourin_core.so')
   ///           系统只在 APK 的 lib/<abi>/ 里找
   /// ```
-  /// ⚠️ macOS/iOS 是 .dylib（本项目暂不支持，但别写错）。
   static DynamicLibrary _openLibrary() {
     if (_lib != null) return _lib!;
 
@@ -343,8 +342,10 @@ class SourinCore {
     } else if (Platform.isAndroid || Platform.isLinux) {
       // Android 打包后名字带 lib 前缀
       _lib = DynamicLibrary.open('libsourin_core.so');
-    } else if (Platform.isMacOS || Platform.isIOS) {
-      // ★ macOS/iOS：先找 **包内** 的绝对路径，再退回裸名。
+    } else if (Platform.isIOS) {
+      _lib = _openIosLibrary();
+    } else if (Platform.isMacOS) {
+      // ★ macOS：先找 **包内** 的绝对路径，再退回裸名。
       //
       // # 为什么必须先找包内（2026-10-08 实测踩到）
       //
@@ -374,40 +375,35 @@ class SourinCore {
     return _lib!;
   }
 
-
-  /// macOS/iOS：包内 `Contents/Frameworks/libsourin_core.dylib` 的绝对路径
-  ///
-  /// 可执行文件在 `Contents/MacOS/<exe>` ⇒ 往上一级就是 `Contents/`，
-  /// 核心库在它的 `Frameworks/` 下（pbxproj 的 `Embed Rust Core` 放进去的）。
-  ///
-  /// [executablePath] 缺省用 `Platform.resolvedExecutable`；抽成参数是为了
-  /// 让测试能在**任意平台**造一棵假的 `.app` 目录树来验证查找逻辑
-  /// （macOS 的这段逻辑不该只能在 macOS 上测）。
-  ///
-  /// 找不到返回 `null`（例如 `flutter test` 跑在 flutter_tester 里，
-  /// 那里没有包结构）⇒ 调用方退回裸名，报错信息保持与原来一致。
-  static String? _bundledDylibPath([String? executablePath]) {
-    try {
-      final exeDir = File(executablePath ?? Platform.resolvedExecutable).parent;
-      // 用 `parent` 而不是拼 `../`：拿到的是规整过的路径，
-      // 免得 dlopen 收到带 `..` 的字符串（能工作，但排查日志时难看）。
-      final candidate =
-          File('${exeDir.parent.path}/Frameworks/libsourin_core.dylib');
-      if (candidate.existsSync()) return candidate.absolute.path;
-    } catch (_) {
-      // 路径解析失败就退回裸名 —— 不要把真正的加载错误盖掉
+  static DynamicLibrary _openIosLibrary() {
+    final bundled = _bundledDylibPath();
+    ArgumentError? bundleError;
+    if (bundled != null) {
+      try {
+        return DynamicLibrary.open(bundled);
+      } on ArgumentError catch (error) {
+        bundleError = error;
+      }
     }
-    return null;
+    try {
+      return DynamicLibrary.open('libsourin_core.dylib');
+    } on ArgumentError catch (error) {
+      final process = DynamicLibrary.process();
+      if (process.providesSymbol('sourin_core_version')) return process;
+      throw bundleError ?? error;
+    }
   }
 
-  /// ★ 测试注入口（`@visibleForTesting`）：按给定可执行文件路径解析包内核心库
-  ///
-  /// 生产代码**无调用点** —— 真实链路走的是 `_bundledDylibPath()` 的无参形式。
-  /// 这里只是把参数透出来，好让回归测试造一棵假的
-  /// `X.app/Contents/{MacOS,Frameworks}` 来验证「找得到 / 找不到退回」两种结果。
+  static String? _bundledDylibPath({String? executablePath, bool? isIOS}) {
+    final exeDir = File(executablePath ?? Platform.resolvedExecutable).parent;
+    final root = (isIOS ?? Platform.isIOS) ? exeDir : exeDir.parent;
+    final library = File('${root.path}/Frameworks/libsourin_core.dylib');
+    return library.existsSync() ? library.absolute.path : null;
+  }
+
   @visibleForTesting
-  static String? debugBundledDylibPathFor(String executablePath) =>
-      _bundledDylibPath(executablePath);
+  static String? debugBundledDylibPathFor(String executablePath, {bool? isIOS}) =>
+      _bundledDylibPath(executablePath: executablePath, isIOS: isIOS);
 
   /// 绑定符号（只做一次）
   static void _ensureBound() {

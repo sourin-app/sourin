@@ -22,7 +22,7 @@
 //   app_update_controller.dart:296-299  assetFor(rel)
 //     → client.dart:46-54  UpdateHttp.currentTarget()
 //         · Windows   ⇒ (UpdatePlatform.windows, null)
-//         · macOS/iOS ⇒ (UpdatePlatform.macos,   null)
+//         · macOS     ⇒ (UpdatePlatform.macos,   null)
 //     → release.dart:168-195 selectAsset(rel, platform)
 //         · case UpdatePlatform.macos (release.dart:186-189)
 //           先找 name 以 .dmg 结尾的资产，找不到再退 .zip
@@ -70,6 +70,7 @@ import 'package:sourin_spike/core/app_update/release.dart';
 import 'package:sourin_spike/core/app_update/route.dart';
 import 'package:sourin_spike/core/app_update/sha256.dart';
 import 'package:sourin_spike/core/clip_download.dart';
+import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 
 import 'support/zz_cr_upd_origin.dart';
@@ -154,6 +155,12 @@ void main() {
   TestOrigin? trusted; // 可信直连源：校验表只能从这里取
   TestOrigin? mirror; // 被控镜像：安装包走这里
 
+  setUpAll(() async {
+    final coreDir = await Directory.systemTemp.createTemp('upd_core_');
+    addTearDown(() => coreDir.delete(recursive: true));
+    await SourinCore.startAsync(coreDir.path);
+  });
+
   setUp(() async {
     UiPrefs.debugResetForTest();
     tmp = await Directory.systemTemp.createTemp('zz_cr_upd_08');
@@ -233,7 +240,7 @@ void main() {
     // ── ③ 把门禁接到**生产入口**上：本机生产挑的那个包 == 用例期望的 _pkg ──
     final c = AppUpdateController.instance;
     c.debugResetAvailable();
-    expect(c.assetFor(rel)?.name, _pkg,
+    expect(c.assetFor(rel)?.name, Platform.isIOS ? null : _pkg,
         reason: '★ 生产路径（assetFor → currentTarget）挑中的包必须正是用例下载的那个');
 
     // 平台 → 枚举 的映射只能在本机验证本机那一侧（macOS 那一侧无法在 Windows 上
@@ -242,9 +249,11 @@ void main() {
     if (Platform.isWindows) {
       expect(platform, UpdatePlatform.windows,
           reason: '本机是 Windows ⇒ currentTarget 必须给 windows');
-    } else if (Platform.isMacOS || Platform.isIOS) {
+    } else if (Platform.isIOS) {
+      expect(platform, UpdatePlatform.ios);
+    } else if (Platform.isMacOS) {
       expect(platform, UpdatePlatform.macos,
-          reason: '本机是 macOS/iOS ⇒ currentTarget 必须给 macos');
+          reason: '本机是 macOS ⇒ currentTarget 必须给 macos');
     } else if (Platform.isAndroid) {
       expect(platform, UpdatePlatform.android,
           reason: '本机是 Android ⇒ currentTarget 必须给 android');

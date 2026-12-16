@@ -106,7 +106,7 @@ typedef SearchHitGroup = ({
 /// ★ 但**只有这个函数被测是不够的**（那是"测了个没人用的东西"）——
 ///   所以另有 `debugFeedHit` 让真 widget 树走**同一条代码路径**
 ///   （`_addHit`），用 `tester.getRect` 读坐标断言渲染顺序。
-List<String?> _groupQualityHints(String keyword, SearchHitGroup group) {
+MediaItem? _bestItemInGroup(String keyword, SearchHitGroup group) {
   MediaItem? bestItem;
   var bestScore = -1.0;
   for (final item in group.items) {
@@ -116,11 +116,20 @@ List<String?> _groupQualityHints(String keyword, SearchHitGroup group) {
       bestItem = item;
     }
   }
+  return bestItem;
+}
+
+List<String?> _groupQualityHints(
+  String keyword,
+  SearchHitGroup group, {
+  MediaItem? bestItem,
+}) {
+  final target = bestItem ?? _bestItemInGroup(keyword, group);
   return <String?>[
     group.name,
-    if (bestItem != null) bestItem.note,
-    if (bestItem != null) ...bestItem.badges,
-    if (bestItem != null) bestItem.title,
+    if (target != null) target.note,
+    if (target != null) ...target.badges,
+    if (target != null) target.title,
   ];
 }
 
@@ -138,11 +147,17 @@ List<SearchHitGroup> rankHitGroups(
     if (scoreCmp != 0) return scoreCmp;
     final keyA = _groupProvider(a.$2.provider, a.$2.items) ?? a.$2.provider;
     final keyB = _groupProvider(b.$2.provider, b.$2.items) ?? b.$2.provider;
+    final bestA = _bestItemInGroup(keyword, a.$2);
+    final bestB = _bestItemInGroup(keyword, b.$2);
     final qualityCmp = SourceQualityCache.compareRankedSource(
       a: keyA,
       b: keyB,
-      hintsA: _groupQualityHints(keyword, a.$2),
-      hintsB: _groupQualityHints(keyword, b.$2),
+      providerA: a.$2.provider,
+      providerB: b.$2.provider,
+      mediaIdA: bestA?.id,
+      mediaIdB: bestB?.id,
+      hintsA: _groupQualityHints(keyword, a.$2, bestItem: bestA),
+      hintsB: _groupQualityHints(keyword, b.$2, bestItem: bestB),
     );
     if (qualityCmp != 0) return qualityCmp;
     return a.$1.compareTo(b.$1);
@@ -1777,6 +1792,10 @@ List<AggregatedSearchWork> aggregateSearchHits(
         final qualityCmp = SourceQualityCache.compareRankedSource(
           a: keyA,
           b: keyB,
+          providerA: a.$2.provider,
+          providerB: b.$2.provider,
+          mediaIdA: a.$2.item.id,
+          mediaIdB: b.$2.item.id,
           hintsA: [
             a.$2.sourceName,
             a.$2.item.note,
@@ -1950,8 +1969,11 @@ double _entryPriorityScore(
   double qualityBonus = 0.0;
   if (provider != null && provider.trim().isNotEmpty) {
     final availKey = _entryAvailabilityKey(provider, item.id);
+    final entryRec = EntryQualityCache.recordOf(provider, item.id) ??
+        EntryQualityCache.recordOf(availKey, item.id);
     final status = SourceAvailabilityStore.of(availKey)?.status;
-    if (SourceQualityCache.isMarkedInvalid(availKey)) {
+    if ((entryRec != null && !entryRec.available) ||
+        (entryRec == null && SourceQualityCache.isMarkedInvalid(availKey))) {
       qualityBonus = -50.0;
     } else if (status == SourceAvailabilityStatus.catalogOnly ||
         status == SourceAvailabilityStatus.demoReadonly ||
@@ -1959,21 +1981,20 @@ double _entryPriorityScore(
       qualityBonus = -30.0;
     } else if (status == SourceAvailabilityStatus.loginRequired) {
       qualityBonus = -15.0;
+    } else if (entryRec != null &&
+        entryRec.available &&
+        entryRec.qualityTier > 0) {
+      qualityBonus = entryRec.qualityTier * 2.0 + 0.5;
     } else {
-      final rec = SourceQualityCache.of(availKey);
-      if (rec != null && rec.available && rec.qualityTier > 0) {
-        qualityBonus = rec.qualityTier * 2.0 + 0.5;
-      } else {
-        final hintTier = qualityTierForHeight(
-          parseQualityHeightFromHints(hints),
-        );
-        if (hintTier >= 5) {
-          qualityBonus = 6.0;
-        } else if (hintTier == 4) {
-          qualityBonus = 3.0;
-        } else if (hintTier > 0) {
-          qualityBonus = hintTier * 0.25;
-        }
+      final hintTier = qualityTierForHeight(
+        parseQualityHeightFromHints(hints),
+      );
+      if (hintTier >= 5) {
+        qualityBonus = 6.0;
+      } else if (hintTier == 4) {
+        qualityBonus = 3.0;
+      } else if (hintTier > 0) {
+        qualityBonus = hintTier * 0.25;
       }
     }
   }

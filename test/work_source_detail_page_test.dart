@@ -104,7 +104,10 @@ void main() {
 
     final played = <DoubanAutoPlayMatch>[];
     const longSynopsis = '这是一段足够长的剧集简介文本，用来验证超过三行时展示展开与收起交互，'
-        '并且完整描述故事背景、人物关系、悬疑线索以及时代风貌，确保用户可以在详情页阅读完整介绍。';
+        '并且完整描述故事背景、人物关系、悬疑线索以及时代风貌，确保用户可以在详情页阅读完整介绍。'
+        '随着纳米材料科学家汪淼逐步接触到科学边界组织，一系列反常物理现象和神秘倒计时接连浮现，'
+        '他与刑警史强联手追查真相，最终揭开跨越数十年与外星文明接触的宏大秘密，'
+        '在人类文明面临前所未有危机的关键时刻展开了一场关于理性、信念与生存的漫长博弈。';
 
     final resolver = DoubanAutoPlayResolver(
       detailRunner: (provider, id) async {
@@ -1355,6 +1358,160 @@ void main() {
     expect(leftOf('src-second'), lessThan(leftOf('src-first')));
     expect(leftOf('src-first'), lessThan(leftOf('src-third')));
     expect(resortBtn, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('14. 源 A 在电影 1 实测 4K 后，电影 2 备注 HD中字/实测 720P 不得排在 4K 源之前', (
+    tester,
+  ) async {
+    SourceAvailabilityStore.recordAll(const [
+      SourceAvailabilityResult(
+        id: 'csp-pangniu',
+        name: '胖妞 · 蓝光秒播',
+        status: SourceAvailabilityStatus.available,
+        reachable: true,
+        latencyMs: 20,
+      ),
+      SourceAvailabilityResult(
+        id: 'csp-duoduo',
+        name: '多多 · 4K臻享',
+        status: SourceAvailabilityStatus.available,
+        reachable: true,
+        latencyMs: 70,
+      ),
+    ]);
+
+    // 胖妞在电影 1 实测过 4K，但在电影 2 实测只有 720P
+    SourceQualityCache.recordMeasuredHeight(
+      'csp-pangniu',
+      width: 3840,
+      height: 2160,
+    );
+    EntryQualityCache.recordMeasured(
+      'csp-pangniu',
+      'coco-old',
+      width: 3840,
+      height: 2160,
+    );
+    EntryQualityCache.recordMeasured(
+      'csp-pangniu',
+      'coco-2',
+      width: 1280,
+      height: 720,
+    );
+
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async => MediaDetail(
+        id: '$provider:$id',
+        title: '寻梦环游记',
+        episodes: const [Episode(id: 'ep-1', title: '正片', index: 1, flag: 'hd')],
+      ),
+    );
+
+    await tester.pumpWidget(
+      _host(
+        WorkSourceDetailPage(
+          item: const MediaItem(
+            id: 'csp-pangniu:coco-2',
+            provider: 'csp-pangniu',
+            title: '寻梦环游记',
+            note: 'HD中字',
+          ),
+          preferProvider: 'csp-pangniu',
+          preferProviderName: '胖妞 · 蓝光秒播',
+          initialHits: const [
+            (
+              provider: 'csp-pangniu',
+              providerName: '胖妞 · 蓝光秒播',
+              item: MediaItem(
+                id: 'csp-pangniu:coco-2',
+                title: '寻梦环游记',
+                note: 'HD中字',
+              ),
+            ),
+            (
+              provider: 'csp-duoduo',
+              providerName: '多多 · 4K臻享',
+              item: MediaItem(
+                id: 'csp-duoduo:coco-4k',
+                title: '寻梦环游记',
+                note: '4K蓝光原盘',
+              ),
+            ),
+          ],
+          resolver: resolver,
+          historyRunner: ({limit = 100}) async => const [],
+          favoritesRunner: () async => const [],
+          providerNameRunner: (id) async => switch (id) {
+            'csp-pangniu' => '胖妞 · 蓝光秒播',
+            'csp-duoduo' => '多多 · 4K臻享',
+            _ => id,
+          },
+          onPlayEpisode: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    double leftOf(String id) => tester
+        .getTopLeft(find.byKey(ValueKey<String>('work-detail-source-$id')))
+        .dx;
+
+    expect(leftOf('csp-duoduo'), lessThan(leftOf('csp-pangniu')));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('15. 单线路包含多集（原版/中文/正片）时第 1 集探测失败不标无效且不写入条目无效缓存', (
+    tester,
+  ) async {
+    LineQualityBuilder.debugProbeRunner = (provider, contentId, lines) async {
+      return const {
+        'miaobo': (height: 0, declared: false, latencyMs: 120, failed: true),
+      };
+    };
+
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async => MediaDetail(
+        id: '$provider:$id',
+        title: '寻梦环游记',
+        sources: const [PlaySource(code: 'miaobo', title: '秒播', count: 3)],
+      ),
+      episodesRunner: (provider, id, code) async => const [
+        Episode(id: 'ep-orig', title: '原版', index: 1),
+        Episode(id: 'ep-cn', title: '中文', index: 2),
+        Episode(id: 'ep-main', title: '正片', index: 3),
+      ],
+    );
+
+    await tester.pumpWidget(
+      _host(
+        WorkSourceDetailPage(
+          item: const MediaItem(
+            id: 'csp-multi-ver:707',
+            provider: 'csp-multi-ver',
+            title: '寻梦环游记',
+          ),
+          preferProvider: 'csp-multi-ver',
+          resolver: resolver,
+          historyRunner: ({limit = 100}) async => const [],
+          favoritesRunner: () async => const [],
+          providerNameRunner: (id) async => '多版本单线源',
+          searchRunner: (_, onEvent) async {
+            onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+          },
+          onPlayEpisode: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('共 3 集'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('work-detail-single-line-quality')),
+      findsNothing,
+    );
+    expect(find.text('无效'), findsNothing);
+    expect(EntryQualityCache.recordOf('csp-multi-ver', '707'), isNull);
     expect(tester.takeException(), isNull);
   });
 }

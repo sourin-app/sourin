@@ -330,9 +330,6 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     _DetailSourceCandidate b, {
     bool honorPreferred = true,
   }) {
-    if (honorPreferred && a.isPreferred != b.isPreferred) {
-      return a.isPreferred ? -1 : 1;
-    }
     final tierCmp =
         _similarityTier(b.similarity).compareTo(_similarityTier(a.similarity));
     if (tierCmp != 0) return tierCmp;
@@ -368,26 +365,25 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         b.title,
       ]),
     );
-    final srcA = honorPreferred ? SourceQualityCache.of(a.availabilityKey) : null;
-    final srcB = honorPreferred ? SourceQualityCache.of(b.availabilityKey) : null;
-    final srcTierA = (srcA != null && srcA.available) ? srcA.qualityTier : 0;
-    final srcTierB = (srcB != null && srcB.available) ? srcB.qualityTier : 0;
 
-    final effTierA = hasEntryA
-        ? entryA.qualityTier
-        : math.max(srcTierA, hintTierA);
-    final effTierB = hasEntryB
-        ? entryB.qualityTier
-        : math.max(srcTierB, hintTierB);
-    if (effTierA != effTierB) {
-      return effTierB.compareTo(effTierA);
+    final effTierA = hasEntryA ? entryA.qualityTier : hintTierA;
+    final effTierB = hasEntryB ? entryB.qualityTier : hintTierB;
+    final sortTierA =
+        (honorPreferred && a.isPreferred && playA == 0 && effTierA == 0)
+            ? 3
+            : effTierA;
+    final sortTierB =
+        (honorPreferred && b.isPreferred && playB == 0 && effTierB == 0)
+            ? 3
+            : effTierB;
+    if (sortTierA != sortTierB) {
+      return sortTierB.compareTo(sortTierA);
     }
-    if (effTierA > 0) {
-      final measuredRankA = hasEntryA ? 2 : (srcTierA > 0 ? 1 : 0);
-      final measuredRankB = hasEntryB ? 2 : (srcTierB > 0 ? 1 : 0);
-      if (measuredRankA != measuredRankB) {
-        return measuredRankB.compareTo(measuredRankA);
-      }
+    if (honorPreferred && a.isPreferred != b.isPreferred) {
+      return a.isPreferred ? -1 : 1;
+    }
+    if (effTierA > 0 && hasEntryA != hasEntryB) {
+      return hasEntryA ? -1 : 1;
     }
 
     final availCmp = SourceAvailabilityStore.comparePriority(
@@ -396,6 +392,8 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     );
     if (availCmp != 0) return availCmp;
 
+    final srcA = SourceQualityCache.of(a.availabilityKey);
+    final srcB = SourceQualityCache.of(b.availabilityKey);
     final latA = entryA?.latencyMs ?? srcA?.latencyMs;
     final latB = entryB?.latencyMs ?? srcB?.latencyMs;
     if (latA != null && latB != null) {
@@ -1150,16 +1148,39 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         timeout: const Duration(seconds: 6),
       );
       if (_disposed || !mounted || epoch != _preprobeEpoch) return;
-      _recordSnapshotQualityForCandidate(candidate, snapshot);
+      final hasMultiEpisodeLine = _hasMultiEpisodeLine(
+        detail,
+        lines,
+        extraLineEpisodes,
+      );
+      _recordSnapshotQualityForCandidate(
+        candidate,
+        snapshot,
+        allowRecordFailed: !hasMultiEpisodeLine,
+      );
     } catch (_) {
       // Silently ignore preprobe errors.
     }
   }
 
+  bool _hasMultiEpisodeLine(
+    MediaDetail detail,
+    List<_LineOption> lines,
+    Map<String, List<Episode>> extraLineEpisodes, {
+    int currentLineEpisodeCount = 0,
+  }) {
+    if (currentLineEpisodeCount > 1) return true;
+    if (lines.any((line) => line.count > 1)) return true;
+    if (extraLineEpisodes.values.any((eps) => eps.length > 1)) return true;
+    if (lines.length <= 1 && detail.episodes.length > 1) return true;
+    return false;
+  }
+
   void _recordSnapshotQualityForCandidate(
     _DetailSourceCandidate candidate,
-    LineQualitySnapshot snapshot,
-  ) {
+    LineQualitySnapshot snapshot, {
+    bool allowRecordFailed = true,
+  }) {
     if (snapshot.readings.isEmpty) return;
     var bestMeasuredHeight = 0;
     int? bestLatencyMs;
@@ -1201,7 +1222,8 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         latencyMs: bestLatencyMs,
       );
       changed = entryUpdated || sourceUpdated;
-    } else if (hasFailed &&
+    } else if (allowRecordFailed &&
+        hasFailed &&
         snapshot.readings.values.every((r) => r.failed)) {
       changed = EntryQualityCache.recordFailed(
         candidate.provider,
@@ -1532,7 +1554,17 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     final detail = _selectedDetail;
     if (candidate == null || detail == null) return;
 
-    _recordSnapshotQualityForCandidate(candidate, snapshot);
+    final hasMultiEpisodeLine = _hasMultiEpisodeLine(
+      detail,
+      _lines,
+      _extraLineEpisodes,
+      currentLineEpisodeCount: _episodes.length,
+    );
+    _recordSnapshotQualityForCandidate(
+      candidate,
+      snapshot,
+      allowRecordFailed: !hasMultiEpisodeLine,
+    );
 
     if (_manualLinePickedKey != null) return;
     if (_lines.length < 2) return;
@@ -1937,7 +1969,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     return parts.join('   ');
   }
 
-  String get _synopsis => (_selectedDetail?.description ?? '').trim();
+  String get _synopsis => sanitizeWorkSynopsis(_selectedDetail?.description ?? '');
 
   String _statusSubtitleFor(_DetailSourceCandidate candidate) {
     final entryQuality = EntryQualityCache.recordOf(
@@ -2352,48 +2384,70 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         ],
         if (synopsis.isNotEmpty) ...[
           const SizedBox(height: Sp.x2),
-          Text(
-            synopsis,
-            key: const ValueKey<String>('work-detail-synopsis'),
-            maxLines: _synopsisExpanded ? null : 3,
-            overflow: _synopsisExpanded
-                ? TextOverflow.visible
-                : TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: FontSizes.sm,
-              height: 1.5,
-              letterSpacing: 0,
-              color: colors.onSurface.withValues(alpha: 0.86),
-            ),
-          ),
-          if (synopsis.length > 72) ...[
-            const SizedBox(height: 2),
-            GestureDetector(
-              key: const ValueKey<String>('work-detail-synopsis-toggle'),
-              onTap: () => setState(() => _synopsisExpanded = !_synopsisExpanded),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final synopsisStyle = TextStyle(
+                fontSize: FontSizes.sm,
+                height: 1.5,
+                letterSpacing: 0,
+                color: colors.onSurface.withValues(alpha: 0.86),
+              );
+              final maxWidth = constraints.maxWidth.isFinite &&
+                      constraints.maxWidth > 0
+                  ? constraints.maxWidth
+                  : double.infinity;
+              final painter = TextPainter(
+                text: TextSpan(text: synopsis, style: synopsisStyle),
+                maxLines: 3,
+                textDirection: Directionality.of(context),
+                textScaler: MediaQuery.textScalerOf(context),
+              )..layout(maxWidth: maxWidth);
+              final canExpand = painter.didExceedMaxLines;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    _synopsisExpanded ? '收起简介' : '展开简介',
-                    style: TextStyle(
-                      fontSize: FontSizes.cap,
-                      fontWeight: FontWeights.semibold,
-                      letterSpacing: 0,
-                      color: colors.primary,
+                    synopsis,
+                    key: const ValueKey<String>('work-detail-synopsis'),
+                    maxLines: _synopsisExpanded ? null : 3,
+                    overflow: _synopsisExpanded
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
+                    style: synopsisStyle,
+                  ),
+                  if (canExpand || _synopsisExpanded) ...[
+                    const SizedBox(height: 2),
+                    GestureDetector(
+                      key: const ValueKey<String>('work-detail-synopsis-toggle'),
+                      onTap: () =>
+                          setState(() => _synopsisExpanded = !_synopsisExpanded),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _synopsisExpanded ? '收起简介' : '展开简介',
+                            style: TextStyle(
+                              fontSize: FontSizes.cap,
+                              fontWeight: FontWeights.semibold,
+                              letterSpacing: 0,
+                              color: colors.primary,
+                            ),
+                          ),
+                          Icon(
+                            _synopsisExpanded
+                                ? AppIcons.expand_less
+                                : AppIcons.expand_more,
+                            size: 16,
+                            color: colors.primary,
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  Icon(
-                    _synopsisExpanded
-                        ? AppIcons.expand_less
-                        : AppIcons.expand_more,
-                    size: 16,
-                    color: colors.primary,
-                  ),
+                  ],
                 ],
-              ),
-            ),
-          ],
+              );
+            },
+          ),
         ],
         const SizedBox(height: Sp.x4),
         Wrap(
@@ -2788,9 +2842,15 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                   detail,
                   _lines.single,
                 );
+                final isMultiEpisodeLine =
+                    _episodes.length > 1 || _lines.single.count > 1;
+                final failed = quality.isFailed(singleFlag);
+                final rawLabel = quality.label(singleFlag);
+                final suppressInvalid =
+                    isMultiEpisodeLine && (failed || rawLabel == '无效');
                 return buildHeaderRow(
-                  singleQuality: quality.label(singleFlag),
-                  singleFailed: quality.isFailed(singleFlag),
+                  singleQuality: suppressInvalid ? null : rawLabel,
+                  singleFailed: suppressInvalid ? false : failed,
                 );
               }
               return Column(
@@ -3031,4 +3091,61 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       ),
     );
   }
+}
+
+final RegExp _kSynopsisHtmlTagRe = RegExp(r'<[^>]*>');
+final RegExp _kSynopsisBrTagRe = RegExp(r'<br\s*/?>', caseSensitive: false);
+final RegExp _kSynopsisPCloseTagRe = RegExp(r'</p\s*>', caseSensitive: false);
+final RegExp _kSynopsisNumEntityRe = RegExp(r'&#(?:x([0-9a-fA-F]+)|(\d+));');
+final RegExp _kSynopsisStrayAmpSemiRe = RegExp(r'^[\s\u3000]*(?:&amp;[\s\u3000]*;?)+[\s\u3000;]*');
+final RegExp _kSynopsisLeadingBlankRe = RegExp(r'^[\s\u3000\u00A0\u2002\u2003;]+');
+final RegExp _kSynopsisMultiSpaceRe = RegExp(r'[ \t\u00A0\u2002\u2003\u3000]+');
+final RegExp _kSynopsisMultiNewlineRe = RegExp(r'\n{3,}');
+
+/// 清洗上游详情简介：剥离 HTML 标签、循环解码多重转义实体并规整空白。
+String sanitizeWorkSynopsis(String raw) {
+  if (raw.isEmpty) return '';
+  var text = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  for (var round = 0; round < 3; round++) {
+    final next = _decodeHtmlEntitiesOnce(text);
+    if (next == text) break;
+    text = next;
+  }
+  text = text
+      .replaceAll(_kSynopsisBrTagRe, '\n')
+      .replaceAll(_kSynopsisPCloseTagRe, '\n')
+      .replaceAll(_kSynopsisHtmlTagRe, '')
+      .replaceAll(_kSynopsisStrayAmpSemiRe, '')
+      .replaceAll(_kSynopsisLeadingBlankRe, '');
+  final lines = text
+      .split('\n')
+      .map((line) => line.replaceAll(_kSynopsisMultiSpaceRe, ' ').trim())
+      .where((line) => line.isNotEmpty)
+      .toList(growable: false);
+  return lines.join('\n').replaceAll(_kSynopsisMultiNewlineRe, '\n\n').trim();
+}
+
+String _decodeHtmlEntitiesOnce(String input) {
+  var out = input
+      .replaceAll('&nbsp;', ' ')
+      .replaceAll('&emsp;', ' ')
+      .replaceAll('&ensp;', ' ')
+      .replaceAll('&thinsp;', ' ')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&apos;', "'")
+      .replaceAll('&#39;', "'")
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&amp;', '&');
+  out = out.replaceAllMapped(_kSynopsisNumEntityRe, (match) {
+    final hex = match.group(1);
+    final dec = match.group(2);
+    final code = hex != null ? int.tryParse(hex, radix: 16) : int.tryParse(dec ?? '');
+    if (code == null || code <= 0 || code > 0x10FFFF) return match.group(0)!;
+    if (code == 0xA0 || code == 0x2002 || code == 0x2003 || code == 0x3000) {
+      return ' ';
+    }
+    return String.fromCharCode(code);
+  });
+  return out;
 }

@@ -155,6 +155,8 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
   _HeroRecommendSource _heroRecommendSource = _HeroRecommendSource.catalog;
   Timer? _rotateTimer;
   DateTime _rotateStartedAt = DateTime.now();
+  Duration _rotateElapsedBeforePause = Duration.zero;
+  bool _heroHovered = false;
   int _rotateEpoch = 0;
   final Map<String, String> _backdropByItemId = <String, String>{};
   final Map<String, DateTime> _backdropRetryAt = <String, DateTime>{};
@@ -304,7 +306,27 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
   void _restartRotateTimer() {
     _rotateTimer?.cancel();
     _rotateTimer = null;
+    _rotateElapsedBeforePause = Duration.zero;
     _rotateStartedAt = DateTime.now();
+    _syncRotateTimer();
+  }
+
+  void _setHeroHovered(bool hovered) {
+    if (_heroHovered == hovered) return;
+    _heroHovered = hovered;
+    if (hovered) {
+      if (widget.autoRotateInterval > Duration.zero && _heroQueue.length > 1) {
+        final elapsed = DateTime.now().difference(_rotateStartedAt);
+        _rotateElapsedBeforePause = elapsed < Duration.zero
+            ? Duration.zero
+            : (elapsed > widget.autoRotateInterval
+                  ? widget.autoRotateInterval
+                  : elapsed);
+      }
+      _rotateTimer?.cancel();
+      _rotateTimer = null;
+      return;
+    }
     _syncRotateTimer();
   }
 
@@ -312,15 +334,28 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
     if (widget.autoRotateInterval <= Duration.zero || _heroQueue.length <= 1) {
       _rotateTimer?.cancel();
       _rotateTimer = null;
+      _rotateElapsedBeforePause = Duration.zero;
       _scheduleBackdropRetryTimer();
       return;
     }
     _backdropRetryTimer?.cancel();
     _backdropRetryTimer = null;
+    if (_heroHovered) {
+      _rotateTimer?.cancel();
+      _rotateTimer = null;
+      return;
+    }
     if (_rotateTimer != null && _rotateTimer!.isActive) return;
-    _rotateStartedAt = DateTime.now();
-    _rotateTimer = Timer.periodic(widget.autoRotateInterval, (_) {
-      if (mounted) _stepHero(1);
+    final remaining = widget.autoRotateInterval - _rotateElapsedBeforePause;
+    final delay = remaining < const Duration(milliseconds: 200)
+        ? const Duration(milliseconds: 200)
+        : remaining;
+    _rotateStartedAt = DateTime.now().subtract(_rotateElapsedBeforePause);
+    _rotateTimer = Timer(delay, () {
+      _rotateTimer = null;
+      _rotateElapsedBeforePause = Duration.zero;
+      if (!mounted || _heroHovered) return;
+      _stepHero(1);
     });
   }
 
@@ -1073,6 +1108,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
             rotateInterval: widget.autoRotateInterval,
             rotateStartedAt: _rotateStartedAt,
             rotateEpoch: _rotateEpoch,
+            onHoverChanged: _setHeroHovered,
           ),
         ),
       SliverToBoxAdapter(
@@ -1384,6 +1420,7 @@ class _CinemaHeroStage extends StatefulWidget {
     required this.rotateInterval,
     required this.rotateStartedAt,
     required this.rotateEpoch,
+    this.onHoverChanged,
   });
 
   final String sourceKey;
@@ -1402,6 +1439,7 @@ class _CinemaHeroStage extends StatefulWidget {
   final Duration rotateInterval;
   final DateTime rotateStartedAt;
   final int rotateEpoch;
+  final ValueChanged<bool>? onHoverChanged;
 
   @override
   State<_CinemaHeroStage> createState() => _CinemaHeroStageState();
@@ -1492,12 +1530,15 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
     final elapsedMs = DateTime.now().difference(widget.rotateStartedAt).inMilliseconds;
     final initial = (elapsedMs / totalMs).clamp(0.0, 1.0);
     _hoverProgressController.duration = widget.rotateInterval;
-    _hoverProgressController.forward(from: initial);
+    // Pause countdown progress bar in place while hovered; resume only after pointer exits.
+    _hoverProgressController.stop();
+    _hoverProgressController.value = initial;
   }
 
   void _setHovered(bool value) {
     if (_hovered == value) return;
     setState(() => _hovered = value);
+    widget.onHoverChanged?.call(value);
     _syncHoverProgress();
   }
 

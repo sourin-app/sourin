@@ -174,9 +174,15 @@ List<SwitchCandidate> rankSwitchCandidates(List<SwitchCandidate> candidates) {
       b.$2.score,
     ).compareTo(_switchSimilarityTier(a.$2.score));
     if (tierCmp != 0) return tierCmp;
+    final firstA = a.$2.items.isEmpty ? null : a.$2.items.first;
+    final firstB = b.$2.items.isEmpty ? null : b.$2.items.first;
     final qualityCmp = SourceQualityCache.compareRankedSource(
       a: _switchAvailabilityKey(a.$2),
       b: _switchAvailabilityKey(b.$2),
+      providerA: a.$2.provider,
+      providerB: b.$2.provider,
+      mediaIdA: firstA?.id,
+      mediaIdB: firstB?.id,
       hintsA: _switchQualityHints(a.$2),
       hintsB: _switchQualityHints(b.$2),
     );

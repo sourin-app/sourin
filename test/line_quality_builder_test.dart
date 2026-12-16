@@ -121,9 +121,10 @@ void main() {
     expect(find.text('4K'), findsOneWidget);
   });
 
-  test('SourceQualityCache 持久化 4K 优先与无效沉底，并支持宽银幕 4K 归一', () {
+  test('SourceQualityCache 无效沉底与宽银幕 4K 归一，条目级实测 4K 优先不跨影片串味', () {
     UiPrefs.debugResetForTest();
     SourceQualityCache.debugReset();
+    EntryQualityCache.debugReset();
     SourceAvailabilityStore.clear();
 
     expect(normalizeVideoHeight(width: 3840, height: 1600), 2160);
@@ -134,12 +135,28 @@ void main() {
     SourceQualityCache.record('src-1080', maxHeight: 1080, available: true, latencyMs: 30);
     SourceQualityCache.record('src-4k', maxHeight: 2160, available: true, latencyMs: 80);
 
-    final ids = ['src-dead', 'src-unknown', 'src-1080', 'src-4k'];
-    ids.sort(SourceQualityCache.compareWithAvailability);
-    expect(ids, ['src-4k', 'src-1080', 'src-unknown', 'src-dead']);
+    // 仅按源级比较时：无效源沉底，跨影片的源级 maxHeight 不替代当前影片实测画质
+    final sourceOnlyIds = ['src-dead', 'src-unknown', 'src-1080', 'src-4k'];
+    sourceOnlyIds.sort(SourceQualityCache.compareWithAvailability);
+    expect(sourceOnlyIds.last, 'src-dead');
     expect(SourceQualityCache.of('src-4k')?.badgeLabel, '4K');
     expect(SourceQualityCache.of('src-dead')?.badgeLabel, '无效');
 
+    // 条目级实测（同影片 mediaId）严格按 4K > 1080P > 未知 > 无效 排序
+    EntryQualityCache.recordMeasured('src-1080', 'ep-movie', height: 1080, latencyMs: 30);
+    EntryQualityCache.recordMeasured('src-4k', 'ep-movie', height: 2160, latencyMs: 80);
+    final entryIds = ['src-dead', 'src-unknown', 'src-1080', 'src-4k'];
+    entryIds.sort(
+      (a, b) => SourceQualityCache.compareRankedSource(
+        a: a,
+        b: b,
+        mediaIdA: 'ep-movie',
+        mediaIdB: 'ep-movie',
+      ),
+    );
+    expect(entryIds, ['src-4k', 'src-1080', 'src-unknown', 'src-dead']);
+
+    EntryQualityCache.debugReset();
     SourceQualityCache.debugReset();
     UiPrefs.debugResetForTest();
   });

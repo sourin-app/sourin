@@ -706,11 +706,13 @@ class SourceQualityCache {
 
   static int _playabilityRank(
     String providerId, {
+    EntryQualityRecord? entryRecord,
     Iterable<String?> hints = const <String?>[],
     bool webOnly = false,
     bool needsLogin = false,
   }) {
-    if (isMarkedInvalid(providerId)) return 3;
+    if (entryRecord != null && !entryRecord.available) return 3;
+    if (entryRecord == null && isMarkedInvalid(providerId)) return 3;
     final status = SourceAvailabilityStore.of(providerId)?.status;
     if (webOnly ||
         status == SourceAvailabilityStatus.catalogOnly ||
@@ -724,15 +726,34 @@ class SourceQualityCache {
     return 0;
   }
 
+  static EntryQualityRecord? _lookupEntryRecord(
+    String availKey,
+    String? provider,
+    String? mediaId,
+  ) {
+    if (mediaId == null || mediaId.trim().isEmpty) return null;
+    if (provider != null && provider.trim().isNotEmpty) {
+      final byProvider = EntryQualityCache.recordOf(provider, mediaId);
+      if (byProvider != null) return byProvider;
+    }
+    return EntryQualityCache.recordOf(availKey, mediaId);
+  }
+
   /// Unified cross-source 4K-first comparator:
   /// 1. Playability: direct playable > loginRequired > webOnly > invalid
   /// 2. Quality tier desc: 4K > 2K > 1080P > 720P > SD > unknown
-  ///    (measured cache first; otherwise parsed from source/item hints;
-  ///    within the same tier, measured beats hint-only)
+  ///    (per-entry measured EntryQualityCache first; otherwise parsed from
+  ///    current item/source hints; cross-movie SourceQualityCache.maxHeight is
+  ///    never used to infer quality for another video; within the same tier,
+  ///    measured beats hint-only)
   /// 3. Latency asc (SourceAvailabilityStore priority, then cached latency).
   static int compareRankedSource({
     required String a,
     required String b,
+    String? providerA,
+    String? providerB,
+    String? mediaIdA,
+    String? mediaIdB,
     Iterable<String?> hintsA = const <String?>[],
     Iterable<String?> hintsB = const <String?>[],
     bool webOnlyA = false,
@@ -740,14 +761,19 @@ class SourceQualityCache {
     bool needsLoginA = false,
     bool needsLoginB = false,
   }) {
+    final entryA = _lookupEntryRecord(a, providerA, mediaIdA);
+    final entryB = _lookupEntryRecord(b, providerB, mediaIdB);
+
     final playA = _playabilityRank(
       a,
+      entryRecord: entryA,
       hints: hintsA,
       webOnly: webOnlyA,
       needsLogin: needsLoginA,
     );
     final playB = _playabilityRank(
       b,
+      entryRecord: entryB,
       hints: hintsB,
       webOnly: webOnlyB,
       needsLogin: needsLoginB,
@@ -756,15 +782,15 @@ class SourceQualityCache {
       return playA.compareTo(playB);
     }
 
-    final qa = of(a);
-    final qb = of(b);
-    final measuredA = qa != null && qa.available && qa.qualityTier > 0;
-    final measuredB = qb != null && qb.available && qb.qualityTier > 0;
+    final measuredA =
+        entryA != null && entryA.available && entryA.qualityTier > 0;
+    final measuredB =
+        entryB != null && entryB.available && entryB.qualityTier > 0;
     final tierA = measuredA
-        ? qa.qualityTier
+        ? entryA.qualityTier
         : qualityTierForHeight(parseQualityHeightFromHints(hintsA));
     final tierB = measuredB
-        ? qb.qualityTier
+        ? entryB.qualityTier
         : qualityTierForHeight(parseQualityHeightFromHints(hintsB));
     if (tierA != tierB) {
       return tierB.compareTo(tierA);
@@ -775,8 +801,12 @@ class SourceQualityCache {
 
     final availCmp = SourceAvailabilityStore.comparePriority(a, b);
     if (availCmp != 0) return availCmp;
-    if (qa?.latencyMs != null && qb?.latencyMs != null) {
-      final latCmp = qa!.latencyMs!.compareTo(qb!.latencyMs!);
+    final qa = of(a);
+    final qb = of(b);
+    final latA = entryA?.latencyMs ?? qa?.latencyMs;
+    final latB = entryB?.latencyMs ?? qb?.latencyMs;
+    if (latA != null && latB != null) {
+      final latCmp = latA.compareTo(latB);
       if (latCmp != 0) return latCmp;
     }
     return 0;

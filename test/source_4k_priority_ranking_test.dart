@@ -128,7 +128,7 @@ void main() {
         ),
       ]);
 
-      // 宽银幕 4K（3840x1888 -> 2160）写入实测缓存，且低清晰度不会覆盖已有 4K
+      // 宽银幕 4K（3840x1888 -> 2160）写入条目级实测缓存；同源另一部影片不得被串味
       expect(
         SourceQualityCache.recordMeasuredHeight(
           'src-4k-measured',
@@ -147,20 +147,32 @@ void main() {
       );
       expect(SourceQualityCache.of('src-4k-measured')?.maxHeight, 2160);
 
-      final items = <({String id, List<String?> hints})>[
-        (id: 'src-dead', hints: ['失效 4K 源', '4K']),
-        (id: 'src-webonly', hints: ['极速影院', '仅网页浏览']),
-        (id: 'src-login', hints: ['需登录 4K 网盘', '4K']),
-        (id: 'src-normal', hints: ['普通极速源']),
-        (id: 'src-bluray', hints: ['蓝光秒播']),
-        (id: 'src-4k-hint', hints: ['搜 4K 网盘']),
-        (id: 'src-4k-measured', hints: ['普通源']),
+      expect(
+        EntryQualityCache.recordMeasured(
+          'src-4k-measured',
+          'movie-1',
+          width: 3840,
+          height: 1888,
+        ),
+        isTrue,
+      );
+
+      final items = <({String id, String mediaId, List<String?> hints})>[
+        (id: 'src-dead', mediaId: 'dead-1', hints: ['失效 4K 源', '4K']),
+        (id: 'src-webonly', mediaId: 'web-1', hints: ['极速影院', '仅网页浏览']),
+        (id: 'src-login', mediaId: 'login-1', hints: ['需登录 4K 网盘', '4K']),
+        (id: 'src-normal', mediaId: 'norm-1', hints: ['普通极速源']),
+        (id: 'src-bluray', mediaId: 'br-1', hints: ['蓝光秒播']),
+        (id: 'src-4k-hint', mediaId: 'hint-1', hints: ['搜 4K 网盘']),
+        (id: 'src-4k-measured', mediaId: 'movie-1', hints: ['普通源']),
       ];
 
       items.sort(
         (a, b) => SourceQualityCache.compareRankedSource(
           a: a.id,
           b: b.id,
+          mediaIdA: a.mediaId,
+          mediaIdB: b.mediaId,
           hintsA: a.hints,
           hintsB: b.hints,
         ),
@@ -177,6 +189,82 @@ void main() {
           'src-webonly',
           'src-dead',
         ],
+      );
+    });
+
+    test('源在电影 1 测出 4K 后，在电影 2 备注 HD中字/实测 720P 必须排在电影 2 的 4K 源之后', () {
+      SourceAvailabilityStore.recordAll(const [
+        SourceAvailabilityResult(
+          id: 'src-pangniu',
+          name: '胖妞 · 蓝光秒播',
+          status: SourceAvailabilityStatus.available,
+          reachable: true,
+          latencyMs: 25,
+        ),
+        SourceAvailabilityResult(
+          id: 'src-duoduo',
+          name: '多多 · 4K臻享',
+          status: SourceAvailabilityStatus.available,
+          reachable: true,
+          latencyMs: 80,
+        ),
+      ]);
+
+      // 电影 1 在胖妞测出 4K，写入源级与电影 1 条目级缓存
+      SourceQualityCache.recordMeasuredHeight(
+        'src-pangniu',
+        width: 3840,
+        height: 2160,
+      );
+      EntryQualityCache.recordMeasured(
+        'src-pangniu',
+        'movie-1',
+        width: 3840,
+        height: 2160,
+      );
+
+      // 电影 2 尚未实测：胖妞备注 HD中字，多多为 4K 臻享 -> 多多必须排在前面
+      final unmeasuredOrder = [
+        (id: 'src-pangniu', mediaId: 'movie-2', hints: ['胖妞 · 蓝光秒播', 'HD中字']),
+        (id: 'src-duoduo', mediaId: 'movie-2', hints: ['多多 · 4K臻享', '4K']),
+      ]..sort(
+          (a, b) => SourceQualityCache.compareRankedSource(
+            a: a.id,
+            b: b.id,
+            mediaIdA: a.mediaId,
+            mediaIdB: b.mediaId,
+            hintsA: a.hints,
+            hintsB: b.hints,
+          ),
+        );
+      expect(
+        unmeasuredOrder.map((e) => e.id).toList(),
+        ['src-duoduo', 'src-pangniu'],
+      );
+
+      // 电影 2 胖妞实测 720P 后，同样必须排在 4K 源之后
+      EntryQualityCache.recordMeasured(
+        'src-pangniu',
+        'movie-2',
+        width: 1280,
+        height: 720,
+      );
+      final measuredOrder = [
+        (id: 'src-pangniu', mediaId: 'movie-2', hints: ['胖妞 · 蓝光秒播', 'HD中字']),
+        (id: 'src-duoduo', mediaId: 'movie-2', hints: ['多多 · 4K臻享', '4K']),
+      ]..sort(
+          (a, b) => SourceQualityCache.compareRankedSource(
+            a: a.id,
+            b: b.id,
+            mediaIdA: a.mediaId,
+            mediaIdB: b.mediaId,
+            hintsA: a.hints,
+            hintsB: b.hints,
+          ),
+        );
+      expect(
+        measuredOrder.map((e) => e.id).toList(),
+        ['src-duoduo', 'src-pangniu'],
       );
     });
   });
@@ -223,9 +311,10 @@ void main() {
         ),
       ]);
 
-      // 胖妞实测过 4K -> 应排在仅名称声明的「搜 4K 网盘」之前
-      SourceQualityCache.recordMeasuredHeight(
+      // 胖妞在当前影片（id=5）实测过 4K -> 应排在仅名称声明的「搜 4K 网盘」之前
+      EntryQualityCache.recordMeasured(
         'csp-pangniu',
+        '5',
         width: 3840,
         height: 2160,
       );
@@ -380,8 +469,9 @@ void main() {
           latencyMs: 110,
         ),
       ]);
-      SourceQualityCache.recordMeasuredHeight(
+      EntryQualityCache.recordMeasured(
         'src-4k-measured',
+        '4',
         width: 3840,
         height: 2160,
       );
@@ -462,8 +552,9 @@ void main() {
 
   group('搜索页 rankHitGroups 与 aggregateSearchHits 4K 优先', () {
     test('同分搜索结果组按 实测4K > 先验4K > 普通 > 仅网页 排序，且聚合主源优选 4K', () {
-      SourceQualityCache.recordMeasuredHeight(
+      EntryQualityCache.recordMeasured(
         'src-measured-4k',
+        '4',
         width: 3840,
         height: 2160,
       );

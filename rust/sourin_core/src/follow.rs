@@ -18,14 +18,34 @@
 //!   但坚果云等有速率限制，故统一加间隔）
 //! - **超时保护**：单个 provider 超时不影响其他
 
-use crate::model::MediaId;
+use crate::model::{Episode, MediaId};
 use crate::registry::Registry;
 use crate::store::{Db, Favorite, UpdateInfo};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 /// 本模块统一用 `String` 作为错误类型（追更巡检不应因类型转换而复杂化）
 type Res<T> = std::result::Result<T, String>;
+
+fn episode_summary(episodes: &[Episode]) -> (u32, Option<&str>) {
+    let mut counts = HashMap::new();
+    let mut longest = 0;
+    let mut latest = None;
+    for episode in episodes {
+        let line = match episode.flag.trim() {
+            "" => "default",
+            flag => flag,
+        };
+        let count = counts.entry(line).or_insert(0);
+        *count += 1;
+        if *count > longest {
+            longest = *count;
+            latest = Some(episode.title.as_str());
+        }
+    }
+    (longest.max(1), latest)
+}
 
 /// 追更引擎
 pub struct FollowEngine {
@@ -68,7 +88,8 @@ impl FollowEngine {
     /// 检查单个收藏
     ///
     /// 返回 `Some(UpdateInfo)` 表示有新集；`None` 表示无更新。
-    pub async fn check_one(&self, fav: &Favorite) -> Res<Option<UpdateInfo>> {        let provider = self
+    pub async fn check_one(&self, fav: &Favorite) -> Res<Option<UpdateInfo>> {
+        let provider = self
             .registry
             .get(&fav.provider)
             .ok_or_else(|| format!("找不到 Provider: {}", fav.provider))?;
@@ -86,17 +107,19 @@ impl FollowEngine {
             .map_err(|_| "详情请求超时".to_string())?
             .map_err(|e| e.message.clone())?;
 
-        let new_count = detail.episodes.len() as u32;
+        let (new_count, latest_title) = episode_summary(&detail.episodes);
         let old_count = fav.last_episode_count;
 
         let now = chrono::Utc::now().timestamp_millis();
         let mut updated = fav.clone();
         updated.last_checked_at = now;
 
-        // 首次检查：只记录基线，不算更新（避免刚收藏就报"更新 24 集"）
-        if old_count == 0 {
+        // 仅在旧基线吻合多线路合计时下调，避免源临时缺集后恢复触发误报。
+        let legacy_total = old_count > new_count && old_count as usize == detail.episodes.len();
+        if old_count == 0 || legacy_total {
             updated.last_episode_count = new_count;
-            updated.last_episode_title = detail.episodes.last().map(|e| e.title.clone());
+            updated.last_episode_title = latest_title.map(str::to_owned);
+            updated.unread_count = updated.unread_count.min(new_count);
             updated.updated_at = now;
             self.db.upsert_favorite(&updated)?;
             return Ok(None);
@@ -104,7 +127,7 @@ impl FollowEngine {
 
         if new_count > old_count {
             let added = new_count - old_count;
-            let latest_title = detail.episodes.last().map(|e| e.title.clone());
+            let latest_title = latest_title.map(str::to_owned);
 
             updated.last_episode_count = new_count;
             updated.last_episode_title = latest_title.clone();
@@ -198,8 +221,7 @@ pub async fn current_episode_count(
         .map_err(|_| "取详情超时".to_string())?
         .map_err(|e| e.message.clone())?;
 
-    // 有剧集列表就用它的长度；没有（电影/单集）就当 1
-    Ok(detail.episodes.len().max(1) as u32)
+    Ok(episode_summary(&detail.episodes).0)
 }
 #[cfg(test)]
 mod tests {
@@ -324,6 +346,68 @@ mod tests {
             updated_at: 1,
             deleted: false,
         }
+    }
+
+    #[tokio::test]
+    async fn cms_follow_counts_episodes_per_line_and_repairs_legacy_totals() {
+        use crate::tvbox::TvboxAppleCmsProvider;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let provider = TvboxAppleCmsProvider::new("iris", "Iris", &base, vec![]).unwrap();
+        let server = tokio::spawn(async move {
+            for counts in [vec![3, 3, 3], vec![3, 3, 3], vec![3, 3, 3, 3], vec![3, 4, 2], vec![3], vec![4]] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                socket.read(&mut [0; 4096]).await.unwrap();
+                let mut lines = Vec::new();
+                let mut urls = Vec::new();
+                for (line, count) in counts.into_iter().enumerate() {
+                    lines.push(format!("线路{line}"));
+                    urls.push((1..=count)
+                        .map(|n| format!("第{n}集${base}/{line}/{n}.mp4"))
+                        .collect::<Vec<_>>().join("#"));
+                }
+                let body = serde_json::json!({"list": [{
+                    "vod_id": "show1", "vod_name": "Iris",
+                    "vod_play_from": lines.join("$$$"), "vod_play_url": urls.join("$$$")
+                }]}).to_string();
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let registry = Arc::new(Registry::new());
+        registry.register(Arc::new(provider));
+        let db = Arc::new(Db::in_memory().unwrap());
+        let engine = FollowEngine::new(registry.clone(), db.clone());
+        let legacy = Favorite {
+            key: "iris:show1".into(),
+            provider: "iris".into(),
+            last_episode_count: 9,
+            unread_count: 1,
+            last_update_at: 42,
+            ..fav()
+        };
+        db.upsert_favorite(&legacy).unwrap();
+        let saved = || db.get_favorite(&legacy.key).unwrap().unwrap();
+        assert_eq!(current_episode_count(&registry, &legacy).await.unwrap(), 3);
+        assert!(engine.check_one(&legacy).await.unwrap().is_none());
+        assert_eq!(saved().last_episode_count, 3);
+        assert_eq!(saved().last_episode_title.as_deref(), Some("第3集"));
+        assert!(engine.check_one(&saved()).await.unwrap().is_none());
+        assert_eq!(saved().unread_count, 1);
+        assert_eq!(saved().last_update_at, 42);
+
+        let update = engine.check_one(&saved()).await.unwrap().unwrap();
+        assert_eq!((update.old_count, update.new_count, update.added), (3, 4, 1));
+        assert_eq!(update.latest_title.as_deref(), Some("第4集"));
+        for _ in 0..2 {
+            assert!(engine.check_one(&saved()).await.unwrap().is_none());
+            assert_eq!(saved().last_episode_count, 4);
+            assert_eq!(saved().unread_count, 2);
+        }
+        server.await.unwrap();
     }
 
     #[tokio::test]

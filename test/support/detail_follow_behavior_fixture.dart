@@ -40,6 +40,7 @@ class _DetailReads {
         ];
       case 'get_progress':
         return null;
+      case 'list_history':
       case 'list_favorites':
       case 'list_providers':
         return <Object>[];
@@ -146,7 +147,19 @@ Future<void> checkFollowTabsAndCounts(WidgetTester tester) async {
   final reads = LibraryReadFixture(LibraryReadData(
     favorites: [favorite('收藏作品甲'), favorite('收藏作品乙')],
     following: [favorite('追更作品', followed: true)],
-    history: [libraryProgress('历史作品', 20)],
+    history: [
+      libraryProgress('历史作品', 20),
+      const Progress(
+        key: 'fixture:finished:e1', provider: 'fixture', nativeId: 'finished',
+        title: '已完成作品', episodeId: 'e1', position: 100, duration: 100,
+        finished: true, updatedAt: 100,
+      ),
+      const Progress(
+        key: 'fixture:short:e1', provider: 'fixture', nativeId: 'short',
+        title: '刚开始观看', episodeId: 'e1', position: 2, duration: 100,
+        updatedAt: 50,
+      ),
+    ],
     historyCount: 3,
   ));
   final previousTransport = SourinCore.debugCallAsyncTransport;
@@ -184,9 +197,9 @@ Future<void> checkFollowTabsAndCounts(WidgetTester tester) async {
     await tester.tap(label('历史 3'));
     await pumpLibrary(tester);
     expect(tester.widget<ShelfTabs>(tabs).selected, 2);
-    expect(titles(), {'历史作品 history title'});
-    expect(tester.widget<ShelfTabs>(tabs).counts, [1, 2, 3],
-        reason: 'History total is independent of the one rendered preview row');
+    expect(titles(), {'历史作品 history title', '已完成作品', '刚开始观看'});
+    expect(find.textContaining('已看完'), findsOneWidget);
+    expect(tester.widget<ShelfTabs>(tabs).counts, [1, 2, 3]);
     await tester.tap(label('追更 1'));
     await pumpLibrary(tester);
     expect(tester.widget<ShelfTabs>(tabs).selected, 0);

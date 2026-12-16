@@ -50,8 +50,21 @@ class LibraryReadData {
     return switch (lane) {
       'favorites' => [for (final row in favorites) row.toJson()],
       'following' => [for (final row in following) row.toJson()],
-      'history' => [for (final row in history) row.toJson()],
-      'count' => historyCount,
+      'history' => [
+        for (final row in history)
+          {
+            'key': '${row.provider}:${row.nativeId}',
+            'provider': row.provider,
+            'native_id': row.nativeId,
+            'title': row.title,
+            'episode_title': row.episodeTitle,
+            'cover': row.cover,
+            'position': row.position,
+            'duration': row.duration,
+            'watched_at': row.updatedAt,
+          },
+      ],
+      'progress' => [for (final row in history) row.toJson()],
       _ => throw StateError('Unknown fixture lane'),
     };
   }
@@ -132,8 +145,8 @@ class LibraryReadFixture {
       'list_favorites' => args?['following_only'] == true
           ? 'following'
           : 'favorites',
-      'continue_watching' => 'history',
-      'continue_watching_count' => 'count',
+      'list_history' => 'history',
+      'list_all_progress' => 'progress',
       _ => null,
     };
     if (lane != null) {
@@ -147,7 +160,6 @@ class LibraryReadFixture {
           .then((value) => value.value(lane));
     }
     if (!const {
-      'list_all_progress',
       'repair_library_covers',
       'check_updates',
       'covers_to_durable',
@@ -156,7 +168,6 @@ class LibraryReadFixture {
       unexpectedCommands.add(command);
     }
     return switch (command) {
-      'list_all_progress' => Future.value(<dynamic>[]),
       'repair_library_covers' => Future.value(0),
       // The independent automatic network sweep is deliberately unavailable.
       // Production catches this error; no successful sweep adds a third load.

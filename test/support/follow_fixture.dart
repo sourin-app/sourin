@@ -17,7 +17,7 @@ Future<dynamic> followFixtureTransport(
   String command,
   Map<String, dynamic>? args,
 ) async => switch (command) {
-  'continue_watching' ||
+  'list_history' ||
   'list_all_progress' => [followProgressFixture.toJson()],
   'list_favorites' ||
   'list_following_for_ui' ||

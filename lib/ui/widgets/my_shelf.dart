@@ -60,6 +60,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'shelf_tabs.dart';
+import 'watch_history.dart';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -662,7 +663,7 @@ class MyShelfState extends State<MyShelf> {
        * ```text
        * listFavorites(followingOnly: false)  收藏（WHERE favorited=1）
        * listFavorites(followingOnly: true)   追更（WHERE deleted=0 AND following=1）
-       * continueWatching(12)                 历史
+       * loadWatchHistory(12)                 历史和分集进度
        * ```
        * 原版用 `Promise.all` 并发 —— 这里同样。
        *
@@ -710,12 +711,13 @@ class MyShelfState extends State<MyShelf> {
        *   方向在 flutter_test 里**也能被验证**（FFI 恒失败测不到它）。
        */
       final List<Object?> results;
+      List<Progress>? allProgress;
       final ov = debugShelfLoadOverride;
       if (ov != null) {
         final (f, fo, h) = await ov();
         results = <Object?>[f, fo, h, h?.length];
       } else {
-        results = await Future.wait<Object?>([
+        final values = await Future.wait<Object?>([
           SourinApi.listFavorites(followingOnly: false)
               .then<Object?>((v) => v)
               .catchError((e) {
@@ -728,19 +730,11 @@ class MyShelfState extends State<MyShelf> {
                 debugPrint('[SHELF] 取追更失败（保留旧数据）: $e');
                 return null;
               }),
-          SourinApi.continueWatching(limit: 12)
-              .then<Object?>((v) => v)
-              .catchError((e) {
-                debugPrint('[SHELF] 取历史失败（保留旧数据）: $e');
-                return null;
-              }),
-          SourinApi.continueWatchingCount().then<Object?>((v) => v).catchError((
-            e,
-          ) {
-            debugPrint('[SHELF-COUNT] 取历史总数失败（保留旧数据）: $e');
-            return null;
-          }),
+          loadWatchHistory(limit: 12, logTag: 'SHELF'),
         ]);
+        final loaded = values[2] as WatchHistoryLoad;
+        allProgress = loaded.progress;
+        results = [values[0], values[1], loaded.preview?.rows, loaded.preview?.count];
       }
 
       if (!_ownsLoad(generation)) return;
@@ -881,7 +875,9 @@ class MyShelfState extends State<MyShelf> {
        *      "仪器兼容性"那段：那三个查询的**数量**是 task-36
        *      仪器的除数，不能动。
        */
-      await _refreshRemaining(generation);
+      if (ov != null || allProgress != null) {
+        await _refreshRemaining(generation, allProgress);
+      }
       if (!_ownsLoad(generation)) return;
       unawaited(_repairCoversAfterFrame(generation));
     } catch (e) {
@@ -944,9 +940,9 @@ class MyShelfState extends State<MyShelf> {
   int _remainingOf(Favorite f) => _remainingByKey[f.key] ?? 0;
 
   /// 拉全部进度 → 算每部追更的"还剩几集"
-  Future<void> _refreshRemaining(int generation) async {
+  Future<void> _refreshRemaining(int generation, List<Progress>? progress) async {
     try {
-      final all = await SourinApi.listAllProgress();
+      final all = progress ?? await SourinApi.listAllProgress();
       if (!_ownsLoad(generation)) return;
       final byKey = followRemainingByKey(
         following: _following,

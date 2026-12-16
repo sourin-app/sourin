@@ -65,8 +65,8 @@ void main() {
       int count(String command) => commands.where((c) => c == command).length;
       int localReads() => commands.where((c) => const {
         'list_favorites',
-        'continue_watching',
-        'continue_watching_count',
+        'list_history',
+        'list_all_progress',
       }.contains(c)).length;
 
       SourinCore.debugCallAsyncTransport = (command, args) {

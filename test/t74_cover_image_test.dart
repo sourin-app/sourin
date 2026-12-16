@@ -477,10 +477,9 @@ void main() {
       );
       SourinCore.debugCallAsyncTransport = (command, args) async {
         switch (command) {
-          case 'continue_watching': return [history.toJson()];
-          case 'continue_watching_count': return 1;
+          case 'list_history': case 'list_all_progress': return [history.toJson()];
           case 'list_favorites': case 'list_following_for_ui':
-          case 'list_all_progress': case 'list_providers': case 'check_updates': return <dynamic>[];
+          case 'list_providers': case 'check_updates': return <dynamic>[];
           case 'total_unread': case 'repair_library_covers': return 0;
           default: throw StateError('Unexpected command: $command');
         }

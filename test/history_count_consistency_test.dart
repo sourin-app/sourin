@@ -11,6 +11,7 @@ import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/follow_page.dart';
 import 'package:sourin_spike/ui/widgets/my_shelf.dart';
 import 'package:sourin_spike/ui/widgets/shelf_tabs.dart';
+import 'package:sourin_spike/ui/widgets/watch_history.dart';
 
 Progress _history(int index) => Progress(
   key: 'fixture:series-$index:e1',
@@ -31,16 +32,15 @@ class _HistoryFixture {
 
   Future<dynamic> call(String command, Map<String, dynamic>? args) async {
     switch (command) {
-      case 'continue_watching':
+      case 'list_history':
         final limit = args!['limit'] as int;
         limits.add(limit);
         return rows.take(limit).map((row) => row.toJson()).toList();
-      case 'continue_watching_count':
+      case 'list_all_progress':
         if (failCount) throw StateError('Synthetic count failure');
-        return total;
+        return List.generate(total, (i) => _history(i).toJson());
       case 'list_favorites':
       case 'list_following_for_ui':
-      case 'list_all_progress':
       case 'list_providers':
       case 'check_updates':
         return <dynamic>[];
@@ -96,6 +96,31 @@ void _expectBothCounts(WidgetTester tester, int count) {
 }
 
 void main() {
+  test('历史保留完成项和短时观看，跨设备进度按来源与作品去重并保留原集', () {
+    final preview = watchHistoryPreview(
+      limit: 3,
+      history: const [
+        HistoryEntry(key: 'a:1', provider: 'a', nativeId: '1', title: '已播完',
+          position: 100, duration: 100, watchedAt: 30),
+        HistoryEntry(key: 'b:1', provider: 'b', nativeId: '1', title: '短时观看',
+          position: 2, duration: 100, watchedAt: 20),
+      ],
+      progress: const [
+        Progress(key: 'a:1:e2', provider: 'a', nativeId: '1', title: '已播完',
+          position: 100, duration: 100, finished: true, episodeId: 'e2', updatedAt: 30),
+        Progress(key: 'a:1:e1', provider: 'a', nativeId: '1', title: '已播完',
+          position: 10, duration: 100, episodeId: 'e1', updatedAt: 15),
+        Progress(key: 'a:2:e1', provider: 'a', nativeId: '2', title: '同步记录',
+          position: 10, duration: 100, episodeId: 'e1', updatedAt: 10),
+      ],
+    );
+    expect(preview.count, 3);
+    expect(preview.rows.map((p) => p.title), ['已播完', '短时观看', '同步记录']);
+    expect(preview.rows.first.finished, isTrue);
+    expect(preview.rows.first.episodeId, 'e2');
+    expect(preview.rows[1].position, 2);
+  });
+
   setUp(() {
     final previousTransport = SourinCore.debugCallAsyncTransport;
     final previousLoad = debugShelfLoadOverride;

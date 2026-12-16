@@ -542,7 +542,8 @@ expect(
        * played  曾经**看过**（区到 看过但没选中""        * ```
        * ⚠️ 不能只留 active：用户想看到"哪几集看过
 *    也不能只留 played：没观看记录时整片灰着，像没选中　        */
-      expect(src, contains('active: _activeEpisodeId == ep.id'));
+      expect(src, contains('final active = _activeEpisodeId;'));
+      expect(src, contains('active: active == ep.id'));
       expect(src, contains('played: _resume?.episodeId == ep.id'));
     });
 
@@ -654,7 +655,7 @@ favorited=1         * progApi.continueWatching(20)
        * ⚠️ 不能只拉一次再 filter —— `list(false)` 的 SQL 是 `WHERE favorited=1`         *    拿不到「只追更不收藏」的条目　        */
       expect(src, contains('SourinApi.listFavorites(followingOnly: true)'));
       expect(src, contains('SourinApi.listFavorites(followingOnly: false)'));
-      expect(src, contains('SourinApi.continueWatching(limit: 20)'));
+      expect(src, contains('loadWatchHistory(limit: 20'));
     });
 
     test('★ 三个请求要并发（原版 Promise.all）' , () {
@@ -720,7 +721,8 @@ favorited=1         * progApi.continueWatching(20)
     test('★ 标记已读后要刷新列表与未读数', () {
       final body = _methodBodyOf(src, 'Future<void> _markRead(');
       expect(body, contains('_load()'));
-      expect(body, contains('_refreshUnread()'));
+      final load = src.substring(src.indexOf('Future<void> _load('));
+      expect(_methodBodyOf(load, ') async {'), contains('_refreshUnread(all)'));
     });
 
     test('★★★ 更新条目必须显示 added（新增集数），不是 new_count（总数）' , () {
@@ -1022,7 +1024,7 @@ group / section 概念　        * 用户要求「操作逻辑必须与原版一
       expect(src, contains("'还没有收藏'"));
       expect(src, contains("'在详情页点击收藏，即可在这里追踪更新'"));
       expect(src, contains("'还没有观看记录'"));
-      expect(src, contains("'开始播放后，这里会出现可以继续观看的内容'"));
+      expect(src, contains("'开始播放后，这里会显示观看记录'"));
     });
 
     test('★ 追更中的卡片**不再**打「追更中」角标（用户要求去掉）', () {

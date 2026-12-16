@@ -14,7 +14,7 @@
 // ```text
 // 追更中      followingOnly=true    （list_following_for_ui，按最近更新排）
 // 全部收藏    followingOnly=false   （只含 favorited=1）
-// 继续观看    continueWatching
+// 播放历史    loadWatchHistory
 // ```
 //
 // # ★★★ 这个页面踩过两个真 bug，都要保持修好的状态
@@ -47,10 +47,10 @@ import 'dart:math' as math;
 import 'package:flutter_miuix/miuix.dart' as miuix;
 
 import 'widgets/shelf_tabs.dart';
+import 'widgets/watch_history.dart';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../core/models.dart';
 import '../core/progress_backfill.dart';
 import '../core/sourin_api.dart';
 import '../design/icons/app_icons.dart';
@@ -485,8 +485,6 @@ class FollowPageState extends State<FollowPage> with WidgetsBindingObserver {
     final generation = _loadGeneration;
     await loading;
     if (!_ownsLoad(generation)) return;
-    await _refreshUnread();
-    if (!_ownsLoad(generation)) return;
     unawaited(_maybeSweep());
   }
 
@@ -501,8 +499,6 @@ class FollowPageState extends State<FollowPage> with WidgetsBindingObserver {
     final loading = _load();
     final generation = _loadGeneration;
     await loading;
-    if (!_ownsLoad(generation)) return;
-    await _refreshUnread();
     if (!_ownsLoad(generation)) return;
     // 切回本 tab 也算"回到本页" —— 同样要跑巡检（内部有节流）
     unawaited(_maybeSweep());
@@ -569,8 +565,7 @@ class FollowPageState extends State<FollowPage> with WidgetsBindingObserver {
        * ```text
        * listFavorites(followingOnly: true)   追更列表
        * listFavorites(followingOnly: false)  收藏列表
-       * continueWatching(20)                 继续观看
-       * continueWatchingCount()              完整历史总数
+       * loadWatchHistory(20)                 历史预览和分集进度
        * ```
        */
       final results = await Future.wait<Object?>([
@@ -586,18 +581,7 @@ class FollowPageState extends State<FollowPage> with WidgetsBindingObserver {
               debugPrint('[FOLLOW] 取收藏失败（保留旧数据）: $e');
               return null;
             }),
-        SourinApi.continueWatching(limit: 20)
-            .then<Object?>((v) => v)
-            .catchError((e) {
-              debugPrint('[FOLLOW] 取历史失败（保留旧数据）: $e');
-              return null;
-            }),
-        SourinApi.continueWatchingCount().then<Object?>((v) => v).catchError((
-          e,
-        ) {
-          debugPrint('[FOLLOW-COUNT] 取历史总数失败（保留旧数据）: $e');
-          return null;
-        }),
+        loadWatchHistory(limit: 20, logTag: 'FOLLOW'),
       ]);
 
       if (!_ownsLoad(generation)) return;
@@ -613,13 +597,14 @@ class FollowPageState extends State<FollowPage> with WidgetsBindingObserver {
        */
       final following = results[0] as List<Favorite>?;
       final favorites = results[1] as List<Favorite>?;
-      final history = results[2] as List<Progress>?;
+      final loaded = results[2] as WatchHistoryLoad;
+      final history = loaded.preview?.rows;
       final anyListSucceeded =
           following != null || favorites != null || history != null;
       final nextF = following ?? _following;
       final nextA = favorites ?? _allFavs;
       final nextC = history ?? _continueList;
-      final nextCount = (results[3] as int?) ?? _historyCount;
+      final nextCount = loaded.preview?.count ?? _historyCount;
       final sigBefore = _followSignature(_following, _allFavs, _continueList);
       final sigAfter = _followSignature(nextF, nextA, nextC);
       if (sigBefore != sigAfter ||
@@ -633,6 +618,8 @@ class FollowPageState extends State<FollowPage> with WidgetsBindingObserver {
           if (anyListSucceeded) _loadedOnce = true;
         });
       }
+
+      if (loaded.progress case final all?) _refreshUnread(all);
 
       /*
        * ★★ task-74 ①：**渲染完之后**再回填标题（不阻塞首屏）
@@ -793,6 +780,8 @@ class FollowPageState extends State<FollowPage> with WidgetsBindingObserver {
          */
         ..write(_remainingMinutes(p))
         ..write('\u0001')
+        ..write(p.finished)
+        ..write('\u0001')
         ..write(p.duration)
         ..write('\u0002');
     }
@@ -897,7 +886,7 @@ class FollowPageState extends State<FollowPage> with WidgetsBindingObserver {
   // ```text
   // listFavorites(followingOnly: true)
   // listFavorites(followingOnly: false)
-  // continueWatching(limit: 20)
+  // loadWatchHistory(limit: 20, logTag: 'FOLLOW')
   // ```
   // ★ `flutter test` 里 `sourin_core.dll` 加载失败 ⇒ 三路**必然全失败**
   //   ⇒ `_continueList` 永远是空 ⇒ 回填**根本没机会跑**
@@ -951,12 +940,8 @@ class FollowPageState extends State<FollowPage> with WidgetsBindingObserver {
   ///    会把"已看完的剧"整个滤掉 ⇒ 看完一集后徽标**不会减少**。
   ///
   /// ⚠️ 失败静默（不清零）—— 与 task-36 那条"失败不许清空"同一原则。
-  Future<void> _refreshUnread() async {
-    final generation = _loadGeneration;
-    if (!_ownsLoad(generation)) return;
+  void _refreshUnread(List<Progress> all) {
     try {
-      final all = await SourinApi.listAllProgress();
-      if (!_ownsLoad(generation)) return;
       final byKey = followRemainingByKey(
         following: _following,
         allProgress: all,
@@ -1063,11 +1048,7 @@ class FollowPageState extends State<FollowPage> with WidgetsBindingObserver {
        * 巡检会改 `unread_count`（新增集数 → 未读），所以要把
        * 列表与底栏徽章一起刷新，否则界面显示的还是巡检前的状态。
        */
-      final loading = _load(silent: true);
-      final generation = _loadGeneration;
-      await loading;
-      if (!_ownsLoad(generation)) return;
-      await _refreshUnread();
+      await _load(silent: true);
     } catch (e) {
       /*
        * ⚠️ 自动路径**不弹 toast**：巡检是后台行为，用户没主动点，
@@ -1084,11 +1065,7 @@ class FollowPageState extends State<FollowPage> with WidgetsBindingObserver {
     } catch (e) {
       debugPrint('[FOLLOW] 标记已读失败: $e');
     }
-    final loading = _load();
-    final generation = _loadGeneration;
-    await loading;
-    if (!_ownsLoad(generation)) return;
-    await _refreshUnread();
+    await _load();
   }
 
   /// ★★★ 切换追更开关 —— **已移除**（2026-09-25）
@@ -1189,6 +1166,7 @@ class FollowPageState extends State<FollowPage> with WidgetsBindingObserver {
 
   /// 剩余时间文案
   String _remaining(Progress p) {
+    if (p.finished) return '已看完';
     final left = (p.duration - p.position).clamp(0, 1 << 30);
     final m = left ~/ 60;
     if (m >= 60) return '剩 ${m ~/ 60} 小时 ${m % 60} 分';
@@ -1452,7 +1430,7 @@ enum _FollowTab {
 /// 首页「我的」→ 播放历史 = MyShelf._cards → PosterCard     ✓ task-63 已修
 /// 追更页 → 「历史」tab   = _ContinueList → _ContinueCard   ✗ 本条修的就是它
 /// ```
-/// ★ 两者读**同一张表、同一条 SQL**（`continueWatching`）——
+/// ★ 两者共用历史预览数据。
 ///   所以 task-63 只修首页时，Owner 那句投诉在追更页**依然存在**。
 ///   活库实测（只读）：`srca:3841` `title=''` `cover=NULL`
 ///   ⇒ 追更页「历史」tab 仍会画出 `?`。
@@ -1660,7 +1638,7 @@ class _ContinueList extends StatelessWidget {
       return const _EmptyBlock(
         icon: AppIcons.history,
         title: '还没有观看记录',
-        desc: '开始播放后，这里会出现可以继续观看的内容',
+        desc: '开始播放后，这里会显示观看记录',
       );
     }
 

@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:ui' as dart_ui;
 
+import 'package:flutter/gestures.dart' show PointerScrollEvent, PointerDeviceKind;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/douban_autoplay_resolver.dart';
@@ -836,7 +838,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       return;
     }
     final epoch = ++_searchEpoch;
-    _preprobeEpoch++;
+    _resetPreprobePool();
     if (bypassCache) {
       _orderFrozen = false;
       _frozenCandidateOrder = <String>[];
@@ -927,6 +929,9 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         } else if (changed) {
           setState(() {});
         }
+        if (changed) {
+          _enqueuePreprobeForCurrentCandidates();
+        }
       }
     }
 
@@ -992,6 +997,55 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   static const int _preprobeConcurrency = 4;
   static const int _preprobeMaxCandidates = 12;
 
+  final Queue<String> _preprobeQueue = Queue<String>();
+  final Set<String> _preprobeScheduledKeys = <String>{};
+  int _preprobeActiveWorkers = 0;
+
+  void _resetPreprobePool() {
+    _preprobeEpoch++;
+    _preprobeQueue.clear();
+    _preprobeScheduledKeys.clear();
+  }
+
+  void _enqueuePreprobeForCurrentCandidates() {
+    if (_disposed || !mounted || !_canRunBackgroundPreprobe) return;
+    final candidates = _displayedCandidates;
+    for (final candidate in candidates) {
+      if (_preprobeScheduledKeys.length >= _preprobeMaxCandidates) break;
+      if (_preprobeScheduledKeys.contains(candidate.key)) continue;
+      if (!_canPreprobeCandidate(candidate)) continue;
+      _preprobeScheduledKeys.add(candidate.key);
+      _preprobeQueue.add(candidate.key);
+    }
+    _pumpPreprobeWorkers(_preprobeEpoch);
+  }
+
+  void _pumpPreprobeWorkers(int epoch) {
+    while (!_disposed &&
+        mounted &&
+        epoch == _preprobeEpoch &&
+        _preprobeActiveWorkers < _preprobeConcurrency &&
+        _preprobeQueue.isNotEmpty) {
+      final key = _preprobeQueue.removeFirst();
+      _preprobeActiveWorkers++;
+      unawaited(
+        () async {
+          try {
+            final candidate = _candidatesByKey[key];
+            if (candidate != null) {
+              await _preprobeSingleCandidate(candidate, epoch);
+            }
+          } finally {
+            _preprobeActiveWorkers--;
+            if (!_disposed && mounted && epoch == _preprobeEpoch) {
+              _pumpPreprobeWorkers(epoch);
+            }
+          }
+        }(),
+      );
+    }
+  }
+
   bool _canPreprobeCandidate(_DetailSourceCandidate candidate) {
     if (EntryQualityCache.recordOf(candidate.provider, candidate.mediaId) !=
         null) {
@@ -1044,26 +1098,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   Future<void> _preprobeCandidates() async {
     if (_disposed || !mounted) return;
     if (!_canRunBackgroundPreprobe) return;
-    final epoch = ++_preprobeEpoch;
-    final targets = _displayedCandidates
-        .where(_canPreprobeCandidate)
-        .take(_preprobeMaxCandidates)
-        .toList(growable: false);
-    if (targets.isEmpty) return;
-
-    var cursor = 0;
-    final workerCount = math.min(_preprobeConcurrency, targets.length);
-    await Future.wait([
-      for (var i = 0; i < workerCount; i++)
-        () async {
-          while (!_disposed && mounted && epoch == _preprobeEpoch) {
-            final idx = cursor++;
-            if (idx >= targets.length) break;
-            final candidate = targets[idx];
-            await _preprobeSingleCandidate(candidate, epoch);
-          }
-        }(),
-    ]);
+    _enqueuePreprobeForCurrentCandidates();
   }
 
   Future<void> _preprobeSingleCandidate(
@@ -2610,22 +2645,52 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         else
           SizedBox(
             height: 76,
-            child: ListView.separated(
-              key: const ValueKey<String>('work-detail-sources-list'),
-              controller: _sourcesScrollController,
-              scrollDirection: Axis.horizontal,
-              itemCount: candidates.length,
-              separatorBuilder: (_, _) => const SizedBox(width: Sp.x2),
-              itemBuilder: (context, index) {
-                final candidate = candidates[index];
-                final selected = candidate.key == selectedKey;
-                return _buildSourceChip(
-                  context,
-                  candidate: candidate,
-                  selected: selected,
-                  colors: colors,
+            child: Listener(
+              onPointerSignal: (event) {
+                if (event is! PointerScrollEvent) return;
+                if (!_sourcesScrollController.hasClients) return;
+                final delta = event.scrollDelta.dx.abs() >=
+                        event.scrollDelta.dy.abs()
+                    ? event.scrollDelta.dx
+                    : event.scrollDelta.dy;
+                if (delta == 0) return;
+                final pos = _sourcesScrollController.position;
+                final target = (pos.pixels + delta).clamp(
+                  pos.minScrollExtent,
+                  pos.maxScrollExtent,
                 );
+                if (target != pos.pixels) {
+                  _sourcesScrollController.jumpTo(target);
+                }
               },
+              child: ScrollConfiguration(
+                behavior: ScrollConfiguration.of(context).copyWith(
+                  dragDevices: const {
+                    PointerDeviceKind.touch,
+                    PointerDeviceKind.mouse,
+                    PointerDeviceKind.trackpad,
+                    PointerDeviceKind.stylus,
+                    PointerDeviceKind.unknown,
+                  },
+                ),
+                child: ListView.separated(
+                  key: const ValueKey<String>('work-detail-sources-list'),
+                  controller: _sourcesScrollController,
+                  scrollDirection: Axis.horizontal,
+                  itemCount: candidates.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: Sp.x2),
+                  itemBuilder: (context, index) {
+                    final candidate = candidates[index];
+                    final selected = candidate.key == selectedKey;
+                    return _buildSourceChip(
+                      context,
+                      candidate: candidate,
+                      selected: selected,
+                      colors: colors,
+                    );
+                  },
+                ),
+              ),
             ),
           ),
       ],

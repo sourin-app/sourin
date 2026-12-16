@@ -83,23 +83,40 @@ pub(crate) fn parse_credential(raw: &str) -> Option<AliyunTokens> {
     let mut refresh_token: Option<String> = None;
     let mut saw_known_key = false;
 
-    for pair in raw.split(';') {
-        let pair = pair.trim();
-        if let Some((k, v)) = pair.split_once('=') {
-            let key = k.trim();
-            let val = v.trim();
-            if key.eq_ignore_ascii_case("access_token") {
-                saw_known_key = true;
-                let cleaned = strip_bearer(val);
-                if !cleaned.is_empty() {
-                    access_token = cleaned.to_string();
+    for segment in raw.split(';') {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            continue;
+        }
+        // 支持 `access_token=Bearer xxx`（含内部空格）以及 `access_token=xxx refresh_token=yyy`（空格分隔多个 kv）。
+        let tokens: Vec<&str> = segment.split_whitespace().collect();
+        let mut i = 0usize;
+        while i < tokens.len() {
+            if let Some((k, v)) = tokens[i].split_once('=') {
+                let key = k.trim();
+                let mut val = v.trim().to_string();
+                while i + 1 < tokens.len() && !tokens[i + 1].contains('=') {
+                    i += 1;
+                    if !val.is_empty() {
+                        val.push(' ');
+                    }
+                    val.push_str(tokens[i]);
                 }
-            } else if key.eq_ignore_ascii_case("refresh_token") {
-                saw_known_key = true;
-                if !val.is_empty() {
-                    refresh_token = Some(val.to_string());
+                if key.eq_ignore_ascii_case("access_token") {
+                    saw_known_key = true;
+                    let cleaned = strip_bearer(&val);
+                    if !cleaned.is_empty() {
+                        access_token = cleaned.to_string();
+                    }
+                } else if key.eq_ignore_ascii_case("refresh_token") {
+                    saw_known_key = true;
+                    let cleaned = val.trim();
+                    if !cleaned.is_empty() {
+                        refresh_token = Some(cleaned.to_string());
+                    }
                 }
             }
+            i += 1;
         }
     }
 
@@ -472,14 +489,22 @@ fn format_api_error(status: u16, value: Option<&Value>) -> String {
         .unwrap_or("");
     let combined = format!("{code} {msg}").to_lowercase();
 
-    if combined.contains("sharelink.forbidden")
-        || combined.contains("passcode")
+    if combined.contains("passcode")
         || combined.contains("share_pwd")
         || combined.contains("sharepwd")
         || combined.contains("提取码")
         || combined.contains("密码")
     {
-        return "阿里云盘分享提取码错误或需要提取码".to_string();
+        return format!(
+            "阿里云盘分享提取码错误或需要提取码（HTTP {status}{}）",
+            if code.is_empty() { String::new() } else { format!(" / {code}") }
+        );
+    }
+    if combined.contains("sharelink.forbidden") {
+        return format!(
+            "阿里云盘分享访问受限或需要提取码（HTTP {status} / {code}）{}",
+            if msg.is_empty() { String::new() } else { format!("：{msg}") }
+        );
     }
     if combined.contains("sharelink.cancelled")
         || combined.contains("sharelink.expired")

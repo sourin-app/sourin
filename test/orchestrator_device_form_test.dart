@@ -10,8 +10,7 @@
 //
 // # ⚠️ 这个文件验证的是**规格**，不是执行
 //
-// `Device.detectViaPlatform()` 第一行是
-// `if (!Platform.isAndroid) return DeviceKind.desktop;`
+// `Device.detectViaPlatform()` 只在 Android 上读取设备特性。
 // —— 测试跑在 Windows 上，**永远走不到 Android 分支**，mock 平台通道也没用
 // （我第一版就是这么写的，实测 4 条全红，返回 desktop）。
 //
@@ -116,9 +115,8 @@ void main() {
       expect(src, contains('return DeviceKind.touchOnly;'));
     });
 
-    test('★ 平台守卫仍在（非 Android 直接 desktop）', () {
-      expect(
-          src, contains('if (!Platform.isAndroid) return DeviceKind.desktop;'));
+    test('非 Android 平台沿用同步检测，跳过 Android 特性通道', () {
+      expect(src, contains('if (!Platform.isAndroid) return _detect();'));
     });
 
     test('★ 通道缺失时返回 null（交给兜底启发式）', () {

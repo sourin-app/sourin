@@ -198,9 +198,11 @@ class Device {
 
   static DeviceKind _detect() {
     // ── ① 非 Android 平台直接判定 ──
-    if (!Platform.isAndroid) {
-      return DeviceKind.desktop;
+    if (Platform.isIOS ||
+        debugDefaultTargetPlatformOverride == TargetPlatform.iOS) {
+      return DeviceKind.touchOnly;
     }
+    if (!Platform.isAndroid) return DeviceKind.desktop;
 
     // ── ② UA 标志词 ──
     //
@@ -271,7 +273,7 @@ class Device {
   ///   }
   /// ```
   static Future<DeviceKind?> detectViaPlatform() async {
-    if (!Platform.isAndroid) return DeviceKind.desktop;
+    if (!Platform.isAndroid) return _detect();
     try {
       const ch = MethodChannel('sourin/device');
       final r = await ch.invokeMethod<Map<dynamic, dynamic>>('features');

@@ -90,6 +90,7 @@ import 'app_scaffold.dart';
 
 // ★ task-11 ②：右侧下载面板的数据源与组件
 import '../core/app_log.dart' show AppLog;
+import '../core/device.dart' show Device;
 import '../core/download_queue.dart' show DownloadQueue, DownloadTask;
 import '../core/models.dart' show Episode, MediaDetail;
 import '../core/sourin_api.dart' show Progress, SourinApi, WorkCoverCache;
@@ -442,9 +443,10 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
   @override
   void initState() {
     super.initState();
-    windowManager.addListener(this);
-    // 进来时同步一次（可能从别处已经全屏了）
-    unawaited(_syncFullscreen());
+    if (Device.isDesktop) {
+      windowManager.addListener(this);
+      unawaited(_syncFullscreen());
+    }
     /*
      * ★★★ 等播放器挂上后注册"全屏变化"回调（`MediaSession` 的权威来源）
      *
@@ -573,7 +575,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
 
   @override
   void dispose() {
-    windowManager.removeListener(this);
+    if (Device.isDesktop) windowManager.removeListener(this);
     /*
      * ★ 注销回调 —— 否则播放器（若比本页活得久）会打到已卸载的 State 上。
      *   虽然回调里有 `mounted` 守卫，但注销是**结构性**的保证，更强。

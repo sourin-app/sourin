@@ -409,6 +409,7 @@ class _WindowFrameState extends State<WindowFrame> with WindowListener {
   @override
   void initState() {
     super.initState();
+    if (!usesCustomWindowFrameForPlatform()) return;
     _syncWindowBackground();
     // ★ 订阅结构性事件（同时覆盖 放大/还原 与 全屏/退出全屏）
     windowManager.addListener(this);
@@ -417,7 +418,7 @@ class _WindowFrameState extends State<WindowFrame> with WindowListener {
 
   @override
   void dispose() {
-    windowManager.removeListener(this);
+    if (usesCustomWindowFrameForPlatform()) windowManager.removeListener(this);
     super.dispose();
   }
 

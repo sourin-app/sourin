@@ -75,6 +75,7 @@ import 'package:flutter/services.dart';
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/device.dart' show Device;
 import '../../design/widgets/app_glass_dialog.dart';
 import '../../design/widgets/app_text_button.dart';
 import '../tokens.dart';
@@ -147,7 +148,7 @@ class PanWebLoginSpec {
   };
 
   /// 查某盘的配置；不在三家名单里 ⇒ null（调用方不放入口）
-  static PanWebLoginSpec? of(String kind) => all[kind];
+  static PanWebLoginSpec? of(String kind) => Device.isDesktop ? all[kind] : null;
 
   /// ★★ 网页登录**撤掉**的盘 → 撤掉的原因（人话，必须指路替代方案）
   ///
@@ -202,6 +203,7 @@ class CapturedCookie {
 /// 如实说，不许把"没探到"当"可用"。
 /// ```
 Future<bool> panWebviewRuntimeAvailable() async {
+  if (!Device.isDesktop) return false;
   try {
     return await WebviewWindow.isWebviewAvailable().timeout(
       panLoginRequestTimeout,

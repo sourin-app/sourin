@@ -991,7 +991,7 @@ Future<void> _showDesktopWindow() async {
   } catch (e) {
     debugPrint('[SHELL] ★ 显示窗口失败（窗口可能不可见）: $e');
   }
-  if (!Platform.isWindows) await windowManager.focus();
+  if (Platform.isMacOS || Platform.isLinux) await windowManager.focus();
 }
 
 // Exercise the real startup branch with mocked channels, without main(), FFI,

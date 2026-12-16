@@ -994,17 +994,20 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     }
   }
 
-  static const int _preprobeConcurrency = 4;
-  static const int _preprobeMaxCandidates = 12;
+  static const int _preprobeConcurrency = 6;
+  static const int _preprobeMaxCandidates = 24;
+  static const int _preprobeLinesPerSource = 4;
 
   final Queue<String> _preprobeQueue = Queue<String>();
   final Set<String> _preprobeScheduledKeys = <String>{};
+  final Set<String> _preprobingKeys = <String>{};
   int _preprobeActiveWorkers = 0;
 
   void _resetPreprobePool() {
     _preprobeEpoch++;
     _preprobeQueue.clear();
     _preprobeScheduledKeys.clear();
+    _preprobingKeys.clear();
   }
 
   void _enqueuePreprobeForCurrentCandidates() {
@@ -1028,6 +1031,10 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         _preprobeQueue.isNotEmpty) {
       final key = _preprobeQueue.removeFirst();
       _preprobeActiveWorkers++;
+      _preprobingKeys.add(key);
+      if (mounted) {
+        setState(() {});
+      }
       unawaited(
         () async {
           try {
@@ -1037,7 +1044,9 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
             }
           } finally {
             _preprobeActiveWorkers--;
+            _preprobingKeys.remove(key);
             if (!_disposed && mounted && epoch == _preprobeEpoch) {
+              setState(() {});
               _pumpPreprobeWorkers(epoch);
             }
           }
@@ -1129,32 +1138,42 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       Episode? anchorEpisode;
 
       if (lines.isNotEmpty) {
-        for (final line in lines.take(4)) {
-          final flag = _probeFlagForLine(candidate, detail, line);
-          var eps = _resolveInlineOrCachedEpisodes(candidate, detail, line);
-          if ((eps == null || eps.isEmpty) && line.sourceCode != null) {
-            final code = line.sourceCode!.trim();
-            if (code.isNotEmpty) {
+        final targetLines = lines.take(_preprobeLinesPerSource).toList(growable: false);
+        final fetchedByLine = await Future.wait<(_LineOption, List<Episode>?)>([
+          for (final line in targetLines)
+            () async {
+              final existing = _resolveInlineOrCachedEpisodes(candidate, detail, line);
+              if (existing != null && existing.isNotEmpty) {
+                return (line, existing);
+              }
+              final code = line.sourceCode?.trim() ?? '';
+              if (code.isEmpty) return (line, null);
               try {
                 final fetched = await widget.resolver.fetchEpisodes(
                   candidate.provider,
                   candidate.mediaId,
                   code,
                 );
-                if (_disposed || !mounted || epoch != _preprobeEpoch) return;
+                if (_disposed || !mounted || epoch != _preprobeEpoch) {
+                  return (line, null);
+                }
                 final nonEmpty = fetched
                     .where((e) => e.id.trim().isNotEmpty)
                     .toList(growable: false);
                 if (nonEmpty.isNotEmpty) {
                   _episodesCache['${candidate.key}|$code'] = nonEmpty;
-                  eps = nonEmpty;
+                  return (line, nonEmpty);
                 }
               } catch (_) {
                 // Ignore individual line episode fetch error during preprobe.
               }
-            }
-          }
+              return (line, null);
+            }(),
+        ]);
+        if (_disposed || !mounted || epoch != _preprobeEpoch) return;
+        for (final (line, eps) in fetchedByLine) {
           if (eps != null && eps.isNotEmpty) {
+            final flag = _probeFlagForLine(candidate, detail, line);
             if (flag.isNotEmpty) {
               extraLineEpisodes[flag] = eps;
             }
@@ -1180,7 +1199,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         episodes: detail.episodes,
         current: anchorEpisode,
         extraLineEpisodes: extraLineEpisodes.isEmpty ? null : extraLineEpisodes,
-        timeout: const Duration(seconds: 6),
+        timeout: const Duration(seconds: 4),
       );
       if (_disposed || !mounted || epoch != _preprobeEpoch) return;
       final hasMultiEpisodeLine = _hasMultiEpisodeLine(
@@ -2016,13 +2035,19 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     }
     final qualityBadge = entryQuality?.badgeLabel;
     final avail = SourceAvailabilityStore.of(candidate.availabilityKey);
+    final entryLatency = entryQuality?.latencyMs;
+    final validEntryLatency =
+        (entryLatency != null && entryLatency > 0 && entryLatency < 0x7fffffff)
+            ? entryLatency
+            : null;
     if (avail != null) {
       if (avail.status == SourceAvailabilityStatus.available) {
-        if (qualityBadge != null && avail.latencyMs != null) {
-          return '$qualityBadge · ${avail.latencyMs}ms';
+        final shownLat = avail.latencyMs ?? validEntryLatency;
+        if (qualityBadge != null && shownLat != null) {
+          return '$qualityBadge · ${shownLat}ms';
         }
         if (qualityBadge != null) return qualityBadge;
-        if (avail.latencyMs != null) return '${avail.latencyMs}ms';
+        if (shownLat != null) return '${shownLat}ms';
         return '可用';
       }
       if (avail.status == SourceAvailabilityStatus.loginRequired) {
@@ -2032,7 +2057,12 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         return '无效';
       }
     }
-    if (qualityBadge != null) return qualityBadge;
+    if (qualityBadge != null) {
+      if (validEntryLatency != null) {
+        return '$qualityBadge · ${validEntryLatency}ms';
+      }
+      return qualityBadge;
+    }
     final note = candidate.note?.trim();
     if (note != null && note.isNotEmpty) return note;
     final cached = _detailCache[candidate.key];
@@ -2567,8 +2597,10 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
             const SizedBox(width: Sp.x2),
             Text(
               _searching
-                  ? '已找到 ${candidates.length} 个（检索中…）'
-                  : '共 ${candidates.length} 个可用源',
+                  ? '已找到 ${candidates.length} 个（检索并测速中…）'
+                  : (_preprobeActiveWorkers > 0
+                        ? '共 ${candidates.length} 个可用源（测速中…）'
+                        : '共 ${candidates.length} 个可用源'),
               key: const ValueKey<String>('work-detail-sources-count'),
               style: TextStyle(
                 fontSize: FontSizes.cap,
@@ -2576,7 +2608,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                 color: colors.onSurfaceVariant,
               ),
             ),
-            if (_searching) ...[
+            if (_searching || _preprobeActiveWorkers > 0) ...[
               const SizedBox(width: Sp.x2),
               SizedBox(
                 width: 14,
@@ -2771,6 +2803,16 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                       AppIcons.check_circle,
                       size: 14,
                       color: colors.primary,
+                    ),
+                  ] else if (_preprobingKeys.contains(candidate.key)) ...[
+                    const SizedBox(width: 4),
+                    SizedBox(
+                      width: 10,
+                      height: 10,
+                      child: ui.CircularProgressIndicator(
+                        strokeWidth: 1.5,
+                        color: colors.primary,
+                      ),
                     ),
                   ],
                 ],

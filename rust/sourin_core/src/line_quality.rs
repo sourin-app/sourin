@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::task::JoinSet;
 use tokio::time::{timeout_at, Instant};
 
-pub(crate) const CONCURRENCY: usize = 6;
+pub(crate) const CONCURRENCY: usize = 12;
 const BATCH_TIMEOUT: Duration = Duration::from_secs(6);
 const ITEM_TIMEOUT: Duration = Duration::from_secs(4);
 
@@ -138,9 +138,13 @@ mod tests {
         let registry = Arc::new(Registry::new());
         registry.register(Arc::new(TvboxAppleCmsProvider::new("cms", "cms", "http://cms.invalid", vec![]).unwrap()));
         let id = MediaId::new("cms", "123");
-        let episodes: Vec<_> = ["page.html", "ok.m3u8", "a.mp4", "b.mp4", "c.mp4", "d.mp4", "e.mp4", "f.mp4"]
+        let mut names = vec!["page.html".to_string(), "ok.m3u8".to_string()];
+        for i in 0..=CONCURRENCY {
+            names.push(format!("slow-{i}.mp4"));
+        }
+        let episodes: Vec<_> = names
             .into_iter().map(|name| Episode {
-                id: format!("http://media.invalid/{name}"), flag: name.into(), title: "1".into(),
+                id: format!("http://media.invalid/{name}"), flag: name, title: "1".into(),
                 player_id: None, order: 1,
             }).collect();
         let result = run(registry.clone(), proxy.clone(), id.clone(), episodes.clone(), Instant::now() + Duration::from_secs(1)).await;

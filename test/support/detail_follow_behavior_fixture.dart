@@ -156,7 +156,7 @@ Future<void> checkFollowTabsAndCounts(WidgetTester tester) async {
       ),
       const Progress(
         key: 'fixture:short:e1', provider: 'fixture', nativeId: 'short',
-        title: '刚开始观看', episodeId: 'e1', position: 2, duration: 100,
+        title: '刚开始观看', episodeId: 'e1', position: 2, duration: 45,
         updatedAt: 50,
       ),
     ],
@@ -199,6 +199,7 @@ Future<void> checkFollowTabsAndCounts(WidgetTester tester) async {
     expect(tester.widget<ShelfTabs>(tabs).selected, 2);
     expect(titles(), {'历史作品 history title', '已完成作品', '刚开始观看'});
     expect(find.textContaining('已看完'), findsOneWidget);
+    expect(find.textContaining('剩 43 秒'), findsOneWidget);
     expect(tester.widget<ShelfTabs>(tabs).counts, [1, 2, 3]);
     await tester.tap(label('追更 1'));
     await pumpLibrary(tester);

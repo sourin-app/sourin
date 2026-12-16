@@ -6,6 +6,18 @@ import '../../core/sourin_api.dart';
 typedef WatchHistory = ({List<Progress> rows, int count});
 typedef WatchHistoryLoad = ({WatchHistory? preview, List<Progress>? progress});
 
+String historyRemaining(Progress p) {
+  if (p.finished) return '已看完';
+  if (p.duration <= 0) return '时长未知';
+  final left = p.duration - p.position.clamp(0, p.duration);
+  if (left == 0) return '已看完';
+  if (left < 60) return '剩 $left 秒';
+  final m = left ~/ 60;
+  if (m < 60) return '剩 $m 分钟';
+  if (m % 60 == 0) return '剩 ${m ~/ 60} 小时';
+  return '剩 ${m ~/ 60} 小时 ${m % 60} 分';
+}
+
 Future<WatchHistoryLoad> loadWatchHistory({
   required int limit,
   required String logTag,

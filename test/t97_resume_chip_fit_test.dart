@@ -241,6 +241,28 @@ void main() {
     src = stripComments(File('lib/ui/detail_page.dart').readAsStringSync());
   });
 
+  for (final (duration, position, label) in [
+    (100, 41, '剩 59 秒'),
+    (100, 40, '剩 1 分钟'),
+    (100, 100, '已看完'),
+    (0, 12, '时长未知'),
+    (3670, 10, '剩 1 小时 1 分'),
+  ]) {
+    testWidgets('窄屏详情续播提示完整显示「$label」', (t) async {
+      final caught = <String>[];
+      await _mount(t, caught,
+          panelW: 340,
+          episodeTitle: _longTitle,
+          position: position,
+          duration: duration);
+      final time = find.textContaining(label);
+      expect(time, findsOneWidget);
+      expect(find.textContaining('剩 0 分钟'), findsNothing);
+      expect(t.renderObject<RenderParagraph>(time).didExceedMaxLines, isFalse);
+      expect(_overflows(caught), isEmpty);
+    });
+  }
+
   // ═══════════════════════════════════════════════════════════════════
   //  ⓪ 仪器自检 —— 先证明这把尺子能区分"超了/没超"
   // ═══════════════════════════════════════════════════════════════════
@@ -427,9 +449,8 @@ void main() {
               '它已拆成 _resumeTitle + _resumeRemaining，不许并存');
     });
 
-    test('★ 时间那半的字面量仍在（沿用原版 DetailView.vue:542-546 语义）', () {
-      expect(src.contains(r"'剩 ${left ~/ 60} 分钟'"), isTrue,
-          reason: '★ 剩余时间文案不改（原版逐字一致）');
+    test('详情与历史共用剩余时间计算，标题保留兜底', () {
+      expect(src.contains('historyRemaining(_resume!)'), isTrue);
       expect(src.contains(r"p.episodeTitle ?? '单集'"), isTrue,
           reason: '★ 标题兜底判据不改（原版 episode_title || "单集"）');
     });

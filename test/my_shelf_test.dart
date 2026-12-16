@@ -35,8 +35,8 @@ const _history = <Progress>[
     title: '历史示例',
     episodeId: 'e2',
     episodeTitle: '第 2 集',
-    position: 40,
-    duration: 100,
+    position: 20,
+    duration: 50,
   ),
 ];
 
@@ -136,6 +136,7 @@ void main() {
             expect(allPages.last, page);
           }
           final progress = find.byType(miuix.MiuixLinearProgressIndicator);
+          expect(find.text('第 2 集 · 剩 30 秒'), findsOneWidget);
           expect(progress, findsOneWidget);
           expect(
             tester

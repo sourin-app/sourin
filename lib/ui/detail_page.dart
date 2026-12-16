@@ -95,6 +95,7 @@ import 'player/episode_line_selection.dart';
 import 'widgets/provider_name.dart';
 import 'widgets/source_pan_badge.dart';
 import 'widgets/source_switch_dialog.dart';
+import 'widgets/watch_history.dart' show historyRemaining;
 import '../design/icons/app_icons.dart';
 
 /// 播放请求（交给播放器页）
@@ -1120,7 +1121,7 @@ class _DetailPageState extends State<DetailPage> {
   /// 注入"上次看到"进度（widget 测试用）
   ///
   /// ★ 与 [debugSetDetail] 同一手法：绕过的只是 `getProgress` 那一次 FFI，
-  ///   **渲染路径**（`_resumeTitle` / `_resumeRemaining` 拼串 + 那颗
+  ///   **渲染路径**（`_resumeTitle` / `historyRemaining` 拼串 + 那颗
   ///   chip 的真实布局）全是生产代码。
   ///
   /// 存在的理由：续播 chip 的溢出缺陷（桌面端第 4 条）**只能**在
@@ -3274,12 +3275,6 @@ class _DetailPageState extends State<DetailPage> {
   ///   不改语义（`episode_title || "单集"`）。
   String _resumeTitle(Progress p) => p.episodeTitle ?? '单集';
 
-  /// 续播 chip 的**剩余时间那一半**（短、固定、**永不**被截断）
-  String _resumeRemaining(Progress p) {
-    final left = (p.duration - p.position).clamp(0, 1 << 30);
-    return '剩 ${left ~/ 60} 分钟';
-  }
-
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -3673,7 +3668,7 @@ class _DetailPageState extends State<DetailPage> {
         following: _following,
         resume: _resume,
         resumeTitle: _resume == null ? '' : _resumeTitle(_resume!),
-        resumeRemaining: _resume == null ? '' : _resumeRemaining(_resume!),
+        resumeRemaining: _resume == null ? '' : historyRemaining(_resume!),
         onToggleFav: _toggleFav,
         onToggleFollow: _toggleFollow,
         onSwitchSource: _openSwitchSource,
@@ -5984,73 +5979,51 @@ class _Info extends StatelessWidget {
               borderRadius: Radii.rFull,
               border: Border.all(color: colors.outlineVariant),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  AppIcons.history,
-                  size: 15,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                const prefix = '上次看到 ';
+                final style = TextStyle(
+                  fontSize: FontSizes.sm,
                   color: colors.onSurfaceVariant,
-                ),
-                const SizedBox(width: Sp.x2),
-                Text(
-                  '上次看到 ',
-                  style: TextStyle(
-                    fontSize: FontSizes.sm,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-                /*
-                 * ★★★ 桌面端第 4 条：这里**必须**能省略号截断
-                 *
-                 * Owner 报（截图 1444x845）：
-                 * > 然后左侧的上次看到，文字也超出了
-                 *
-                 * # 根因
-                 * `resumeLabel` 原先拼的是**整条视频标题**（某视频站投稿
-                 * 标题动辄 30+ 字），而这个 `Row` 是 `MainAxisSize.min`、
-                 * 两个 `Text` 都没有 `Flexible`/`maxLines`/`overflow`
-                 * ⇒ 文本按自身固有宽度铺开，超出面板右边界被**硬裁**
-                 *（不是省略号，是切断）。
-                 *
-                 * # 为什么是「拆成两段」而不是「整串套 Flexible」
-                 * 整串套 `Flexible` 也能止住溢出，但截断点在**串尾**
-                 * ⇒ 先没的是「剩 N 分钟」—— 那恰恰是这条提示里唯一
-                 *   会变、且用户真要读的信息（标题是背景）。
-                 * ⇒ 所以标题单独一段收省略号，时间独立一段不参与压缩。
-                 *
-                 * ⚠️ 前缀 `'上次看到 '` 那半**不要**一起 Flexible ——
-                 * 它是固定文案，被压缩时会出现「上…」，信息反而丢了。
-                 */
-                Flexible(
-                  child: Text(
-                    resumeTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: FontSizes.sm,
-                      fontWeight: FontWeight.w600,
-                      color: colors.onSurface,
+                );
+                final em = MediaQuery.textScalerOf(context).scale(FontSizes.sm);
+                // 单行至少给集名保留三个字的宽度。
+                final singleLineWidth = 15 + Sp.x2 +
+                    (prefix.length + resumeRemaining.length + 6) * em;
+                final multiline = constraints.maxWidth < singleLineWidth;
+                final row = Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(AppIcons.history, size: 15, color: colors.onSurfaceVariant),
+                    const SizedBox(width: Sp.x2),
+                    Text(prefix, style: style),
+                    Flexible(
+                      child: Text(
+                        resumeTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: style.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: colors.onSurface,
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-                /*
-                 * ★ 时间那半：短、固定、**永不**被压缩
-                 *
-                 * ⚠️ 它与标题之间那个 ` · ` 分隔符**并进这一串**，
-                 *   不单独做一个 Text —— 否则标题被省略号吃掉之后
-                 *   会剩一个孤零零的 `·` 挂在左边（很显眼）。
-                 *   标题为空时它自然不出现（上面 `_resumeTitle`
-                 *   兜底成「单集」，所以实际不会为空）。
-                 */
-                Text(
-                  ' · $resumeRemaining',
-                  style: TextStyle(
-                    fontSize: FontSizes.sm,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ],
+                    if (!multiline) Text(' · $resumeRemaining', style: style),
+                  ],
+                );
+                if (!multiline) return row;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    row,
+                    Padding(
+                      padding: const EdgeInsets.only(left: 15 + Sp.x2),
+                      child: Text(resumeRemaining, style: style),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         ],

@@ -38,6 +38,16 @@ Progress _p(String key, {required int pos, required int dur}) => Progress(
     );
 
 void main() {
+  test('剩余秒数变化时，即使百分比未变也刷新历史卡片', () {
+    final a = _p('a', pos: 541, dur: 600);
+    final b = _p('a', pos: 542, dur: 600);
+    expect(a.percent, b.percent);
+    expect(
+      FollowPageState.debugFollowSignature(const [], const [], [a]),
+      isNot(FollowPageState.debugFollowSignature(const [], const [], [b])),
+    );
+  });
+
   group('PR#11 追更页指纹必须覆盖 _remaining（分钟）', () {
     test('★★★ 跨分钟但**不跨 percent** ⇒ 指纹必须变（修复前不变）', () {
       // duration=600 ⇒ percent 一格 = 6 秒；position 0 → 1 不跨格

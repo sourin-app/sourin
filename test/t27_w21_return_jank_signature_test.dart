@@ -34,7 +34,6 @@ library;
 
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -111,7 +110,7 @@ List<Favorite> favs10({int unread = 0}) =>
 /// 10 条历史，position 推进 `step` 秒、每条 `dur` 秒。
 ///
 /// ★★ 关键：`dur = 24000` ⇒ `percent` 每 **240 秒** 才跳 1，且
-///   `basePos = 120`（正好落在 band 中点）、`step = 720`（= 3 个 band）
+///   从第 121 秒开始，推进 30 秒后百分比和剩余分钟数均保持不变。
 ///   ⇒ 10 条的 percent 各为 0/3/6/…/27（互不相同），
 ///   而 **+30 秒绝不跨档**。
 ///   ⇒ 这正是"播了 30 秒回来、进度条逐像素不变"的最小复现。
@@ -123,12 +122,12 @@ List<Favorite> favs10({int unread = 0}) =>
 ///        h7 的 1410→1440 正好踩到 6.0 ⇒ 又跨档 ⇒ 仍红
 /// ⇒ 必须 base 落在**band 正中间**、step 取 band 的整数倍，才不受边界影响。
 /// ```
-List<Progress> his10({int basePos = 120, int step = 720, int dur = 24000}) =>
+List<Progress> his10({int basePos = 121, int step = 720, int dur = 24000}) =>
     [for (var i = 0; i < 10; i++) prog('h$i', '历史片$i', pos: basePos + i * step, dur: dur)];
 
 /// 抖动 30 秒后的同一批历史（percent **逐条不变** —— 见 `his10` 的粒度说明）
 List<Progress> his10Jittered() =>
-    [for (var i = 0; i < 10; i++) prog('h$i', '历史片$i', pos: 150 + i * 720, dur: 24000)];
+    his10(basePos: 151);
 
 /// `debugShelfLoadOverride` 的返回值 —— **顺序是 (收藏, 追更, 历史)**！
 ///
@@ -442,7 +441,7 @@ void main() {
       reps.add(_all);
       _uninstall();
     }
-    print('RJ③|全失败下反复 load() 重建面=${reps}');
+    print('RJ③|全失败下反复 load() 重建面=$reps');
     expect(reps.every((n) => n <= 20), isTrue,
         reason: '★★★ 后端一直失败（`_loadedOnce` 不置位）时，每次 load() 都'
             '无条件 setState(_loading=true) ⇒ 每次返回都白重建整棵子树。'

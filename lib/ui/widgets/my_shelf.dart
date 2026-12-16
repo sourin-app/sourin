@@ -1006,7 +1006,7 @@ class MyShelfState extends State<MyShelf> {
   /// 把**秒级** `position` 直接写进指纹 ⇒ 播完一集回到「我的」，
   /// 只要进度多走了 **1 秒**，指纹就判"变了" ⇒ `setState` ⇒ 整棵子树重建
   /// （实测 F1 = 442 元素 / 26~33ms）。
-  /// 而卡片上真正画出来的**只有** `percent`（一条 `LinearProgressIndicator`）。
+  /// 卡片按进度百分比和剩余时间文案判断是否需要刷新。
   ///
   /// # 所以：把 `position` 换成**同一来源的 `percent`**
   ///
@@ -1020,7 +1020,7 @@ class MyShelfState extends State<MyShelf> {
   /// 删掉        ⇒ 进度从 4%→12% 也不重建 ⇒ 漏刷新（卡片停在旧进度）
   /// 量化到分钟  ⇒ 一条 40 分钟的片子，percent 只覆盖 0~100 ⇒ 一"分钟档"
   ///               跨好几个 percent ⇒ 量化到分钟仍会**漏刷新**真实进度
-  ///               且本页连"剩 N 分钟"都没显示（那是追更页的 `_remaining`）
+  ///               剩余时间单独按显示文案比较。
   /// ⇒ 直接拿卡片真正渲染的 `percent` 当指纹的一部分：既无假阳性、也无漏报。
   /// ```
   /// 把 `percent` 的计算下沉成 `percentOf`（与 `Progress.percent` **同一公式**），
@@ -1187,6 +1187,8 @@ class MyShelfState extends State<MyShelf> {
         ..write(p.cover ?? '')
         ..write('\u0001')
         ..write(percentOf(p))
+        ..write('\u0001')
+        ..write(historyRemaining(p))
         ..write('\u0001')
         ..write(p.duration)
         ..write('\u0002');
@@ -1634,21 +1636,18 @@ class MyShelfState extends State<MyShelf> {
   /// # 规则
   ///
   /// ```text
-  /// ① 标题已经是 episodeTitle（兜底用掉了）⇒ 副标题退回类型名「播放记录」
-  /// ② 标题是 p.title 且 episodeTitle 非空   ⇒ 副标题 = episodeTitle（正常情况）
-  /// ③ 没有 episodeTitle                     ⇒ 副标题 = 「播放记录」
+  /// 集名已用作标题或为空时，只显示剩余时间。其他情况同时显示集名和剩余时间。
   /// ```
   /// ⚠️ 用**同一个判据函数**（[_historyTitle]）来判断"标题用掉了什么"，
   ///    而不是在这里重写一遍"title 是否为空"——
   ///    否则两处判据会漂（本项目已踩过"两处同构必须一起改"的坑）。
   static String _historySubtitle(Progress p) {
     final et = p.episodeTitle;
-    final hasEp = et != null && et.trim().isNotEmpty;
-    if (!hasEp) return '播放记录';
-    // ① 标题就是这一集的名字 ⇒ 别再说一遍
-    if (_historyTitle(p) == et) return '播放记录';
-    // ② 正常情况：标题是片名，副标题是集名
-    return et;
+    final remaining = historyRemaining(p);
+    if (et == null || et.trim().isEmpty || _historyTitle(p) == et) {
+      return remaining;
+    }
+    return '$et · $remaining';
   }
 
   /// 空状态文案（每个 tab 不同，比统一「暂无数据」有用）

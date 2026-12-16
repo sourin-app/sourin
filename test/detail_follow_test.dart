@@ -25,6 +25,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/models.dart';
 import 'package:sourin_spike/ui/widgets/detail_raw_meta.dart';
 import 'package:sourin_spike/ui/widgets/follow_update_notice.dart';
+import 'package:sourin_spike/ui/widgets/watch_history.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 
 import 'support/detail_follow_behavior_fixture.dart';
@@ -1083,9 +1084,26 @@ group / section 概念　        * 用户要求「操作逻辑必须与原版一
           reason: '★ 拿不到就该是 0（不显示），而不是 null/崩溃');
     });
 
-    test('★ 继续观看的剩余时间文案（原版 FollowView.vue:191-196）' , () {
-      expect(src, contains("'剩 \${m ~/ 60} 小时 \${m % 60} 分'"));
-      expect(src, contains("'剩 \$m 分钟'"));
+    test('历史卡片按剩余时间显示秒、分钟、小时和完成状态', () {
+      String label(int duration, int position, {bool finished = false}) =>
+          historyRemaining(Progress(
+            key: 'fixture:video',
+            provider: 'fixture',
+            nativeId: 'video',
+            title: '示例',
+            duration: duration,
+            position: position,
+            finished: finished,
+          ));
+      expect(label(60, 1), '剩 59 秒');
+      expect(label(60, 59), '剩 1 秒');
+      expect(label(61, 1), '剩 1 分钟');
+      expect(label(3600, 0), '剩 1 小时');
+      expect(label(3660, 0), '剩 1 小时 1 分');
+      expect(label(0, 0), '时长未知');
+      expect(label(100, 100), '已看完');
+      expect(label(100, 105), '已看完');
+      expect(label(100, 96, finished: true), '已看完');
     });
 
     test('★ 继续观看显示「集数 · 剩余时间」', () {

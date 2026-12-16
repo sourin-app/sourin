@@ -182,7 +182,7 @@ void main() {
     await t.pump();
     var card = t.widget<CompactShelfCard>(find.byType(CompactShelfCard));
     expect(card.releaseStatus, isNull);
-    expect(card.subtitle, '第4集');
+    expect(card.subtitle, '第4集 · 已看完');
     expect(card.percent, 96);
     expect(find.textContaining('已完结'), findsNothing);
     key.currentState!.debugSetData(
@@ -219,7 +219,7 @@ void main() {
     expect(key.currentState!.debugSignatureForTest(), isNot(previousSignature));
     card = t.widget<CompactShelfCard>(find.byType(CompactShelfCard));
     expect(card.releaseStatus, '已完结·全24集');
-    expect(find.text('第4集'), findsOneWidget);
+    expect(find.text('第4集 · 已看完'), findsOneWidget);
     expect(find.text('已完结·全24集'), findsOneWidget);
     expect(t.takeException(), isNull);
     await t.pumpWidget(const SizedBox.shrink());

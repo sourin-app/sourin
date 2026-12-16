@@ -3,16 +3,67 @@ import 'support/miuix_finders.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sourin_spike/core/device.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/shell.dart' show AppTab;
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/settings_page.dart';
 import 'package:sourin_spike/ui/shell_layouts/bottom_bar_layout.dart';
 import 'package:sourin_spike/ui/shell_layouts/miuix_shell_navigation.dart';
+import 'package:sourin_spike/ui/widgets/settings_kit.dart';
 
 void main() {
   setUp(UiPrefs.debugResetForTest);
   tearDown(UiPrefs.debugResetForTest);
+
+  testWidgets(
+    'iOS 设置页滚到底时关于行和核心版本完整露出',
+    (tester) async {
+      tester.view.devicePixelRatio = 3;
+      tester.view.physicalSize = const Size(1206, 2622);
+      tester.view.padding = const FakeViewPadding(top: 186, bottom: 102);
+      tester.view.viewPadding = tester.view.padding;
+      addTearDown(tester.view.reset);
+      addTearDown(() => Device.overrideKind(null));
+      final theme = AppTheme.themeFor(Brightness.light);
+      void select(AppTab tab) {}
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          builder: (_, child) => AppThemeHost(data: theme, child: child!),
+          home: AppScaffold(
+            child: Builder(
+              builder: (context) => BottomBarShellLayout(
+                nav: MiuixShellNavigation(
+                  current: AppTab.settings,
+                  unread: 0,
+                  onSelect: select,
+                ),
+              ).build(
+                context: context,
+                current: AppTab.settings,
+                onSelect: select,
+                body: const SafeArea(bottom: false, child: SettingsPage()),
+                tabs: AppTab.values,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final list = find.byType(ListView);
+      await tester.drag(list, const Offset(0, -10000));
+      await tester.pumpAndSettle();
+      final about = find.widgetWithText(SettingsEntryRow, '关于');
+      final version = find.textContaining('架构与设备信息');
+      final nav = find.byType(miuix.MiuixGlassNavigationBar);
+      expect(tester.getRect(about).bottom, lessThan(tester.getRect(nav).top));
+      expect(version.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   for (final (size, dpr) in const [
     (Size(320, 700), 1.0),

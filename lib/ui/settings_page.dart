@@ -2399,7 +2399,11 @@ class SettingsPageState extends State<SettingsPage> {
           //   `Layout.horizontalInsetOf` = 居中留白 + 容器内边距（一次给全）。
           padding:
               Layout.horizontalInsetOf(context) +
-              EdgeInsets.only(top: Sp.x8, bottom: Sp.bottomBarInset),
+              EdgeInsets.only(
+                top: Sp.x8,
+                bottom: Sp.bottomBarInset +
+                    (Device.isTouchOnly ? MediaQuery.paddingOf(context).bottom : 0),
+              ),
           children: [
             // ── 页头 ──
             /*

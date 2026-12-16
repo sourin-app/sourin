@@ -154,7 +154,7 @@ fn map_upstream_text(text: &str) -> Option<CheckOutcome> {
     if MISSING.iter().any(|k| t.contains(k)) {
         return Some(CheckOutcome::new(CheckState::Bad, TEXT_MISSING));
     }
-    const DEAD: [&str; 10] = [
+    const DEAD: [&str; 12] = [
         "失效",
         "过期",
         "取消",
@@ -165,6 +165,8 @@ fn map_upstream_text(text: &str) -> Option<CheckOutcome> {
         "shareexpirederror",
         "expired",
         "cancel",
+        "sharelink.forbidden",
+        "share_link is forbidden",
     ];
     if DEAD.iter().any(|k| t.contains(k)) {
         return Some(CheckOutcome::new(CheckState::Bad, TEXT_DEAD));
@@ -774,6 +776,27 @@ impl PanChecker {
         Ok((st, body))
     }
 
+    async fn post_json_text(
+        &self,
+        url: &str,
+        ua: &str,
+        headers: &[(&str, String)],
+        body: &Value,
+    ) -> Result<(u16, String), String> {
+        let mut req = self
+            .client()
+            .post(url)
+            .header(reqwest::header::USER_AGENT, ua)
+            .json(body);
+        for (k, v) in headers {
+            req = req.header(*k, v);
+        }
+        let r = req.send().await.map_err(|e| format!("请求失败：{e}"))?;
+        let st = r.status().as_u16();
+        let text = r.text().await.map_err(|e| format!("读响应失败：{e}"))?;
+        Ok((st, text))
+    }
+
     async fn page_cookies(&self, page: &str, ua: &str) -> String {
         match self.client().get(page).header(reqwest::header::USER_AGENT, ua).send().await {
             Ok(r) => cookies_of(&r),
@@ -1019,7 +1042,15 @@ impl PanChecker {
     async fn check_aliyun(&self, share_id: &str) -> CheckOutcome {
         let url = format!("{}?share_id={share_id}", self.shared.endpoints.aliyun_anon);
         match self
-            .get_text(&url, UA_DESKTOP, &[("Referer", "https://www.alipan.com".into())])
+            .post_json_text(
+                &url,
+                UA_DESKTOP,
+                &[
+                    ("Referer", "https://www.alipan.com/".into()),
+                    ("Origin", "https://www.alipan.com".into()),
+                ],
+                &serde_json::json!({ "share_id": share_id }),
+            )
             .await
         {
             Ok((_, body)) => {
@@ -1030,7 +1061,7 @@ impl PanChecker {
                     Ok(v) => v,
                     Err(_) => return CheckOutcome::new(CheckState::Uncertain, TEXT_FAILED),
                 };
-                // hp0 归因词（frequency/limit/exceed/cancel/expired/illegal）出现在
+                // hp0 归因词（frequency/limit/exceed/cancel/expired/illegal/forbidden）出现在
                 // code/status/message 字段里 ⇒ 先过一遍关键词归因再谈 has_share
                 let fields = ["code", "status", "message"]
                     .iter()
@@ -1050,7 +1081,11 @@ impl PanChecker {
                     .or_else(|| v.get("fileCount"))
                     .and_then(|x| x.as_i64())
                     .unwrap_or(0);
-                if has_share || file_count > 0 {
+                let has_file_infos = v
+                    .get("file_infos")
+                    .and_then(|x| x.as_array())
+                    .is_some_and(|a| !a.is_empty());
+                if has_share || file_count > 0 || has_file_infos {
                     CheckOutcome::new(CheckState::Ok, TEXT_OK)
                 } else {
                     CheckOutcome::new(CheckState::Uncertain, TEXT_UNVERIFIABLE)
@@ -1882,6 +1917,20 @@ mod tests {
         let (out, _, _) = c2.check_one("https://www.alipan.com/s/xyz", None).await;
         assert_eq!(out.state, CheckState::Bad);
         assert_eq!(out.summary, TEXT_AUDIT);
+        // bad：分享被官方封禁/下架（ShareLink.Forbidden）
+        let base3 = spawn_replay(
+            vec![(
+                "/adrive/get_share_by_anonymous",
+                400,
+                r#"{"code":"ShareLink.Forbidden","message":"share_link is forbidden"}"#.into(),
+            )],
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+        let c3 = PanChecker::with_endpoints(endpoints_at(&base3));
+        let (out, _, _) = c3.check_one("https://www.aliyundrive.com/s/Mkcj6cccnuj", None).await;
+        assert_eq!(out.state, CheckState::Bad);
+        assert_eq!(out.summary, TEXT_DEAD);
     }
 
     #[tokio::test]

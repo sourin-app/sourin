@@ -500,9 +500,9 @@ fn format_api_error(status: u16, value: Option<&Value>) -> String {
             if code.is_empty() { String::new() } else { format!(" / {code}") }
         );
     }
-    if combined.contains("sharelink.forbidden") {
+    if combined.contains("sharelink.forbidden") || combined.contains("share_link is forbidden") {
         return format!(
-            "阿里云盘分享访问受限或需要提取码（HTTP {status} / {code}）{}",
+            "阿里云盘分享链接已失效或被官方封禁（HTTP {status} / {code}）{}",
             if msg.is_empty() { String::new() } else { format!("：{msg}") }
         );
     }

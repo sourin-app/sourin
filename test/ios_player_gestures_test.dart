@@ -3,14 +3,18 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/player_gestures.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/ui/player_page.dart'
-    show IosPlayerDoubleTap, IosVideoGestures;
+    show TouchPlayerDoubleTap, TouchVideoGestures;
 
 void main() {
+  const phones = TargetPlatformVariant({
+    TargetPlatform.android,
+    TargetPlatform.iOS,
+  });
   setUp(UiPrefs.debugResetForTest);
   tearDown(UiPrefs.debugResetForTest);
 
   testWidgets(
-    'iOS 第二指在长按开始后加入时取消长按并继续缩放',
+    '第二指在长按开始后加入时取消长按并继续缩放',
     (t) async {
       final zooms = <(double, bool)>[];
       var holds = 0;
@@ -25,7 +29,7 @@ void main() {
             child: GestureDetector(
               onTap: () => toggles++,
               onDoubleTap: () => toggles++,
-              child: IosVideoGestures(
+              child: TouchVideoGestures(
                 enabled: true,
                 canSeek: true,
                 longPressEnabled: true,
@@ -46,7 +50,7 @@ void main() {
           ),
         ),
       ));
-      final center = t.getCenter(find.byType(IosVideoGestures));
+      final center = t.getCenter(find.byType(TouchVideoGestures));
       final first = await t.startGesture(center - const Offset(80, 0), pointer: 31);
       await t.pump(const Duration(milliseconds: 600));
       expect(holds, 1);
@@ -103,11 +107,11 @@ void main() {
       expect(zooms.where((item) => item.$2), [(150.0, true), (150.0, true)]);
       expect(toggles, 1);
     },
-    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    variant: phones,
   );
 
   testWidgets(
-    'iOS 画面拖动只在松手跳转，左侧亮度与右侧应用音量分离',
+    '画面拖动只在松手跳转，左侧亮度与右侧应用音量分离',
     (t) async {
       final seeks = <int>[];
       final volumes = <double>[];
@@ -129,7 +133,7 @@ void main() {
                 height: 226,
                 child: GestureDetector(
                   onDoubleTap: () => doubleTaps++,
-                  child: IosVideoGestures(
+                  child: TouchVideoGestures(
                     enabled: enabled,
                     canSeek: canSeek,
                     longPressEnabled: longPressEnabled,
@@ -148,7 +152,7 @@ void main() {
             ),
           ));
       await mount();
-      final center = t.getCenter(find.byType(IosVideoGestures));
+      final center = t.getCenter(find.byType(TouchVideoGestures));
       final left = center - const Offset(100, 0);
       final right = center + const Offset(100, 0);
       final drag = await t.startGesture(left);
@@ -213,19 +217,19 @@ void main() {
       expect(seeks, [75, -75]);
       expect(volumes, [100]);
     },
-    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    variant: phones,
   );
 
   testWidgets(
-    'iOS double tap uses thirds of the local video surface and configured step',
+    '触屏双击按播放器实际宽度分三区并采用配置步长',
     (t) async {
       PlayerGestures.setDoubleTapEnabled(true);
       PlayerGestures.setDoubleTapSeconds(15);
-      final action = IosPlayerDoubleTap();
+      final action = TouchPlayerDoubleTap();
       final seeks = <int>[];
       var toggles = 0;
       final key = GlobalKey();
-      await t.pumpWidget(Center(
+      final surface = Center(
         child: GestureDetector(
           key: key,
           behavior: HitTestBehavior.opaque,
@@ -238,8 +242,29 @@ void main() {
             toggle: () => toggles++,
             seek: seeks.add,
           ),
-          child: const SizedBox(width: 402, height: 226),
+          child: SizedBox(
+            width: 402,
+            height: 226,
+            child: TouchVideoGestures(
+              enabled: true,
+              canSeek: true,
+              longPressEnabled: true,
+              volume: 60,
+              zoom: 100,
+              onSeek: seeks.add,
+              onVolume: (_) => fail('横滑触发音量'),
+              onZoom: (_, {required save}) => fail('横滑触发缩放'),
+              onLongPressStart: (_) => fail('横滑触发长按'),
+              onLongPressEnd: () => fail('横滑触发长按结束'),
+              onMultiTouchStart: () => fail('单指触发双指缩放'),
+              child: const SizedBox.expand(),
+            ),
+          ),
         ),
+      );
+      await t.pumpWidget(Directionality(
+        textDirection: TextDirection.ltr,
+        child: surface,
       ));
       final origin = t.getTopLeft(find.byKey(key));
       Future<void> twice(double x) async {
@@ -259,26 +284,30 @@ void main() {
       expect(seeks, [-15]);
       await twice(268);
       expect(seeks, [-15, 15]);
-      final center = origin + const Offset(201, 100);
-      await t.tapAt(center);
+      final left = origin + const Offset(80, 100);
+      await t.tapAt(left);
       await t.pump(const Duration(milliseconds: 80));
-      final drag = await t.startGesture(center);
-      await drag.moveBy(const Offset(100, 0));
+      final drag = await t.startGesture(left);
+      expect(seeks, [-15, 15]);
+      await drag.moveBy(const Offset(201, 0));
+      await t.pump();
+      expect(find.text('快进 75s'), findsOneWidget);
+      expect(seeks, [-15, 15]);
       await drag.up();
       await t.pump(const Duration(milliseconds: 350));
       expect(toggles, 3);
-      expect(seeks, [-15, 15]);
+      expect(seeks, [-15, 15, 75]);
       PlayerGestures.setDoubleTapEnabled(false);
       await twice(201);
       await twice(340);
       expect(toggles, 3);
-      expect(seeks, [-15, 15]);
+      expect(seeks, [-15, 15, 75]);
     },
-    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    variant: phones,
   );
 
   test('cancelled or already consumed gestures cannot act twice', () {
-    final action = IosPlayerDoubleTap();
+    final action = TouchPlayerDoubleTap();
     final seeks = <int>[];
     void confirm() => action.confirm(toggle: () => fail('toggle'), seek: seeks.add);
     action.down(const Offset(20, 20), 402);

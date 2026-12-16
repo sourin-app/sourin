@@ -1275,7 +1275,7 @@ enum _LongPressKind { rewind, rateBoost }
 
 enum _VideoDrag { seek, brightness, volume, zoom }
 
-class _IosVideoScaleRecognizer extends ScaleGestureRecognizer {
+class _TouchVideoScaleRecognizer extends ScaleGestureRecognizer {
   void claim() => resolve(GestureDisposition.accepted);
 
   @override
@@ -1286,8 +1286,8 @@ class _IosVideoScaleRecognizer extends ScaleGestureRecognizer {
   }
 }
 
-class IosVideoGestures extends StatefulWidget {
-  const IosVideoGestures({
+class TouchVideoGestures extends StatefulWidget {
+  const TouchVideoGestures({
     super.key,
     required this.enabled,
     required this.canSeek,
@@ -1317,11 +1317,11 @@ class IosVideoGestures extends StatefulWidget {
   final Widget child;
 
   @override
-  State<IosVideoGestures> createState() => _IosVideoGesturesState();
+  State<TouchVideoGestures> createState() => _TouchVideoGesturesState();
 }
 
-class _IosVideoGesturesState extends State<IosVideoGestures> {
-  late _IosVideoScaleRecognizer _recognizer;
+class _TouchVideoGesturesState extends State<TouchVideoGestures> {
+  late _TouchVideoScaleRecognizer _recognizer;
   _VideoDrag? _mode;
   Offset _origin = Offset.zero;
   int _pointers = 0;
@@ -1335,7 +1335,7 @@ class _IosVideoGesturesState extends State<IosVideoGestures> {
   bool _longPressStarted = false;
 
   @override
-  void didUpdateWidget(IosVideoGestures oldWidget) {
+  void didUpdateWidget(TouchVideoGestures oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!widget.enabled) {
       _cancelled = true;
@@ -1456,9 +1456,9 @@ class _IosVideoGesturesState extends State<IosVideoGestures> {
         behavior: HitTestBehavior.opaque,
         gestures: {
           if (widget.enabled)
-            _IosVideoScaleRecognizer:
-                GestureRecognizerFactoryWithHandlers<_IosVideoScaleRecognizer>(
-              _IosVideoScaleRecognizer.new,
+            _TouchVideoScaleRecognizer:
+                GestureRecognizerFactoryWithHandlers<_TouchVideoScaleRecognizer>(
+              _TouchVideoScaleRecognizer.new,
               (recognizer) {
                 _recognizer = recognizer
                   ..gestureSettings = MediaQuery.maybeGestureSettingsOf(context)
@@ -1489,7 +1489,7 @@ class _IosVideoGesturesState extends State<IosVideoGestures> {
   }
 }
 
-class IosPlayerDoubleTap {
+class TouchPlayerDoubleTap {
   double? _fraction;
 
   void down(Offset local, double width) {
@@ -17180,9 +17180,11 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 双击手势是否启用（PC/TV 恒 false）
   bool get _doubleTapEnabled =>
+      !_anySheetOpen &&
+      !_sheetGuardHold &&
       PlayerGestures.doubleTapEnabledFor(isTouch: _isTouchGestureTarget);
 
-  final _iosDoubleTap = IosPlayerDoubleTap();
+  final _touchDoubleTap = TouchPlayerDoubleTap();
 
   Widget _videoSurface() {
     final video = Center(
@@ -17192,8 +17194,8 @@ class _PlayerPageState extends State<PlayerPage>
         fill: Colors.black,
       ),
     );
-    if (!Platform.isIOS || !_isTouchGestureTarget) return video;
-    return IosVideoGestures(
+    if (!_isTouchGestureTarget) return video;
+    return TouchVideoGestures(
       enabled: !_anySheetOpen && !_sheetGuardHold,
       canSeek: !_isLive && _duration > Duration.zero,
       volume: _muted ? 0 : _volume,
@@ -17201,36 +17203,33 @@ class _PlayerPageState extends State<PlayerPage>
       onSeek: _seekBy,
       onVolume: (value) => _volumeBy(value - _volume),
       onZoom: _setVideoZoom,
-      onLongPressStart: _onIosLongPressStart,
-      onLongPressEnd: _onIosLongPressEnd,
-      onMultiTouchStart: _onIosMultiTouchStart,
+      onLongPressStart: _onTouchLongPressStart,
+      onLongPressEnd: _onTouchLongPressEnd,
+      onMultiTouchStart: _onMultiTouchStart,
       longPressEnabled: _longPressEnabledForThisDevice,
       child: video,
     );
   }
 
-  bool get _iosDoubleTapEnabled =>
-      Platform.isIOS && _doubleTapEnabled && !_anySheetOpen && !_sheetGuardHold;
+  Duration? _touchLongPressOrigin;
 
-  Duration? _iosLongPressOrigin;
-
-  void _onIosLongPressStart(Offset local) {
-    _iosLongPressOrigin = _position;
+  void _onTouchLongPressStart(Offset local) {
+    _touchLongPressOrigin = _position;
     _onLongPressStartAt(local);
   }
 
-  void _onIosLongPressEnd() {
+  void _onTouchLongPressEnd() {
     if (_activeLongPress == null) return;
     _endAnyLongPress();
-    _iosLongPressOrigin = null;
+    _touchLongPressOrigin = null;
   }
 
-  void _onIosMultiTouchStart() {
+  void _onMultiTouchStart() {
     if (_activeLongPress == null) return;
-    final origin = _iosLongPressOrigin;
+    final origin = _touchLongPressOrigin;
     final wasRewinding = _activeLongPress == _LongPressKind.rewind;
     _endAnyLongPress();
-    _iosLongPressOrigin = null;
+    _touchLongPressOrigin = null;
     if (wasRewinding && origin != null && !_isLive && origin != _position) {
       unawaited(_seekByUser(origin));
     }
@@ -20989,10 +20988,9 @@ class _PlayerPageState extends State<PlayerPage>
              *
              * ```text
              *          单击                  双击                     长按
-             * iOS 左   播放/暂停              1/3: 快退               连续快退
-             * iOS 中   播放/暂停              播放/暂停               按位置分区
-             * iOS 右   播放/暂停              1/3: 快进               倍速快进
-             * 其他触摸端 整屏播放/暂停        原左右快退/快进         按位置分区
+             * 左 1/3   播放/暂停              快退                    连续快退
+             * 中 1/3   播放/暂停              播放/暂停               按位置分区
+             * 右 1/3   播放/暂停              快进                    倍速快进
              * ```
              *
              * # 为什么"区域"还留着
@@ -21010,24 +21008,14 @@ class _PlayerPageState extends State<PlayerPage>
              * 就没有任何理由再读 `localPosition`，也就不需要 `onTapUp`。
              */
               onDoubleTapDown: _doubleTapEnabled
-                  ? (d) {
-                      if (Platform.isIOS) {
-                        if (!_iosDoubleTapEnabled) return;
-                        _iosDoubleTap.down(
-                          d.localPosition,
-                          _gestureKey.currentContext?.size?.width ?? 0,
-                        );
-                        return;
-                      }
-                      final w = MediaQuery.of(context).size.width;
-                      final forward = d.localPosition.dx >= w / 2;
-                      final secs = PlayerGestures.doubleTapSeconds;
-                      _seekBy(forward ? secs : -secs);
-                    }
+                  ? (d) => _touchDoubleTap.down(
+                      d.localPosition,
+                      _gestureKey.currentContext?.size?.width ?? 0,
+                    )
                   : null,
               /*
              * ══════════════════════════════════════════════════════════
-             * ★★★ 桌面/TV 双击切全屏；iOS 双击按画面三等分处理
+             * ★★★ 桌面/TV 双击切全屏；触摸端双击按画面三等分处理
              * ══════════════════════════════════════════════════════════
              *
              * 用户原话：
@@ -21036,17 +21024,15 @@ class _PlayerPageState extends State<PlayerPage>
              * # 桌面与触摸端分别处理
              * ```text
              * PC/TV 不启用双击跳转，桌面双击仍切换全屏。
-             * 触摸端遵循原有开关和步长；iOS 将画面中央用于播放/暂停。
+             * 触摸端遵循原有开关和步长，画面中央用于播放/暂停。
              * ```
              *
-             * iOS 仅在第二次按下时记录位置，手势确认后再执行，避免拖动误触。
+             * 仅在第二次按下时记录位置，手势确认后再执行，避免拖动误触。
              */
-              onDoubleTapCancel: _iosDoubleTapEnabled
-                  ? _iosDoubleTap.cancel
-                  : null,
+              onDoubleTapCancel: _doubleTapEnabled ? _touchDoubleTap.cancel : null,
               onDoubleTap: _isTouchGestureTarget
-                  ? _iosDoubleTapEnabled
-                      ? () => _iosDoubleTap.confirm(
+                  ? _doubleTapEnabled
+                      ? () => _touchDoubleTap.confirm(
                           toggle: _togglePlay,
                           seek: _seekBy,
                         )
@@ -21070,13 +21056,13 @@ class _PlayerPageState extends State<PlayerPage>
              * ⚠️ 必须用 `LongPressStartDetails.localPosition` 判区域 ——
              *    不能只看"当前是否在长按"，否则左侧长按会变成快进。
              */
-              onLongPressStart: _longPressEnabledForThisDevice && !Platform.isIOS
+              onLongPressStart: _isPcKeyboardTarget
                   ? (d) => _onLongPressStartAt(d.localPosition)
                   : null,
-              onLongPressEnd: _longPressEnabledForThisDevice && !Platform.isIOS
+              onLongPressEnd: _isPcKeyboardTarget
                   ? (_) => _endAnyLongPress()
                   : null,
-              onLongPressCancel: _longPressEnabledForThisDevice && !Platform.isIOS
+              onLongPressCancel: _isPcKeyboardTarget
                   ? _endAnyLongPress
                   : null,
               /*

@@ -766,6 +766,8 @@ impl AppState {
 
         if autostart_blocked {
             eprintln!("[REMOTE] 已按 SOURIN_NO_REMOTE_AUTOSTART 跳过自启（测试/CI 模式）");
+        } else if cfg!(target_os = "ios") {
+            log::info!("iOS 跳过遥控自启");
         } else if remote_pref.auto_start {
             let hub = state.remote.clone();
             let port = remote_pref.port;

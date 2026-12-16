@@ -99,6 +99,7 @@ dependencies:
   # ⚠️ 漏了它的症状（macOS 上）：应用能起来，但一播放就报
   #    Failed to load dynamic library 'libmpv.dylib'。
   media_kit_libs_macos_video: ^1.1.4
+  media_kit_libs_ios_video: ^1.1.4
 
   # 取流地址需要走 HTTP，且要能带自定义请求头（Referer 防盗链）
   http: ^1.2.2

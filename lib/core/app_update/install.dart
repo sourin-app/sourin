@@ -21,6 +21,7 @@
 import 'dart:io';
 
 import '../app_log.dart';
+import '../external_url.dart';
 
 class InstallLaunch {
   InstallLaunch._();
@@ -43,26 +44,7 @@ class InstallLaunch {
     return null;
   }
 
-  /// Android：用系统默认浏览器打开下载页（APK 由浏览器/系统安装器接手）
-  static Future<String?> openInBrowser(String url) async {
-    try {
-      if (Platform.isAndroid || Platform.isIOS) {
-        await Process.run('am', ['start', '-a', 'android.intent.action.VIEW', '-d', url]);
-        return '已用浏览器打开下载页，按提示完成安装即可。';
-      }
-      if (Platform.isMacOS) {
-        await Process.run('open', [url]);
-        return '已在浏览器中打开下载页。';
-      }
-      if (Platform.isWindows) {
-        await Process.run('cmd', ['/c', 'start', '', url]);
-        return '已在浏览器中打开下载页。';
-      }
-    } catch (e) {
-      AppLog.write('UPDATE', '打开下载页失败: $e');
-    }
-    return null;
-  }
+  static Future<bool> openInBrowser(String url) => openExternalUrl(url);
 
   /// 这个平台能不能「下载完直接装」
   static bool get canInstallDirectly => Platform.isWindows || Platform.isMacOS;

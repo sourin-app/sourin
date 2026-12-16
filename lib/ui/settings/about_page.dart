@@ -99,20 +99,20 @@ class AboutSettingsPageState extends State<AboutSettingsPage> {
       showAppToast(context, res.message ?? '当前已是最新版本');
       return;
     }
-    final platform = UpdateHttp.currentTarget().$1;
+    final (platform, abi) = UpdateHttp.currentTarget();
     final wantDownload = await showUpdateDialog(
       context,
       rel,
       platform: platform,
+      abi: abi,
     );
     if (!wantDownload || !mounted || originRoute?.isCurrent == false) return;
-    await _downloadAndInstall(c, rel, platform);
+    await _downloadAndInstall(c, rel);
   }
 
   Future<void> _downloadAndInstall(
     AppUpdateController c,
     ReleaseInfo rel,
-    UpdatePlatform platform,
   ) async {
     final originRoute = ModalRoute.of(context);
     final file = await c.downloadRelease(rel);
@@ -124,13 +124,6 @@ class AboutSettingsPageState extends State<AboutSettingsPage> {
         c.download.error ?? '下载未完成',
         style: errToastStyle(),
       );
-      return;
-    }
-    if (!InstallLaunch.canInstallDirectly) {
-      final url = selectAsset(rel, platform)?.browserUrl ?? rel.htmlUrl;
-      final msg = await InstallLaunch.openInBrowser(url);
-      if (!mounted || originRoute?.isCurrent == false) return;
-      showAppToast(context, msg ?? '请在浏览器里完成更新');
       return;
     }
     final msg = await InstallLaunch.open(file);

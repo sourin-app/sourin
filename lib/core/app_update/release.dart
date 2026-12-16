@@ -207,37 +207,36 @@ ReleaseAsset? selectAsset(
   }
 }
 
-/// 按 ABI 选 APK；[abi] 为空/未知时退回 arm64（覆盖面最广）
 ReleaseAsset? selectForAbi(List<ReleaseAsset> assets, String? abi) {
-  final apks = assets.where((a) => a.name.toLowerCase().endsWith('.apk')).toList();
-  if (apks.isEmpty) return null;
-  // ★ 先试**精确**的 ABI，再试它的俗称，最后才是通用回退 ——
-  //   顺序反了会把 armeabi-v7a 的设备判成 arm64（名字里都含 "arm"）。
-  //   俗称表是穷举的：`armeabi-v7a` 在 CI 产物里叫 `armv7`，字符串上
-  //   **互不包含** ⇒ 只能靠显式映射，不能靠 contains 猜。
-  const aliases = <String, List<String>>{
-    'arm64-v8a': ['arm64-v8a', 'arm64', 'aarch64'],
-    'armeabi-v7a': ['armeabi-v7a', 'armv7', 'armeabi'],
-    'x86_64': ['x86_64', 'x64'],
-  };
-  final order = <String>[];
-  for (final a in [
-    ...?aliases[abi],
-    if (abi != null && abi.isNotEmpty && !aliases.containsKey(abi)) abi,
-    'arm64-v8a',
-    'arm64',
-    'armeabi-v7a',
-    'armv7',
-    'universal',
-  ]) {
-    if (!order.contains(a)) order.add(a);
+  final target = abi?.trim().toLowerCase() ?? '';
+  final byAbi = <String, ReleaseAsset>{};
+  ReleaseAsset? first;
+  for (final asset in assets) {
+    final name = asset.name.toLowerCase();
+    if (!name.endsWith('.apk')) continue;
+    first ??= asset;
+    final match = _apkArchitecture.firstMatch(name);
+    if (match != null) byAbi[_canonicalAbi(match[1]!)] ??= asset;
   }
-  for (final key in order) {
-    final hit = _firstWhere(apks, (a) => a.name.toLowerCase().contains(key));
-    if (hit != null) return hit;
+  if (target.isNotEmpty) {
+    return byAbi[_canonicalAbi(target)] ?? byAbi['universal'];
   }
-  return apks.first;
+  return byAbi['arm64-v8a'] ??
+      byAbi['armeabi-v7a'] ??
+      byAbi['universal'] ??
+      first;
 }
+
+final _apkArchitecture = RegExp(
+  r'(?:^|[._-])(arm64-v8a|arm64|aarch64|armeabi-v7a|armv7a?|armeabi|x86[_-]64|x64|x86|riscv64|universal)(?=[._-]|$)',
+);
+
+String _canonicalAbi(String abi) => switch (abi) {
+  'arm64' || 'aarch64' => 'arm64-v8a',
+  'armv7' || 'armv7a' || 'armeabi' => 'armeabi-v7a',
+  'x64' || 'x86-64' => 'x86_64',
+  _ => abi,
+};
 
 ReleaseAsset? _firstWhere(
   List<ReleaseAsset> assets,

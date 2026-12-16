@@ -92,12 +92,53 @@ void main() {
   }
 
   /// 拉起对话框（返回触发器，点它开窗）
-  Widget opener(ReleaseInfo rel, UpdatePlatform platform) => Builder(
+  Widget opener(ReleaseInfo rel, UpdatePlatform platform, {String? abi}) => Builder(
     builder: (ctx) => TextButton(
-      onPressed: () => showUpdateDialog(ctx, rel, platform: platform),
+      onPressed: () => showUpdateDialog(ctx, rel, platform: platform, abi: abi),
       child: const Text('打开'),
     ),
   );
+
+  testWidgets('Android TV 缺少对应架构时不提供 ARM 下载', (tester) async {
+    await tester.pumpWidget(
+      host(opener(release(), UpdatePlatform.androidTv, abi: 'x86_64')),
+    );
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('没有提供当前设备的安装包'), findsOneWidget);
+    final button = tester.widget<miuix.MiuixButton>(
+      find.widgetWithText(miuix.MiuixButton, '下载更新'),
+    );
+    expect(button.onPressed, isNull);
+  });
+
+  testWidgets('Android 弹窗选中 ARMv7，链接无效时保留窗口并允许重试', (tester) async {
+    final data = jsonDecode(
+      File('test/fixtures/github_release_v1_1_0.json').readAsStringSync(),
+    ) as Map<String, dynamic>;
+    for (final asset in data['assets'] as List) {
+      if ((asset['name'] as String).contains('armv7')) {
+        asset['browser_download_url'] = 'invalid:';
+      }
+    }
+    await tester.pumpWidget(
+      host(opener(parseReleaseJson(data), UpdatePlatform.android, abi: 'armeabi-v7a')),
+    );
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('sourin-android-armv7-'), findsOneWidget);
+    expect(find.textContaining('sourin-android-arm64-'), findsNothing);
+    await tester.tap(find.text('下载更新'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('无法打开下载链接'), findsOneWidget);
+    final button = tester.widget<miuix.MiuixButton>(
+      find.widgetWithText(miuix.MiuixButton, '下载更新'),
+    );
+    expect(button.onPressed, isNotNull);
+    await tester.tap(find.text('稍后'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('发现新版本'), findsNothing);
+  });
 
   testWidgets('更新对话框：版本号、说明、三个动作都在', (tester) async {
     await setShotViewport(tester, const Size(1440, 900));

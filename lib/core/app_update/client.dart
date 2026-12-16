@@ -8,6 +8,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import '../app_log.dart';
@@ -27,19 +28,24 @@ class UpdateHttp {
   static (UpdatePlatform, String?) currentTarget() =>
       targetFor(Platform.operatingSystem);
 
-  static (UpdatePlatform, String?) targetFor(String operatingSystem) =>
-      switch (operatingSystem) {
-        'ios' => (UpdatePlatform.ios, null),
-        'macos' => (UpdatePlatform.macos, null),
-        'android' => (UpdatePlatform.android, _androidAbi()),
-        _ => (UpdatePlatform.windows, null),
-      };
+  static (UpdatePlatform, String?) targetFor(
+    String operatingSystem, {
+    Abi? abi,
+  }) => switch (operatingSystem) {
+    'ios' => (UpdatePlatform.ios, null),
+    'macos' => (UpdatePlatform.macos, null),
+    'android' => (UpdatePlatform.android, _androidAbi(abi ?? Abi.current())),
+    _ => (UpdatePlatform.windows, null),
+  };
 
-  static String? _androidAbi() {
-    // Android 上 `Platform.version` 形如 `Version 13`；ABI 只能从环境变量
-    // 猜不到。老实做法：让 [selectForAbi] 自己按候选顺序退回 arm64。
-    return const String.fromEnvironment('SOURIN_ABI', defaultValue: '');
-  }
+  static String _androidAbi(Abi abi) => switch (abi) {
+    Abi.androidArm => 'armeabi-v7a',
+    Abi.androidArm64 => 'arm64-v8a',
+    Abi.androidIA32 => 'x86',
+    Abi.androidX64 => 'x86_64',
+    Abi.androidRiscv64 => 'riscv64',
+    _ => const String.fromEnvironment('SOURIN_ABI'),
+  };
 
   Future<_UpdateOpen> _open(Uri url, {Map<String, String>? headers}) async {
     final result = await SourinCore.callAsync('global_proxy_open_download', {

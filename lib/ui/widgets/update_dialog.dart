@@ -48,25 +48,61 @@ Future<bool> showUpdateDialog(
   BuildContext context,
   ReleaseInfo release, {
   required UpdatePlatform platform,
+  String? abi,
 }) async {
-  final asset = selectAsset(release, platform);
+  final asset = selectAsset(release, platform, abi: abi);
   final r = await showAppDialog<bool>(
     context: context,
-    builder: (ctx) => _UpdateDialog(release: release, asset: asset),
+    builder: (ctx) => _UpdateDialog(
+      release: release,
+      asset: asset,
+      useBrowser: platform == UpdatePlatform.android ||
+          platform == UpdatePlatform.androidTv ||
+          !InstallLaunch.canInstallDirectly,
+    ),
   );
   return r ?? false;
 }
 
 class _UpdateDialog extends StatefulWidget {
-  const _UpdateDialog({required this.release, required this.asset});
+  const _UpdateDialog({
+    required this.release,
+    required this.asset,
+    required this.useBrowser,
+  });
   final ReleaseInfo release;
   final ReleaseAsset? asset;
+  final bool useBrowser;
 
   @override
   State<_UpdateDialog> createState() => _UpdateDialogState();
 }
 
 class _UpdateDialogState extends State<_UpdateDialog> {
+  bool _opening = false;
+  bool _openFailed = false;
+
+  Future<void> _download() async {
+    if (!widget.useBrowser) {
+      Navigator.pop(context, true);
+      return;
+    }
+    if (_opening) return;
+    setState(() {
+      _opening = true;
+      _openFailed = false;
+    });
+    final opened = await InstallLaunch.openInBrowser(widget.asset!.url);
+    if (!mounted) return;
+    setState(() {
+      _opening = false;
+      _openFailed = !opened;
+    });
+    if (!opened || ModalRoute.of(context)?.isCurrent == false) return;
+    showAppToast(context, '已在浏览器中打开下载链接。');
+    Navigator.pop(context, false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -138,20 +174,9 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                 child: const Text('忽略此版本'),
               ),
               ui.FilledButton(
-                onPressed: d.active || widget.asset == null
+                onPressed: d.active || _opening || widget.asset == null
                     ? null
-                    : () async {
-                        if (!InstallLaunch.canInstallDirectly) {
-                          final msg = await InstallLaunch.openInBrowser(
-                            widget.asset!.browserUrl,
-                          );
-                          if (!context.mounted) return;
-                          showAppToast(context, msg ?? '请在浏览器里完成更新。');
-                          Navigator.pop(context, false);
-                          return;
-                        }
-                        Navigator.pop(context, true);
-                      },
+                    : _download,
                 child: Text(d.active ? '下载中…' : '下载更新'),
               ),
             ],
@@ -186,7 +211,13 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                 widget.release.notes,
                 linkColor: colors.onSurface,
               ),
-              if (d.active || d.error != null) ...[
+              if (_openFailed) ...[
+                const SizedBox(height: Sp.x3),
+                Text(
+                  '无法打开下载链接，请检查默认浏览器后重试。',
+                  style: TextStyle(color: colors.error),
+                ),
+              ] else if (d.active || d.error != null) ...[
                 const SizedBox(height: Sp.x3),
                 _Progress(d),
               ],

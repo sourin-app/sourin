@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -149,15 +150,47 @@ void main() {
       expect(selectAsset(r, platform, abi: abi), isNull);
     });
 
-    test('Android 按 ABI 选；未知 ABI 退回 arm64', () {
+    test('Android 运行时架构映射到 APK ABI', () {
+      for (final (runtime, expected) in [
+        (Abi.androidArm, 'armeabi-v7a'),
+        (Abi.androidArm64, 'arm64-v8a'),
+        (Abi.androidIA32, 'x86'),
+        (Abi.androidX64, 'x86_64'),
+        (Abi.androidRiscv64, 'riscv64'),
+      ]) {
+        expect(UpdateHttp.targetFor('android', abi: runtime),
+            (UpdatePlatform.android, expected));
+      }
+    });
+
+    test('Android 仅在 ABI 为空时按原顺序回退', () {
       expect(selectAsset(r, UpdatePlatform.android, abi: 'armeabi-v7a')!.name,
           'sourin-android-armv7-v1.1.0.apk');
       expect(selectAsset(r, UpdatePlatform.android, abi: 'arm64-v8a')!.name,
           'sourin-android-arm64-v1.1.0.apk');
       expect(selectAsset(r, UpdatePlatform.android, abi: '')!.name,
           'sourin-android-arm64-v1.1.0.apk');
-      expect(selectAsset(r, UpdatePlatform.android, abi: 'x86_64')!.name,
-          'sourin-android-arm64-v1.1.0.apk', reason: '没有 x86_64 就退 arm64');
+      expect(selectAsset(r, UpdatePlatform.android, abi: 'x86_64'), isNull);
+      expect(selectAsset(r, UpdatePlatform.androidTv, abi: 'x86'), isNull);
+    });
+
+    test('已知 ABI 只允许对应安装包或明确标记的通用包', () {
+      ReleaseAsset apk(String name) => ReleaseAsset(
+        name: name, size: 1, url: '', browserUrl: '',
+      );
+      final x64 = apk('app-x86_64-release.apk');
+      final x86 = apk('app-x86-release.apk');
+      final arm = apk('app-armeabi-v7a-release.apk');
+      final arm64 = apk('app-ARM64-V8A-release.APK');
+      final universal = apk('app-universal-release.apk');
+      expect(selectForAbi([x64, x86], 'x86'), same(x86));
+      expect(selectForAbi([x64], 'x86'), isNull);
+      expect(selectForAbi([apk('app-x86-64-release.apk')], 'x86'), isNull);
+      expect(selectForAbi([arm64], 'armeabi-v7a'), isNull);
+      expect(selectForAbi([arm], 'arm64-v8a'), isNull);
+      expect(selectForAbi([universal, arm64], 'aarch64'), same(arm64));
+      expect(selectForAbi([arm64, universal], 'riscv64'), same(universal));
+      expect(selectForAbi([apk('app-release.apk')], 'arm64-v8a'), isNull);
     });
 
     test('Android TV 与手机同一个 APK', () {

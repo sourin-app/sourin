@@ -16,7 +16,6 @@ import '../core/app_tray.dart';
 import '../core/app_update/app_update_controller.dart';
 import '../core/app_update/client.dart';
 import '../core/app_update/install.dart';
-import '../core/app_update/release.dart';
 import 'widgets/app_toast.dart';
 import 'widgets/update_dialog.dart';
 
@@ -46,10 +45,10 @@ abstract final class AppUpdateBootstrap {
     final ctx = _dialogContext;
     if (ctx == null) return;
 
-    final platform = UpdateHttp.currentTarget().$1;
+    final (platform, abi) = UpdateHttp.currentTarget();
     // 过了 3 秒延迟与一次网络请求，界面可能已经没了（用户退出/切场景）
     if (!ctx.mounted) return;
-    final wantDownload = await showUpdateDialog(ctx, rel, platform: platform);
+    final wantDownload = await showUpdateDialog(ctx, rel, platform: platform, abi: abi);
     if (!wantDownload) return;
 
     final file = await c.downloadRelease(rel);
@@ -58,11 +57,6 @@ abstract final class AppUpdateBootstrap {
       // short failure reason through the still-mounted shell's ToastHost.
       final message = c.download.error;
       if (message != null && ctx.mounted) showAppToast(ctx, message);
-      return;
-    }
-    if (!InstallLaunch.canInstallDirectly) {
-      await InstallLaunch.openInBrowser(
-          selectAsset(rel, platform)?.browserUrl ?? rel.htmlUrl);
       return;
     }
     final msg = await InstallLaunch.open(file);

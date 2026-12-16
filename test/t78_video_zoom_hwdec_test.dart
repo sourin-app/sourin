@@ -25,7 +25,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 import 'package:material_ui/material_ui.dart';
 
-import 'package:sourin_spike/ui/player_page.dart' show videoZoomToMpv;
+import 'package:sourin_spike/ui/player_page.dart'
+    show playerHwdecOverride, videoZoomToMpv;
 import 'package:sourin_spike/ui/player/player_bottom_bar.dart';
 import 'package:sourin_spike/ui/player/player_popover.dart'
     show PopoverController;
@@ -234,6 +235,33 @@ void main() {
   // ═════════════════════════════════════════════════════════════════════
 
   group('2. P2-9 解码模式：四档 ↔ 四个 mpv 取值', () {
+    test('Android 首播保留控制器默认值，手动切回自动恢复设备原有解码模式', () {
+      String? android(HwdecMode mode, String? controllerDefault) =>
+          playerHwdecOverride(
+            mode,
+            isAndroid: true,
+            controllerDefault: controllerDefault,
+          );
+
+      expect(android(HwdecMode.auto, null), isNull);
+      for (final initial in ['no', 'auto-safe']) {
+        for (final mode in [HwdecMode.hwPlus, HwdecMode.hwCopy, HwdecMode.sw]) {
+          expect(android(mode, null), mode.wire);
+          expect(android(mode, initial), mode.wire);
+          expect(android(HwdecMode.auto, initial), initial);
+        }
+      }
+    });
+
+    test('其他平台保留原有四档解码配置', () {
+      for (final mode in HwdecMode.values) {
+        expect(
+          playerHwdecOverride(mode, isAndroid: false, controllerDefault: 'no'),
+          mode.wire,
+        );
+      }
+    });
+
     test('① 四档的 wire **逐字**对上 mpv 的 --hwdec 取值（顺序也钉死）', () {
       /*
        * 档位表来自 `.probe/research/yamby-可整合清单.md:115-120`。

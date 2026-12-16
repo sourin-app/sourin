@@ -421,6 +421,16 @@ String clipDirOpenStrategy({
 @visibleForTesting
 double videoZoomToMpv(double pct) => math.log(pct / 100) / math.ln2;
 
+@visibleForTesting
+String? playerHwdecOverride(
+  HwdecMode mode, {
+  required bool isAndroid,
+  required String? controllerDefault,
+}) {
+  if (isAndroid && mode == HwdecMode.auto) return controllerDefault;
+  return mode.wire;
+}
+
 /// ★★★ task-33（Owner 第 1009 批 F1 后半）：顶栏站名该拿**哪个 id** 去查
 ///
 /// # 缺陷（Owner 原话）
@@ -4562,7 +4572,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// ★★★ task-22 P2-9：解码模式（Auto / HW+ / HW / SW）
   ///
-  /// 默认 = `HwdecMode.auto` ⇒ `--hwdec=auto-safe`，与改前的行为**逐字一致**。
+  /// Android 的自动档沿用视频控制器为当前设备选择的默认值。
   /// 白名单校验见 `_loadPlayPrefs()`（坏偏好回落到 auto，不抛）。
   HwdecMode _hwdecMode = HwdecMode.auto;
 
@@ -6306,8 +6316,16 @@ class _PlayerPageState extends State<PlayerPage>
          *    必须留在 `_reportHwdecAfterReady()`（它跑在 `open()` 之后）。
          *    把两件事混在一处就是硬指标①记的那个根因。
          */
+        // Android 首次播放由控制器选择解码模式，切回自动时才需恢复该值。
+        final override = playerHwdecOverride(
+          _hwdecMode,
+          isAndroid: Platform.isAndroid,
+          controllerDefault: null,
+        );
         if (_hwdecMode == HwdecMode.auto) {
-          await native.setProperty('hwdec', 'auto-safe');
+          if (override != null) {
+            await native.setProperty('hwdec', 'auto-safe');
+          }
         } else {
           await native.setProperty('hwdec', _hwdecMode.wire);
         }
@@ -6379,7 +6397,10 @@ class _PlayerPageState extends State<PlayerPage>
          */
         await native.setProperty('load-unsafe-playlists', 'yes');
         if (!_ownsPlayer(player)) return;
-        debugPrint('[PLAYER] mpv: hwdec=auto-safe, load-unsafe-playlists=yes');
+        final hwdec = override ?? _controller.notifier.value?.configuration.hwdec;
+        debugPrint(
+          '[PLAYER] mpv: hwdec=${hwdec ?? 'default'}, load-unsafe-playlists=yes',
+        );
       }
     } catch (e) {
       if (!_ownsPlayer(player)) return;
@@ -6528,10 +6549,22 @@ class _PlayerPageState extends State<PlayerPage>
   /// 切档只需要动**一个**属性，所以另开一条：
   Future<void> _applyHwdecToMpv() async {
     try {
-      final native = _player.platform;
+      final player = _player;
+      final native = player.platform;
       if (native is! NativePlayer) return;
-      await native.setProperty('hwdec', _hwdecMode.wire);
-      debugPrint('[PLAYER] mpv: hwdec=${_hwdecMode.wire}（${_hwdecMode.label}）');
+      final mode = _hwdecMode;
+      final controllerDefault = Platform.isAndroid && mode == HwdecMode.auto
+          ? (await _controller.platform.future).configuration.hwdec
+          : null;
+      if (!_ownsPlayer(player) || mode != _hwdecMode) return;
+      final hwdec = playerHwdecOverride(
+        mode,
+        isAndroid: Platform.isAndroid,
+        controllerDefault: controllerDefault,
+      );
+      if (hwdec == null) return;
+      await native.setProperty('hwdec', hwdec);
+      debugPrint('[PLAYER] mpv: hwdec=$hwdec（${mode.label}）');
     } catch (e) {
       debugPrint('[PLAYER] 切换解码模式失败: $e');
     }

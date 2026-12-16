@@ -15,6 +15,7 @@ void main() {
       final zooms = <(double, bool)>[];
       var holds = 0;
       var pinchCancels = 0;
+      var toggles = 0;
       await t.pumpWidget(Directionality(
         textDirection: TextDirection.ltr,
         child: Center(
@@ -22,14 +23,16 @@ void main() {
             width: 800,
             height: 450,
             child: GestureDetector(
+              onTap: () => toggles++,
+              onDoubleTap: () => toggles++,
               child: IosVideoGestures(
                 enabled: true,
                 canSeek: true,
                 longPressEnabled: true,
                 volume: 50,
                 zoom: 100,
-                onSeek: (_) {},
-                onVolume: (_) {},
+                onSeek: (_) => fail('双指误触跳转'),
+                onVolume: (_) => fail('双指误触音量'),
                 onZoom: (value, {required save}) => zooms.add((value, save)),
                 onLongPressStart: (_) => holds++,
                 onLongPressEnd: () => holds--,
@@ -37,8 +40,6 @@ void main() {
                   holds = 0;
                   pinchCancels++;
                 },
-                onPointerStart: () {},
-                onPointerEnd: () {},
                 child: const SizedBox.expand(),
               ),
             ),
@@ -46,19 +47,61 @@ void main() {
         ),
       ));
       final center = t.getCenter(find.byType(IosVideoGestures));
-      final first = await t.startGesture(center, pointer: 31);
+      final first = await t.startGesture(center - const Offset(80, 0), pointer: 31);
       await t.pump(const Duration(milliseconds: 600));
       expect(holds, 1);
-      final second = await t.startGesture(center, pointer: 32);
+      final second = await t.startGesture(center + const Offset(80, 0), pointer: 32);
       await first.moveBy(const Offset(-40, 0));
       await second.moveBy(const Offset(40, 0));
       await t.pump();
-      expect(zooms, isNotEmpty);
+      expect(zooms.last, (150.0, false));
       expect(holds, 0);
       expect(pinchCancels, 1);
       await second.up();
       await first.up();
       await t.pump(const Duration(milliseconds: 350));
+      expect(zooms.where((item) => item.$2), [(150.0, true)]);
+      expect(toggles, 0);
+      expect(find.text('缩放 150%'), findsNothing);
+      zooms.clear();
+      final a = await t.startGesture(center - const Offset(20, 0), pointer: 33);
+      final b = await t.startGesture(center + const Offset(20, 0), pointer: 34);
+      await t.pump(const Duration(milliseconds: 600));
+      expect(holds, 0);
+      await a.moveBy(const Offset(-10, 0));
+      await b.moveBy(const Offset(10, 0));
+      await t.pump();
+      expect(find.text('缩放 150%'), findsOneWidget);
+      await a.up();
+      await b.up();
+      await t.pump(const Duration(milliseconds: 350));
+      expect(toggles, 0);
+      expect(zooms.where((item) => item.$2), [(150.0, true)]);
+      final hold = await t.startGesture(center);
+      await t.pump(const Duration(milliseconds: 600));
+      await hold.moveBy(const Offset(-110, 0));
+      await hold.up();
+      await t.longPressAt(center);
+      await t.pump(const Duration(milliseconds: 350));
+      expect(toggles, 0);
+      expect(holds, 0);
+      await t.tapAt(center);
+      await t.pump(const Duration(milliseconds: 350));
+      expect(toggles, 1);
+      final drag = await t.startGesture(center - const Offset(140, 0));
+      await drag.moveBy(const Offset(60, 0));
+      await t.pump();
+      final extra = await t.startGesture(center + const Offset(80, 0));
+      await drag.moveBy(const Offset(-40, 0));
+      await extra.moveBy(const Offset(40, 0));
+      await t.pump();
+      expect(find.text('缩放 150%'), findsOneWidget);
+      await extra.up();
+      await drag.moveBy(const Offset(-80, 0));
+      await drag.up();
+      await t.pump(const Duration(milliseconds: 350));
+      expect(zooms.where((item) => item.$2), [(150.0, true), (150.0, true)]);
+      expect(toggles, 1);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
@@ -98,8 +141,6 @@ void main() {
                     onLongPressStart: (_) => holds++,
                     onLongPressEnd: () => endedHolds++,
                     onMultiTouchStart: () => holds = 0,
-                    onPointerStart: () {},
-                    onPointerEnd: () {},
                     child: const SizedBox.expand(),
                   ),
                 ),

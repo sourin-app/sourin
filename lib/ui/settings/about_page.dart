@@ -235,12 +235,7 @@ class AboutSettingsPageState extends State<AboutSettingsPage> {
     );
   }
 
-  /// 「1.2.3（正式版）」/「1.2.0（本地构建）」
-  String _versionLabel() {
-    final v = _version;
-    if (v == null) return '读取中…';
-    return '${v.version}（${v.fromRelease ? '正式版' : '本地构建'}）';
-  }
+  String _versionLabel() => _version?.displayLabel ?? '读取中…';
 }
 
 // ═══════════════════════════════════════════════════════════════════════

@@ -3,6 +3,7 @@ import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sourin_spike/core/app_update/app_version.dart';
 import 'package:sourin_spike/core/app_update/client.dart';
 import 'package:sourin_spike/core/app_update/release.dart';
 import 'package:sourin_spike/core/app_update/route.dart';
@@ -21,6 +22,27 @@ List<dynamic> _releaseList() =>
     jsonDecode(_fixture('github_releases_list.json')) as List<dynamic>;
 
 void main() {
+  group('关于页版本标签', () {
+    for (final version in ['1.4.0-ios-rc1', '1.4.0-android-rc1', '1.4.0-rc6']) {
+      test('$version 显示预发布版', () {
+        final info = AppVersionInfo(version: version, fromRelease: true);
+        expect(info.displayLabel, '$version（预发布版）');
+      });
+    }
+
+    test('稳定版与本地构建按来源区分', () {
+      const stable = AppVersionInfo(version: '1.4.0', fromRelease: true);
+      const local = AppVersionInfo(version: '1.4.0', fromRelease: false);
+      expect(stable.displayLabel, '1.4.0（正式版）');
+      expect(local.displayLabel, '1.4.0（本地构建）');
+    });
+
+    test('无法解析的标签只显示原文', () {
+      const custom = AppVersionInfo(version: 'nightly', fromRelease: true);
+      expect(custom.displayLabel, 'nightly');
+    });
+  });
+
   group('版本比较', () {
     test('解析 v 前缀与缺失的段', () {
       expect(SemVer.tryParse('v1.2.3').toString(), '1.2.3');

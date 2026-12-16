@@ -39,8 +39,15 @@ class AppVersionInfo {
   /// 版本号（无前导 `v`）
   final String version;
 
-  /// 是否来自 CI 注入（界面会显示成「正式版 x.y.z」）
+  /// 是否来自构建时注入的版本标签。
   final bool fromRelease;
+
+  String get displayLabel {
+    if (!fromRelease) return '$version（本地构建）';
+    final parsed = SemVer.tryParse(version);
+    if (parsed == null) return version;
+    return '$version（${parsed.isPreRelease ? '预发布版' : '正式版'}）';
+  }
 }
 
 class AppVersion {

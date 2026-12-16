@@ -1437,9 +1437,14 @@ class PlayerBottomBar extends StatelessWidget {
       PlayerMoreMenu(groups: more.groups, onDismiss: controller.close);
 
   Widget _body(BuildContext context) {
-    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final insets = MediaQuery.paddingOf(context);
     return Container(
-      padding: EdgeInsets.fromLTRB(Sp.x4, Sp.x4, Sp.x4, Sp.x3 + bottomInset),
+      padding: EdgeInsets.fromLTRB(
+        Sp.x4 + insets.left,
+        Sp.x4,
+        Sp.x4 + insets.right,
+        Sp.x3 + insets.bottom,
+      ),
       decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.bottomCenter,

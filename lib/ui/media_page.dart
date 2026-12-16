@@ -1728,11 +1728,6 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
      */
     final roundDetailLeft = wide && !fullscreen;
     /*
-     * ★ m01887 第③条：窄档视频区高度（只在本分支用；宽档是 Row，不吃这个）。
-     *   推导与实测见 `_narrowVideoHeight` 的注释。
-     */
-    final videoH = _narrowVideoHeight(mq.size);
-    /*
      * ⚠️ 显式打印 `.width x .height`，**不要**直接插值 `mq.size`
      *    —— AOT 构建里它打印成 `Instance of 'Size'`（真机实测），
      *    那样这行日志就失去了"判据输入可读"的作用。
@@ -2227,30 +2222,56 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
                 ),
               ],
             )
-          : Column(
-              /*
-               * ⚠️ 本分支只有 `!fullscreen && !wide` 才会走到
-               *    （见上面的三目条件）⇒ 详情区**必然**存在 ⇒
-               *    这里**不需要** `if (!fullscreen)` 守卫。
-               *
-               * ★ m01887 第③条：flex 不再写死 9:11，而是由
-               *   `_narrowVideoHeight` 按 16:9 算出来的高度换算。
-               *   ⚠️ 仍然**必须是 `Expanded`**（第 0 个 child 的"类型与位置恒定"
-               *   是 State 复用的前提，见上面的硬约束注释）—— 只是 flex 变成变量。
-               *   `Expanded` 只吃整数 ⇒ 两边同乘 10（比例不变，高度精确到 0.1px）。
-               */
-              children: [
-                // ★ 同样是第 0 个 child
-                Expanded(
-                  flex: (videoH * 10).round(),
-                  child: player,
-                ),
-                Expanded(
-                  flex: ((mq.size.height - videoH) * 10).round(),
-                  child: detailPanel,
-                ),
-              ],
+          : MediaVerticalLayout(
+              player: player,
+              detailPanel: detailPanel,
+              touchOnly: widget.isTouchOnly,
             ),
     );
+  }
+}
+
+class MediaVerticalLayout extends StatelessWidget {
+  const MediaVerticalLayout({
+    super.key,
+    required this.player,
+    required this.detailPanel,
+    required this.touchOnly,
+  });
+
+  final Widget player;
+  final Widget detailPanel;
+  final bool touchOnly;
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    final size = touchOnly
+        ? Size(mq.size.width - mq.padding.horizontal, mq.size.height - mq.padding.top)
+        : mq.size;
+    final videoH = _MediaPageState._narrowVideoHeight(size);
+    final layout = Column(
+      children: [
+        Expanded(
+          flex: (videoH * 10).round(),
+          // The detail panel, not the embedded player, touches the home indicator.
+          child: touchOnly
+              ? MediaQuery.removePadding(
+                  context: context,
+                  removeTop: true,
+                  removeBottom: true,
+                  removeLeft: true,
+                  removeRight: true,
+                  child: player,
+                )
+              : player,
+        ),
+        Expanded(
+          flex: ((size.height - videoH) * 10).round(),
+          child: detailPanel,
+        ),
+      ],
+    );
+    return touchOnly ? SafeArea(bottom: false, child: layout) : layout;
   }
 }

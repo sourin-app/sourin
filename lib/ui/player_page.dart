@@ -26605,6 +26605,24 @@ Future<File> debugUniqueShotFile(Directory dir, {DateTime? now}) =>
  * 切进底栏那一段。**不要**把本类挪到 `_BottomBar` 之前。
  */
 
+@visibleForTesting
+Widget playerTopBarForTest({
+  required String title,
+  required String episodeTitle,
+  required String providerName,
+  required String resolutionLabel,
+  required String speedLabel,
+  required VoidCallback onBack,
+}) => _TopBar(
+  title: title,
+  episodeTitle: episodeTitle,
+  providerName: providerName,
+  resolutionLabel: resolutionLabel,
+  speedLabel: speedLabel,
+  isLive: false,
+  onBack: onBack,
+);
+
 class _TopBar extends StatelessWidget {
   const _TopBar({
     required this.title,
@@ -26770,8 +26788,8 @@ class _TopBar extends StatelessWidget {
                  * ```
                  */
                   top: MediaQuery.of(context).padding.top + Sp.x3,
-                  left: Sp.x3,
-                  right: Sp.x3,
+                  left: MediaQuery.paddingOf(context).left + Sp.x3,
+                  right: MediaQuery.paddingOf(context).right + Sp.x3,
                   bottom: Sp.x4,
                 ),
                 decoration: const BoxDecoration(

@@ -24,6 +24,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:sourin_spike/core/device.dart';
 import 'package:sourin_spike/shell.dart';
 // ★ task-3 ⑲：新增「已缓存」tab 后，下面这张 pages 表必须一并补上，
 //   否则新页**不会被检查**（遗漏即静默失去保活覆盖）。
@@ -35,6 +36,9 @@ import 'package:sourin_spike/ui/search_page.dart';
 import 'package:sourin_spike/ui/settings_page.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/widgets/page_transition.dart';
+
+import 'support/miuix_finders.dart';
 
 Widget _appWith({required Widget home}) {
   final theme = AppTheme.themeFor(Brightness.dark);
@@ -49,6 +53,51 @@ Widget _appWith({required Widget home}) {
 }
 
 void main() {
+  for (final style in [PageTransitionStyle.zoom, PageTransitionStyle.none]) {
+    testWidgets('触屏切回发现收起键盘，回到搜索保留关键词（${style.name}）', (tester) async {
+      Device.overrideKind(DeviceKind.touchOnly);
+      addTearDown(() => Device.overrideKind(null));
+      final previous = PageTransitionStyleStore.current.value;
+      PageTransitionStyleStore.resetForTest(style);
+      addTearDown(() => PageTransitionStyleStore.resetForTest(previous));
+      await tester.binding.setSurfaceSize(const Size(400, 880));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(_appWith(home: ShellPage(key: debugShellKey)));
+      await tester.pump();
+
+      Future<void> select(AppTab tab) async {
+        await tester.tap(miuixNavigationItem(tab.label));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(debugShellKey.currentState!.debugCurrentTab, tab);
+      }
+
+      await select(AppTab.search);
+      final editor = find.descendant(
+        of: find.byType(SearchPage),
+        matching: find.byType(EditableText),
+      );
+      await tester.enterText(editor, '三体');
+      await tester.pump();
+      final focus = tester.widget<EditableText>(editor).focusNode;
+      await select(AppTab.search);
+      expect(focus.hasFocus, isTrue);
+      expect(tester.testTextInput.isVisible, isTrue);
+
+      await select(AppTab.home);
+      expect(tester.testTextInput.isVisible, isFalse);
+      expect(focus.hasFocus, isFalse);
+      await select(AppTab.search);
+      expect(tester.widget<EditableText>(editor).controller.text, '三体');
+      await tester.tap(editor);
+      await tester.pump();
+      expect(focus.hasFocus, isTrue);
+      expect(tester.testTextInput.isVisible, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 5));
+    });
+  }
+
   group('task-41 ★ 验收 ④⑤', () {
     void _claim(WidgetTester tester) {
       while (tester.takeException() != null) {}

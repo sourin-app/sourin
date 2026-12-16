@@ -4030,6 +4030,7 @@ class _ShellPageState extends State<ShellPage>
 
   void _switchTo(AppTab t) {
     if (t == _tab) return;
+    if (Device.isTouchOnly) FocusManager.instance.primaryFocus?.unfocus();
     final from = _tab;
     /*
      * ★★★ task-14 ⑨ 白屏修复（2026-10-04）：把离场页**留在合成里**一个窗口期

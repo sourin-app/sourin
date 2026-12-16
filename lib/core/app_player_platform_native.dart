@@ -8,12 +8,12 @@ import 'package:media_kit/generated/libmpv/bindings.dart' as generated;
 import 'package:media_kit/src/player/native/core/native_library.dart';
 
 PlatformPlayer? createAppPlayerPlatform(PlayerConfiguration configuration) =>
-    Platform.isWindows
-    ? _WindowsNativePlayer(configuration: configuration)
+    Platform.isWindows || Platform.isAndroid
+    ? _BackgroundPropertyNativePlayer(configuration: configuration)
     : null;
 
-class _WindowsNativePlayer extends NativePlayer {
-  _WindowsNativePlayer({required super.configuration});
+class _BackgroundPropertyNativePlayer extends NativePlayer {
+  _BackgroundPropertyNativePlayer({required super.configuration});
 
   @override
   Future<String> getProperty(

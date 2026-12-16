@@ -7,6 +7,7 @@ import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/settings/pan_settings_page.dart';
 import 'package:sourin_spike/ui/widgets/provider_login_panel.dart';
 import 'package:sourin_spike/ui/widgets/settings_sub_page.dart';
+import 'package:sourin_spike/ui/widgets/source_pan_badge.dart';
 
 Widget _host(Widget child, {Brightness brightness = Brightness.dark}) {
   final theme = AppTheme.themeFor(brightness);
@@ -221,6 +222,14 @@ void main() {
     expect(find.text('站点源账号'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('site-accounts-section')), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('site-accounts-grid')), findsOneWidget);
+    for (final kind in const ['quark', 'uc', 'aliyun']) {
+      final card = find.byKey(ValueKey<String>('pan-account-$kind'));
+      final icon = tester.widget<PanDriveIcon>(
+        find.descendant(of: card, matching: find.byType(PanDriveIcon)),
+      );
+      expect(icon.canonicalKind, kind);
+      expect(icon.size, 22);
+    }
     expect(tester.takeException(), isNull);
   });
 

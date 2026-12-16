@@ -70,6 +70,7 @@ import '../widgets/pan_qr_login_dialog.dart';
 import '../widgets/pan_login_session.dart';
 import '../widgets/pan_web_login.dart';
 import '../widgets/provider_login_panel.dart' show showProviderLoginDialog;
+import '../widgets/source_pan_badge.dart';
 
 /// 打开账号中心独立页（供配置工具入口及二级页跳转调用）
 Future<void> showPanSettingsPage(BuildContext context) {
@@ -1082,18 +1083,27 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
           ? const Color(0xFFFBBF24)
           : const Color(0xFFB45309);
 
-  static _BrandMark _panBrandMark(String kind) => switch (kind.toLowerCase()) {
-    'quark' => const _BrandMark('夸', Color(0xFF4F6EF7)),
-    'uc' => const _BrandMark('UC', Color(0xFFEA580C)),
-    'baidu' => const _BrandMark('百', Color(0xFF2563EB)),
-    'aliyun' => const _BrandMark('阿', Color(0xFF6366F1)),
-    '123' => const _BrandMark('123', Color(0xFF0284C7)),
-    '115' => const _BrandMark('115', Color(0xFF1D4ED8)),
-    'tianyi' => const _BrandMark('翼', Color(0xFFE11D48)),
-    'guangya' => const _BrandMark('鸭', Color(0xFFD97706)),
-    'xunlei' => const _BrandMark('雷', Color(0xFF0369A1)),
-    _ => const _BrandMark('盘', Color(0xFF0D9488)),
-  };
+  static Widget _panBrandTile(
+    ColorScheme colors,
+    String kind, {
+    double size = 36,
+  }) {
+    final dark = colors.brightness == Brightness.dark;
+    final accent = panBrandColor(kind, brightness: colors.brightness);
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: dark ? 0.16 : 0.10),
+        borderRadius: BorderRadius.circular(Radii.xs),
+        border: Border.all(
+          color: accent.withValues(alpha: dark ? 0.34 : 0.22),
+        ),
+      ),
+      child: PanDriveIcon(labelOrKind: kind, size: 22),
+    );
+  }
 
   static _BrandMark _siteBrandMark(String kind) => switch (kind.toLowerCase()) {
     'juying' => const _BrandMark('聚', Color(0xFF0D9488)),
@@ -1516,7 +1526,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
               children: <Widget>[
                 _panelHeaderWithSite(
                   colors,
-                  brand: _panBrandMark(pan123KindCode),
+                  leading: _panBrandTile(colors, pan123KindCode, size: 34),
                   title: '123 云盘账号密码登录',
                   subtitle: '123 云盘暂不提供扫码协议，直接输入账号与密码保存凭据',
                   siteUrl: panOfficialSiteUrl(pan123KindCode),
@@ -1538,7 +1548,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
               children: <Widget>[
                 _panelHeaderWithSite(
                   colors,
-                  brand: _panBrandMark('baidu'),
+                  leading: _panBrandTile(colors, 'baidu', size: 34),
                   title: '百度开放平台授权',
                   subtitle: '用于补充百度网盘接口取流授权，令牌仅保存在系统钥匙串中',
                   siteUrl: panOfficialSiteUrl('baidu'),
@@ -1587,7 +1597,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
 
   Widget _panelHeaderWithSite(
     ColorScheme colors, {
-    required _BrandMark brand,
+    required Widget leading,
     required String title,
     required String subtitle,
     required String siteUrl,
@@ -1596,7 +1606,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        _BrandTile(brand: brand, size: 34),
+        leading,
         const SizedBox(width: Sp.x3),
         Expanded(
           child: Column(
@@ -1954,7 +1964,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
             : null,
       ),
       header: _AccountCardHeader(
-        brand: _panBrandMark(a.kind),
+        leading: _panBrandTile(colors, a.kind),
         title: a.kindName,
         statusLabel: statusLabel,
         statusColor: statusAccent,
@@ -2665,10 +2675,9 @@ class _BrandMark {
 }
 
 class _BrandTile extends StatelessWidget {
-  const _BrandTile({required this.brand, this.size = 36});
+  const _BrandTile({required this.brand});
 
   final _BrandMark brand;
-  final double size;
 
   @override
   Widget build(BuildContext context) {
@@ -2677,8 +2686,8 @@ class _BrandTile extends StatelessWidget {
         ? Color.lerp(brand.color, const Color(0xFFFFFFFF), 0.32)!
         : brand.color;
     return Container(
-      width: size,
-      height: size,
+      width: 36,
+      height: 36,
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: brand.color.withValues(alpha: dark ? 0.2 : 0.12),
@@ -2796,7 +2805,8 @@ class _AccountCardFrame extends StatelessWidget {
 
 class _AccountCardHeader extends StatelessWidget {
   const _AccountCardHeader({
-    required this.brand,
+    this.brand,
+    this.leading,
     required this.title,
     required this.statusLabel,
     required this.statusColor,
@@ -2805,9 +2815,10 @@ class _AccountCardHeader extends StatelessWidget {
     required this.linkColor,
     required this.fallbackSubtitle,
     required this.onOpenUrl,
-  });
+  }) : assert(brand != null || leading != null);
 
-  final _BrandMark brand;
+  final _BrandMark? brand;
+  final Widget? leading;
   final String title;
   final String statusLabel;
   final Color statusColor;
@@ -2824,7 +2835,7 @@ class _AccountCardHeader extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        _BrandTile(brand: brand),
+        leading ?? _BrandTile(brand: brand!),
         const SizedBox(width: Sp.x3),
         Expanded(
           child: Column(

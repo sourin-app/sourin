@@ -1514,4 +1514,214 @@ void main() {
     expect(EntryQualityCache.recordOf('csp-multi-ver', '707'), isNull);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    '16. 详情页线路 pill、选集资源按钮与泛网盘可用源卡片自动细化并显示具体网盘品牌图标',
+    (tester) async {
+      final resolver = DoubanAutoPlayResolver(
+        detailRunner: (provider, id) async {
+          if (provider == 'csp-pan-share') {
+            return MediaDetail(
+              id: '$provider:$id',
+              title: '黑神话',
+              sources: const [
+                PlaySource(code: 'line_q', title: '夸克1', count: 2),
+                PlaySource(code: 'line_b', title: '百度网盘', count: 1),
+                PlaySource(code: 'line_a', title: '#1 阿里云盘', count: 1),
+              ],
+              episodes: const [
+                Episode(
+                  id: 'pan|https://pan.quark.cn/s/q1',
+                  title: '第1集 4K',
+                  index: 1,
+                  flag: 'line_q',
+                ),
+                Episode(
+                  id: 'pan|https://pan.quark.cn/s/q2',
+                  title: '第2集 4K',
+                  index: 2,
+                  flag: 'line_q',
+                ),
+                Episode(
+                  id: 'pan|https://pan.baidu.com/s/b1',
+                  title: '第1集 蓝光',
+                  index: 1,
+                  flag: 'line_b',
+                ),
+                Episode(
+                  id: 'pan|https://www.alipan.com/s/a1',
+                  title: '第1集 原画',
+                  index: 1,
+                  flag: 'line_a',
+                ),
+              ],
+            );
+          }
+          return MediaDetail(
+            id: '$provider:$id',
+            title: '黑神话',
+            episodes: const [
+              Episode(
+                id: 'pan|https://drive.uc.cn/s/u1',
+                title: '第1集',
+                index: 1,
+              ),
+              Episode(
+                id: 'pan|https://drive.uc.cn/s/u2',
+                title: '第2集',
+                index: 2,
+              ),
+            ],
+          );
+        },
+      );
+
+      await tester.pumpWidget(
+        _host(
+          WorkSourceDetailPage(
+            item: const MediaItem(
+              id: 'csp-pan-share:100',
+              provider: 'csp-pan-share',
+              title: '黑神话',
+            ),
+            preferProvider: 'csp-pan-share',
+            preferProviderName: '多盘分享源',
+            initialHits: const [
+              (
+                provider: 'csp-pan-share',
+                providerName: '多盘分享源',
+                item: MediaItem(id: 'csp-pan-share:100', title: '黑神话'),
+              ),
+              (
+                provider: 'csp-wogg',
+                providerName: '玩偶单盘源',
+                item: MediaItem(id: 'csp-wogg:200', title: '黑神话'),
+              ),
+            ],
+            resolver: resolver,
+            historyRunner: ({limit = 100}) async => const [],
+            favoritesRunner: () async => const [],
+            providerNameRunner: (id) async => switch (id) {
+              'csp-pan-share' => '多盘分享源',
+              'csp-wogg' => '玩偶单盘源',
+              _ => id,
+            },
+            onPlayEpisode: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1) 未拉取详情的泛网盘源保持「网盘」徽标
+      final woggCard = find.byKey(
+        const ValueKey<String>('work-detail-source-csp-wogg'),
+      );
+      expect(
+        tester
+            .widget<SourcePanBadge>(
+              find.descendant(
+                of: woggCard,
+                matching: find.byType(SourcePanBadge),
+              ),
+            )
+            .label,
+        '网盘',
+      );
+
+      // 2) 已拉取详情的多盘分享源在卡片上展示紧凑并排的夸克/百度/阿里小图标
+      final multiPanRow = find.byKey(
+        const ValueKey<String>('work-detail-source-pans-csp-pan-share'),
+      );
+      expect(multiPanRow, findsOneWidget);
+      final cardIcons = tester
+          .widgetList<PanDriveIcon>(
+            find.descendant(
+              of: multiPanRow,
+              matching: find.byType(PanDriveIcon),
+            ),
+          )
+          .map((icon) => icon.canonicalKind)
+          .toList();
+      expect(cardIcons, ['quark', 'baidu', 'aliyun']);
+      expect(
+        tester
+            .widget<ui.Tooltip>(
+              find.ancestor(
+                of: multiPanRow,
+                matching: find.byType(ui.Tooltip),
+              ),
+            )
+            .message,
+        '包含：夸克、百度、阿里',
+      );
+
+      // 3) 多线路 pill 各自显示对应的网盘品牌图标
+      for (final (lineKey, expectedKind) in [
+        ('work-detail-line-src:line_q', 'quark'),
+        ('work-detail-line-src:line_b', 'baidu'),
+        ('work-detail-line-src:line_a', 'aliyun'),
+      ]) {
+        final pill = find.byKey(ValueKey<String>(lineKey));
+        expect(pill, findsOneWidget);
+        final icon = tester.widget<PanDriveIcon>(
+          find.descendant(of: pill, matching: find.byType(PanDriveIcon)),
+        );
+        expect(icon.canonicalKind, expectedKind);
+      }
+
+      // 4) 选集网格按钮显示对应归属网盘图标与 Tooltip
+      final ep1 = find.byKey(
+        const ValueKey<String>('work-detail-ep-pan|https://pan.quark.cn/s/q1'),
+      );
+      expect(
+        tester
+            .widget<PanDriveIcon>(
+              find.descendant(of: ep1, matching: find.byType(PanDriveIcon)),
+            )
+            .canonicalKind,
+        'quark',
+      );
+      expect(
+        tester
+            .widget<ui.Tooltip>(
+              find.descendant(of: ep1, matching: find.byType(ui.Tooltip)),
+            )
+            .message,
+        '夸克网盘',
+      );
+
+      // 5) 切换到仅含 UC 的单线路泛网盘源：卡片细化为 UC，选集标题行显示 UC 徽标，按钮带 UC 图标
+      await tester.tap(woggCard);
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<SourcePanBadge>(
+              find.descendant(
+                of: woggCard,
+                matching: find.byType(SourcePanBadge),
+              ),
+            )
+            .label,
+        'UC',
+      );
+      final singleLineBadge = find.byKey(
+        const ValueKey<String>('work-detail-single-line-pan'),
+      );
+      expect(singleLineBadge, findsOneWidget);
+      expect(tester.widget<SourcePanBadge>(singleLineBadge).label, 'UC');
+      final ucEp1 = find.byKey(
+        const ValueKey<String>('work-detail-ep-pan|https://drive.uc.cn/s/u1'),
+      );
+      expect(
+        tester
+            .widget<PanDriveIcon>(
+              find.descendant(of: ucEp1, matching: find.byType(PanDriveIcon)),
+            )
+            .canonicalKind,
+        'uc',
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

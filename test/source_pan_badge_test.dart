@@ -9,6 +9,7 @@ import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/detail_page.dart';
 import 'package:sourin_spike/ui/settings/tvbox_aggregate_page.dart';
+import 'package:sourin_spike/ui/widgets/detail_raw_meta.dart';
 import 'package:sourin_spike/ui/widgets/source_bar.dart';
 import 'package:sourin_spike/ui/widgets/source_pan_badge.dart';
 
@@ -202,7 +203,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byIcon(AppIcons.cloud_outlined), findsOneWidget);
+      expect(find.byType(PanDriveIcon), findsOneWidget);
+      expect(
+        tester.widget<PanDriveIcon>(find.byType(PanDriveIcon)).canonicalKind,
+        'quark',
+      );
+      expect(find.byIcon(AppIcons.cloud_outlined), findsNothing);
       expect(find.text('夸克'), findsOneWidget);
       await tester.tap(find.text('夸克'));
       expect(picked, 'csp-pan-quark');
@@ -303,5 +309,230 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(SourcePanBadge), findsNothing);
     }
+  });
+
+  test('panLabelFromText and episodePanLabel classify drives accurately', () {
+    for (final (input, expected) in [
+      ('夸克1', '夸克'),
+      ('quark_4k', '夸克'),
+      ('#1 阿里云盘', '阿里'),
+      ('alipan', '阿里'),
+      ('百度网盘', '百度'),
+      ('baidu-1', '百度'),
+      ('UC网盘', 'UC'),
+      ('UC1', 'UC'),
+      ('迅雷云盘', '迅雷'),
+      ('115网盘', '115'),
+      ('115-1', '115'),
+      ('123云盘', '123'),
+      ('123', '123'),
+      ('天翼云盘', '天翼'),
+      ('移动云盘', '移动'),
+      ('移动1', '移动'),
+      ('和彩云', '移动'),
+      ('光鸭', '光鸭'),
+    ]) {
+      expect(panLabelFromText(input), expected, reason: input);
+    }
+
+    for (final nonPan in [
+      null,
+      '',
+      '蓝光线路',
+      '高清4k',
+      '哈尔的移动城堡',
+      '第115集',
+      '第123集',
+      'focus',
+      'duck',
+      'success',
+      '网盘',
+    ]) {
+      expect(panLabelFromText(nonPan), isNull, reason: '$nonPan');
+    }
+
+    // Precedence: linePanLabel -> opaqueFilePanLabel -> flag -> title.
+    expect(
+      episodePanLabel(
+        providerId: 'csp-pan-baidu',
+        episode: const Episode(
+          id: 'pan|https://pan.quark.cn/s/abc',
+          title: '百度网盘 第1集',
+          flag: 'UC1',
+        ),
+      ),
+      '夸克',
+    );
+    expect(
+      episodePanLabel(
+        providerId: 'csp-pan-quark',
+        episode: const Episode(id: 'opaque-fid', title: '百度网盘 第1集', flag: 'UC1'),
+      ),
+      '夸克',
+    );
+    expect(
+      episodePanLabel(
+        providerId: 'tvbox_agg',
+        episode: const Episode(
+          id: 'csp-pan-baidu::bd-file:123',
+          title: '第1集',
+        ),
+      ),
+      '百度',
+    );
+    expect(
+      episodePanLabel(
+        providerId: 'csp-pan-share',
+        episode: const Episode(
+          id: 'opaque',
+          title: '百度第1集',
+          flag: '#1 阿里云盘',
+        ),
+      ),
+      '阿里',
+    );
+    expect(
+      episodePanLabel(
+        providerId: 'csp-pan-share',
+        episode: const Episode(id: 'opaque', title: '迅雷云盘 4K'),
+      ),
+      '迅雷',
+    );
+    expect(
+      episodePanLabel(
+        providerId: 'csp-ordinary',
+        episode: const Episode(id: 'ep-1', title: '第1集'),
+      ),
+      isNull,
+    );
+  });
+
+  for (final brightness in Brightness.values) {
+    testWidgets(
+      'PanDriveIcon renders distinct brand colors and icons in $brightness',
+      (tester) async {
+        const drives = <(String, String)>[
+          ('quark', '夸克'),
+          ('baidu', '百度'),
+          ('aliyun', '阿里'),
+          ('uc', 'UC'),
+          ('xunlei', '迅雷'),
+          ('115', '115'),
+          ('123', '123'),
+          ('tianyi', '天翼'),
+          ('yidong', '移动'),
+          ('guangya', '光鸭'),
+        ];
+
+        final seenColors = <Color>{};
+        for (final (kind, label) in drives) {
+          await tester.pumpWidget(
+            _host(
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  PanDriveIcon(
+                    key: ValueKey('kind-$kind'),
+                    labelOrKind: kind,
+                    size: 18,
+                  ),
+                  PanDriveIcon(
+                    key: ValueKey('label-$kind'),
+                    labelOrKind: label,
+                    size: 18,
+                  ),
+                ],
+              ),
+              brightness: brightness,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final kindFinder = find.byKey(ValueKey('kind-$kind'));
+          final labelFinder = find.byKey(ValueKey('label-$kind'));
+          final kindIcon = tester.widget<PanDriveIcon>(kindFinder);
+          final labelIcon = tester.widget<PanDriveIcon>(labelFinder);
+          expect(kindIcon.canonicalKind, kind);
+          expect(labelIcon.canonicalKind, kind);
+
+          final kindBox = tester.widget<Container>(
+            find.descendant(of: kindFinder, matching: find.byType(Container)),
+          );
+          final labelBox = tester.widget<Container>(
+            find.descendant(of: labelFinder, matching: find.byType(Container)),
+          );
+          final color = (kindBox.decoration! as BoxDecoration).color!;
+          expect((labelBox.decoration! as BoxDecoration).color, color);
+          expect(
+            seenColors.add(color),
+            isTrue,
+            reason: '$kind should have a unique brand color in $brightness',
+          );
+          if (kind == 'xunlei') {
+            expect(
+              find.descendant(
+                of: kindFinder,
+                matching: find.byIcon(AppIcons.bolt),
+              ),
+              findsOneWidget,
+            );
+          } else {
+            expect(
+              find.descendant(
+                of: kindFinder,
+                matching: find.byType(CustomPaint),
+              ),
+              findsAtLeastNWidgets(1),
+            );
+          }
+          expect(tester.takeException(), isNull);
+        }
+        expect(seenColors.length, drives.length);
+
+        await tester.pumpWidget(
+          _host(
+            const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                PanDriveIcon(labelOrKind: '网盘', size: 16),
+                SourcePanBadge(label: '夸克', iconOnly: true),
+              ],
+            ),
+            brightness: brightness,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byIcon(AppIcons.cloud_outlined), findsOneWidget);
+        expect(find.text('夸克'), findsNothing);
+        expect(find.bySemanticsLabel('夸克网盘'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('DetailSourcePicker displays PanDriveIcon for pan routes', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        DetailSourcePicker(
+          sources: const [
+            PlaySource(code: 'q1', title: '夸克1', count: 12),
+            PlaySource(code: 'b1', title: '百度网盘', count: 8),
+            PlaySource(code: 'cdn', title: '极速直链', count: 8),
+          ],
+          active: 'q1',
+          onPick: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final icons = tester
+        .widgetList<PanDriveIcon>(find.byType(PanDriveIcon))
+        .map((icon) => icon.canonicalKind)
+        .toList();
+    expect(icons, ['quark', 'baidu']);
+    expect(tester.takeException(), isNull);
   });
 }

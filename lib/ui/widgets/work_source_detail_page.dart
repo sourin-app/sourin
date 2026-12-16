@@ -2729,6 +2729,142 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     );
   }
 
+  List<String> _detectedPanLabelsForCandidate(
+    _DetailSourceCandidate candidate,
+  ) {
+    final detail = _detailCache[candidate.key];
+    if (detail == null) return const <String>[];
+    final detected = <String>{};
+
+    void collectEpisode(Episode ep) {
+      final label = episodePanLabel(
+        providerId: candidate.availabilityKey,
+        episode: ep,
+      );
+      if (label != null && label != '网盘') {
+        detected.add(label);
+      }
+    }
+
+    for (final ep in detail.episodes) {
+      collectEpisode(ep);
+    }
+    for (final src in detail.sources) {
+      for (final flat in src.flattened) {
+        final code = flat.code.trim();
+        if (code.isNotEmpty) {
+          final cached = _episodesCache['${candidate.key}|$code'];
+          if (cached != null) {
+            for (final ep in cached) {
+              collectEpisode(ep);
+            }
+          }
+        }
+        final fromName =
+            panLabelFromText(flat.label) ?? panLabelFromText(flat.code);
+        if (fromName != null && fromName != '网盘') {
+          detected.add(fromName);
+        }
+      }
+    }
+    if (candidate.key == _selectedKey) {
+      for (final ep in _episodes) {
+        collectEpisode(ep);
+      }
+    }
+    return detected.toList(growable: false);
+  }
+
+  String? _linePanLabelFor(
+    _DetailSourceCandidate candidate,
+    MediaDetail detail,
+    _LineOption line,
+  ) {
+    final eps = _resolveInlineOrCachedEpisodes(candidate, detail, line) ??
+        _extraLineEpisodes[_probeFlagForLine(candidate, detail, line)];
+    if (eps != null && eps.isNotEmpty) {
+      final fromFirst = episodePanLabel(
+        providerId: candidate.availabilityKey,
+        episode: eps.first,
+      );
+      if (fromFirst != null && fromFirst != '网盘') return fromFirst;
+    }
+    final fromLineText = panLabelFromText(line.label) ??
+        panLabelFromText(line.flag) ??
+        panLabelFromText(line.sourceCode);
+    if (fromLineText != null && fromLineText != '网盘') return fromLineText;
+    if (eps == null || eps.isEmpty) {
+      final sourceLabel = sourcePanLabel(providerId: candidate.availabilityKey);
+      if (sourceLabel != null && sourceLabel != '网盘') return sourceLabel;
+    }
+    return null;
+  }
+
+  String? _singleLinePanLabel(
+    _DetailSourceCandidate? candidate,
+    MediaDetail? detail,
+  ) {
+    if (candidate == null || _lines.length > 1 || _episodes.isEmpty) {
+      return null;
+    }
+    final detected = <String>{};
+    for (final ep in _episodes) {
+      final label = episodePanLabel(
+        providerId: candidate.availabilityKey,
+        episode: ep,
+      );
+      if (label == null || label == '网盘') {
+        detected.clear();
+        break;
+      }
+      detected.add(label);
+      if (detected.length > 1) return null;
+    }
+    if (detected.length == 1) return detected.single;
+    if (_lines.length == 1 && detail != null) {
+      return panLabelFromText(_lines.single.label) ??
+          panLabelFromText(_lines.single.flag);
+    }
+    return null;
+  }
+
+  Widget _buildSourcePanIndicator(
+    _DetailSourceCandidate candidate,
+    String panLabel,
+  ) {
+    if (panLabel != '网盘') {
+      return SourcePanBadge(label: panLabel);
+    }
+    final detected = _detectedPanLabelsForCandidate(candidate);
+    if (detected.isEmpty) {
+      return SourcePanBadge(label: panLabel);
+    }
+    if (detected.length == 1) {
+      return SourcePanBadge(label: detected.single);
+    }
+    final visible = detected.take(3).toList(growable: false);
+    final tooltipText = '包含：${detected.join('、')}';
+    return ui.Tooltip(
+      message: tooltipText,
+      child: Semantics(
+        label: tooltipText,
+        excludeSemantics: true,
+        child: Row(
+          key: ValueKey<String>(
+            'work-detail-source-pans-${candidate.availabilityKey}',
+          ),
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < visible.length; i++) ...[
+              if (i > 0) const SizedBox(width: 3),
+              PanDriveIcon(labelOrKind: visible[i], size: 14),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildSourceChip(
     BuildContext context, {
     required _DetailSourceCandidate candidate,
@@ -2830,7 +2966,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                     const SizedBox(width: 4),
                   ],
                   if (panLabel != null) ...[
-                    SourcePanBadge(label: panLabel),
+                    _buildSourcePanIndicator(candidate, panLabel),
                     const SizedBox(width: 4),
                   ],
                   if (needsPanLogin) ...[
@@ -2893,8 +3029,13 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     final detail = _selectedDetail;
     final watchedIdx = _watchedEpisodeIndex;
     final cols = math.max(2, math.min(8, (availableWidth / 128).floor()));
+    final singlePanLabel = _singleLinePanLabel(candidate, detail);
 
-    Widget buildHeaderRow({String? singleQuality, bool singleFailed = false}) {
+    Widget buildHeaderRow({
+      String? singleQuality,
+      bool singleFailed = false,
+      String? panLabel,
+    }) {
       return Row(
         children: [
           Text(
@@ -2915,6 +3056,13 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                 letterSpacing: 0,
                 color: colors.onSurfaceVariant,
               ),
+            ),
+          ],
+          if (panLabel != null) ...[
+            const SizedBox(width: Sp.x2),
+            SourcePanBadge(
+              key: const ValueKey<String>('work-detail-single-line-pan'),
+              label: panLabel,
             ),
           ],
           if (singleQuality != null && singleQuality.isNotEmpty) ...[
@@ -2958,6 +3106,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                 return buildHeaderRow(
                   singleQuality: suppressInvalid ? null : rawLabel,
                   singleFailed: suppressInvalid ? false : failed,
+                  panLabel: singlePanLabel,
                 );
               }
               return Column(
@@ -2982,6 +3131,11 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                               quality: quality.label(
                                 _probeFlagForLine(candidate, detail, line),
                               ),
+                              panLabel: _linePanLabelFor(
+                                candidate,
+                                detail,
+                                line,
+                              ),
                               selected: line.key == _selectedLineKey,
                               colors: colors,
                             ),
@@ -2994,7 +3148,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
             },
           )
         else
-          buildHeaderRow(),
+          buildHeaderRow(panLabel: singlePanLabel),
         const SizedBox(height: Sp.x3),
         if (_loadingDetail)
           Padding(
@@ -3076,6 +3230,25 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
             itemBuilder: (context, index) {
               final ep = _episodes[index];
               final isWatched = watchedIdx == index;
+              final epPanLabel = episodePanLabel(
+                providerId: candidate?.availabilityKey ?? '',
+                episode: ep,
+              );
+              final labelWidget = Text(
+                ep.title.trim().isEmpty ? '第 ${index + 1} 集' : ep.title.trim(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: FontSizes.sm,
+                  fontWeight:
+                      isWatched ? FontWeights.semibold : FontWeights.regular,
+                  letterSpacing: 0,
+                  color: isWatched
+                      ? colors.onPrimaryContainer
+                      : colors.onSurface,
+                ),
+              );
               return Material(
                 color: Colors.transparent,
                 child: InkWell(
@@ -3097,24 +3270,23 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                         width: isWatched ? 1.5 : 1,
                       ),
                     ),
-                    child: Text(
-                      ep.title.trim().isEmpty
-                          ? '第 ${index + 1} 集'
-                          : ep.title.trim(),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: FontSizes.sm,
-                        fontWeight: isWatched
-                            ? FontWeights.semibold
-                            : FontWeights.regular,
-                        letterSpacing: 0,
-                        color: isWatched
-                            ? colors.onPrimaryContainer
-                            : colors.onSurface,
-                      ),
-                    ),
+                    child: epPanLabel == null
+                        ? labelWidget
+                        : Row(
+                            mainAxisSize: MainAxisSize.min,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              ui.Tooltip(
+                                message: panDisplayTitle(epPanLabel),
+                                child: PanDriveIcon(
+                                  labelOrKind: epPanLabel,
+                                  size: 14,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Flexible(child: labelWidget),
+                            ],
+                          ),
                   ),
                 ),
               );
@@ -3155,11 +3327,27 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   Widget _buildLinePill({
     required _LineOption line,
     required String? quality,
+    String? panLabel,
     required bool selected,
     required ColorScheme colors,
   }) {
     final isInvalid = quality == '无效';
     final label = line.count > 0 ? '${line.label} (${line.count})' : line.label;
+    final textWidget = Text(
+      quality == null ? label : '$label · $quality',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: FontSizes.cap,
+        fontWeight: selected ? FontWeights.semibold : FontWeights.regular,
+        letterSpacing: 0,
+        color: selected
+            ? colors.onPrimary
+            : colors.onSurfaceVariant.withValues(
+                alpha: isInvalid ? 0.55 : 1.0,
+              ),
+      ),
+    );
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -3179,21 +3367,20 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                   ),
             borderRadius: BorderRadius.circular(999),
           ),
-          child: Text(
-            quality == null ? label : '$label · $quality',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: FontSizes.cap,
-              fontWeight: selected ? FontWeights.semibold : FontWeights.regular,
-              letterSpacing: 0,
-              color: selected
-                  ? colors.onPrimary
-                  : colors.onSurfaceVariant.withValues(
-                      alpha: isInvalid ? 0.55 : 1.0,
+          child: panLabel == null
+              ? textWidget
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    PanDriveIcon(
+                      labelOrKind: panLabel,
+                      size: 14,
+                      bordered: selected,
                     ),
-            ),
-          ),
+                    const SizedBox(width: 5),
+                    textWidget,
+                  ],
+                ),
         ),
       ),
     );

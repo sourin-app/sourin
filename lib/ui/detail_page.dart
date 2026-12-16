@@ -4161,6 +4161,15 @@ class _DetailPageState extends State<DetailPage> {
     widget.onPickLine?.call(bestFlag);
   }
 
+  String get _effectivePanProvider {
+    if (widget.provider == kTvboxAggregateId) {
+      final detailId = _detail?.id ?? '${widget.provider}:${widget.id}';
+      final child = aggregateChildOf(detailId);
+      if (child != null && child.isNotEmpty) return child;
+    }
+    return widget.provider;
+  }
+
   Widget _linePicker({
     required List<PlaySource> sources,
     required List<Episode> catalogue,
@@ -4172,6 +4181,35 @@ class _DetailPageState extends State<DetailPage> {
     List<String>? frozenOrder,
     void Function(List<String> order)? onOrderComputed,
   }) {
+    final effectiveProvider = _effectivePanProvider;
+    String? panLabelForSource(PlaySource source) {
+      Episode? matched;
+      for (final ep in catalogue) {
+        final flag = ep.flag?.trim() ?? '';
+        if (flag == source.code || flag == source.label) {
+          matched = ep;
+          break;
+        }
+      }
+      if (matched != null) {
+        final fromEp = episodePanLabel(
+          providerId: effectiveProvider,
+          episode: matched,
+        );
+        if (fromEp != null && fromEp != '网盘') return fromEp;
+      }
+      final fromText =
+          panLabelFromText(source.label) ?? panLabelFromText(source.code);
+      if (fromText != null && fromText != '网盘') return fromText;
+      if (matched == null) {
+        final fromProvider = sourcePanLabel(providerId: effectiveProvider);
+        if (fromProvider != null && fromProvider != '网盘') {
+          return fromProvider;
+        }
+      }
+      return null;
+    }
+
     final id = widget.currentEpisodeId ?? _pickedEpisodeId ?? _resume?.episodeId;
     final current = id == null
         ? catalogue.where((e) => e.flag == active).firstOrNull
@@ -4221,6 +4259,7 @@ class _DetailPageState extends State<DetailPage> {
           sources: orderedSources,
           qualityLabel: effectiveLabel,
           isFailed: effectiveFailed,
+          panLabel: panLabelForSource,
           leadingLabel: leadingLabel,
           active: active,
           onPick: onPick,
@@ -4759,10 +4798,15 @@ class _DetailPageState extends State<DetailPage> {
       itemCount: episodes.length,
       itemBuilder: (context, index) {
         final ep = episodes[index];
+        final epPan = episodePanLabel(
+          providerId: _effectivePanProvider,
+          episode: ep,
+        );
         return KeyedSubtree(
           key: _epKeyFor(ep.id),
           child: _EpisodeButton(
             title: ep.title,
+            panLabel: epPan,
             active: active == ep.id,
             played: _resume?.episodeId == ep.id,
             onTap: () => _play(ep),
@@ -6587,6 +6631,7 @@ class _LocalEmptyHint extends StatelessWidget {
 class _EpisodeButton extends StatelessWidget {
   const _EpisodeButton({
     required this.title,
+    this.panLabel,
     required this.active,
     required this.played,
     required this.onTap,
@@ -6594,6 +6639,7 @@ class _EpisodeButton extends StatelessWidget {
   });
 
   final String title;
+  final String? panLabel;
 
   /// 当前**选中**（默认上次观看的，否则第一集）
   final bool active;
@@ -6607,6 +6653,23 @@ class _EpisodeButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final tooltipText = panLabel != null && panLabel != '网盘'
+        ? '${panDisplayTitle(panLabel!)} · $title'
+        : title;
+    final labelText = Text(
+      title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      textAlign: TextAlign.center,
+      style: TextStyle(
+        fontSize: FontSizes.sm,
+        fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+        // 看过的用主色文字标出来（与"选中"的边框区分开）
+        color: active
+            ? colors.primary
+            : (played ? colors.primary : colors.onSurface),
+      ),
+    );
     return Focus(
       canRequestFocus: false,
       onFocusChange: (focused) {
@@ -6617,7 +6680,7 @@ class _EpisodeButton extends StatelessWidget {
         }
       },
       child: Tooltip(
-        message: title,
+        message: tooltipText,
         waitDuration: const Duration(milliseconds: 400),
         child: miuix.MiuixPressable(
           onPressed: onTap,
@@ -6635,20 +6698,17 @@ class _EpisodeButton extends StatelessWidget {
                 width: 1.5,
               ),
             ),
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: FontSizes.sm,
-                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                // 看过的用主色文字标出来（与"选中"的边框区分开）
-                color: active
-                    ? colors.primary
-                    : (played ? colors.primary : colors.onSurface),
-              ),
-            ),
+            child: panLabel == null || panLabel == '网盘'
+                ? labelText
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      PanDriveIcon(labelOrKind: panLabel!, size: 14),
+                      const SizedBox(width: 4),
+                      Flexible(child: labelText),
+                    ],
+                  ),
           ),
         ),
       ),

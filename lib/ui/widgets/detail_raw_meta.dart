@@ -45,6 +45,7 @@ import '../../core/models.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 
 import 'miuix_controls.dart' as ui;
+import 'source_pan_badge.dart';
 import '../tokens.dart';
 
 /// 线路选择器（支持任意深度嵌套，单行横向滑动 + 鼠标滚轮横滚 + 自动滚入选中项）
@@ -56,6 +57,7 @@ class DetailSourcePicker extends StatelessWidget {
     required this.onPick,
     this.qualityLabel,
     this.isFailed,
+    this.panLabel,
     this.leadingLabel,
   });
 
@@ -69,6 +71,7 @@ class DetailSourcePicker extends StatelessWidget {
   final ValueChanged<PlaySource> onPick;
   final String? Function(String)? qualityLabel;
   final bool Function(String)? isFailed;
+  final String? Function(PlaySource)? panLabel;
   final String? leadingLabel;
 
   @override
@@ -80,6 +83,7 @@ class DetailSourcePicker extends StatelessWidget {
       onPick: onPick,
       qualityLabel: qualityLabel,
       isFailed: isFailed,
+      panLabel: panLabel,
       leadingLabel: leadingLabel,
     );
   }
@@ -94,6 +98,7 @@ class _Level extends StatefulWidget {
     required this.onPick,
     required this.qualityLabel,
     required this.isFailed,
+    required this.panLabel,
     required this.leadingLabel,
   });
 
@@ -103,6 +108,7 @@ class _Level extends StatefulWidget {
   final ValueChanged<PlaySource> onPick;
   final String? Function(String)? qualityLabel;
   final bool Function(String)? isFailed;
+  final String? Function(PlaySource)? panLabel;
   final String? leadingLabel;
 
   @override
@@ -265,12 +271,17 @@ class _LevelState extends State<_Level> {
                                   s.code,
                                 );
                                 final failed = _isItemFailed(s.code, quality);
+                                final resolvedPan =
+                                    widget.panLabel?.call(s) ??
+                                    panLabelFromText(s.label) ??
+                                    panLabelFromText(s.code);
                                 return KeyedSubtree(
                                   key: _keyFor(s.code),
                                   child: _SourceButton(
                                     key: ValueKey(s.code),
                                     label: s.label,
                                     quality: quality,
+                                    panLabel: resolvedPan,
                                     failed: failed,
                                     count: s.count,
                                     active: _containsActive(s),
@@ -298,6 +309,7 @@ class _LevelState extends State<_Level> {
             onPick: widget.onPick,
             qualityLabel: widget.qualityLabel,
             isFailed: widget.isFailed,
+            panLabel: widget.panLabel,
             leadingLabel: null,
           ),
       ],
@@ -311,6 +323,7 @@ class _SourceButton extends StatelessWidget {
     super.key,
     required this.label,
     required this.quality,
+    this.panLabel,
     required this.failed,
     required this.count,
     required this.active,
@@ -319,6 +332,7 @@ class _SourceButton extends StatelessWidget {
 
   final String label;
   final String? quality;
+  final String? panLabel;
   final bool failed;
   final int count;
   final bool active;
@@ -335,6 +349,14 @@ class _SourceButton extends StatelessWidget {
         label: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (panLabel != null && panLabel != '网盘') ...[
+              PanDriveIcon(
+                labelOrKind: panLabel!,
+                size: 14,
+                bordered: active,
+              ),
+              const SizedBox(width: 5),
+            ],
             Flexible(
               child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
             ),

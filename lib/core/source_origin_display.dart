@@ -794,3 +794,162 @@ class SourceQualityCache {
     revision.value++;
   }
 }
+
+@immutable
+class EntryQualityRecord {
+  const EntryQualityRecord({
+    required this.provider,
+    required this.mediaId,
+    required this.maxHeight,
+    required this.available,
+    required this.updatedAtMs,
+    this.latencyMs,
+  });
+
+  final String provider;
+  final String mediaId;
+  final int maxHeight;
+  final bool available;
+  final int updatedAtMs;
+  final int? latencyMs;
+
+  bool isExpired(DateTime now, {Duration ttl = EntryQualityCache.defaultTtl}) =>
+      now.millisecondsSinceEpoch - updatedAtMs > ttl.inMilliseconds;
+
+  int get qualityTier => available ? qualityTierForHeight(maxHeight) : -1;
+
+  String? get badgeLabel => available ? qualitySizeLabel(maxHeight) : '无效';
+}
+
+class EntryQualityCache {
+  EntryQualityCache._();
+
+  static const Duration defaultTtl = Duration(hours: 6);
+  static const int _maxEntries = 512;
+
+  static final ValueNotifier<int> revision = ValueNotifier<int>(0);
+  static final Map<String, EntryQualityRecord> _cache =
+      <String, EntryQualityRecord>{};
+
+  static (String, String)? _normalizeIdentity(String provider, String mediaId) {
+    final p = provider.trim();
+    var m = mediaId.trim();
+    if (p.isEmpty || m.isEmpty) return null;
+    final prefix = '$p:';
+    if (m.startsWith(prefix) && m.length > prefix.length) {
+      m = m.substring(prefix.length).trim();
+    }
+    if (m.isEmpty) return null;
+    return (p, m);
+  }
+
+  static String _cacheKey(String provider, String mediaId) =>
+      '$provider|$mediaId';
+
+  static void _put(String key, EntryQualityRecord record) {
+    _cache.remove(key);
+    while (_cache.length >= _maxEntries) {
+      _cache.remove(_cache.keys.first);
+    }
+    _cache[key] = record;
+  }
+
+  static EntryQualityRecord? recordOf(
+    String provider,
+    String mediaId, {
+    DateTime? now,
+  }) {
+    final identity = _normalizeIdentity(provider, mediaId);
+    if (identity == null) return null;
+    final key = _cacheKey(identity.$1, identity.$2);
+    final rec = _cache[key];
+    if (rec == null) return null;
+    if (rec.isExpired(now ?? DateTime.now())) {
+      _cache.remove(key);
+      return null;
+    }
+    return rec;
+  }
+
+  static bool recordMeasured(
+    String provider,
+    String mediaId, {
+    required int height,
+    int width = 0,
+    int? latencyMs,
+    DateTime? now,
+  }) {
+    final identity = _normalizeIdentity(provider, mediaId);
+    if (identity == null) return false;
+    final normalizedHeight = normalizeVideoHeight(width: width, height: height);
+    if (normalizedHeight <= 0) return false;
+    final currentTime = now ?? DateTime.now();
+    final key = _cacheKey(identity.$1, identity.$2);
+    final existing = recordOf(identity.$1, identity.$2, now: currentTime);
+    final mergedHeight = (existing != null && existing.available)
+        ? math.max(existing.maxHeight, normalizedHeight)
+        : normalizedHeight;
+    final mergedLatency = latencyMs ?? existing?.latencyMs;
+    if (existing != null &&
+        existing.available &&
+        existing.maxHeight == mergedHeight &&
+        existing.latencyMs == mergedLatency) {
+      return false;
+    }
+    _put(
+      key,
+      EntryQualityRecord(
+        provider: identity.$1,
+        mediaId: identity.$2,
+        maxHeight: mergedHeight,
+        available: true,
+        updatedAtMs: currentTime.millisecondsSinceEpoch,
+        latencyMs: mergedLatency,
+      ),
+    );
+    revision.value++;
+    return true;
+  }
+
+  static bool recordFailed(
+    String provider,
+    String mediaId, {
+    int? latencyMs,
+    DateTime? now,
+  }) {
+    final identity = _normalizeIdentity(provider, mediaId);
+    if (identity == null) return false;
+    final currentTime = now ?? DateTime.now();
+    final key = _cacheKey(identity.$1, identity.$2);
+    final existing = recordOf(identity.$1, identity.$2, now: currentTime);
+    if (existing != null && existing.available && existing.maxHeight > 0) {
+      return false;
+    }
+    final mergedLatency = latencyMs ?? existing?.latencyMs;
+    if (existing != null &&
+        !existing.available &&
+        existing.latencyMs == mergedLatency) {
+      return false;
+    }
+    _put(
+      key,
+      EntryQualityRecord(
+        provider: identity.$1,
+        mediaId: identity.$2,
+        maxHeight: 0,
+        available: false,
+        updatedAtMs: currentTime.millisecondsSinceEpoch,
+        latencyMs: mergedLatency,
+      ),
+    );
+    revision.value++;
+    return true;
+  }
+
+  @visibleForTesting
+  static void debugReset() {
+    if (_cache.isEmpty) return;
+    _cache.clear();
+    revision.value++;
+  }
+}

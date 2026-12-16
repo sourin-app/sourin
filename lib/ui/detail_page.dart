@@ -1280,6 +1280,8 @@ class _DetailPageState extends State<DetailPage> {
   String? _browsedLineFlag;
   bool _manualSourcePicked = false;
   bool _manualLinePicked = false;
+  List<String>? _frozenSourceOrder;
+  List<String>? _frozenLineOrder;
   bool _autoSwitchInFlight = false;
   final Set<String> _autoTriedSourceCodes = <String>{};
   final Set<String> _autoTriedLineFlags = <String>{};
@@ -1727,6 +1729,8 @@ class _DetailPageState extends State<DetailPage> {
     if (old.provider != widget.provider || old.id != widget.id) {
       _manualSourcePicked = false;
       _manualLinePicked = false;
+      _frozenSourceOrder = null;
+      _frozenLineOrder = null;
       _autoSwitchInFlight = false;
       _autoTriedSourceCodes.clear();
       _autoTriedLineFlags.clear();
@@ -2651,6 +2655,7 @@ class _DetailPageState extends State<DetailPage> {
     setState(() {
       _activeSource = s.code;
       _browsedLineFlag = s.code;
+      _frozenLineOrder = null;
       _episodes = _detail?.episodes.where((e) => e.flag == s.code).toList() ?? [];
       _pruneEpisodeKeys();
     });
@@ -4163,6 +4168,9 @@ class _DetailPageState extends State<DetailPage> {
     required ValueChanged<PlaySource> onPick,
     String? leadingLabel,
     void Function(LineQualitySnapshot snapshot)? onSnapshot,
+    bool freezeOrder = false,
+    List<String>? frozenOrder,
+    void Function(List<String> order)? onOrderComputed,
   }) {
     final id = widget.currentEpisodeId ?? _pickedEpisodeId ?? _resume?.episodeId;
     final current = id == null
@@ -4187,9 +4195,30 @@ class _DetailPageState extends State<DetailPage> {
           return cached != null && !cached.available;
         }
 
-        final sortedSources = quality.sorted(sources, (source) => source.code);
+        final List<PlaySource> orderedSources;
+        if (freezeOrder && frozenOrder != null && frozenOrder.isNotEmpty) {
+          final byCode = <String, PlaySource>{
+            for (final s in sources) s.code: s,
+          };
+          final seen = <String>{};
+          orderedSources = <PlaySource>[];
+          for (final code in frozenOrder) {
+            final hit = byCode[code];
+            if (hit != null && seen.add(code)) {
+              orderedSources.add(hit);
+            }
+          }
+          for (final s in sources) {
+            if (seen.add(s.code)) {
+              orderedSources.add(s);
+            }
+          }
+        } else {
+          orderedSources = quality.sorted(sources, (source) => source.code);
+          onOrderComputed?.call([for (final s in orderedSources) s.code]);
+        }
         return DetailSourcePicker(
-          sources: sortedSources,
+          sources: orderedSources,
           qualityLabel: effectiveLabel,
           isFailed: effectiveFailed,
           leadingLabel: leadingLabel,
@@ -4338,6 +4367,9 @@ class _DetailPageState extends State<DetailPage> {
           onPick: _pickSource,
           leadingLabel: '播放源',
           onSnapshot: _handleSourceQualitySnapshot,
+          freezeOrder: _manualSourcePicked,
+          frozenOrder: _frozenSourceOrder,
+          onOrderComputed: (order) => _frozenSourceOrder = order,
         ),
         SizedBox(height: widget.compactHeader ? Sp.x2 : Sp.x4),
       ],
@@ -4360,6 +4392,9 @@ class _DetailPageState extends State<DetailPage> {
           active: effectiveFlag(_episodes, _currentLineFlag) ?? '',
           leadingLabel: '播放线路',
           onSnapshot: _handleLineQualitySnapshot,
+          freezeOrder: _manualLinePicked,
+          frozenOrder: _frozenLineOrder,
+          onOrderComputed: (order) => _frozenLineOrder = order,
           onPick: (line) {
             setState(() {
               _manualLinePicked = true;

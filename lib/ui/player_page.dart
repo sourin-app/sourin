@@ -134,7 +134,7 @@ import '../core/player_gestures.dart';
 import '../core/playback_entry_snapshot.dart';
 import '../core/progress_origin.dart';
 import '../core/source_origin_display.dart'
-    show SourceQualityCache, normalizeVideoHeight;
+    show EntryQualityCache, SourceQualityCache, normalizeVideoHeight;
 import '../core/sourin_api.dart';
 // ★ ②（2026-11-01）：候选「空 / 被摘」的留痕要读 `StreamPreparer` 的两个静态
 //   字段（它们**不在** `sourin_api.dart` 的导出链里 —— 那边只 export models.dart）。
@@ -7081,6 +7081,12 @@ class _PlayerPageState extends State<PlayerPage>
     );
     SourceQualityCache.recordMeasuredHeight(
       qualityProviderKey,
+      height: normalizedHeight,
+      width: width,
+    );
+    EntryQualityCache.recordMeasured(
+      _provider,
+      _contentId,
       height: normalizedHeight,
       width: width,
     );

@@ -5,6 +5,7 @@ import 'dart:ui' as dart_ui;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/douban_autoplay_resolver.dart';
+import '../../core/ffi.dart' show SourinCore;
 import '../../core/provider_display.dart';
 import '../../core/source_origin_display.dart';
 import '../../core/sourin_api.dart';
@@ -218,6 +219,10 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   final Map<String, MediaDetail> _detailCache = <String, MediaDetail>{};
   final Map<String, List<Episode>> _episodesCache = <String, List<Episode>>{};
   final Map<String, String> _resolvedProviderNames = <String, String>{};
+  final ScrollController _sourcesScrollController = ScrollController();
+
+  List<String> _frozenCandidateOrder = <String>[];
+  bool _orderFrozen = false;
 
   bool _searching = true;
   int _searchedSources = 0;
@@ -225,6 +230,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   int _searchEpoch = 0;
   int _detailEpoch = 0;
   int _candidateEpoch = 0;
+  int _preprobeEpoch = 0;
   bool _disposed = false;
 
   String? _selectedKey;
@@ -292,27 +298,111 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     return 0;
   }
 
+  int _playabilityRankForCandidate(
+    _DetailSourceCandidate candidate,
+    String displayName,
+    EntryQualityRecord? entryQuality,
+  ) {
+    if (entryQuality != null && !entryQuality.available) return 3;
+    final status = SourceAvailabilityStore.of(candidate.availabilityKey)?.status;
+    if (entryQuality == null && status == SourceAvailabilityStatus.unavailable) {
+      return 3;
+    }
+    if (status == SourceAvailabilityStatus.catalogOnly ||
+        status == SourceAvailabilityStatus.demoReadonly ||
+        hasWebOnlySourceHint([
+          displayName,
+          candidate.note,
+          ...candidate.rawItem.badges,
+          candidate.title,
+        ])) {
+      return 2;
+    }
+    if (_needsPanLogin(candidate, displayName) ||
+        status == SourceAvailabilityStatus.loginRequired) {
+      return 1;
+    }
+    return 0;
+  }
+
   int _compareCandidates(
     _DetailSourceCandidate a,
-    _DetailSourceCandidate b,
-  ) {
-    if (a.isPreferred != b.isPreferred) {
+    _DetailSourceCandidate b, {
+    bool honorPreferred = true,
+  }) {
+    if (honorPreferred && a.isPreferred != b.isPreferred) {
       return a.isPreferred ? -1 : 1;
     }
     final tierCmp =
         _similarityTier(b.similarity).compareTo(_similarityTier(a.similarity));
     if (tierCmp != 0) return tierCmp;
+
     final nameA = _displayNameFor(a);
     final nameB = _displayNameFor(b);
-    final availCmp = SourceQualityCache.compareRankedSource(
-      a: a.availabilityKey,
-      b: b.availabilityKey,
-      hintsA: [nameA, a.note, ...a.rawItem.badges, a.title],
-      hintsB: [nameB, b.note, ...b.rawItem.badges, b.title],
-      needsLoginA: _needsPanLogin(a, nameA),
-      needsLoginB: _needsPanLogin(b, nameB),
+    final entryA = EntryQualityCache.recordOf(a.provider, a.mediaId);
+    final entryB = EntryQualityCache.recordOf(b.provider, b.mediaId);
+
+    final playA = _playabilityRankForCandidate(a, nameA, entryA);
+    final playB = _playabilityRankForCandidate(b, nameB, entryB);
+    if (playA != playB) {
+      return playA.compareTo(playB);
+    }
+
+    final hasEntryA =
+        entryA != null && entryA.available && entryA.qualityTier > 0;
+    final hasEntryB =
+        entryB != null && entryB.available && entryB.qualityTier > 0;
+    final hintTierA = qualityTierForHeight(
+      parseQualityHeightFromHints([
+        nameA,
+        a.note,
+        ...a.rawItem.badges,
+        a.title,
+      ]),
+    );
+    final hintTierB = qualityTierForHeight(
+      parseQualityHeightFromHints([
+        nameB,
+        b.note,
+        ...b.rawItem.badges,
+        b.title,
+      ]),
+    );
+    final srcA = honorPreferred ? SourceQualityCache.of(a.availabilityKey) : null;
+    final srcB = honorPreferred ? SourceQualityCache.of(b.availabilityKey) : null;
+    final srcTierA = (srcA != null && srcA.available) ? srcA.qualityTier : 0;
+    final srcTierB = (srcB != null && srcB.available) ? srcB.qualityTier : 0;
+
+    final effTierA = hasEntryA
+        ? entryA.qualityTier
+        : math.max(srcTierA, hintTierA);
+    final effTierB = hasEntryB
+        ? entryB.qualityTier
+        : math.max(srcTierB, hintTierB);
+    if (effTierA != effTierB) {
+      return effTierB.compareTo(effTierA);
+    }
+    if (effTierA > 0) {
+      final measuredRankA = hasEntryA ? 2 : (srcTierA > 0 ? 1 : 0);
+      final measuredRankB = hasEntryB ? 2 : (srcTierB > 0 ? 1 : 0);
+      if (measuredRankA != measuredRankB) {
+        return measuredRankB.compareTo(measuredRankA);
+      }
+    }
+
+    final availCmp = SourceAvailabilityStore.comparePriority(
+      a.availabilityKey,
+      b.availabilityKey,
     );
     if (availCmp != 0) return availCmp;
+
+    final latA = entryA?.latencyMs ?? srcA?.latencyMs;
+    final latB = entryB?.latencyMs ?? srcB?.latencyMs;
+    if (latA != null && latB != null) {
+      final latCmp = latA.compareTo(latB);
+      if (latCmp != 0) return latCmp;
+    }
+
     final simCmp = b.similarity.compareTo(a.similarity);
     if (simCmp != 0) return simCmp;
     return a.arrivalOrder.compareTo(b.arrivalOrder);
@@ -320,8 +410,80 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
 
   List<_DetailSourceCandidate> get _sortedCandidates {
     final list = _candidatesByKey.values.toList(growable: false)
-      ..sort(_compareCandidates);
+      ..sort((a, b) => _compareCandidates(a, b, honorPreferred: true));
     return list;
+  }
+
+  List<_DetailSourceCandidate> get _qualitySortedCandidates {
+    final list = _candidatesByKey.values.toList(growable: false)
+      ..sort((a, b) => _compareCandidates(a, b, honorPreferred: false));
+    return list;
+  }
+
+  void _freezeCurrentOrder([List<_DetailSourceCandidate>? ordered]) {
+    final list = ordered ?? _displayedCandidates;
+    _frozenCandidateOrder = <String>[for (final c in list) c.key];
+    _orderFrozen = true;
+  }
+
+  List<_DetailSourceCandidate> get _displayedCandidates {
+    if (!_orderFrozen) {
+      final sorted = _sortedCandidates;
+      _frozenCandidateOrder = <String>[for (final c in sorted) c.key];
+      return sorted;
+    }
+    final ordered = <_DetailSourceCandidate>[];
+    final seen = <String>{};
+    for (final key in _frozenCandidateOrder) {
+      final candidate = _candidatesByKey[key];
+      if (candidate != null && seen.add(key)) {
+        ordered.add(candidate);
+      }
+    }
+    if (ordered.length < _candidatesByKey.length) {
+      final extras = _candidatesByKey.values
+          .where((c) => !seen.contains(c.key))
+          .toList(growable: false)
+        ..sort((a, b) => a.arrivalOrder.compareTo(b.arrivalOrder));
+      for (final extra in extras) {
+        ordered.add(extra);
+        _frozenCandidateOrder.add(extra.key);
+      }
+    }
+    return ordered;
+  }
+
+  bool get _hasBetterQualityOrder {
+    if (_candidatesByKey.length < 2) return false;
+    final hasAnyEntryReading = _candidatesByKey.values.any(
+      (c) => EntryQualityCache.recordOf(c.provider, c.mediaId) != null,
+    );
+    if (!hasAnyEntryReading) return false;
+    final current = _displayedCandidates;
+    final byQuality = _qualitySortedCandidates;
+    if (current.length != byQuality.length) return false;
+    for (var i = 0; i < current.length; i++) {
+      if (current[i].key != byQuality[i].key) return true;
+    }
+    return false;
+  }
+
+  void _resortByQuality() {
+    final reordered = _qualitySortedCandidates;
+    setState(() {
+      _frozenCandidateOrder = <String>[for (final c in reordered) c.key];
+      _orderFrozen = true;
+    });
+    if (_sourcesScrollController.hasClients &&
+        _sourcesScrollController.offset > 0) {
+      unawaited(
+        _sourcesScrollController.animateTo(
+          0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    }
   }
 
   _DetailSourceCandidate? get _selectedCandidate {
@@ -354,12 +516,16 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     } else {
       _searching = false;
       _searchedSources = _candidatesByKey.length;
-      _selectedKey = _sortedCandidates.first.key;
+      final initialSorted = _sortedCandidates;
+      _selectedKey = initialSorted.first.key;
+      _freezeCurrentOrder(initialSorted);
     }
     unawaited(_loadHistoryAndLibrary());
     unawaited(_loadPanAuthStatus());
     if (!seededFromHits) {
       unawaited(_startSearch());
+    } else {
+      unawaited(_preprobeCandidates());
     }
     final initial = _selectedCandidate;
     if (initial != null) {
@@ -395,6 +561,8 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     _searchEpoch++;
     _detailEpoch++;
     _candidateEpoch++;
+    _preprobeEpoch++;
+    _sourcesScrollController.dispose();
     super.dispose();
   }
 
@@ -670,6 +838,11 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       return;
     }
     final epoch = ++_searchEpoch;
+    _preprobeEpoch++;
+    if (bypassCache) {
+      _orderFrozen = false;
+      _frozenCandidateOrder = <String>[];
+    }
     if (mounted) {
       setState(() {
         _searching = true;
@@ -767,7 +940,12 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
           handleEvent(ev);
         }
         if (!_disposed && mounted && epoch == _searchEpoch) {
-          setState(() => _searching = false);
+          final settled = _sortedCandidates;
+          setState(() {
+            _searching = false;
+            _freezeCurrentOrder(settled);
+          });
+          unawaited(_preprobeCandidates());
         }
         return;
       }
@@ -803,8 +981,236 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       // Keep already collected candidates.
     } finally {
       if (!_disposed && mounted && epoch == _searchEpoch) {
-        setState(() => _searching = false);
+        final settled = _sortedCandidates;
+        setState(() {
+          _searching = false;
+          _freezeCurrentOrder(settled);
+        });
+        unawaited(_preprobeCandidates());
       }
+    }
+  }
+
+  static const int _preprobeConcurrency = 4;
+  static const int _preprobeMaxCandidates = 12;
+
+  bool _canPreprobeCandidate(_DetailSourceCandidate candidate) {
+    if (EntryQualityCache.recordOf(candidate.provider, candidate.mediaId) !=
+        null) {
+      return false;
+    }
+    final displayName = _displayNameFor(candidate);
+    if (sourcePanLabel(providerId: candidate.availabilityKey) != null ||
+        detectPanKindForSource(
+              candidate.availabilityKey,
+              providerName: displayName,
+            ) !=
+            null ||
+        detectPanKindForSource(candidate.provider, providerName: displayName) !=
+            null) {
+      return false;
+    }
+    if (_needsPanLogin(candidate, displayName)) return false;
+    final availStatus = SourceAvailabilityStore.of(
+      candidate.availabilityKey,
+    )?.status;
+    if (availStatus == SourceAvailabilityStatus.loginRequired ||
+        availStatus == SourceAvailabilityStatus.catalogOnly ||
+        availStatus == SourceAvailabilityStatus.demoReadonly ||
+        availStatus == SourceAvailabilityStatus.unavailable) {
+      return false;
+    }
+    if (hasWebOnlySourceHint([
+      displayName,
+      candidate.note,
+      ...candidate.rawItem.badges,
+      candidate.title,
+    ])) {
+      return false;
+    }
+    return true;
+  }
+
+  bool get _canRunBackgroundPreprobe {
+    final hasProbe =
+        // ignore: invalid_use_of_visible_for_testing_member
+        LineQualityBuilder.debugProbeRunner != null || SourinCore.isLoaded;
+    final hasDetail =
+        widget.resolver.detailRunner != null ||
+        // ignore: invalid_use_of_visible_for_testing_member
+        DoubanAutoPlayResolver.debugDetailRunner != null ||
+        SourinCore.isLoaded;
+    return hasProbe && hasDetail;
+  }
+
+  Future<void> _preprobeCandidates() async {
+    if (_disposed || !mounted) return;
+    if (!_canRunBackgroundPreprobe) return;
+    final epoch = ++_preprobeEpoch;
+    final targets = _displayedCandidates
+        .where(_canPreprobeCandidate)
+        .take(_preprobeMaxCandidates)
+        .toList(growable: false);
+    if (targets.isEmpty) return;
+
+    var cursor = 0;
+    final workerCount = math.min(_preprobeConcurrency, targets.length);
+    await Future.wait([
+      for (var i = 0; i < workerCount; i++)
+        () async {
+          while (!_disposed && mounted && epoch == _preprobeEpoch) {
+            final idx = cursor++;
+            if (idx >= targets.length) break;
+            final candidate = targets[idx];
+            await _preprobeSingleCandidate(candidate, epoch);
+          }
+        }(),
+    ]);
+  }
+
+  Future<void> _preprobeSingleCandidate(
+    _DetailSourceCandidate candidate,
+    int epoch,
+  ) async {
+    if (_disposed || !mounted || epoch != _preprobeEpoch) return;
+    if (EntryQualityCache.recordOf(candidate.provider, candidate.mediaId) !=
+        null) {
+      return;
+    }
+    try {
+      MediaDetail detail;
+      final cachedDetail = _detailCache[candidate.key];
+      if (cachedDetail != null) {
+        detail = cachedDetail;
+      } else {
+        detail = await widget.resolver.fetchDetail(
+          candidate.provider,
+          candidate.mediaId,
+        );
+        if (_disposed || !mounted || epoch != _preprobeEpoch) return;
+        _detailCache[candidate.key] = detail;
+      }
+
+      final lines = _buildLines(detail);
+      final extraLineEpisodes = <String, List<Episode>>{};
+      Episode? anchorEpisode;
+
+      if (lines.isNotEmpty) {
+        for (final line in lines.take(4)) {
+          final flag = _probeFlagForLine(candidate, detail, line);
+          var eps = _resolveInlineOrCachedEpisodes(candidate, detail, line);
+          if ((eps == null || eps.isEmpty) && line.sourceCode != null) {
+            final code = line.sourceCode!.trim();
+            if (code.isNotEmpty) {
+              try {
+                final fetched = await widget.resolver.fetchEpisodes(
+                  candidate.provider,
+                  candidate.mediaId,
+                  code,
+                );
+                if (_disposed || !mounted || epoch != _preprobeEpoch) return;
+                final nonEmpty = fetched
+                    .where((e) => e.id.trim().isNotEmpty)
+                    .toList(growable: false);
+                if (nonEmpty.isNotEmpty) {
+                  _episodesCache['${candidate.key}|$code'] = nonEmpty;
+                  eps = nonEmpty;
+                }
+              } catch (_) {
+                // Ignore individual line episode fetch error during preprobe.
+              }
+            }
+          }
+          if (eps != null && eps.isNotEmpty) {
+            if (flag.isNotEmpty) {
+              extraLineEpisodes[flag] = eps;
+            }
+            anchorEpisode ??= eps.first;
+          }
+        }
+      }
+
+      if (anchorEpisode == null) {
+        for (final ep in detail.episodes) {
+          if (ep.id.trim().isNotEmpty) {
+            anchorEpisode = ep;
+            break;
+          }
+        }
+      }
+      if (anchorEpisode == null) return;
+      if (_disposed || !mounted || epoch != _preprobeEpoch) return;
+
+      final snapshot = await LineQualityBuilder.probeSameEpisode(
+        provider: candidate.provider,
+        contentId: candidate.mediaId,
+        episodes: detail.episodes,
+        current: anchorEpisode,
+        extraLineEpisodes: extraLineEpisodes.isEmpty ? null : extraLineEpisodes,
+        timeout: const Duration(seconds: 6),
+      );
+      if (_disposed || !mounted || epoch != _preprobeEpoch) return;
+      _recordSnapshotQualityForCandidate(candidate, snapshot);
+    } catch (_) {
+      // Silently ignore preprobe errors.
+    }
+  }
+
+  void _recordSnapshotQualityForCandidate(
+    _DetailSourceCandidate candidate,
+    LineQualitySnapshot snapshot,
+  ) {
+    if (snapshot.readings.isEmpty) return;
+    var bestMeasuredHeight = 0;
+    int? bestLatencyMs;
+    var hasFailed = false;
+    int? failedLatencyMs;
+    for (final reading in snapshot.readings.values) {
+      if (reading.failed) {
+        hasFailed = true;
+        if (reading.latencyMs > 0 && reading.latencyMs < 0x7fffffff) {
+          failedLatencyMs = failedLatencyMs == null
+              ? reading.latencyMs
+              : math.min(failedLatencyMs, reading.latencyMs);
+        }
+        continue;
+      }
+      if (reading.height <= 0) continue;
+      final normalized = normalizeVideoHeight(height: reading.height);
+      if (normalized > bestMeasuredHeight ||
+          (normalized == bestMeasuredHeight &&
+              reading.latencyMs < (bestLatencyMs ?? 0x7fffffff))) {
+        bestMeasuredHeight = normalized;
+        if (reading.latencyMs > 0 && reading.latencyMs < 0x7fffffff) {
+          bestLatencyMs = reading.latencyMs;
+        }
+      }
+    }
+
+    var changed = false;
+    if (bestMeasuredHeight > 0) {
+      final entryUpdated = EntryQualityCache.recordMeasured(
+        candidate.provider,
+        candidate.mediaId,
+        height: bestMeasuredHeight,
+        latencyMs: bestLatencyMs,
+      );
+      final sourceUpdated = SourceQualityCache.recordMeasuredHeight(
+        candidate.availabilityKey,
+        height: bestMeasuredHeight,
+        latencyMs: bestLatencyMs,
+      );
+      changed = entryUpdated || sourceUpdated;
+    } else if (hasFailed &&
+        snapshot.readings.values.every((r) => r.failed)) {
+      changed = EntryQualityCache.recordFailed(
+        candidate.provider,
+        candidate.mediaId,
+        latencyMs: failedLatencyMs,
+      );
+    }
+    if (changed && !_disposed && mounted) {
+      setState(() {});
     }
   }
 
@@ -1126,30 +1532,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     final detail = _selectedDetail;
     if (candidate == null || detail == null) return;
 
-    var bestMeasuredHeight = 0;
-    int? bestLatencyMs;
-    for (final reading in snapshot.readings.values) {
-      if (reading.failed || reading.height <= 0) continue;
-      final normalized = normalizeVideoHeight(height: reading.height);
-      if (normalized > bestMeasuredHeight ||
-          (normalized == bestMeasuredHeight &&
-              reading.latencyMs < (bestLatencyMs ?? 0x7fffffff))) {
-        bestMeasuredHeight = normalized;
-        if (reading.latencyMs > 0 && reading.latencyMs < 0x7fffffff) {
-          bestLatencyMs = reading.latencyMs;
-        }
-      }
-    }
-    if (bestMeasuredHeight > 0) {
-      final updated = SourceQualityCache.recordMeasuredHeight(
-        candidate.availabilityKey,
-        height: bestMeasuredHeight,
-        latencyMs: bestLatencyMs,
-      );
-      if (updated && mounted) {
-        setState(() {});
-      }
-    }
+    _recordSnapshotQualityForCandidate(candidate, snapshot);
 
     if (_manualLinePickedKey != null) return;
     if (_lines.length < 2) return;
@@ -1557,11 +1940,14 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   String get _synopsis => (_selectedDetail?.description ?? '').trim();
 
   String _statusSubtitleFor(_DetailSourceCandidate candidate) {
-    final cachedQuality = SourceQualityCache.of(candidate.availabilityKey);
-    if (cachedQuality != null && !cachedQuality.available) {
+    final entryQuality = EntryQualityCache.recordOf(
+      candidate.provider,
+      candidate.mediaId,
+    );
+    if (entryQuality != null && !entryQuality.available) {
       return '无效';
     }
-    final qualityBadge = cachedQuality?.badgeLabel;
+    final qualityBadge = entryQuality?.badgeLabel;
     final avail = SourceAvailabilityStore.of(candidate.availabilityKey);
     if (avail != null) {
       if (avail.status == SourceAvailabilityStatus.available) {
@@ -2071,8 +2457,9 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     BuildContext context, {
     required ColorScheme colors,
   }) {
-    final candidates = _sortedCandidates;
+    final candidates = _displayedCandidates;
     final selectedKey = _selectedCandidate?.key;
+    final showResortButton = !_searching && _hasBetterQualityOrder;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2111,6 +2498,33 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                 ),
               ),
             ],
+            if (showResortButton) ...[
+              const Spacer(),
+              ui.TextButton(
+                key: const Key('work-detail-resort-by-quality'),
+                onPressed: _resortByQuality,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      AppIcons.high_quality,
+                      size: 15,
+                      color: colors.primary,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      '按画质排序',
+                      style: TextStyle(
+                        fontSize: FontSizes.cap,
+                        fontWeight: FontWeights.semibold,
+                        letterSpacing: 0,
+                        color: colors.primary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
         const SizedBox(height: Sp.x3),
@@ -2144,6 +2558,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
             height: 76,
             child: ListView.separated(
               key: const ValueKey<String>('work-detail-sources-list'),
+              controller: _sourcesScrollController,
               scrollDirection: Axis.horizontal,
               itemCount: candidates.length,
               separatorBuilder: (_, _) => const SizedBox(width: Sp.x2),
@@ -2182,7 +2597,12 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       child: InkWell(
         key: ValueKey<String>('work-detail-source-${candidate.availabilityKey}'),
         borderRadius: BorderRadius.circular(8),
-        onTap: () => unawaited(_selectCandidate(candidate)),
+        onTap: () {
+          if (!_orderFrozen) {
+            _freezeCurrentOrder();
+          }
+          unawaited(_selectCandidate(candidate));
+        },
         child: Container(
           constraints: const BoxConstraints(minWidth: 138, maxWidth: 230),
           padding: const EdgeInsets.symmetric(

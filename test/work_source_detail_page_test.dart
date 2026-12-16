@@ -43,6 +43,8 @@ void main() {
   setUp(() {
     SourceOriginRegistry.debugReset();
     SourceAvailabilityStore.clear();
+    SourceQualityCache.debugReset();
+    EntryQualityCache.debugReset();
     DoubanAutoPlayResolver.debugResetRunners();
     WorkSourceDetailPage.debugResetRunners();
     LineQualityBuilder.debugProbeRunner = null;
@@ -54,6 +56,8 @@ void main() {
     LineQualityBuilder.debugClearCache();
     WorkSourceDetailPage.debugResetRunners();
     DoubanAutoPlayResolver.debugResetRunners();
+    EntryQualityCache.debugReset();
+    SourceQualityCache.debugReset();
     SourceOriginRegistry.debugReset();
     SourceAvailabilityStore.clear();
   });
@@ -1135,6 +1139,222 @@ void main() {
     );
     expect(badge, findsOneWidget);
     expect(find.descendant(of: badge, matching: find.text('无效')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('12. 源级 4K 缓存不会跨影片误标当前卡片，未测出时展示条目原有备注', (
+    tester,
+  ) async {
+    // 源 A 在电影 1（id=movie-1）测出 4K，并写入源级与条目级缓存
+    SourceQualityCache.recordMeasuredHeight(
+      'csp-pangniu',
+      width: 3840,
+      height: 2160,
+    );
+    EntryQualityCache.recordMeasured(
+      'csp-pangniu',
+      'movie-1',
+      width: 3840,
+      height: 2160,
+    );
+
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async => MediaDetail(
+        id: '$provider:$id',
+        title: '哈尔的移动城堡',
+        episodes: const [Episode(id: 'ep-1', title: '正片', index: 1, flag: 'hd')],
+      ),
+    );
+
+    await tester.pumpWidget(
+      _host(
+        WorkSourceDetailPage(
+          item: const MediaItem(
+            id: 'csp-douban:howl',
+            provider: 'csp-douban',
+            title: '哈尔的移动城堡',
+          ),
+          initialHits: const [
+            (
+              provider: 'csp-pangniu',
+              providerName: '胖妞影视',
+              item: MediaItem(
+                id: 'csp-pangniu:movie-2',
+                title: '哈尔的移动城堡',
+                note: 'HD中字',
+              ),
+            ),
+          ],
+          resolver: resolver,
+          historyRunner: ({limit = 100}) async => const [],
+          favoritesRunner: () async => const [],
+          providerNameRunner: (id) async => '胖妞影视',
+          onPlayEpisode: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final card = find.byKey(
+      const ValueKey<String>('work-detail-source-csp-pangniu'),
+    );
+    expect(card, findsOneWidget);
+    // 电影 2 尚未实测，应展示条目原备注 HD中字，绝不误标为 4K
+    expect(find.descendant(of: card, matching: find.text('HD中字')), findsOneWidget);
+    expect(find.descendant(of: card, matching: find.text('4K')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('13. 进入详情页自动后台并发预探测非选中源，保持卡片顺序冻结并提供按画质排序按钮', (
+    tester,
+  ) async {
+    SourceAvailabilityStore.recordAll(const [
+      SourceAvailabilityResult(
+        id: 'src-first',
+        name: '一号源',
+        status: SourceAvailabilityStatus.available,
+        reachable: true,
+        latencyMs: 30,
+      ),
+      SourceAvailabilityResult(
+        id: 'src-second',
+        name: '二号源',
+        status: SourceAvailabilityStatus.available,
+        reachable: true,
+        latencyMs: 60,
+      ),
+      SourceAvailabilityResult(
+        id: 'src-third',
+        name: '三号源',
+        status: SourceAvailabilityStatus.available,
+        reachable: true,
+        latencyMs: 90,
+      ),
+    ]);
+
+    final probedProviders = <String>[];
+    final secondCompleter = Completer<Map<String, LineQualityReading>>();
+    final thirdCompleter = Completer<Map<String, LineQualityReading>>();
+
+    LineQualityBuilder.debugProbeRunner = (provider, contentId, lines) {
+      probedProviders.add('$provider:$contentId');
+      if (provider == 'src-first') {
+        return Future.value(const {
+          'main': (height: 720, declared: false, latencyMs: 40, failed: false),
+        });
+      }
+      if (provider == 'src-second') {
+        return secondCompleter.future;
+      }
+      if (provider == 'src-third') {
+        return thirdCompleter.future;
+      }
+      return Future.value(const {});
+    };
+
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async => MediaDetail(
+        id: '$provider:$id',
+        title: '星际穿越',
+        episodes: [
+          Episode(id: 'ep-$provider-1', title: '正片', index: 1, flag: 'main'),
+        ],
+      ),
+    );
+
+    await tester.pumpWidget(
+      _host(
+        WorkSourceDetailPage(
+          item: const MediaItem(
+            id: 'csp-douban:interstellar',
+            provider: 'csp-douban',
+            title: '星际穿越',
+          ),
+          initialHits: const [
+            (
+              provider: 'src-first',
+              providerName: '一号源',
+              item: MediaItem(id: 'src-first:1', title: '星际穿越', note: 'HD'),
+            ),
+            (
+              provider: 'src-second',
+              providerName: '二号源',
+              item: MediaItem(id: 'src-second:2', title: '星际穿越', note: 'HD'),
+            ),
+            (
+              provider: 'src-third',
+              providerName: '三号源',
+              item: MediaItem(id: 'src-third:3', title: '星际穿越', note: 'HD'),
+            ),
+          ],
+          resolver: resolver,
+          historyRunner: ({limit = 100}) async => const [],
+          favoritesRunner: () async => const [],
+          providerNameRunner: (id) async => id,
+          onPlayEpisode: (_) {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // 自动预探测已覆盖非选中源 src-second 与 src-third
+    expect(probedProviders, contains('src-second:2'));
+    expect(probedProviders, contains('src-third:3'));
+
+    double leftOf(String id) => tester
+        .getTopLeft(find.byKey(ValueKey<String>('work-detail-source-$id')))
+        .dx;
+
+    // 初始顺序：src-first -> src-second -> src-third
+    expect(leftOf('src-first'), lessThan(leftOf('src-second')));
+    expect(leftOf('src-second'), lessThan(leftOf('src-third')));
+
+    // 后台预探测完成：src-second 实测 4K，src-third 实测无效
+    secondCompleter.complete(const {
+      'main': (height: 2160, declared: false, latencyMs: 55, failed: false),
+    });
+    thirdCompleter.complete(const {
+      'main': (height: 0, declared: false, latencyMs: 120, failed: true),
+    });
+    await tester.pumpAndSettle();
+
+    // 原位刷新卡片徽章（720P / 4K / 无效）
+    final firstCard = find.byKey(
+      const ValueKey<String>('work-detail-source-src-first'),
+    );
+    final secondCard = find.byKey(
+      const ValueKey<String>('work-detail-source-src-second'),
+    );
+    final thirdCard = find.byKey(
+      const ValueKey<String>('work-detail-source-src-third'),
+    );
+    expect(
+      find.descendant(of: firstCard, matching: find.text('720P · 30ms')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: secondCard, matching: find.text('4K · 60ms')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: thirdCard, matching: find.text('无效')),
+      findsOneWidget,
+    );
+
+    // 顺序保持冻结不跳动：src-first 仍在 src-second 之前
+    expect(leftOf('src-first'), lessThan(leftOf('src-second')));
+    expect(leftOf('src-second'), lessThan(leftOf('src-third')));
+
+    // 右侧展示「按画质排序」按钮，点击后才将实测 4K 排到首位
+    final resortBtn = find.byKey(const Key('work-detail-resort-by-quality'));
+    expect(resortBtn, findsOneWidget);
+    await tester.tap(resortBtn);
+    await tester.pumpAndSettle();
+
+    expect(leftOf('src-second'), lessThan(leftOf('src-first')));
+    expect(leftOf('src-first'), lessThan(leftOf('src-third')));
+    expect(resortBtn, findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

@@ -34,6 +34,7 @@ void main() {
   setUp(() {
     UiPrefs.debugResetForTest();
     SourceQualityCache.debugReset();
+    EntryQualityCache.debugReset();
     SourceAvailabilityStore.clear();
     SourceOriginRegistry.debugReset();
     WorkCoverCache.debugClear();
@@ -53,6 +54,7 @@ void main() {
     WorkCoverCache.debugClear();
     SourceOriginRegistry.debugReset();
     SourceAvailabilityStore.clear();
+    EntryQualityCache.debugReset();
     SourceQualityCache.debugReset();
     UiPrefs.debugResetForTest();
   });
@@ -331,12 +333,13 @@ void main() {
       expect(leftOf('csp-normal'), lessThan(leftOf('csp-pan-baidu')));
       expect(leftOf('csp-pan-baidu'), lessThan(leftOf('csp-webonly')));
 
-      // 手动点击「普通影视源」后，LineQualityBuilder 探测出 4K 应反哺 SourceQualityCache
+      // 实测结果同步写入条目级与源级缓存
       await tester.tap(
         find.byKey(const ValueKey<String>('work-detail-source-csp-normal')),
       );
       await tester.pumpAndSettle();
       expect(SourceQualityCache.of('csp-normal')?.maxHeight, 2160);
+      expect(EntryQualityCache.recordOf('csp-normal', '3')?.maxHeight, 2160);
       expect(tester.takeException(), isNull);
     });
   });
@@ -510,6 +513,44 @@ void main() {
         works.single.hits.map((h) => h.provider).toList(),
         ['src-measured-4k', 'src-hint-4k', 'src-normal', 'src-web'],
       );
+    });
+  });
+
+  group('EntryQualityCache 条目级缓存隔离', () {
+    test('同源不同影片独立存储实测画质与无效态，不串台', () {
+      expect(
+        EntryQualityCache.recordMeasured(
+          'csp-pangniu',
+          'movie-1',
+          width: 3840,
+          height: 2160,
+          latencyMs: 50,
+        ),
+        isTrue,
+      );
+      expect(
+        EntryQualityCache.recordMeasured(
+          'csp-pangniu',
+          'movie-2',
+          width: 1280,
+          height: 720,
+          latencyMs: 80,
+        ),
+        isTrue,
+      );
+      expect(
+        EntryQualityCache.recordFailed(
+          'csp-pangniu',
+          'movie-3',
+          latencyMs: 120,
+        ),
+        isTrue,
+      );
+
+      expect(EntryQualityCache.recordOf('csp-pangniu', 'movie-1')?.badgeLabel, '4K');
+      expect(EntryQualityCache.recordOf('csp-pangniu', 'movie-2')?.badgeLabel, '720P');
+      expect(EntryQualityCache.recordOf('csp-pangniu', 'movie-3')?.badgeLabel, '无效');
+      expect(EntryQualityCache.recordOf('csp-pangniu', 'movie-4'), isNull);
     });
   });
 }

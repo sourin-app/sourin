@@ -138,7 +138,8 @@ import '../core/source_origin_display.dart'
         EntryQualityCache,
         SourceOriginRegistry,
         SourceQualityCache,
-        normalizeVideoHeight;
+        normalizeVideoHeight,
+        qualitySizeLabel;
 import '../core/sourin_api.dart';
 // ★ ②（2026-11-01）：候选「空 / 被摘」的留痕要读 `StreamPreparer` 的两个静态
 //   字段（它们**不在** `sourin_api.dart` 的导出链里 —— 那边只 export models.dart）。
@@ -822,14 +823,10 @@ String? formatVideoResolutionLabel({
   int? height,
   String? fallbackQuality,
 }) {
-  final w = width ?? 0;
-  final h = height ?? 0;
-  if (h >= 2160 || w >= 3840) return '4K';
-  if (h >= 1440 || w >= 2560) return '2K';
-  if (h >= 1080 || w >= 1920) return '1080P';
-  if (h >= 720 || w >= 1280) return '720P';
-  if (h >= 480 || w >= 854) return '480P';
-  if (h > 0) return '${h}P';
+  final size = qualitySizeLabel(
+    normalizeVideoHeight(width: width ?? 0, height: height ?? 0),
+  );
+  if (size != null) return size;
   final q = fallbackQuality?.trim();
   return (q != null && q.isNotEmpty) ? q : null;
 }
@@ -1266,6 +1263,32 @@ class PlayerPage extends StatefulWidget {
 ///    （我第一版塞进了 State 类内部，编译报
 ///     `Enums can't be declared inside classes`）。
 enum _LongPressKind { rewind, rateBoost }
+
+class IosPlayerDoubleTap {
+  double? _fraction;
+
+  void down(Offset local, double width) {
+    _fraction = width > 0 ? local.dx / width : null;
+  }
+
+  void cancel() => _fraction = null;
+
+  void confirm({
+    required VoidCallback toggle,
+    required ValueChanged<int> seek,
+  }) {
+    final fraction = _fraction;
+    cancel();
+    if (fraction == null || !PlayerGestures.doubleTapEnabled) return;
+    if (fraction >= 1 / 3 && fraction < 2 / 3) {
+      toggle();
+      return;
+    }
+    seek(
+      PlayerGestures.doubleTapStep(forward: fraction >= 2 / 3).inSeconds,
+    );
+  }
+}
 
 /// 四个方向键 —— `_onKey` 里判断"要不要让给选集面板"用
 ///
@@ -16934,6 +16957,11 @@ class _PlayerPageState extends State<PlayerPage>
   bool get _doubleTapEnabled =>
       PlayerGestures.doubleTapEnabledFor(isTouch: _isTouchGestureTarget);
 
+  final _iosDoubleTap = IosPlayerDoubleTap();
+
+  bool get _iosDoubleTapEnabled =>
+      Platform.isIOS && _doubleTapEnabled && !_anySheetOpen && !_sheetGuardHold;
+
   /// ★ 有没有任何浮层打开（task-42）
   ///
   /// # 为什么要这个判据
@@ -20672,7 +20700,7 @@ class _PlayerPageState extends State<PlayerPage>
              */
               /*
              * ══════════════════════════════════════════════════════════
-             * ★★★ 左/右两个**手势区域** —— 现在**只剩长按**（2026-09-25）
+             * ★★★ 触控端双击分区与左右长按（2026-09-25）
              * ══════════════════════════════════════════════════════════
              *
              * 用户先后说了三句，最后一句**推翻了前两句里的单击部分**：
@@ -20686,10 +20714,11 @@ class _PlayerPageState extends State<PlayerPage>
              * ①②合并出来的那张表，③把「单击」那一列**整列删掉**：
              *
              * ```text
-             *          单击                  长按
-             * 左半屏   （已删除）            连续快退（每步可配）
-             * 右半屏   （已删除）            倍速快进(可配)，松开恢复
-             * 整屏     播放/暂停  ← onTap     —
+             *          单击                  双击                     长按
+             * iOS 左   播放/暂停              1/3: 快退               连续快退
+             * iOS 中   播放/暂停              播放/暂停               按位置分区
+             * iOS 右   播放/暂停              1/3: 快进               倍速快进
+             * 其他触摸端 整屏播放/暂停        原左右快退/快进         按位置分区
              * ```
              *
              * # 为什么"区域"还留着
@@ -20708,6 +20737,14 @@ class _PlayerPageState extends State<PlayerPage>
              */
               onDoubleTapDown: _doubleTapEnabled
                   ? (d) {
+                      if (Platform.isIOS) {
+                        if (!_iosDoubleTapEnabled) return;
+                        _iosDoubleTap.down(
+                          d.localPosition,
+                          _gestureKey.currentContext?.size?.width ?? 0,
+                        );
+                        return;
+                      }
                       final w = MediaQuery.of(context).size.width;
                       final forward = d.localPosition.dx >= w / 2;
                       final secs = PlayerGestures.doubleTapSeconds;
@@ -20716,36 +20753,30 @@ class _PlayerPageState extends State<PlayerPage>
                   : null,
               /*
              * ══════════════════════════════════════════════════════════
-             * ★★★ 双击 = 进入/退出全屏（task-42，用户要求）
+             * ★★★ 桌面/TV 双击切全屏；iOS 双击按画面三等分处理
              * ══════════════════════════════════════════════════════════
              *
              * 用户原话：
              * > 然后播放页面要支持空格暂停/播放,enter 和 **双击** 进入/退出 全屏
              *
-             * # ★★ 为什么 PC 上**不需要**"中间/左右分区"
+             * # 桌面与触摸端分别处理
              * ```text
-             * 我原本担心与"双击左右快进快退"冲突。查了代码：
-             *   `_doubleTapEnabled` ⇒ `doubleTapEnabledFor(isTouch:)`
-             *   ⇒ ★ **PC/TV 恒 false**（那是 2026-09-24 用户明确要求的：
-             *      「pc端不应该双击左右侧快进快退」）
-             * ⇒ PC 上"双击"**本来就是个空档**（什么都不做）
-             * ⇒ 让给"全屏"**零冲突**，不需要分区。
+             * PC/TV 不启用双击跳转，桌面双击仍切换全屏。
+             * 触摸端遵循原有开关和步长；iOS 将画面中央用于播放/暂停。
              * ```
              *
-             * # 所以两个平台各走各的（**互斥**，这是关键）
-             * ```text
-             * PC/TV   ：onDoubleTap     = 全屏（本段）
-             * 触摸端   ：onDoubleTapDown = 左右快进快退（既有，不动 —— 尊重设置开关）
-             * ```
-             * ⚠️⚠️ **两者绝不能同时挂** ——
-             * `GestureDetector` 的 `onDoubleTap` 与 `onDoubleTapDown` 是
-             * **同一个 `DoubleTapGestureRecognizer` 上的两个回调**，
-             * 一次双击会把**两个都跑一遍**（与上面 L4565 记录的
-             * "onTap/onTapUp 同挂会都执行"是**同一个坑**）。
-             * ⇒ 用 `_isTouchGestureTarget` 三向分流，保证只有一个非 null。
+             * iOS 仅在第二次按下时记录位置，手势确认后再执行，避免拖动误触。
              */
+              onDoubleTapCancel: _iosDoubleTapEnabled
+                  ? _iosDoubleTap.cancel
+                  : null,
               onDoubleTap: _isTouchGestureTarget
-                  ? null
+                  ? _iosDoubleTapEnabled
+                      ? () => _iosDoubleTap.confirm(
+                          toggle: _togglePlay,
+                          seek: _seekBy,
+                        )
+                      : null
                   : () {
                       debugPrint('[PLAYER-KEY] 双击 ⇒ 切换全屏');
                       unawaited(_toggleFullscreen());

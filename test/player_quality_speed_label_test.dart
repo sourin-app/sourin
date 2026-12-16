@@ -12,6 +12,22 @@ void main() {
     expect(formatVideoResolutionLabel(width: 1280, height: 720), '720P');
     expect(formatVideoResolutionLabel(width: 854, height: 480), '480P');
     expect(formatVideoResolutionLabel(width: 640, height: 360), '360P');
+  });
+
+  test('top bar preserves measured heights below the shared HD threshold', () {
+    expect(
+      formatVideoResolutionLabel(width: 960, height: 540, fallbackQuality: 'HD'),
+      '540P',
+    );
+    expect(formatVideoResolutionLabel(width: 1024, height: 576), '576P');
+    expect(formatVideoResolutionLabel(width: 1199, height: 600), '600P');
+    expect(formatVideoResolutionLabel(width: 1200, height: 600), '720P');
+  });
+
+  test('top bar falls back only when dimensions yield no quality label', () {
+    expect(formatVideoResolutionLabel(height: 540), '540P');
+    expect(formatVideoResolutionLabel(width: 960, fallbackQuality: ' HD '), 'HD');
+    expect(formatVideoResolutionLabel(fallbackQuality: '  '), isNull);
     expect(formatVideoResolutionLabel(width: 0, height: 0), isNull);
     expect(
       formatVideoResolutionLabel(width: 0, height: 0, fallbackQuality: '蓝光'),

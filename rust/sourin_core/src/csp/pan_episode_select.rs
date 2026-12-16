@@ -462,6 +462,100 @@ pub(crate) fn share_page_payload(id: &str) -> String {
         .unwrap_or_else(|| id.split_once('\u{1}').map(|(_, tail)| tail).unwrap_or(id).to_string())
 }
 
+fn pan_short_label(kind: PanKind) -> &'static str {
+    match kind {
+        PanKind::Quark => "夸克",
+        PanKind::Uc => "UC",
+        PanKind::Baidu => "百度",
+        PanKind::Aliyun => "阿里",
+        PanKind::Xunlei => "迅雷",
+        _ => kind.display(),
+    }
+}
+
+/// 剥离同一分享展开后集名的公共目录前缀（仅在至少 2 集且剥离后均非空时生效）。
+fn strip_common_dir_prefix(episodes: &mut [CspEpisode]) {
+    if episodes.len() < 2 {
+        return;
+    }
+    loop {
+        let Some((first_dir, _)) = episodes[0].title.split_once('/') else {
+            break;
+        };
+        if first_dir.is_empty() {
+            break;
+        }
+        let prefix = format!("{first_dir}/");
+        let can_strip = episodes.iter().all(|ep| {
+            ep.title
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| !rest.is_empty())
+        });
+        if !can_strip {
+            break;
+        }
+        for ep in episodes.iter_mut() {
+            if let Some(rest) = ep.title.strip_prefix(&prefix) {
+                ep.title = rest.to_string();
+            }
+        }
+    }
+}
+
+/// 当同一作品包含多个网盘分享且原 `flag` 冲突时，为冲突组内各分享分配独立线路名。
+fn resolve_share_flags(
+    episodes: &[CspEpisode],
+    share_kinds: &std::collections::HashMap<usize, PanKind>,
+    dead_indices: &std::collections::HashSet<usize>,
+) -> std::collections::HashMap<usize, String> {
+    let mut alive_shares: Vec<(usize, PanKind, &str)> = Vec::new();
+    for (index, episode) in episodes.iter().enumerate() {
+        if dead_indices.contains(&index) {
+            continue;
+        }
+        if let Some(&kind) = share_kinds.get(&index) {
+            alive_shares.push((index, kind, episode.flag.as_str()));
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    if alive_shares.len() < 2 {
+        return out;
+    }
+
+    let mut groups: std::collections::HashMap<&str, Vec<(usize, PanKind)>> =
+        std::collections::HashMap::new();
+    for (index, kind, flag) in alive_shares {
+        groups.entry(flag).or_default().push((index, kind));
+    }
+
+    for (orig_flag, members) in groups {
+        let needs_split = members.len() >= 2 || orig_flag.trim().is_empty();
+        if !needs_split {
+            continue;
+        }
+        let mut kind_totals: std::collections::HashMap<&'static str, usize> =
+            std::collections::HashMap::new();
+        for &(_, kind) in &members {
+            *kind_totals.entry(pan_short_label(kind)).or_insert(0) += 1;
+        }
+        let mut kind_seen: std::collections::HashMap<&'static str, usize> =
+            std::collections::HashMap::new();
+        for (index, kind) in members {
+            let short = pan_short_label(kind);
+            let total = kind_totals[short];
+            let label = if total == 1 {
+                short.to_string()
+            } else {
+                let seq = kind_seen.entry(short).or_insert(0);
+                *seq += 1;
+                format!("{short} {seq}")
+            };
+            out.insert(index, label);
+        }
+    }
+    out
+}
+
 /// 只展开本来把整份分享当一集的线路。真实文件 id/媒体直链保持原样。
 pub async fn expand_detail(detail: CspDetail) -> CspDetail {
     expand_detail_with_routing(detail, None).await
@@ -488,10 +582,12 @@ pub(crate) async fn expand_detail_with_options(
     let mut join = tokio::task::JoinSet::new();
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
     let mut shares = std::collections::HashMap::<String, Vec<usize>>::new();
+    let mut share_kinds = std::collections::HashMap::<usize, PanKind>::new();
     for (index, episode) in detail.episodes.iter().enumerate() {
         let url = share_page_payload(&episode.id);
         let share = crate::pan::parse_share(&url);
         if !matches!(share.kind, PanKind::Quark | PanKind::Uc | PanKind::Xunlei | PanKind::Baidu | PanKind::Aliyun) || share.share_id.is_empty() { continue; }
+        share_kinds.insert(index, share.kind);
         shares.entry(url).or_default().push(index);
     }
     if shares.is_empty() {
@@ -531,10 +627,10 @@ pub(crate) async fn expand_detail_with_options(
         match done {
             Ok((indexes, Ok(episodes))) => {
                 if episodes.is_empty() { continue; }
+                let mut cleaned = episodes;
+                strip_common_dir_prefix(&mut cleaned);
                 for index in indexes {
-                    let mut episodes = episodes.clone();
-                    for episode in &mut episodes { episode.flag = detail.episodes[index].flag.clone(); }
-                    expanded.insert(index, episodes);
+                    expanded.insert(index, cleaned.clone());
                 }
             }
             Ok((indexes, Err(ShareExpandFailure::Dead(reason)))) => {
@@ -550,18 +646,34 @@ pub(crate) async fn expand_detail_with_options(
             Err(_) => crate::applog::write_file_log("PAN", "分享文件展开任务异常，保留待检查的分享入口"),
         }
     }
+    let resolved_flags = if expanded.len() >= 2 {
+        resolve_share_flags(&detail.episodes, &share_kinds, &dead_indices)
+    } else {
+        std::collections::HashMap::new()
+    };
     let mut episodes = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for (index, episode) in detail.episodes.iter().enumerate() {
         if dead_indices.contains(&index) {
             continue;
         }
-        if let Some(list) = expanded.remove(&index) {
+        let target_flag = resolved_flags
+            .get(&index)
+            .cloned()
+            .unwrap_or_else(|| episode.flag.clone());
+        if let Some(mut list) = expanded.remove(&index) {
+            for ep in &mut list {
+                ep.flag = target_flag.clone();
+            }
             for ep in list {
                 if seen.insert((ep.flag.clone(), ep.id.clone())) { episodes.push(ep); }
             }
-        } else if seen.insert((episode.flag.clone(), episode.id.clone())) {
-            episodes.push(episode.clone());
+        } else {
+            let mut retained = episode.clone();
+            retained.flag = target_flag;
+            if seen.insert((retained.flag.clone(), retained.id.clone())) {
+                episodes.push(retained);
+            }
         }
     }
     if !dead_indices.is_empty() && episodes.is_empty() {
@@ -818,6 +930,189 @@ mod tests {
         assert!(dropped.detail.episodes.is_empty());
         assert_eq!(dropped.dropped_dead_count, 1);
         assert!(dropped.all_dead_reason.as_deref().is_some_and(|r| r.contains("无效")));
+
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[test]
+    fn strip_common_dir_prefix_removes_shared_folders_only() {
+        let mut single_level = vec![
+            CspEpisode { id: "1".into(), title: "少年歌行/第01集.mp4".into(), flag: "夸克".into() },
+            CspEpisode { id: "2".into(), title: "少年歌行/第02集.mp4".into(), flag: "夸克".into() },
+        ];
+        strip_common_dir_prefix(&mut single_level);
+        assert_eq!(
+            single_level.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(),
+            vec!["第01集.mp4", "第02集.mp4"]
+        );
+
+        let mut nested = vec![
+            CspEpisode { id: "1".into(), title: "剧集/第一季/E01.mkv".into(), flag: "夸克".into() },
+            CspEpisode { id: "2".into(), title: "剧集/第一季/E02.mkv".into(), flag: "夸克".into() },
+        ];
+        strip_common_dir_prefix(&mut nested);
+        assert_eq!(
+            nested.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(),
+            vec!["E01.mkv", "E02.mkv"]
+        );
+
+        let mut mixed_dirs = vec![
+            CspEpisode { id: "1".into(), title: "第一季/E01.mkv".into(), flag: "夸克".into() },
+            CspEpisode { id: "2".into(), title: "第二季/E02.mkv".into(), flag: "夸克".into() },
+        ];
+        strip_common_dir_prefix(&mut mixed_dirs);
+        assert_eq!(
+            mixed_dirs.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(),
+            vec!["第一季/E01.mkv", "第二季/E02.mkv"]
+        );
+
+        let mut single_ep = vec![
+            CspEpisode { id: "1".into(), title: "电影/正片.mp4".into(), flag: "夸克".into() },
+        ];
+        strip_common_dir_prefix(&mut single_ep);
+        assert_eq!(single_ep[0].title, "电影/正片.mp4");
+    }
+
+    #[test]
+    fn resolve_share_flags_splits_conflicting_shares_and_numbers_same_kind() {
+        // 1 夸克 + 1 UC 共用 "默认" -> "夸克" / "UC"
+        let eps_pair = vec![
+            CspEpisode { id: "https://pan.quark.cn/s/q1".into(), title: "q1".into(), flag: "默认".into() },
+            CspEpisode { id: "https://drive.uc.cn/s/u1".into(), title: "u1".into(), flag: "默认".into() },
+        ];
+        let kinds_pair = std::collections::HashMap::from([(0, PanKind::Quark), (1, PanKind::Uc)]);
+        let flags_pair = resolve_share_flags(&eps_pair, &kinds_pair, &std::collections::HashSet::new());
+        assert_eq!(flags_pair.get(&0).map(String::as_str), Some("夸克"));
+        assert_eq!(flags_pair.get(&1).map(String::as_str), Some("UC"));
+
+        // 2 夸克 + 1 UC 共用 "默认" -> "夸克 1" / "夸克 2" / "UC"
+        let eps_multi = vec![
+            CspEpisode { id: "https://pan.quark.cn/s/q1".into(), title: "q1".into(), flag: "默认".into() },
+            CspEpisode { id: "https://pan.quark.cn/s/q2".into(), title: "q2".into(), flag: "默认".into() },
+            CspEpisode { id: "https://drive.uc.cn/s/u1".into(), title: "u1".into(), flag: "默认".into() },
+        ];
+        let kinds_multi = std::collections::HashMap::from([
+            (0, PanKind::Quark),
+            (1, PanKind::Quark),
+            (2, PanKind::Uc),
+        ]);
+        let flags_multi = resolve_share_flags(&eps_multi, &kinds_multi, &std::collections::HashSet::new());
+        assert_eq!(flags_multi.get(&0).map(String::as_str), Some("夸克 1"));
+        assert_eq!(flags_multi.get(&1).map(String::as_str), Some("夸克 2"));
+        assert_eq!(flags_multi.get(&2).map(String::as_str), Some("UC"));
+
+        // 原 flag 均唯一且非空 -> 保持原样
+        let eps_distinct = vec![
+            CspEpisode { id: "https://pan.quark.cn/s/q1".into(), title: "q1".into(), flag: "线路A".into() },
+            CspEpisode { id: "https://drive.uc.cn/s/u1".into(), title: "u1".into(), flag: "线路B".into() },
+        ];
+        let flags_distinct = resolve_share_flags(&eps_distinct, &kinds_pair, &std::collections::HashSet::new());
+        assert!(flags_distinct.is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn expand_detail_splits_conflicting_quark_and_uc_flags_and_strips_common_dir() {
+        use axum::response::IntoResponse;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(|req: axum::extract::Request| async move {
+                let path = req.uri().path().to_string();
+                let query = req.uri().query().unwrap_or("").to_string();
+                if path.contains("/page/") {
+                    return "share page".into_response();
+                }
+                if path.contains("/token") {
+                    let body = axum::body::to_bytes(req.into_body(), 4096).await.unwrap();
+                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                    let id = v["pwd_id"].as_str().unwrap_or("");
+                    return format!(r#"{{"status":200,"code":0,"data":{{"stoken":"st-{id}"}}}}"#).into_response();
+                }
+                if path.contains("/detail") {
+                    if query.contains("pwd_id=q1") || query.contains("pwd_id=q2") {
+                        let prefix = if query.contains("pwd_id=q1") { "q1" } else { "q2" };
+                        if query.contains("pdir_fid=0") {
+                            return format!(
+                                r#"{{"status":200,"code":0,"data":{{"list":[{{"fid":"dir-{prefix}","file_name":"少年歌行","dir":true,"file_type":0,"size":0}}]}}}}"#
+                            ).into_response();
+                        }
+                        return format!(
+                            r#"{{"status":200,"code":0,"data":{{"list":[
+                                {{"fid":"{prefix}-f1","file_name":"第01集.mp4","dir":false,"file_type":1,"size":1024}},
+                                {{"fid":"{prefix}-f2","file_name":"第02集.mp4","dir":false,"file_type":1,"size":2048}}
+                            ]}}}}"#
+                        ).into_response();
+                    }
+                    if query.contains("pwd_id=u1") {
+                        return r#"{"status":200,"code":0,"data":{"list":[
+                            {"fid":"u1-f1","file_name":"第01集.mp4","dir":false,"file_type":1,"size":1024},
+                            {"fid":"u1-f2","file_name":"第02集.mp4","dir":false,"file_type":1,"size":2048}
+                        ]}}"#.into_response();
+                    }
+                }
+                axum::http::StatusCode::NOT_FOUND.into_response()
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let checker = Box::leak(Box::new(PanChecker::with_endpoints(
+            crate::pan_check::PanEndpoints {
+                quark_page: format!("{base}/q/page"),
+                quark_token: format!("{base}/q/token"),
+                quark_detail: format!("{base}/q/detail"),
+                uc_page: format!("{base}/u/page"),
+                uc_token: format!("{base}/u/token"),
+                uc_detail: format!("{base}/u/detail"),
+                ..Default::default()
+            },
+        )));
+        let _guard = crate::pan_check::override_global_checker_for_tests(checker);
+        let _bases = crate::csp::pan_drive::debug_override_api_bases(vec![
+            ("drive-pc.quark.cn".into(), base.clone()),
+            ("pc-api.uc.cn".into(), base.clone()),
+        ]);
+
+        // 验证同分享 1 夸克 + 1 UC 拆成 "夸克" / "UC"，且夸克子目录前缀 "少年歌行/" 被剥离
+        let detail_pair = CspDetail {
+            id: "s1".into(),
+            title: "少年歌行".into(),
+            episodes: vec![
+                CspEpisode { id: "https://pan.quark.cn/s/q1".into(), title: "分享1".into(), flag: "默认".into() },
+                CspEpisode { id: "https://drive.uc.cn/s/u1".into(), title: "分享2".into(), flag: "默认".into() },
+            ],
+            ..Default::default()
+        };
+        let out_pair = expand_detail_with_budget(detail_pair, None, std::time::Duration::from_secs(5)).await;
+        let got_pair: Vec<(&str, &str)> = out_pair
+            .episodes
+            .iter()
+            .map(|e| (e.flag.as_str(), e.title.as_str()))
+            .collect();
+        assert_eq!(
+            got_pair,
+            vec![
+                ("夸克", "第01集.mp4"),
+                ("夸克", "第02集.mp4"),
+                ("UC", "第01集.mp4"),
+                ("UC", "第02集.mp4"),
+            ]
+        );
+
+        // 验证 2 夸克 + 1 UC 拆成 "夸克 1" / "夸克 2" / "UC"
+        let detail_multi = CspDetail {
+            id: "s2".into(),
+            title: "少年歌行".into(),
+            episodes: vec![
+                CspEpisode { id: "https://pan.quark.cn/s/q1".into(), title: "分享1".into(), flag: "默认".into() },
+                CspEpisode { id: "https://pan.quark.cn/s/q2".into(), title: "分享2".into(), flag: "默认".into() },
+                CspEpisode { id: "https://drive.uc.cn/s/u1".into(), title: "分享3".into(), flag: "默认".into() },
+            ],
+            ..Default::default()
+        };
+        let out_multi = expand_detail_with_budget(detail_multi, None, std::time::Duration::from_secs(5)).await;
+        let flags_multi: Vec<&str> = out_multi.episodes.iter().map(|e| e.flag.as_str()).collect();
+        assert_eq!(flags_multi, vec!["夸克 1", "夸克 1", "夸克 2", "夸克 2", "UC", "UC"]);
 
         server.abort();
         let _ = server.await;

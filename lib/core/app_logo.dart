@@ -4,7 +4,6 @@ import 'ui_prefs.dart';
 
 enum AppLogoStyle {
   orbit('01-orbit', '源环'),
-  frames('02-frames', '叠映'),
   current('03-current', '流光'),
   screen('04-screen', '映窗');
 

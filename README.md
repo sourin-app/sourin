@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/logos/01-orbit.png" width="112" alt="源影 Sourin Logo" />
+
 # 源影 · Flutter
 
 **跨端视频聚合客户端 —— Flutter 重写版**

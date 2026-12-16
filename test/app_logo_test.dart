@@ -56,7 +56,7 @@ void main() {
                 as AssetImage)
             .assetName;
     expect(renderedAsset(), 'assets/logos/01-orbit.png');
-    for (final id in ['02-frames', '03-current', '04-screen', '01-orbit']) {
+    for (final id in ['03-current', '04-screen', '01-orbit']) {
       await tester.tap(find.byKey(ValueKey('app-logo-$id')));
       // Flush before fake time advances the debounce into an async disk write.
       await tester.runAsync(() => UiPrefs.flush());

@@ -1016,11 +1016,16 @@ impl MediaProvider for CspProvider {
                             if plays.iter().any(|p| is_pan_share_url(&p.url)) {
                                 return ProbeCandidateOutcome::Unsupported;
                             }
+                            let has_web_page = plays.iter().any(|p| is_unparsed_web_page_url(p.url.trim()));
                             let Some(play) = plays.into_iter().find(|p| {
                                 let trimmed = p.url.trim();
                                 !trimmed.is_empty() && !is_unparsed_web_page_url(trimmed)
                             }) else {
-                                return ProbeCandidateOutcome::Failed;
+                                return if has_web_page {
+                                    ProbeCandidateOutcome::Unsupported
+                                } else {
+                                    ProbeCandidateOutcome::Failed
+                                };
                             };
                             (play.url, play.headers)
                         }
@@ -1030,10 +1035,10 @@ impl MediaProvider for CspProvider {
             },
         };
         let trimmed = url.trim();
-        if trimmed.is_empty() || is_unparsed_web_page_url(trimmed) {
+        if trimmed.is_empty() {
             return ProbeCandidateOutcome::Failed;
         }
-        if is_pan_share_url(trimmed) {
+        if is_unparsed_web_page_url(trimmed) || is_pan_share_url(trimmed) {
             return ProbeCandidateOutcome::Unsupported;
         }
         let kind = if crate::hls_facts::looks_like_hls_url(trimmed) {
@@ -2360,5 +2365,121 @@ mod tests {
         assert_eq!(res3[0].url, fallback_url);
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn probe_candidate_outcome_treats_unparsed_web_urls_as_unsupported_and_play_errors_as_failed() {
+        use crate::provider::ProbeCandidateOutcome;
+
+        enum PlayResponse {
+            Plays(Vec<crate::csp::CspPlay>),
+            Err(&'static str),
+        }
+
+        struct ProbeFixtureSite {
+            play_resp: PlayResponse,
+            probe_resp: Option<std::result::Result<crate::csp::CspPlay, &'static str>>,
+        }
+
+        #[async_trait]
+        impl CspSite for ProbeFixtureSite {
+            fn class(&self) -> &'static str { "ProbeFixture" }
+            fn supports_search(&self) -> bool { false }
+            async fn home(&self, _: &str) -> std::result::Result<crate::csp::CspHome, String> { unreachable!() }
+            async fn list(&self, _: &str, _: u32, _: &str) -> std::result::Result<CspList, String> { unreachable!() }
+            async fn search(&self, _: &str, _: u32, _: &str) -> std::result::Result<CspList, String> { unreachable!() }
+            async fn detail(&self, _: &str, _: &str) -> std::result::Result<crate::csp::CspDetail, String> { unreachable!() }
+            async fn play(&self, _: &str, _: &str, _: &str) -> std::result::Result<Vec<crate::csp::CspPlay>, String> {
+                match &self.play_resp {
+                    PlayResponse::Plays(plays) => Ok(plays.clone()),
+                    PlayResponse::Err(msg) => Err((*msg).to_string()),
+                }
+            }
+            async fn probe_play_result(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+            ) -> Option<std::result::Result<crate::csp::CspPlay, String>> {
+                self.probe_resp.as_ref().map(|r| match r {
+                    Ok(p) => Ok(p.clone()),
+                    Err(msg) => Err((*msg).to_string()),
+                })
+            }
+        }
+
+        let id = MediaId::new("probe-fixture", "1");
+        let ep = Episode {
+            id: "line|0|https://v.qq.com/x/cover/abc.html".into(),
+            flag: "qq".into(),
+            title: "第1集".into(),
+            player_id: None,
+            order: 1,
+        };
+
+        // 1) play() returns only unparsed web page URL -> Unsupported (not Failed)
+        let web_only_play = CspProvider::for_test(
+            "probe-fixture",
+            Arc::new(ProbeFixtureSite {
+                play_resp: PlayResponse::Plays(vec![crate::csp::CspPlay {
+                    url: "https://v.qq.com/x/cover/abc.html".into(),
+                    headers: vec![],
+                    label: None,
+                }]),
+                probe_resp: None,
+            }),
+            "",
+        );
+        assert!(matches!(
+            web_only_play.probe_candidate_outcome(&id, &ep).await,
+            ProbeCandidateOutcome::Unsupported
+        ));
+
+        // 2) probe_play_result() returns unparsed web page URL -> Unsupported (not Failed)
+        let web_only_probe = CspProvider::for_test(
+            "probe-fixture",
+            Arc::new(ProbeFixtureSite {
+                play_resp: PlayResponse::Plays(vec![]),
+                probe_resp: Some(Ok(crate::csp::CspPlay {
+                    url: "https://v.qq.com/x/cover/abc.html".into(),
+                    headers: vec![],
+                    label: None,
+                })),
+            }),
+            "",
+        );
+        assert!(matches!(
+            web_only_probe.probe_candidate_outcome(&id, &ep).await,
+            ProbeCandidateOutcome::Unsupported
+        ));
+
+        // 3) site.play() returns Err -> Failed
+        let play_err = CspProvider::for_test(
+            "probe-fixture",
+            Arc::new(ProbeFixtureSite {
+                play_resp: PlayResponse::Err("PLATFORM_NOT_ALLOWED"),
+                probe_resp: None,
+            }),
+            "",
+        );
+        assert!(matches!(
+            play_err.probe_candidate_outcome(&id, &ep).await,
+            ProbeCandidateOutcome::Failed
+        ));
+
+        // 4) site.play() returns empty list -> Failed
+        let play_empty = CspProvider::for_test(
+            "probe-fixture",
+            Arc::new(ProbeFixtureSite {
+                play_resp: PlayResponse::Plays(vec![]),
+                probe_resp: None,
+            }),
+            "",
+        );
+        assert!(matches!(
+            play_empty.probe_candidate_outcome(&id, &ep).await,
+            ProbeCandidateOutcome::Failed
+        ));
     }
 }

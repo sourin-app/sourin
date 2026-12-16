@@ -67,7 +67,16 @@ async fn respond(State(hits): State<Hits>, req: Request<Body>) -> Response {
         "/widescreen-master" => b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900,RESOLUTION=3840x1600\nhi.m3u8\n".to_vec(),
         "/encrypted-master" => b"#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"key\"\n#EXT-X-STREAM-INF:BANDWIDTH=900,RESOLUTION=3840x1608\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\nencrypted_child.m3u8\n".to_vec(),
         "/widescreen.mp4" => [atom(b"ftyp", b"isom"), movie_with_size(3840, 1600), atom(b"mdat", &vec![1; 64])].concat(),
+        "/err400" => return response.status(400).body(Body::empty()).unwrap(),
+        "/err403" => return response.status(403).body(Body::empty()).unwrap(),
+        "/err405" => return response.status(405).body(Body::empty()).unwrap(),
+        "/err410" => return response.status(410).body(Body::empty()).unwrap(),
+        "/err416" => return response.status(416).body(Body::empty()).unwrap(),
+        "/err429" => return response.status(429).body(Body::empty()).unwrap(),
         "/err500" => return response.status(500).body(Body::empty()).unwrap(),
+        "/err502" => return response.status(502).body(Body::empty()).unwrap(),
+        "/err503" => return response.status(503).body(Body::empty()).unwrap(),
+        "/err504" => return response.status(504).body(Body::empty()).unwrap(),
         "/missing" => b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000,NAME=4K\n2160p.m3u8\n".to_vec(),
         "/invalid" => b"#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=badx1080\nx\n".to_vec(),
         "/remote" => REMOTE.as_bytes().to_vec(),
@@ -242,10 +251,28 @@ async fn widescreen_and_encrypted_master_and_failure_semantics() {
     assert_eq!(probe(&proxy, &candidate("widescreen-master")).await, Some((2160, true)));
     assert_eq!(probe(&proxy, &candidate("encrypted-master")).await, Some((2160, true)));
     assert_eq!(probe(&proxy, &candidate("widescreen.mp4")).await, Some((2160, false)));
-    assert_eq!(probe_outcome(&proxy, &candidate("err500")).await, ProbeOutcome::Failed);
-    assert_eq!(probe_outcome(&proxy, &candidate("not-found")).await, ProbeOutcome::Failed);
-    assert_eq!(probe_outcome(&proxy, &candidate("encrypted")).await, ProbeOutcome::Unknown);
+    // Definite dead statuses mark Failed; ambiguous/anti-leech/HTML responses remain Unknown.
+    for dead in ["not-found", "err410", "err502", "err503", "err504"] {
+        assert_eq!(probe_outcome(&proxy, &candidate(dead)).await, ProbeOutcome::Failed, "{dead}");
+    }
+    for unknown in ["err400", "err403", "err405", "err416", "err429", "err500", "html", "encrypted"] {
+        assert_eq!(probe_outcome(&proxy, &candidate(unknown)).await, ProbeOutcome::Unknown, "{unknown}");
+    }
     // encrypted-master must not fetch encrypted_child.m3u8
     let seen = hits.lock().unwrap();
     assert!(!seen.iter().any(|(u, _)| u.contains("encrypted_child.m3u8")));
+
+    // Connection refused must be marked Failed.
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = closed.local_addr().unwrap();
+    drop(closed);
+    let dead_store = Arc::new(ProxyStore::new());
+    dead_store.set(GLOBAL_PROXY, ProxyConfig {
+        mode: ProxyMode::Custom,
+        url: Some(format!("http://{closed_addr}")),
+        scope: ProxyScope::All,
+        ..ProxyConfig::default()
+    }).unwrap();
+    let dead_proxy = StreamProxy::with_proxy_store(dead_store);
+    assert_eq!(probe_outcome(&dead_proxy, &candidate("front.mp4")).await, ProbeOutcome::Failed);
 }

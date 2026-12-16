@@ -84,11 +84,11 @@ async fn run_with_item_timeout(
                         flag,
                         Quality { height, declared, latency_ms, failed: false },
                     )),
-                    Ok(Some(crate::media_resolution::ProbeOutcome::Failed)) | Err(_) => Some((
+                    Ok(Some(crate::media_resolution::ProbeOutcome::Failed)) => Some((
                         flag,
                         Quality { height: 0, declared: false, latency_ms, failed: true },
                     )),
-                    Ok(Some(crate::media_resolution::ProbeOutcome::Unknown)) | Ok(None) => None,
+                    Ok(Some(crate::media_resolution::ProbeOutcome::Unknown)) | Ok(None) | Err(_) => None,
                 }
             });
         }
@@ -205,5 +205,56 @@ mod tests {
         let fail_json = serde_json::to_value(&result["dead.m3u8"]).unwrap();
         assert_eq!(fail_json["failed"], serde_json::json!(true));
         assert_eq!(fail_json["height"], serde_json::json!(0));
+    }
+
+    #[tokio::test]
+    async fn item_timeout_is_treated_as_unknown_not_failed() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = Router::new().fallback(|req: Request| async move {
+            match req.uri().path() {
+                "/ok.m3u8" => axum::response::Response::builder()
+                    .status(200)
+                    .body(axum::body::Body::from(
+                        "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1920x1080,BANDWIDTH=1000\na.m3u8\n",
+                    ))
+                    .unwrap(),
+                "/dead.m3u8" => axum::response::Response::builder()
+                    .status(404)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+                _ => {
+                    std::future::pending::<()>().await;
+                    unreachable!()
+                }
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let store = Arc::new(ProxyStore::new());
+        store.set(GLOBAL_PROXY, ProxyConfig {
+            mode: ProxyMode::Custom, scope: ProxyScope::All,
+            url: Some(format!("http://{address}")), ..Default::default()
+        }).unwrap();
+        let proxy = Arc::new(StreamProxy::with_proxy_store(store));
+        let registry = Arc::new(Registry::new());
+        registry.register(Arc::new(TvboxAppleCmsProvider::new("cms", "cms", "http://cms.invalid", vec![]).unwrap()));
+        let id = MediaId::new("cms", "789");
+        let episodes: Vec<_> = ["ok.m3u8", "dead.m3u8", "slow.m3u8"]
+            .into_iter().map(|name| Episode {
+                id: format!("http://media.invalid/{name}"), flag: name.into(), title: "1".into(),
+                player_id: None, order: 1,
+            }).collect();
+        let result = run_with_item_timeout(
+            registry,
+            proxy,
+            id,
+            episodes,
+            Duration::from_millis(120),
+            Instant::now() + Duration::from_secs(2),
+        ).await;
+        assert_eq!(result["ok.m3u8"].height, 1080);
+        assert!(!result["ok.m3u8"].failed);
+        assert!(result["dead.m3u8"].failed);
+        assert!(!result.contains_key("slow.m3u8"));
     }
 }

@@ -72,7 +72,9 @@ async fn read_range_with_client(
         .await
     {
         Ok(resp) => resp,
-        Err(_) => return ReadResult::Failed,
+        Err(err) if err.is_timeout() => return ReadResult::Ignored,
+        Err(err) if err.is_connect() => return ReadResult::Failed,
+        Err(_) => return ReadResult::Ignored,
     };
     let url = response.url().clone();
     let response_headers = response.headers();
@@ -80,8 +82,18 @@ async fn read_range_with_client(
         return ReadResult::Ignored;
     }
     let status = response.status();
-    if status.is_client_error() || status.is_server_error() {
+    if matches!(
+        status,
+        StatusCode::NOT_FOUND
+            | StatusCode::GONE
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT
+    ) {
         return ReadResult::Failed;
+    }
+    if status.is_client_error() || status.is_server_error() {
+        return ReadResult::Ignored;
     }
     if response_headers
         .get(header::CONTENT_ENCODING)
@@ -95,7 +107,7 @@ async fn read_range_with_client(
         .unwrap_or("")
         .to_ascii_lowercase();
     if mime.contains("html") || mime.contains("json") || mime.contains("xml") {
-        return ReadResult::Failed;
+        return ReadResult::Ignored;
     }
     let length = response.content_length();
     let (range_total, expected) = match status {
@@ -126,7 +138,7 @@ async fn read_range_with_client(
         match response.chunk().await {
             Ok(Some(chunk)) => bytes.extend_from_slice(&chunk[..chunk.len().min(limit - bytes.len())]),
             Ok(None) => break,
-            Err(_) => return ReadResult::Failed,
+            Err(_) => return ReadResult::Ignored,
         }
     }
     if bytes.is_empty() || expected.is_some_and(|n| bytes.len() as u64 != n.min(limit as u64)) {

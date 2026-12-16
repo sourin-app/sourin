@@ -376,6 +376,7 @@ struct OperationTransport {
     baidu_client: reqwest::Client,
     drive_client: reqwest::Client,
     xunlei_client: reqwest::Client,
+    aliyun_client: reqwest::Client,
 }
 
 struct Shared {
@@ -489,13 +490,17 @@ impl PanChecker {
                     crate::csp::pan_xunlei_play::http_client_builder())
                     .map_err(|_| "网盘文件网络策略不可用".to_string())?
                     .build().map_err(|_| "网盘文件 HTTP 客户端初始化失败".to_string())?;
-                Ok((client, baidu_client, drive_client, xunlei_client))
+                let aliyun_client = proxy.client_builder_for(provider,
+                    crate::csp::pan_ali_play::http_client_builder())
+                    .map_err(|_| "网盘文件网络策略不可用".to_string())?
+                    .build().map_err(|_| "阿里云盘 HTTP 客户端初始化失败".to_string())?;
+                Ok((client, baidu_client, drive_client, xunlei_client, aliyun_client))
             })();
             if !namespace.is_current() {
                 continue;
             }
-            let (client, baidu_client, drive_client, xunlei_client) = clients?;
-            let transport = Arc::new(OperationTransport { namespace, client, baidu_client, drive_client, xunlei_client });
+            let (client, baidu_client, drive_client, xunlei_client, aliyun_client) = clients?;
+            let transport = Arc::new(OperationTransport { namespace, client, baidu_client, drive_client, xunlei_client, aliyun_client });
             if let Ok(mut cached) = self.shared.transport.lock() {
                 *cached = Some(transport.clone());
             }
@@ -517,6 +522,9 @@ impl PanChecker {
     }
     pub(crate) fn xunlei_client(&self) -> Option<reqwest::Client> {
         self.operation.as_ref().map(|operation| operation.xunlei_client.clone())
+    }
+    pub(crate) fn aliyun_client(&self) -> Option<reqwest::Client> {
+        self.operation.as_ref().map(|operation| operation.aliyun_client.clone())
     }
 
     fn client(&self) -> &reqwest::Client {

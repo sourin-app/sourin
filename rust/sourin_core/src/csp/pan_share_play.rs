@@ -131,7 +131,7 @@ pub fn share_page_play(url: &str, ua: &str) -> Option<super::CspPlay> {
             return None;
         }
         let share = crate::pan::parse_share(parsed.as_str());
-        if !matches!(share.kind, PanKind::Baidu | PanKind::Xunlei)
+        if !matches!(share.kind, PanKind::Baidu | PanKind::Xunlei | PanKind::Aliyun)
             || share.share_id.is_empty()
             || !share.share_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
             || share.pwd_in_url.as_deref().is_some_and(|pwd| pwd.chars().any(char::is_control)) {

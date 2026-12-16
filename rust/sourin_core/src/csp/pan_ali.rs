@@ -154,11 +154,10 @@ impl PanAli {
         Self { client }
     }
 
-    /// 账号 access token（本仓凭据位只有 `cookie` 一个字符串字段，值语义是 token）
+    /// 账号 access token（解析 `access_token=...; refresh_token=...`，兼容裸 token）
     fn token() -> Option<String> {
         crate::pan_auth::load(PanKind::Aliyun)
-            .map(|c| c.cookie.trim().to_string())
-            .filter(|s| !s.is_empty())
+            .and_then(|c| super::pan_ali_play::access_token_of(&c.cookie))
     }
 
     /// `Authorization` 头（容错：token 已带前缀就原样用）

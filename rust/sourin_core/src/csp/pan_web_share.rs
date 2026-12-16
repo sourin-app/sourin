@@ -1047,11 +1047,18 @@ mod tests {
         assert_eq!(baidu[0].url, "https://pan.baidu.com/s/1iLOQ464Uz5Q3MYQ3Qu0y9w?pwd=wogg");
         assert!(baidu[0].label.as_deref().unwrap_or("").contains("待宿主检查解析"));
         assert!(!baidu[0].label.as_deref().unwrap_or("").contains("原生转直链"));
+        let aliyun = site
+            .play("", "pan|https://www.aliyundrive.com/s/aliShare123", "")
+            .await
+            .expect("阿里云盘分享应交给宿主检查与解析");
+        assert_eq!(aliyun.len(), 1);
+        assert_eq!(aliyun[0].url, "https://www.aliyundrive.com/s/aliShare123");
+        assert!(aliyun[0].label.as_deref().unwrap_or("").contains("待宿主检查解析"));
         let err = site
-            .play("", "pan|https://www.aliyundrive.com/s/unsupported-share", "")
+            .play("", "pan|https://115.com/s/unsupported-share", "")
             .await
             .expect_err("未接管的网盘仍须明确拒绝");
-        assert!(err.contains("阿里"), "{err}");
+        assert!(err.contains("115"), "{err}");
     }
 
     #[tokio::test]

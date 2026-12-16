@@ -277,6 +277,7 @@ pub async fn resolve_share(url: &str, fid: Option<&str>, spec: &EpisodeSpec) -> 
         PanKind::Baidu => super::pan_baidu_play::resolve_selected(&share.share_id, passcode, fid, spec)
             .await
             .map(|play| vec![play]),
+        PanKind::Aliyun => super::pan_ali_play::resolve_selected(&share.share_id, passcode, fid, spec).await,
         _ => Err(format!("{}的分享播放尚未接入：{}", share.kind.display(), outcome.summary)),
     }
 }
@@ -422,6 +423,18 @@ async fn share_episodes_using_classified(
                 flag: flag.to_string(),
             }).collect())
         }
+        PanKind::Aliyun => {
+            let files = match checker.aliyun_client() {
+                Some(client) => super::pan_ali_play::list_share_files_with_client(&share.share_id, passcode, client).await,
+                None => super::pan_ali_play::list_share_files(&share.share_id, passcode).await,
+            }
+            .map_err(classify_listing_error)?;
+            Ok(files.into_iter().map(|f| CspEpisode {
+                id: encode_file_id(share.kind, &share.share_id, passcode, &f.fid),
+                title: f.name,
+                flag: flag.to_string(),
+            }).collect())
+        }
         _ => Err(ShareExpandFailure::Retain(format!(
             "{}的分享文件列表尚未接入：{}",
             share.kind.display(),
@@ -478,7 +491,7 @@ pub(crate) async fn expand_detail_with_options(
     for (index, episode) in detail.episodes.iter().enumerate() {
         let url = share_page_payload(&episode.id);
         let share = crate::pan::parse_share(&url);
-        if !matches!(share.kind, PanKind::Quark | PanKind::Uc | PanKind::Xunlei | PanKind::Baidu) || share.share_id.is_empty() { continue; }
+        if !matches!(share.kind, PanKind::Quark | PanKind::Uc | PanKind::Xunlei | PanKind::Baidu | PanKind::Aliyun) || share.share_id.is_empty() { continue; }
         shares.entry(url).or_default().push(index);
     }
     if shares.is_empty() {

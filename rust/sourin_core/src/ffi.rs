@@ -2965,7 +2965,8 @@ async fn dispatch_inner(req: &str) -> String {
                 } else {
                     crate::csp::pan_drive::purge_for_owner(owner.clone()).await;
                 }
-                crate::csp::pan_xunlei_play::purge_for_owner(owner).await;
+                crate::csp::pan_xunlei_play::purge_for_owner(owner.clone()).await;
+                crate::csp::pan_ali_play::purge_for_owner(owner).await;
             }).await;
             with_state(|_st| Ok::<_, String>(serde_json::json!({})))
         }

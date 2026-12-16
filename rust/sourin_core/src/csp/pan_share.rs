@@ -573,10 +573,12 @@ impl CspSite for PanShare {
                 spec.display
             ));
         }
-        if matches!(spec.key, "quark" | "uc" | "xl") {
-            let kind = super::pan_episode_select::kind_of_code(
-                if spec.key == "xl" { "xunlei" } else { spec.key }
-            ).ok_or(UNSUPPORTED)?;
+        if matches!(spec.key, "quark" | "uc" | "xl" | "ali") {
+            let kind = super::pan_episode_select::kind_of_code(match spec.key {
+                "xl" => "xunlei",
+                "ali" => "aliyun",
+                other => other,
+            }).ok_or(UNSUPPORTED)?;
             let url = super::pan_episode_select::share_url(kind, &share_id, &passcode)?;
             let episodes = if matches!(kind, crate::pan::PanKind::Quark | crate::pan::PanKind::Uc) {
                 super::pan_episode_select::family_episodes_at_with_routing(&url, spec.display, &folder, routing.as_ref()).await?
@@ -633,9 +635,11 @@ impl CspSite for PanShare {
         if fid.is_empty() || fid == "0" {
             return Err("获取播放地址失败：请先打开分享文件列表，选择具体视频后转存播放".into());
         }
-        let kind = super::pan_episode_select::kind_of_code(
-            if spec.key == "xl" { "xunlei" } else { spec.key }
-        ).ok_or(UNSUPPORTED)?;
+        let kind = super::pan_episode_select::kind_of_code(match spec.key {
+            "xl" => "xunlei",
+            "ali" => "aliyun",
+            other => other,
+        }).ok_or(UNSUPPORTED)?;
         let url = super::pan_episode_select::share_url(kind, &share_id, &pwd)?;
         super::pan_episode_select::resolve_share(&url, Some(&fid), &episode).await
     }
@@ -812,7 +816,7 @@ mod tests {
     #[tokio::test]
     async fn needs_account_drives_say_so_instead_of_faking() {
         let s = PanShare::new();
-        for key in ["115", "baidu", "ali", "tianyi", "guangya", "pan123"] {
+        for key in ["115", "baidu", "tianyi", "guangya", "pan123"] {
             let id = encode_id(key, "someid", "", "0");
             let e = s.detail(&id, "").await.expect_err("必须 Err");
             assert!(

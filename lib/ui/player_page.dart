@@ -1264,6 +1264,147 @@ class PlayerPage extends StatefulWidget {
 ///     `Enums can't be declared inside classes`）。
 enum _LongPressKind { rewind, rateBoost }
 
+enum _VideoDrag { seek, brightness, volume, zoom }
+
+class IosVideoGestures extends StatefulWidget {
+  const IosVideoGestures({
+    super.key,
+    required this.enabled,
+    required this.canSeek,
+    required this.volume,
+    required this.zoom,
+    required this.onSeek,
+    required this.onVolume,
+    required this.onZoom,
+    required this.child,
+  });
+
+  final bool enabled;
+  final bool canSeek;
+  final double volume;
+  final double zoom;
+  final ValueChanged<int> onSeek;
+  final ValueChanged<double> onVolume;
+  final void Function(double, {required bool save}) onZoom;
+  final Widget child;
+
+  @override
+  State<IosVideoGestures> createState() => _IosVideoGesturesState();
+}
+
+class _IosVideoGesturesState extends State<IosVideoGestures> {
+  _VideoDrag? _mode;
+  Offset _origin = Offset.zero;
+  int _pointers = 0;
+  bool _cancelled = false;
+  double _brightness = 100;
+  double _startBrightness = 100;
+  double _startVolume = 0;
+  double _startZoom = 100;
+  int? _preview;
+
+  @override
+  void didUpdateWidget(IosVideoGestures oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled) {
+      _cancelled = true;
+      _preview = null;
+    }
+  }
+
+  void _update(ScaleUpdateDetails event) {
+    if (_cancelled || !widget.enabled) return;
+    final size = context.size!;
+    if (size.isEmpty) return;
+    final delta = event.localFocalPoint - _origin;
+    if (event.pointerCount > 1) _mode = _VideoDrag.zoom;
+    _mode ??= delta.dx.abs() >= delta.dy.abs()
+        ? _VideoDrag.seek
+        : _origin.dx < size.width / 2
+            ? _VideoDrag.brightness
+            : _VideoDrag.volume;
+    final vertical = -100 * delta.dy / size.height;
+    final next = switch (_mode!) {
+      _VideoDrag.seek => widget.canSeek
+          ? (delta.dx / size.width * PlayerGestures.doubleTapSeconds * 10).round()
+          : null,
+      _VideoDrag.brightness => (_startBrightness + vertical).clamp(10, 100).round(),
+      _VideoDrag.volume => (_startVolume + vertical).clamp(0, 100).round(),
+      _VideoDrag.zoom => event.pointerCount > 1
+          ? (_startZoom * event.scale).clamp(50, 200).round()
+          : null,
+    };
+    if (next == null || next == _preview) return;
+    setState(() {
+      _preview = next;
+      if (_mode == _VideoDrag.brightness) _brightness = next.toDouble();
+    });
+    if (_mode == _VideoDrag.zoom) widget.onZoom(next.toDouble(), save: false);
+  }
+
+  void _end(ScaleEndDetails event) {
+    // Flutter 在指针数变化时结束上一段手势，双指操作不能提交单指跳转。
+    final value = _preview;
+    final mode = _mode;
+    if (value == null) return;
+    setState(() => _preview = null);
+    if (_cancelled || !widget.enabled) return;
+    if (mode == _VideoDrag.zoom) {
+      widget.onZoom(value.toDouble(), save: true);
+    } else if (event.pointerCount == 0) {
+      if (mode == _VideoDrag.seek && widget.canSeek && value != 0) {
+        widget.onSeek(value);
+      } else if (mode == _VideoDrag.volume && value != _startVolume.round()) {
+        widget.onVolume(value.toDouble());
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final value = _preview;
+    return Listener(
+      onPointerDown: (event) {
+        if (_pointers++ != 0) return;
+        _cancelled = false;
+        _origin = event.localPosition;
+        _mode = null;
+        _startVolume = widget.volume;
+        _startZoom = widget.zoom;
+        _startBrightness = _brightness;
+      },
+      onPointerUp: (_) => _pointers--,
+      onPointerCancel: (_) {
+        _pointers--;
+        _cancelled = true;
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        dragStartBehavior: .down,
+        onScaleUpdate: widget.enabled ? _update : null,
+        onScaleEnd: widget.enabled ? _end : null,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            widget.child,
+            if (_brightness < 100)
+              ColoredBox(color: Colors.black.withValues(alpha: 1 - _brightness / 100)),
+            if (value != null)
+              Center(
+                child: _TipBubble(text: switch (_mode!) {
+                  _VideoDrag.seek => value >= 0 ? '快进 ${value}s' : '快退 ${-value}s',
+                  _VideoDrag.brightness => '亮度 $value%',
+                  _VideoDrag.volume => '音量 $value%',
+                  _VideoDrag.zoom => '缩放 $value%',
+                }),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class IosPlayerDoubleTap {
   double? _fraction;
 
@@ -16959,6 +17100,27 @@ class _PlayerPageState extends State<PlayerPage>
 
   final _iosDoubleTap = IosPlayerDoubleTap();
 
+  Widget _videoSurface() {
+    final video = Center(
+      child: Video(
+        controller: _controller,
+        controls: NoVideoControls,
+        fill: Colors.black,
+      ),
+    );
+    if (!Platform.isIOS || !_isTouchGestureTarget) return video;
+    return IosVideoGestures(
+      enabled: !_anySheetOpen && !_sheetGuardHold && _activeLongPress == null,
+      canSeek: !_isLive && _duration > Duration.zero,
+      volume: _muted ? 0 : _volume,
+      zoom: _videoZoomPct,
+      onSeek: _seekBy,
+      onVolume: (value) => _volumeBy(value - _volume),
+      onZoom: _setVideoZoom,
+      child: video,
+    );
+  }
+
   bool get _iosDoubleTapEnabled =>
       Platform.isIOS && _doubleTapEnabled && !_anySheetOpen && !_sheetGuardHold;
 
@@ -20855,13 +21017,7 @@ class _PlayerPageState extends State<PlayerPage>
                                 !(_anySheetOpen || _sheetGuardHold)
                             ? _togglePlay
                             : null,
-                        child: Center(
-                          child: Video(
-                            controller: _controller,
-                            controls: NoVideoControls,
-                            fill: Colors.black,
-                          ),
-                        ),
+                        child: _videoSurface(),
                       ),
                     ),
 
@@ -23057,24 +23213,44 @@ class _ErrorOverlay extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ColoredBox(
     color: Colors.black87,
-    child: Center(
-      child: Padding(
-        padding: const EdgeInsets.all(Sp.x8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(AppIcons.error_outline, size: 48, color: Colors.white70),
-            const SizedBox(height: Sp.x4),
-            Text(
-              _headline,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: FontSizes.base,
-                fontWeight: FontWeight.w600,
-              ),
+    child: SafeArea(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxHeight < 320;
+          return Center(
+            child: SingleChildScrollView(
+              primary: false,
+              padding: compact
+                  ? const EdgeInsets.symmetric(
+                      horizontal: Sp.x3,
+                      vertical: Sp.x1,
+                    )
+                  : const EdgeInsets.all(Sp.x4),
+              child: _content(compact),
             ),
-            /*
+          );
+        },
+      ),
+    ),
+  );
+
+  Widget _content(bool compact) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (!compact) ...[
+        const Icon(AppIcons.error_outline, size: 48, color: Colors.white70),
+        const SizedBox(height: Sp.x4),
+      ],
+      Text(
+        _headline,
+        textAlign: TextAlign.center,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: FontSizes.base,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      /*
              * ════════════════════════════════════════════════════════════
              * ★★★ N5b（2026-10-27）：**归属徽标** —— 这是插件的问题还是
              *      播放器本体的问题
@@ -23106,125 +23282,113 @@ class _ErrorOverlay extends StatelessWidget {
              * 不许猜 —— 归属判断错了比不显示更糟（计划 N5b 纪律）。
              * ```
              */
-            if (failure != null) ...[
-              const SizedBox(height: Sp.x2),
-              _OwnerBadge(owner: failure!.owner),
-            ],
-            const SizedBox(height: Sp.x2),
-            Text(
-              [
-                if (contextLabel != null && contextLabel!.isNotEmpty)
-                  contextLabel!,
-                _body,
-              ].join(' · '),
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white70,
-                fontSize: FontSizes.sm,
-              ),
-            ),
-            /*
+      if (failure != null) ...[
+        SizedBox(height: compact ? Sp.x1 : Sp.x2),
+        _OwnerBadge(owner: failure!.owner),
+      ],
+      SizedBox(height: compact ? Sp.x1 : Sp.x2),
+      Text(
+        [
+          if (contextLabel != null && contextLabel!.isNotEmpty) contextLabel!,
+          _body,
+        ].join(' · '),
+        textAlign: TextAlign.center,
+        style: const TextStyle(color: Colors.white70, fontSize: FontSizes.sm),
+      ),
+      /*
              * ★ 下一步（Owner 第 6 条「要优化报错信息」）
              *
              * 只在**有话说**时才画这一行：`nextStep` 为空串（unknown 类）
              * 时多一行空白只会让错误页更乱。
              */
-            if ((failure?.nextStep ?? '').isNotEmpty) ...[
-              const SizedBox(height: Sp.x3),
-              Text(
-                failure!.nextStep,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: Colors.white60,
-                  fontSize: FontSizes.cap,
-                ),
-              ),
-            ],
-            const SizedBox(height: Sp.x6),
-            /*
-                 * ★ 「登录」按钮（2026-09-24 用户要求）
-                 *
-                 * 放在「重试」**左边**、用 FilledButton 与「重试」同级：
-                 * 用户的处境是「登录失效了，重试多少次都一样」，
-                 * 所以登录才是那个真正能解决问题的动作，不该被藏起来。
-                 *
-                 * ⚠️ 只在 `onLogin != null` 时渲染 —— 无条件显示会让
-                 *    「该内容没有可播放的地址」这类用户也看到一个登录按钮。
-                 */
-            if (onLogin != null) ...[
-              ui.FilledButton.icon(
-                onPressed: onLogin,
-                icon: const Icon(AppIcons.login, size: 18),
-                label: const Text('登录'),
-              ),
-              const SizedBox(height: Sp.x3),
-            ],
-            if (onSource != null) ...[
-              ui.OutlinedButton.icon(
-                onPressed: onSource,
-                icon: const Icon(AppIcons.swap_horiz, size: 18),
-                label: const Text('换源'),
-              ),
-              const SizedBox(height: Sp.x3),
-            ],
-            if (onLines != null) ...[
-              Focus(
-                canRequestFocus: false,
-                skipTraversal: true,
-                // This entry is under the video shortcut Focus until it opens.
-                onKeyEvent: (_, event) {
-                  if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
-                    return KeyEventResult.ignored;
-                  }
-                  final key = event.logicalKey;
-                  if (key != LogicalKeyboardKey.enter &&
-                      key != LogicalKeyboardKey.select &&
-                      key != LogicalKeyboardKey.gameButtonA &&
-                      key != LogicalKeyboardKey.space) {
-                    return KeyEventResult.ignored;
-                  }
-                  if (event is KeyDownEvent) onLines!();
-                  return KeyEventResult.handled;
-                },
-                child: ui.OutlinedButton.icon(
-                  onPressed: onLines,
-                  icon: const Icon(AppIcons.swap_horiz, size: 18),
-                  label: const Text('线路'),
-                ),
-              ),
-              const SizedBox(height: Sp.x3),
-            ],
-            if (onCopyDiagnostics != null) ...[
-              ui.OutlinedButton.icon(
-                onPressed: onCopyDiagnostics,
-                icon: const Icon(AppIcons.copy_all, size: 18),
-                label: const Text('复制诊断日志'),
-              ),
-              const SizedBox(height: Sp.x3),
-            ],
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ui.OutlinedButton(onPressed: onBack, child: const Text('返回')),
-                const SizedBox(width: Sp.x3),
-                /*
-                 * ★ 重试按钮按类别决定给不给（Owner 第 6 条）
-                 *
-                 * 源站权限问题（大会员 / 地区）重试一万次都一样 ——
-                 * 给一颗点了必然失败的按钮，等于把用户困在原地打转。
-                 * 这不是「少给一个功能」，是**诚实**：没有出路就别画假出口。
-                 *
-                 * ⚠️ 没归类（failure == null）时**照旧给**重试 ——
-                 *    老路径的行为一个字都不改。
-                 */
-                if (failure?.canRetry ?? true)
-                  ui.FilledButton(onPressed: onRetry, child: const Text('重试')),
-              ],
-            ),
-          ],
+      if ((failure?.nextStep ?? '').isNotEmpty) ...[
+        SizedBox(height: compact ? Sp.x1 : Sp.x3),
+        Text(
+          failure!.nextStep,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            color: Colors.white60,
+            fontSize: FontSizes.cap,
+          ),
         ),
-      ),
-    ),
+      ],
+      SizedBox(height: compact ? Sp.x2 : Sp.x6),
+      _actions(),
+    ],
+  );
+
+  Widget _actions() => Wrap(
+    alignment: WrapAlignment.center,
+    spacing: Sp.x2,
+    runSpacing: Sp.x2,
+    children: [
+      /*
+             * ★ 「登录」按钮（2026-09-24 用户要求）
+             *
+             * 放在「重试」**左边**、用 FilledButton 与「重试」同级：
+             * 用户的处境是「登录失效了，重试多少次都一样」，
+             * 所以登录才是那个真正能解决问题的动作，不该被藏起来。
+             *
+             * ⚠️ 只在 `onLogin != null` 时渲染 —— 无条件显示会让
+             *    「该内容没有可播放的地址」这类用户也看到一个登录按钮。
+             */
+      if (onLogin != null)
+        ui.FilledButton.icon(
+          onPressed: onLogin,
+          icon: const Icon(AppIcons.login, size: 18),
+          label: const Text('登录'),
+        ),
+      if (onSource != null)
+        ui.OutlinedButton.icon(
+          onPressed: onSource,
+          icon: const Icon(AppIcons.swap_horiz, size: 18),
+          label: const Text('换源'),
+        ),
+      if (onLines != null)
+        Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          // This entry is under the video shortcut Focus until it opens.
+          onKeyEvent: (_, event) {
+            if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+              return KeyEventResult.ignored;
+            }
+            final key = event.logicalKey;
+            if (key != LogicalKeyboardKey.enter &&
+                key != LogicalKeyboardKey.select &&
+                key != LogicalKeyboardKey.gameButtonA &&
+                key != LogicalKeyboardKey.space) {
+              return KeyEventResult.ignored;
+            }
+            if (event is KeyDownEvent) onLines!();
+            return KeyEventResult.handled;
+          },
+          child: ui.OutlinedButton.icon(
+            onPressed: onLines,
+            icon: const Icon(AppIcons.swap_horiz, size: 18),
+            label: const Text('线路'),
+          ),
+        ),
+      if (onCopyDiagnostics != null)
+        ui.OutlinedButton.icon(
+          onPressed: onCopyDiagnostics,
+          icon: const Icon(AppIcons.copy_all, size: 18),
+          label: const Text('复制诊断日志'),
+        ),
+      ui.OutlinedButton(onPressed: onBack, child: const Text('返回')),
+      /*
+             * ★ 重试按钮按类别决定给不给（Owner 第 6 条）
+             *
+             * 源站权限问题（大会员 / 地区）重试一万次都一样 ——
+             * 给一颗点了必然失败的按钮，等于把用户困在原地打转。
+             * 这不是「少给一个功能」，是**诚实**：没有出路就别画假出口。
+             *
+             * ⚠️ 没归类（failure == null）时**照旧给**重试 ——
+             *    老路径的行为一个字都不改。
+             */
+      if (failure?.canRetry ?? true)
+        ui.FilledButton(onPressed: onRetry, child: const Text('重试')),
+    ],
   );
 }
 
@@ -23254,9 +23418,12 @@ class PlayerErrorCardForProbe extends StatelessWidget {
     super.key,
     this.failure,
     this.rawOnly,
+    this.contextLabel,
     required this.onRetry,
     required this.onBack,
     this.onLogin,
+    this.onSource,
+    this.onLines,
     this.onCopyDiagnostics,
   });
 
@@ -23265,10 +23432,13 @@ class PlayerErrorCardForProbe extends StatelessWidget {
 
   /// 改前对照：把这条原文**原样**上屏（不归类、不净化）
   final String? rawOnly;
+  final String? contextLabel;
 
   final VoidCallback onRetry;
   final VoidCallback onBack;
   final VoidCallback? onLogin;
+  final VoidCallback? onSource;
+  final VoidCallback? onLines;
   final VoidCallback? onCopyDiagnostics;
 
   @override
@@ -23287,9 +23457,12 @@ class PlayerErrorCardForProbe extends StatelessWidget {
     return _ErrorOverlay(
       message: failure?.detail ?? '',
       failure: failure,
+      contextLabel: contextLabel,
       onRetry: onRetry,
       onBack: onBack,
       onLogin: onLogin,
+      onSource: onSource,
+      onLines: onLines,
       onCopyDiagnostics: onCopyDiagnostics,
     );
   }

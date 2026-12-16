@@ -2,11 +2,108 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/player_gestures.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
-import 'package:sourin_spike/ui/player_page.dart' show IosPlayerDoubleTap;
+import 'package:sourin_spike/ui/player_page.dart'
+    show IosPlayerDoubleTap, IosVideoGestures;
 
 void main() {
   setUp(UiPrefs.debugResetForTest);
   tearDown(UiPrefs.debugResetForTest);
+
+  testWidgets(
+    'iOS 画面拖动只在松手跳转，左侧亮度与右侧应用音量分离',
+    (t) async {
+      final seeks = <int>[];
+      final volumes = <double>[];
+      final zooms = <(double, bool)>[];
+      var doubleTaps = 0;
+      var holds = 0;
+      PlayerGestures.setDoubleTapSeconds(15);
+      Future<void> mount({bool enabled = true, bool canSeek = true}) =>
+          t.pumpWidget(Directionality(
+            textDirection: TextDirection.ltr,
+            child: Center(
+              child: SizedBox(
+                width: 402,
+                height: 226,
+                child: GestureDetector(
+                  onDoubleTap: () => doubleTaps++,
+                  onLongPress: () => holds++,
+                  child: IosVideoGestures(
+                    enabled: enabled,
+                    canSeek: canSeek,
+                    volume: 60,
+                    zoom: 100,
+                    onSeek: seeks.add,
+                    onVolume: volumes.add,
+                    onZoom: (value, {required save}) => zooms.add((value, save)),
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+              ),
+            ),
+          ));
+      await mount();
+      final center = t.getCenter(find.byType(IosVideoGestures));
+      final left = center - const Offset(100, 0);
+      final right = center + const Offset(100, 0);
+      final drag = await t.startGesture(left);
+      await drag.moveBy(const Offset(201, 5));
+      await t.pump();
+      expect(find.text('快进 75s'), findsOneWidget);
+      expect(seeks, isEmpty);
+      await drag.up();
+      await t.pump();
+      expect(seeks, [75]);
+      await t.dragFrom(right, const Offset(-201, 0));
+      expect(seeks, [75, -75]);
+      final dim = await t.startGesture(left);
+      await dim.moveBy(const Offset(0, 113));
+      await t.pump();
+      expect(find.text('亮度 50%'), findsOneWidget);
+      await dim.up();
+      await t.pump();
+      expect(t.widget<ColoredBox>(find.byType(ColoredBox)).color.a, 0.5);
+      expect(volumes, isEmpty);
+      final volume = await t.startGesture(right);
+      await volume.moveBy(const Offset(0, -113));
+      await t.pump();
+      expect(find.text('音量 100%'), findsOneWidget);
+      expect(volumes, isEmpty);
+      await volume.up();
+      expect(volumes, [100]);
+      final cancelled = await t.startGesture(right);
+      await cancelled.moveBy(const Offset(5, 90));
+      await cancelled.cancel();
+      expect(volumes, [100]);
+      final a = await t.startGesture(left, pointer: 21);
+      final b = await t.startGesture(right, pointer: 22);
+      await a.moveBy(const Offset(-50, 0));
+      await b.moveBy(const Offset(50, 0));
+      await t.pump();
+      expect(zooms.last, (150.0, false));
+      await b.up();
+      await a.moveBy(const Offset(70, 0));
+      await a.up();
+      await t.pump();
+      expect(zooms.where((e) => e.$2), [(150.0, true)]);
+      await t.tapAt(center);
+      await t.pump(const Duration(milliseconds: 80));
+      await t.tapAt(center);
+      await t.pump(const Duration(milliseconds: 350));
+      await t.longPressAt(right);
+      expect(doubleTaps, 1);
+      expect(holds, 1);
+      await mount(canSeek: false);
+      await t.dragFrom(left, const Offset(160, 0));
+      await mount(enabled: false);
+      await t.dragFrom(left, const Offset(160, 0));
+      await t.dragFrom(right, const Offset(0, 100));
+      await t.pump(const Duration(milliseconds: 350));
+      expect(seeks, [75, -75]);
+      expect(volumes, [100]);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   testWidgets(
     'iOS double tap uses thirds of the local video surface and configured step',

@@ -16,18 +16,23 @@ void main() {
 
   for (final (size, dpr) in const [
     (Size(320, 700), 1.0),
+    (Size(402, 874), 3.0),
     (Size(411.43, 914.29), 2.625),
     (Size(899, 700), 1.0),
     (Size(900, 700), 1.0),
     (Size(960, 540), 2.0),
     (Size(1280, 800), 1.0),
   ]) {
+    final iphone = size == const Size(402, 874);
+    final bottom = iphone ? 34.0 : 0.0;
     testWidgets(
       'Miuix navigation fits $size at DPR $dpr and reaches all pages',
       (tester) async {
         // Keep MediaQuery and layout constraints on the same logical viewport.
         tester.view.devicePixelRatio = dpr;
         tester.view.physicalSize = size * dpr;
+        tester.view.padding = FakeViewPadding(bottom: bottom * dpr);
+        tester.view.viewPadding = tester.view.padding;
         addTearDown(tester.view.reset);
         var current = AppTab.home;
         final visited = <AppTab>[];
@@ -71,11 +76,15 @@ void main() {
         expect(panelBounds.center.dx, closeTo(size.width / 2, .01));
         expect(panelBounds.right, lessThanOrEqualTo(size.width + .01));
         expect(panelBounds.top, greaterThanOrEqualTo(0));
-        expect(panelBounds.bottom, closeTo(size.height - 10, .01));
+        expect(panelBounds.bottom, closeTo(size.height - bottom - 10, .01));
         final body = tester.getRect(find.byKey(const ValueKey('page-body')));
         expect(body.left, 0);
         expect(body.width, closeTo(size.width, .01));
-        final compact = size.width - 24 < 440;
+        final compact = !iphone && size.width - 24 < 440;
+        if (iphone) {
+          expect(tester.widget<miuix.MiuixGlassNavigationBar>(panel).items,
+              hasLength(AppTab.values.length));
+        }
         final direct = compact ? AppTab.values.take(4) : AppTab.values;
         for (final tab in direct) {
           final target = miuixNavigationItem(tab.label);
@@ -88,7 +97,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(current, tab);
         }
-        if (compact)
+        if (compact) {
           for (final tab in [AppTab.cached, AppTab.settings]) {
             await tester.tap(
               miuixNavigationItem(
@@ -106,9 +115,13 @@ void main() {
             expect(selected.selectedIndex, 4);
             expect(selected.items.last.label, tab.label);
           }
+        }
         expect(visited, AppTab.values.skip(1));
         expect(tester.takeException(), isNull);
       },
+      variant: TargetPlatformVariant.only(
+        iphone ? TargetPlatform.iOS : TargetPlatform.android,
+      ),
     );
   }
 }

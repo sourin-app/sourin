@@ -10,8 +10,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/models.dart';
 import 'package:sourin_spike/core/sourin_api.dart' show WorkCoverCache;
 import 'package:sourin_spike/design/icons/app_icons.dart';
+import 'package:sourin_spike/shell.dart' show AppTab;
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/shell_layouts/bottom_bar_layout.dart';
+import 'package:sourin_spike/ui/shell_layouts/miuix_shell_navigation.dart';
 import 'package:sourin_spike/ui/widgets/home_cinema_view.dart';
 
 class _TestRealHttp extends HttpOverrides {}
@@ -178,6 +181,82 @@ MediaItem _currentHero(WidgetTester t, List<MediaItem> items) {
 }
 
 void main() {
+  testWidgets(
+    'iPhone 18 Pro 影院首页避让安全区，轮播与海报可独立滑动',
+    (t) async {
+      t.view.devicePixelRatio = 3;
+      t.view.physicalSize = const Size(1206, 2622);
+      t.view.padding = const FakeViewPadding(top: 186, bottom: 102);
+      t.view.viewPadding = t.view.padding;
+      addTearDown(t.view.reset);
+      final items = [
+        for (var i = 0; i < 12; i++)
+          MediaItem(id: 'douban:$i', title: '电影 $i'),
+      ];
+      final picked = <MediaItem>[];
+      final home = HomeCinemaView(
+        enabledSources: _sources,
+        currentSource: 'douban',
+        groups: _groups,
+        itemsOf: (_, section) => section == 'hot-movies' ? items : const [],
+        isSectionLoading: (_, __) => false,
+        onRefresh: () async {},
+        onPickSourceAndPlay: picked.add,
+        autoRotateInterval: Duration.zero,
+        random: math.Random(7),
+      );
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: Builder(
+            builder: (context) => BottomBarShellLayout(
+              nav: MiuixShellNavigation(
+                current: AppTab.home,
+                unread: 0,
+                onSelect: (_) {},
+              ),
+            ).build(
+              context: context,
+              current: AppTab.home,
+              onSelect: (_) {},
+              body: SafeArea(bottom: false, child: home),
+              tabs: AppTab.values,
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final hero = find.byKey(const Key('home-cinema-hero'));
+      final nav = find.byKey(const Key('shell-navigation-bar'));
+      expect(t.getRect(hero).top, 62);
+      expect(t.getRect(nav).bottom, 830);
+      final first = _currentHero(t, items);
+      await t.drag(hero, const Offset(-220, 0));
+      await t.pumpAndSettle();
+      final second = _currentHero(t, items);
+      expect(second.id, isNot(first.id));
+      await t.tap(hero);
+      expect(picked.single.id, second.id);
+      final poster = find.byKey(const Key('home-cinema-poster-hot-movies-douban:1'));
+      final before = t.getRect(poster);
+      expect(before.top, lessThan(t.getRect(nav).top));
+      await t.drag(poster, const Offset(-120, 0));
+      await t.pumpAndSettle();
+      expect(t.getRect(poster).left, lessThan(before.left));
+      expect(_currentHero(t, items).id, second.id);
+      await t.tap(poster);
+      expect(picked.last.id, items[1].id);
+      await t.tap(find.byKey(const Key('home-cinema-cat-hot-movies')));
+      await t.pumpAndSettle();
+      await t.flingFrom(const Offset(200, 700), const Offset(0, -600), 6000);
+      await t.pumpAndSettle();
+      final last = find.text(items.last.title).last;
+      expect(t.getRect(last).bottom, lessThanOrEqualTo(t.getRect(nav).top));
+      expect(t.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   group('HomeCinemaView layout & theme matrix', () {
     final viewports = <({String label, Size size})>[
       (label: 'desktop 1280x900', size: const Size(1280, 900)),

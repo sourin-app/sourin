@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:material_ui/material_ui.dart';
@@ -136,7 +137,10 @@ class MiuixShellNavigation extends StatelessWidget {
         heightFactor: 1,
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final compact = constraints.maxWidth < 440;
+            final minWidth = defaultTargetPlatform == TargetPlatform.iOS
+                ? AppTab.values.length * 44.0 + Sp.x2 * 2
+                : 440.0;
+            final compact = constraints.maxWidth < minWidth;
             final tabs = compact ? _primaryTabs : AppTab.values;
             final secondary = compact && _secondaryTabs.contains(current);
             final selectedIndex = secondary

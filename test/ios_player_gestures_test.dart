@@ -10,6 +10,60 @@ void main() {
   tearDown(UiPrefs.debugResetForTest);
 
   testWidgets(
+    'iOS 第二指在长按开始后加入时取消长按并继续缩放',
+    (t) async {
+      final zooms = <(double, bool)>[];
+      var holds = 0;
+      var pinchCancels = 0;
+      await t.pumpWidget(Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(
+          child: SizedBox(
+            width: 800,
+            height: 450,
+            child: GestureDetector(
+              child: IosVideoGestures(
+                enabled: true,
+                canSeek: true,
+                longPressEnabled: true,
+                volume: 50,
+                zoom: 100,
+                onSeek: (_) {},
+                onVolume: (_) {},
+                onZoom: (value, {required save}) => zooms.add((value, save)),
+                onLongPressStart: (_) => holds++,
+                onLongPressEnd: () => holds--,
+                onMultiTouchStart: () {
+                  holds = 0;
+                  pinchCancels++;
+                },
+                onPointerStart: () {},
+                onPointerEnd: () {},
+                child: const SizedBox.expand(),
+              ),
+            ),
+          ),
+        ),
+      ));
+      final center = t.getCenter(find.byType(IosVideoGestures));
+      final first = await t.startGesture(center, pointer: 31);
+      await t.pump(const Duration(milliseconds: 600));
+      expect(holds, 1);
+      final second = await t.startGesture(center, pointer: 32);
+      await first.moveBy(const Offset(-40, 0));
+      await second.moveBy(const Offset(40, 0));
+      await t.pump();
+      expect(zooms, isNotEmpty);
+      expect(holds, 0);
+      expect(pinchCancels, 1);
+      await second.up();
+      await first.up();
+      await t.pump(const Duration(milliseconds: 350));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
     'iOS 画面拖动只在松手跳转，左侧亮度与右侧应用音量分离',
     (t) async {
       final seeks = <int>[];
@@ -17,8 +71,13 @@ void main() {
       final zooms = <(double, bool)>[];
       var doubleTaps = 0;
       var holds = 0;
+      var endedHolds = 0;
       PlayerGestures.setDoubleTapSeconds(15);
-      Future<void> mount({bool enabled = true, bool canSeek = true}) =>
+      Future<void> mount({
+        bool enabled = true,
+        bool canSeek = true,
+        bool longPressEnabled = true,
+      }) =>
           t.pumpWidget(Directionality(
             textDirection: TextDirection.ltr,
             child: Center(
@@ -27,15 +86,20 @@ void main() {
                 height: 226,
                 child: GestureDetector(
                   onDoubleTap: () => doubleTaps++,
-                  onLongPress: () => holds++,
                   child: IosVideoGestures(
                     enabled: enabled,
                     canSeek: canSeek,
+                    longPressEnabled: longPressEnabled,
                     volume: 60,
                     zoom: 100,
                     onSeek: seeks.add,
                     onVolume: volumes.add,
                     onZoom: (value, {required save}) => zooms.add((value, save)),
+                    onLongPressStart: (_) => holds++,
+                    onLongPressEnd: () => endedHolds++,
+                    onMultiTouchStart: () => holds = 0,
+                    onPointerStart: () {},
+                    onPointerEnd: () {},
                     child: const SizedBox.expand(),
                   ),
                 ),
@@ -93,6 +157,12 @@ void main() {
       await t.longPressAt(right);
       expect(doubleTaps, 1);
       expect(holds, 1);
+      expect(endedHolds, 1);
+      await mount(longPressEnabled: false);
+      final disabledHold = await t.startGesture(right);
+      await t.pump(const Duration(milliseconds: 600));
+      expect(holds, 1);
+      await disabledHold.up();
       await mount(canSeek: false);
       await t.dragFrom(left, const Offset(160, 0));
       await mount(enabled: false);

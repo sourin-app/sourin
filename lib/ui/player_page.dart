@@ -80,7 +80,11 @@ import 'widgets/miuix_tooltip_host.dart' show MiuixTooltipVisibility;
  *   也有 `PointerEvent` 一类的名字）。
  */
 import 'package:flutter/gestures.dart'
-    show GestureBinding, PointerScrollEvent, PointerSignalEvent;
+    show
+        GestureBinding,
+        PointerScrollEvent,
+        PointerSignalEvent,
+        kLongPressTimeout;
 import 'package:flutter/services.dart';
 /*
  * ★★★ task-25 C：`@visibleForTesting` 来自 foundation。
@@ -1271,21 +1275,33 @@ class IosVideoGestures extends StatefulWidget {
     super.key,
     required this.enabled,
     required this.canSeek,
+    required this.longPressEnabled,
     required this.volume,
     required this.zoom,
     required this.onSeek,
     required this.onVolume,
     required this.onZoom,
+    required this.onLongPressStart,
+    required this.onLongPressEnd,
+    required this.onMultiTouchStart,
+    required this.onPointerStart,
+    required this.onPointerEnd,
     required this.child,
   });
 
   final bool enabled;
   final bool canSeek;
+  final bool longPressEnabled;
   final double volume;
   final double zoom;
   final ValueChanged<int> onSeek;
   final ValueChanged<double> onVolume;
   final void Function(double, {required bool save}) onZoom;
+  final ValueChanged<Offset> onLongPressStart;
+  final VoidCallback onLongPressEnd;
+  final VoidCallback onMultiTouchStart;
+  final VoidCallback onPointerStart;
+  final VoidCallback onPointerEnd;
   final Widget child;
 
   @override
@@ -1302,6 +1318,8 @@ class _IosVideoGesturesState extends State<IosVideoGestures> {
   double _startVolume = 0;
   double _startZoom = 100;
   int? _preview;
+  Timer? _longPressTimer;
+  bool _longPressStarted = false;
 
   @override
   void didUpdateWidget(IosVideoGestures oldWidget) {
@@ -1309,7 +1327,14 @@ class _IosVideoGesturesState extends State<IosVideoGestures> {
     if (!widget.enabled) {
       _cancelled = true;
       _preview = null;
+      _longPressTimer?.cancel();
     }
+  }
+
+  @override
+  void dispose() {
+    _longPressTimer?.cancel();
+    super.dispose();
   }
 
   void _update(ScaleUpdateDetails event) {
@@ -1344,8 +1369,9 @@ class _IosVideoGesturesState extends State<IosVideoGestures> {
 
   void _end(ScaleEndDetails event) {
     // Flutter 在指针数变化时结束上一段手势，双指操作不能提交单指跳转。
-    final value = _preview;
     final mode = _mode;
+    if (mode == _VideoDrag.zoom && _pointers > 0) return;
+    final value = _preview;
     if (value == null) return;
     setState(() => _preview = null);
     if (_cancelled || !widget.enabled) return;
@@ -1365,18 +1391,55 @@ class _IosVideoGesturesState extends State<IosVideoGestures> {
     final value = _preview;
     return Listener(
       onPointerDown: (event) {
-        if (_pointers++ != 0) return;
+        if (_pointers++ != 0) {
+          _longPressTimer?.cancel();
+          if (_pointers == 2) {
+            widget.onMultiTouchStart();
+            _longPressStarted = false;
+          }
+          return;
+        }
+        widget.onPointerStart();
         _cancelled = false;
         _origin = event.localPosition;
         _mode = null;
         _startVolume = widget.volume;
         _startZoom = widget.zoom;
         _startBrightness = _brightness;
+        _longPressStarted = false;
+        if (widget.enabled && widget.longPressEnabled) {
+          final position = event.localPosition;
+          _longPressTimer = Timer(kLongPressTimeout, () {
+            if (!mounted || !widget.enabled || _pointers != 1 || _mode != null) {
+              return;
+            }
+            _longPressStarted = true;
+            widget.onLongPressStart(position);
+          });
+        }
       },
-      onPointerUp: (_) => _pointers--,
+      onPointerMove: (event) {
+        if (_pointers == 1 && !_longPressStarted &&
+            (event.localPosition - _origin).distance > 18) {
+          _longPressTimer?.cancel();
+        }
+      },
+      onPointerUp: (_) {
+        _pointers--;
+        if (_pointers == 0) {
+          _longPressTimer?.cancel();
+          if (_longPressStarted) widget.onLongPressEnd();
+          _longPressStarted = false;
+          widget.onPointerEnd();
+        }
+      },
       onPointerCancel: (_) {
         _pointers--;
         _cancelled = true;
+        _longPressTimer?.cancel();
+        if (_longPressStarted) widget.onLongPressEnd();
+        _longPressStarted = false;
+        if (_pointers <= 0) widget.onPointerEnd();
       },
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -16997,6 +17060,10 @@ class _PlayerPageState extends State<PlayerPage>
   // ═══════════════════════════════════════════════════════════════════
 
   void _togglePlay() {
+    if (_iosGestureSuppressTap) {
+      _iosGestureSuppressTap = false;
+      return;
+    }
     _togglePlayCalls++; // ★ 只读探针（交付实测读它证明"单击仍能播放/暂停"）
     /*
      * 真机实测靠这行日志取证 —— 用 `SetCursorPos + mouse_event` 点真实窗口时，
@@ -17110,19 +17177,58 @@ class _PlayerPageState extends State<PlayerPage>
     );
     if (!Platform.isIOS || !_isTouchGestureTarget) return video;
     return IosVideoGestures(
-      enabled: !_anySheetOpen && !_sheetGuardHold && _activeLongPress == null,
+      enabled: !_anySheetOpen && !_sheetGuardHold,
       canSeek: !_isLive && _duration > Duration.zero,
       volume: _muted ? 0 : _volume,
       zoom: _videoZoomPct,
       onSeek: _seekBy,
       onVolume: (value) => _volumeBy(value - _volume),
       onZoom: _setVideoZoom,
+      onLongPressStart: _onIosLongPressStart,
+      onLongPressEnd: _onIosLongPressEnd,
+      onMultiTouchStart: _onIosMultiTouchStart,
+      onPointerStart: () => _iosGestureSuppressTap = false,
+      onPointerEnd: _scheduleIosTapSuppressionReset,
+      longPressEnabled: _longPressEnabledForThisDevice,
       child: video,
     );
   }
 
   bool get _iosDoubleTapEnabled =>
       Platform.isIOS && _doubleTapEnabled && !_anySheetOpen && !_sheetGuardHold;
+
+  bool _iosGestureSuppressTap = false;
+  Duration? _iosLongPressOrigin;
+
+  void _onIosLongPressStart(Offset local) {
+    _iosGestureSuppressTap = true;
+    _iosLongPressOrigin = _position;
+    _onLongPressStartAt(local);
+  }
+
+  void _onIosLongPressEnd() {
+    if (_activeLongPress == null) return;
+    _endAnyLongPress();
+    _iosLongPressOrigin = null;
+  }
+
+  void _onIosMultiTouchStart() {
+    _iosGestureSuppressTap = true;
+    if (_activeLongPress == null) return;
+    final origin = _iosLongPressOrigin;
+    final wasRewinding = _activeLongPress == _LongPressKind.rewind;
+    _endAnyLongPress();
+    _iosLongPressOrigin = null;
+    if (wasRewinding && origin != null && !_isLive && origin != _position) {
+      unawaited(_seekByUser(origin));
+    }
+  }
+
+  void _scheduleIosTapSuppressionReset() {
+    scheduleMicrotask(() {
+      if (mounted) _iosGestureSuppressTap = false;
+    });
+  }
 
   /// ★ 有没有任何浮层打开（task-42）
   ///
@@ -20958,13 +21064,13 @@ class _PlayerPageState extends State<PlayerPage>
              * ⚠️ 必须用 `LongPressStartDetails.localPosition` 判区域 ——
              *    不能只看"当前是否在长按"，否则左侧长按会变成快进。
              */
-              onLongPressStart: _longPressEnabledForThisDevice
+              onLongPressStart: _longPressEnabledForThisDevice && !Platform.isIOS
                   ? (d) => _onLongPressStartAt(d.localPosition)
                   : null,
-              onLongPressEnd: _longPressEnabledForThisDevice
+              onLongPressEnd: _longPressEnabledForThisDevice && !Platform.isIOS
                   ? (_) => _endAnyLongPress()
                   : null,
-              onLongPressCancel: _longPressEnabledForThisDevice
+              onLongPressCancel: _longPressEnabledForThisDevice && !Platform.isIOS
                   ? _endAnyLongPress
                   : null,
               /*

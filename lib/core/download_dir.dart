@@ -92,7 +92,11 @@ class DownloadDir {
       UiPrefs.set(kDirKey, t);
     }
     _cached = null;
-    AppLog.write('DL', t.isEmpty ? '下载目录 -> 默认（跟随系统视频库）' : '下载目录 -> $t');
+    if (Platform.isAndroid) {
+      AppLog.write('DL', t.isEmpty ? '下载目录 -> 应用私有目录' : '下载目录 -> 自选目录');
+    } else {
+      AppLog.write('DL', t.isEmpty ? '下载目录 -> 默认（跟随系统视频库）' : '下载目录 -> $t');
+    }
   }
 
   /// 缓存进内存 —— 解析要碰文件系统，而每个文件名都要用它
@@ -100,6 +104,7 @@ class DownloadDir {
 
   /// 下载根目录（**保证存在**）
   static Future<String> root() async {
+    if (Platform.isAndroid) return androidRoot();
     final c = _cached;
     if (c != null) return c;
     final d = await _resolveRoot();
@@ -109,6 +114,61 @@ class DownloadDir {
 
   /// 测试用：清掉内存里的缓存（下次重新解析）
   static void debugReset() => _cached = null;
+
+  static Future<bool> trySetAndroidDirectory(String? path) async {
+    if (path == null) {
+      try {
+        await _androidDefault();
+      } on FileSystemException {
+        return false;
+      }
+    } else if (!await _canSaveWork(path)) {
+      return false;
+    }
+    setConfiguredDir(path);
+    return true;
+  }
+
+  static Future<String> androidRoot() async {
+    final path = configuredDir;
+    if (path != null && await _canSaveWork(path)) return path;
+    return _androidDefault();
+  }
+
+  static Future<String> _androidDefault() async {
+    final dir = Directory(
+      '${await ClipDownloader.dataDir()}${Platform.pathSeparator}downloads',
+    );
+    await dir.create(recursive: true);
+    if (!await _canSaveWork(dir.path)) {
+      throw const FileSystemException('应用私有下载目录不可写');
+    }
+    return dir.path;
+  }
+
+  // Android 的目录选择授权不保证 dart:io 能在该目录下分剧写入文件。
+  static Future<bool> _canSaveWork(String path) async {
+    if (path != path.trim() || path.contains('\x00')) return false;
+    final dir = Directory(path);
+    if (!dir.isAbsolute) return false;
+    try {
+      final work = await dir.createTemp('.sourin-download-');
+      try {
+        final probe = File('${work.path}${Platform.pathSeparator}probe.mp4');
+        await probe.create(exclusive: true);
+        try {
+          await probe.writeAsBytes([0], mode: FileMode.append, flush: true);
+        } finally {
+          await probe.delete();
+        }
+      } finally {
+        await work.delete();
+      }
+      return true;
+    } on FileSystemException {
+      return false;
+    }
+  }
 
   /// 把「用户指定目录」解析出来（可用才返回，否则 null）
   ///

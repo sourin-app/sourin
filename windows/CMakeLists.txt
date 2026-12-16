@@ -60,6 +60,11 @@ include(flutter/generated_plugins.cmake)
 # Keep task-only activation guards in repository-owned sources, including plugins.
 target_compile_options(window_manager_plugin PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:/FI${CMAKE_CURRENT_SOURCE_DIR}/runner/task_window_safety_plugin.h>")
+if(TARGET flutter_inappwebview_windows_plugin)
+  # MSVC 14.52+ turns <experimental/coroutine> into error STL1011 unless silenced.
+  target_compile_definitions(flutter_inappwebview_windows_plugin PRIVATE
+    _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
+endif()
 include(cmake/plugin_compile_options.cmake)
 
 # Non-Visual-Studio generators need native NuGet inputs in their build graph.

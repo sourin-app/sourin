@@ -1,6 +1,8 @@
-# Windows 首页分类请求跨配置更新的实际验收
+# Agent Note: Windows 首页分类请求跨配置更新的实际验收
 
-Status: implemented; packaged Windows home category success/failure roundtrips passed
+Status: implemented
+
+历史状态说明：implemented; packaged Windows home category success/failure roundtrips passed
 
 Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)12；接续[搜索配置往返](2026-11-28-windows-search-config-roundtrip.md)与[详情归属](../bug-fix/2026-11-28-windows-source-content-roundtrip.md)。
 
@@ -30,3 +32,7 @@ Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-clie
 ## Consequences
 
 首页动态目录跨A→B→A的成功和失败边界补齐。浏览页独立请求、其他详情/剧集入口及解析仍按覆盖矩阵继续；本记录不关闭完整12或18项交付，不重复已完成的分类和筛选常规验收。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

@@ -1,9 +1,15 @@
-# Windows long-duration layout and outro countdown
+# Agent Note: Windows long-duration layout and outro countdown
 
-Status: implemented; specified actual cases passed, full item 17 remains open
+Status: implemented
+
+历史状态说明：implemented; specified actual cases passed, full item 17 remains open
 
 Relations: [long-duration layout fix](../bug-fix/2026-11-27-windows-skip-long-duration.md),
 [Windows plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md) item 17.
+
+## Problem
+
+本篇历史笔记的背景与问题见下文各节。
 
 ## Scope
 
@@ -63,3 +69,15 @@ Full item 17 still needs its keyboard/user-seek coverage audit and any remaining
 actual checks. Locked-host input restrictions and the guest authentication
 boundary remain. Earlier failed evidence remains false. Full 18-item completion
 and real-profile ordinary startup have not been claimed.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

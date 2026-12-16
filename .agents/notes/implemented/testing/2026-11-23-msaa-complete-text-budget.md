@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-原512 UTF-16文本预算在真实播放与下载页面误将仅58节点、最大深度12的树变成不完整树：`FromBstr`把合并组正文截为512并置`tree_truncated=true`，原read-tree正确返回22。原[v3错误证据](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/cache-management-viewport-real-v3/step-005/raw.log>)保留；该跑次整体失败，不追认页面显示等于管理操作通过。
+原512 UTF-16文本预算在真实播放与下载页面误将仅58节点、最大深度12的树变成不完整树：`FromBstr`把合并组正文截为512并置`tree_truncated=true`，原read-tree正确返回22。原v3错误证据 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/cache-management-viewport-real-v3/step-005/raw.log`)保留；该跑次整体失败，不追认页面显示等于管理操作通过。
 
 ## Decision
 
@@ -24,9 +24,9 @@ Status: implemented
 
 ## Verification
 
-- [原算法真实BSTR RED](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/native-text-budget-v1/baseline-red.log>)：input4096、returned512、truncatedtrue、targetReachedtrue，exit190；build0，非setup193。baseline exe与两CPP归档保留。
+- 原算法真实BSTR RED (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/native-text-budget-v1/baseline-red.log`)：input4096、returned512、truncatedtrue、targetReachedtrue，exit190；build0，非setup193。baseline exe与两CPP归档保留。
 - 两派生helpers原编译flags构建0；各五真实BSTR控均0，单8193负控各exit22；原qualify-guards/player28/back2/provenance及observed31匿名控全部实际执行0，未改断言。
-- [派生字节回执](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/native-text-budget-v1/derivation-receipt.json>)证明仅两helper路径变化；原v6 B1C与原binary C39/E2哈希保留。
+- 派生字节回执 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/native-text-budget-v1/derivation-receipt.json`)证明仅两helper路径变化；原v6 B1C与原binary C39/E2哈希保留。
 - v4同包/MH29CBE下Root亲见实际1280×1460页面，005 read-tree自然接受：58节点、maxName546（超过旧512）、无truncated/foreign，完整GUI文本预算部分已验证。006后Root亲见1 GiB蓝选中/上限1.00 GB；原客户端退出后只读SQLite实际enabled1、limit_bytes1073741824、133块/126770198bytes一致。
 - 整v4仍失败：007已full-live验证的spawn helper76244/held568在QFPI error5前后wait0均TIMEOUT，缺signal/birth/positiveExit/doubleCode终态链，原owner强门失败并forced cleanup；不以正常read raw/主monitor无错追认。原5GiB恢复、clear/cancel/toggle/原Quit完整结算仍待。
 - 原v3 resize请求2400实际被限制为1460，精确尺寸断言失败保留；v4只请求并实测1460且原位置/noActivate/foreground保持。该布局不证明原800滚动或2400布局通过，失败原件不倒改。

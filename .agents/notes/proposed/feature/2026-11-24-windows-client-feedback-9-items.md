@@ -336,7 +336,7 @@ v342～v343[隔离环境恢复与当前包操作后继](../../implemented/testin
 
 本计划成为本次反馈与上次未完成 Windows 工作的统一执行入口。[第一轮 17 项计划](2026-11-21-client-feedback-17-items.md)保留需求与历史证据；重叠问题合并到本文件 01–09，其余未完成工作展开为 10–18，逐项映射见下表。原计划已有修复、有限通过与未通过记录均保留，不能把“还没验完”改写成“什么都没做”。
 
-合并依据同时核对了旧计划后继记录与[当前交接索引](D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/CURRENT_STATE.json)。索引中的旧 `pending` 含旧包名和参考 APK 要求，统一采用最新 Windows-only 范围及 Release9 后继状态，不原样照搬。
+合并依据同时核对了旧计划后继记录与当前交接索引 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/CURRENT_STATE.json`)。索引中的旧 `pending` 含旧包名和参考 APK 要求，统一采用最新 Windows-only 范围及 Release9 后继状态，不原样照搬。
 
 本次用户范围覆盖旧计划中的跨端验证安排：只验 Windows，不安排 Android、TV、参考 APK、安卓模拟器或 ARM64 设备实测。当前不派子代理、不重建持续目标。构建、部署与 GUI 验证串行进行。
 

@@ -1,8 +1,14 @@
-# Windows 源配置与请求归属覆盖验收
+# Agent Note: Windows 源配置与请求归属覆盖验收
 
-Status: implemented; item 12 accepted for supported Windows paths
+Status: implemented
+
+历史状态说明：implemented; item 12 accepted for supported Windows paths
 
 Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)12；沿用已接受的03、08、10，补齐长列表保存位置及分批证据审计。
+
+## Problem
+
+本篇历史笔记的背景与问题见下文各节。
 
 ## 本轮实际结果
 
@@ -42,3 +48,15 @@ v225保持false：卡片标题在MSAA与UIA之间没有精确同名匹配，滚�
 证据根：`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/`。主要结果为`source-scroll-actual-v225/result.json`、`source-scroll-actual-v226/result.json`、`source-scroll-actual-v227/business-result.json`及`result.json`；完整引用摘要与源码核对为`source-item12-coverage-v227/result.json`，3份已审阅源码diff一并保留。
 
 第12项在当前支持的Windows范围内通过。其余项目、真实网盘播放、普通桌面性能/键盘/系统窗口矩阵及最终真实资料普通启动仍按原计划推进，不由本记录替代。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

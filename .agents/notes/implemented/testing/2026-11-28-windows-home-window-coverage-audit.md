@@ -1,4 +1,8 @@
-# Windows 首页与窗口已有验收核对
+# Agent Note: Windows 首页与窗口已有验收核对
+
+Status: implemented
+
+## Problem
 
 日期：2026-11-28。关联合并计划13、18；本记录不关闭整项。
 
@@ -27,3 +31,15 @@ Relations: 补充[本机源列表失败重试](../bug-fix/2026-11-26-windows-hom
 后继已补[信息弹窗实际键盘](2026-11-29-windows-dialog-keyboard-v286.md)及[中断 guest 恢复审计](2026-11-29-windows-guest-recovery-v285.md)。18仍需关闭播放器旧帧等剩余缺口；原v103动画On预览Esc通过与Off旧帧失败保持各自范围。宿主个人资料和输入限制仍有效，不安排个人资料普通启动。
 
 证据根：`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/`。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

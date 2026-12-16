@@ -1,4 +1,8 @@
-# Windows 播放入口计时
+# Agent Note: Windows 播放入口计时
+
+Status: implemented
+
+## Problem
 
 日期：2026-11-28
 
@@ -17,3 +21,15 @@ Flutter FrameTiming 记录 rasterFinishWallTime、buildDuration、rasterDuration
 - `entry-timing-analysis-v246`：相对 v101 构建源，当前和基线各 4 个既有 info，0 新增；diff check 通过。
 
 仍需同条件旧入口诊断对照、5 次冷进入和 20 次热进入、长目录/弹幕/历史/慢网矩阵。当前私有桌面 harness 限制 CPU affinity 与优先级，QEMU 使用 TCG；两者都不能冒充普通 Windows 使用性能。实际视频首帧仍须结合播放器日志和图像证据，不能把 open 成功或尺寸事件单独当作画面已显示。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

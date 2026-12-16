@@ -1,6 +1,12 @@
-# Windows 九项反馈与 CSP 跨机交接
+# Agent Note: Windows 九项反馈与 CSP 跨机交接
+
+Status: proposed
 
 2026-12-10。此提交保存未完成的源码、测试和构建资源，不是候选包或验收通过声明。原目标仍以 v219 为基线，继续处理 Windows 九项反馈和 CSP 全链路；不要用[较早一轮反馈](2026-11-24-windows-client-feedback-9-items.md)的结果替代当前验收。
+
+## Problem
+
+本篇历史笔记的背景与问题见下文各节。
 
 ## 当前进度
 
@@ -31,3 +37,19 @@
 4. 补齐九项普通 Windows 实测。测试使用隔离资料，保留失败回执，不把单测、旧候选或低完整性桌面结果记成新候选通过。
 
 原机证据索引为 `.test-output/windows-feedback-1204/` 下的 `CURRENT-STATUS.md`、`feedback-open-items.md`、`csp-protocol-plan.md`。本机日志、候选包、构建缓存、账号和用户库不在 Git 中；另一台电脑应从本记录和提交内的测试继续，按需重新采集证据。
+
+## Proposal
+
+保留本篇历史交接记录中的既定方案与后续步骤（详见正文）。
+
+## Acceptance criteria
+
+以正文记录的待验收项目与原目标基线为准。
+
+## Risks
+
+以正文列出的开放验证项与未完成边界为准。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

@@ -5,6 +5,10 @@ Status: implemented
 Relations: extends the [danmaku coverage audit](2026-11-27-windows-danmaku-coverage-audit.md)
 and [Windows plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md) item 16.
 
+## Problem
+
+本篇历史笔记的背景与问题见下文各节。
+
 ## Decision
 
 Windows v79, the existing isolated profile/credential namespace, and original

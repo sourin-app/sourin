@@ -206,9 +206,9 @@ Status: proposed
 
 | 验证域 | 当前已证事实 | 保留状态/未覆盖 |
 | --- | --- | --- |
-| 同包有限 UI / JS切换 | [20编号步骤报告](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/owned-semantic-target-ui-validation.md>)：fresh匿名role43/唯一具名祖先动作与下一新树Modal消失、root亲看before/after；JS→链接→JS受限4096字见证同值。原Ask/Quit自然exit0、双钟8s。 | 有限路线已有证据；未编辑/Save，不声称全文JS长度或持久保存。第14/15全类型、保存/取消重开、主题/输入完整矩阵待验。 |
-| HLS online 与磁盘形成 | [online PID91676](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-hls-online-v1/result.json>)：root亲看One16.417→112.917→119.958；自然exit0、151完整真0/0样本，Windows8.0450677s/monotonic8.04506720000063s。[只读检查](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/current-hls-online-cache-inspection.json>)85实际块/83425080B全部SHA/长度通过，含One和已暖Two。 | 本场景媒体/落盘/online退出事实已取得，不代替所有缓存边界。 |
-| 新进程受控媒体离线 | [新PID85992](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-hls-offline-v1/ready.json>)同profile/manifest、无reseed；实际/b/ cache-only URL及headers={}，root亲看Two24.667(frame592)→35.042(frame841)。[受控 fixture 账本](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/acceptance-1455/lease-final/current-hls-cache-20261122-v1/requests.jsonl#L14-L21>) 控制后仅5次/api/2480B，媒体请求/payload0。 | partial真实媒体观察；[offline最终](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-hls-offline-v1/result.json#L126172-L126179>) exit1/forcedCleanup:true，original-quit采集verified conhost18896 imageerror5、原句柄双TIMEOUT/terminal proof未成立，无合格appDrain。整轮失败不升通过，工具后继修复/新run待验；不补造identity payload。 |
+| 同包有限 UI / JS切换 | 20编号步骤报告 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/owned-semantic-target-ui-validation.md`)：fresh匿名role43/唯一具名祖先动作与下一新树Modal消失、root亲看before/after；JS→链接→JS受限4096字见证同值。原Ask/Quit自然exit0、双钟8s。 | 有限路线已有证据；未编辑/Save，不声称全文JS长度或持久保存。第14/15全类型、保存/取消重开、主题/输入完整矩阵待验。 |
+| HLS online 与磁盘形成 | online PID91676 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-hls-online-v1/result.json`)：root亲看One16.417→112.917→119.958；自然exit0、151完整真0/0样本，Windows8.0450677s/monotonic8.04506720000063s。只读检查 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/current-hls-online-cache-inspection.json`)85实际块/83425080B全部SHA/长度通过，含One和已暖Two。 | 本场景媒体/落盘/online退出事实已取得，不代替所有缓存边界。 |
+| 新进程受控媒体离线 | 新PID85992 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-hls-offline-v1/ready.json`)同profile/manifest、无reseed；实际/b/ cache-only URL及headers={}，root亲看Two24.667(frame592)→35.042(frame841)。受控 fixture 账本 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/acceptance-1455/lease-final/current-hls-cache-20261122-v1/requests.jsonl#L14-L21`) 控制后仅5次/api/2480B，媒体请求/payload0。 | partial真实媒体观察；offline最终 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-hls-offline-v1/result.json#L126172-L126179`) exit1/forcedCleanup:true，original-quit采集verified conhost18896 imageerror5、原句柄双TIMEOUT/terminal proof未成立，无合格appDrain。整轮失败不升通过，工具后继修复/新run待验；不补造identity payload。 |
 | 第17剩余与其他反馈 | Two online AutoNext已发送40080472B，不作为coldTwo miss正控。 | 真cold集/区间、Range/master、缺/坏块、clear/disable、FIFO/pin/半写恢复、切集切线取消仍待实机；普通focus/taskbar、参考同条件对照与其余逐项全矩阵仍待验。 |
 
 本快照把解码/零媒体账本事实与收尾失败分层，未改失败原件/manifest/CURRENT_STATE。此前同包20步骤及有限JS见证保留，未称whole matrix或全17通过；本代理不运行客户端、测试、构建、GUI或终门禁。
@@ -217,22 +217,22 @@ Status: proposed
 
 | 验证域 | 新增已证范围 | 保留缺口 |
 | --- | --- | --- |
-| HLS已暖Two、mediaoff/APIon | [新暖run](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-hls-offline-owner-v3-1/result.json>) /b真实解码Two63.542/frame1525→73.333/frame1760、原Askexit0/150真零样本，Windows8.0207522s/mono8.02074839999841s；独立7行窗口媒体0/API2839B。 | 旧offline-v1 forced失败保留；不补FFI字段，不当全API离线成功。 |
-| 独立冷Three失败恢复 | [Three新run](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-hls-cold-owner-v3-1/result.json>) 两次清单headers/body前断连0→真实Retry恢复清单/43343588B媒体、17.208/frame413→27.333/frame656；自然exit0/148真零、双钟8.0496146s/8.049614200004726s。 | miss wire未instrument；双门关闭不是cold-only门全覆盖；Third恢复后已暖不可重复当cold。 |
-| generic Range（真实TS） | [online](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-range-direct-online-v3-1/result.json>) 与 [offline](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-range-direct-offline-v3-1/result.json>) 均真实帧推进及原Askexit0；43块stored43593588（250k重叠）、unique43343588全oracle逐范围；离线6API3363B/媒体0。 | .mp4仅classifier别名非MP4容器；实际/s持久Range复用，默认第一集route缺初始ep/line而未走/b，不标identity-only。 |
-| 全API+mediaoff已缓存入口 | [失败run](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-hls-api-offline-owner-v3-1/result.json>) 首页卡存在，Nav详情/选集网络失败、无playeropen，末windowUnavailable/forced。 | **入口未成功**；可信完整身份descriptor/传递和新包复验待，窗口问题原因未知不称crash。 |
+| HLS已暖Two、mediaoff/APIon | 新暖run (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-hls-offline-owner-v3-1/result.json`) /b真实解码Two63.542/frame1525→73.333/frame1760、原Askexit0/150真零样本，Windows8.0207522s/mono8.02074839999841s；独立7行窗口媒体0/API2839B。 | 旧offline-v1 forced失败保留；不补FFI字段，不当全API离线成功。 |
+| 独立冷Three失败恢复 | Three新run (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-hls-cold-owner-v3-1/result.json`) 两次清单headers/body前断连0→真实Retry恢复清单/43343588B媒体、17.208/frame413→27.333/frame656；自然exit0/148真零、双钟8.0496146s/8.049614200004726s。 | miss wire未instrument；双门关闭不是cold-only门全覆盖；Third恢复后已暖不可重复当cold。 |
+| generic Range（真实TS） | online (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-range-direct-online-v3-1/result.json`) 与 offline (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-range-direct-offline-v3-1/result.json`) 均真实帧推进及原Askexit0；43块stored43593588（250k重叠）、unique43343588全oracle逐范围；离线6API3363B/媒体0。 | .mp4仅classifier别名非MP4容器；实际/s持久Range复用，默认第一集route缺初始ep/line而未走/b，不标identity-only。 |
+| 全API+mediaoff已缓存入口 | 失败run (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/current-hls-api-offline-owner-v3-1/result.json`) 首页卡存在，Nav详情/选集网络失败、无playeropen，末windowUnavailable/forced。 | **入口未成功**；可信完整身份descriptor/传递和新包复验待，窗口问题原因未知不称crash。 |
 | UI/Save与其余矩阵 | 20步骤、4096字getter同值未Save的有限UI证据保留。 | sourceSave新命名叶尚未进入已验运行包，完整保存/新PID未验；master/坏块/FIFO等与普通focus-taskbar/参考对照/其余17项仍待。 |
 
-精确时钟From/Through与完整分层见 [第3轮短报告](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/media-round3-validation.md>) 及 [缓存note后继](<../../implemented/feature/2026-11-21-persistent-playback-cache-fifo.md>)。状态仍proposed/实施中，不称media all/全17通过，不复跑已过流程；原v1/夹具诊断/全API失败不被新正控覆盖。本代理只写本计划与缓存note/短报告，CURRENT_STATE由root独占。
+精确时钟From/Through与完整分层见 第3轮短报告 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/media-round3-validation.md`) 及 [缓存note后继](<../../implemented/feature/2026-11-21-persistent-playback-cache-fifo.md>)。状态仍proposed/实施中，不称media all/全17通过，不复跑已过流程；原v1/夹具诊断/全API失败不被新正控覆盖。本代理只写本计划与缓存note/短报告，CURRENT_STATE由root独占。
 
 ### 2026-11-23 当前修复与串行验证（产品仍待验收）
 
-本轮继续采用单文件单写者并发开发与独立审查，测试、构建和运行由 root 串行执行。用户已清除持续目标，本轮不重新创建目标；原计划仍为 proposed/实施中。当前完整清单见 [17 项与 diff 验收清单](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/acceptance-diff-inventory.md>)，其截点后的源域结果由下表补充。
+本轮继续采用单文件单写者并发开发与独立审查，测试、构建和运行由 root 串行执行。用户已清除持续目标，本轮不重新创建目标；原计划仍为 proposed/实施中。当前完整清单见 17 项与 diff 验收清单 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/acceptance-diff-inventory.md`)，其截点后的源域结果由下表补充。
 
 | 域 | 本轮改动与已证范围 | 尚未完成 |
 | --- | --- | --- |
-| 详情与缓存管理 | 详情失败使用安全摘要并提供重试；每个缓存清理按钮具有独立作品/剧集语义归属。[组件回归](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/cache-owner-detail-green-v2.log>) 14 项通过。保留真正旧行为 RED，以及早期夹具清理/陈旧 tooltip finder 的失败原件，未降低行为断言。 | 新 AOT 实机错误/重试与清理弹窗、取消/确认、开关/清空仍待运行和截图核验。 |
-| 源搜索策略 | 远端 searchable 持久化，缺失/null 默认允许，仅 1 参与搜索，和实现能力相交；导入/更新/发现/冷恢复及直接/聚合搜索一致，用户开关独立。另以真实 HTTP 503 复现并修复纯策略更新被分类探测阻止的问题。[新增回归](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/source-search-policy-green-v3.log>) 7 项与相关既有回归 13 项通过。 | 新包实际入口及参考 APK 同条件运行对照仍待验，不把 loopback 合同通过当第 03/04 项产品通过。 |
+| 详情与缓存管理 | 详情失败使用安全摘要并提供重试；每个缓存清理按钮具有独立作品/剧集语义归属。组件回归 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/cache-owner-detail-green-v2.log`) 14 项通过。保留真正旧行为 RED，以及早期夹具清理/陈旧 tooltip finder 的失败原件，未降低行为断言。 | 新 AOT 实机错误/重试与清理弹窗、取消/确认、开关/清空仍待运行和截图核验。 |
+| 源搜索策略 | 远端 searchable 持久化，缺失/null 默认允许，仅 1 参与搜索，和实现能力相交；导入/更新/发现/冷恢复及直接/聚合搜索一致，用户开关独立。另以真实 HTTP 503 复现并修复纯策略更新被分类探测阻止的问题。新增回归 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/source-search-policy-green-v3.log`) 7 项与相关既有回归 13 项通过。 | 新包实际入口及参考 APK 同条件运行对照仍待验，不把 loopback 合同通过当第 03/04 项产品通过。 |
 | 退出守卫 | 保留旧 cache-management-binding-fixed-v6 实机失败。新守卫只将已获准退出且先前完整存活的正退出时间候选送入原有完整终态证明；10 项原生控制与 v3 三项目标控制均到达预期结果，包含旧真实 RED、新正控及未获准退出负控。 | 这些是 headless 控制；新 driver10 的原 Ask/Quit 实机自然退出和完整 Job 双钟排空仍待。普通窗口/任务栏也未通过。 |
 | FIFO 夹具 | 新 26 身份媒体夹具通过独占端口负控、Range/HEAD/416/If-Range、独立 API/媒体断网和传输中断的真实字节检查，自然退出 0。原 v1 保留，新 v2 使用 Windows 独占监听。 | 产品 FIFO、真实响应占用保护、容量拒绝/释放恢复仍未运行。旧缺块重建后的新 PID 双离线播放必须先于清理/禁用操作。 |
 | 构建与运行环境 | 私有 SDK、独立应用/工具依赖、真实签名 NuGet、新核心 DLL 暂存与入包比对已准备；源码和依赖正在外置冻结。 | 尚无本轮新 Release 与实机通过；普通会话、MSAA 文本保存、hover/拖动及参考 ARM64 运行环境的具体缺口保留。 |
@@ -243,8 +243,8 @@ Status: proposed
 
 本节补充前一快照之后的新事实，旧失败原件及旧组合运行的失败结论保持原样。统一应用 Release v6、核心 v2、原生包输入核验 v3 与精确暂存 v3 已完成；运行清单 SHA256 为 `EA9FCC5EAB66B795347AC4C77EFE57D370F68E0A5476E8D7CB776DAACF1F9DC7`。构建中路径过长、Flutter 原生资源路径及过期解包 stamp 的失败记录均外置保留，没有用构建成功替代产品验收。
 
-- 缺块修复的最后一段已补齐：[独立审计](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/missing-replay-independent-audit-v1.md>)核对原缺块、真实重新入库及新 PID 8576 的同一 Two 身份；39 块拼接哈希等于独立媒体原件。API 与媒体均受控断开，实际 `/b` 解码；root 亲眼查看 Two 55.625/frame1335 → 97.542/frame2341。5 次 API 全部结束、0 响应体、0 媒体请求。原 Ask/Quit 自然退出 0，149 次完整零进程采样，Windows 8.0158635 秒与独立聚合单调时钟 8.015863900000113 秒。逐样本未保存单调时钟，不声称可逐条复算。
-- [详情恢复实跑](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/detail-retry-api-recovery-20261123-v1/result.json>)在另一新进程先取得真实 API 断网错误，再只恢复 API 并调用原“重试”。root 亲眼查看安全错误及 Two 28.625/frame687，随后标题、两集与当前 Two 恢复，视频推进到 73.500/frame1764；媒体始终离线。原 Ask 可见，随后自然退出 0、149 完整零进程采样及双钟超过 8 秒。此处仅确认这一条详情重试恢复路线，不扩展为详情/播放器全部矩阵。
+- 缺块修复的最后一段已补齐：独立审计 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/missing-replay-independent-audit-v1.md`)核对原缺块、真实重新入库及新 PID 8576 的同一 Two 身份；39 块拼接哈希等于独立媒体原件。API 与媒体均受控断开，实际 `/b` 解码；root 亲眼查看 Two 55.625/frame1335 → 97.542/frame2341。5 次 API 全部结束、0 响应体、0 媒体请求。原 Ask/Quit 自然退出 0，149 次完整零进程采样，Windows 8.0158635 秒与独立聚合单调时钟 8.015863900000113 秒。逐样本未保存单调时钟，不声称可逐条复算。
+- 详情恢复实跑 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/detail-retry-api-recovery-20261123-v1/result.json`)在另一新进程先取得真实 API 断网错误，再只恢复 API 并调用原“重试”。root 亲眼查看安全错误及 Two 28.625/frame687，随后标题、两集与当前 Two 恢复，视频推进到 73.500/frame1764；媒体始终离线。原 Ask 可见，随后自然退出 0、149 完整零进程采样及双钟超过 8 秒。此处仅确认这一条详情重试恢复路线，不扩展为详情/播放器全部矩阵。
 - 首页真实截图新增 RED：旧缓存两张卡仍显示，但失败区只说“1 个分类暂时无法加载 / 本次网络请求未完成”，未明确说明正在显示上次缓存且本次刷新失败。源卡片缺少重试入口的静态缺口也仍在；旧“重试分类目录”草案因可能只读已缓存分类被拒绝。后继候选正在外置准备与独立审查，尚未进入本运行包。
 
 缓存管理、FIFO/活动块保护、播放器阶段终态与交互、普通焦点/任务栏、参考源同条件实跑，以及剩余主题/尺寸/输入矩阵仍待验证。本计划仍 proposed/实施中；用户此前清除的持续目标未重建。没有远端推送或正式发布。当前状态与构建原件统一见 `D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/CURRENT_STATE.json`。
@@ -253,7 +253,7 @@ Status: proposed
 
 源卡片缺重试入口已取得实机 RED（`source-card-original-red-20261123-v1`），与首页缓存刷新失败文案一起完成源码修复。配置失效还复现出旧无版本结果、迟到成功/失败以及迟到搜索回调重新成为当前健康的问题；原 RED 日志保留。修复按配置失效时间阻断旧无版本结果，同时保留有明确配置标识的历史和新请求。延迟冷读、实际健康 JSON 持久化与正反控已覆盖。
 
-[源与首页最终组件回归](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/source-home-health-final-v7.log>)共 77 项通过。此前测试卡在真实写盘收尾，以及回调内断言撞上 Flutter 调度的失败原件均保留；收尾改为绑定关闭前有界排空、读回真实 JSON，回调断言移到回调外检查全部请求，没有删减断言。分析无错误，但仍报告 142 条 warning/info，不称 lint 全净。以上修改尚未进入当前 Release v6，源重试与配置归属仍待新包实际入口验收。
+源与首页最终组件回归 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/source-home-health-final-v7.log`)共 77 项通过。此前测试卡在真实写盘收尾，以及回调内断言撞上 Flutter 调度的失败原件均保留；收尾改为绑定关闭前有界排空、读回真实 JSON，回调断言移到回调外检查全部请求，没有删减断言。分析无错误，但仍报告 142 条 warning/info，不称 lint 全净。以上修改尚未进入当前 Release v6，源重试与配置归属仍待新包实际入口验收。
 
 截图 driver11 已经独立审查并串行执行默认不运行、错误哈希、实机正控与黑帧 RED。125% 缩放下实际窗口、位图与 PNG 同为 1600×1000，线程 DPI 已恢复、GDI 资源正常清理；root 亲眼查看完整首页四边、底栏和原 Ask 弹窗。正控自然退出；黑帧场保持 `passed=false`，仅预期负控结果为通过，原 Ask/Quit 仍自然完成。这不代表普通窗口/任务栏或全部 UI 通过。
 
@@ -261,25 +261,25 @@ Status: proposed
 
 ### 2026-11-23 Release 7 与来源重试实际验收后继
 
-已完成统一应用 Release v7、核心 v3、原生输入核验 v4、暂存 v4；新 AOT 为 `5F8B4B7D7097F1F87C7C9E2767E8C5D3E54E728DFD40077B68DAB6BAAE0DA52D`，运行 manifest 为 `A5FEDC71FBCC318F6AB35D7FBFB9C7C0463C7CB8812388B2BC484CD1A3C225EA`。[独立包审计](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/release7-actual-independent-audit-fresh.md>)重算 59 个运行成员与源码/原生输入，旧 AOT 以非运行 blob 保留，可重建旧包；同类运行交付仍为 5 份。身份清单的旧 `sourceProvenanceAccepted=false` 未改写，谱系由独立构建回执证明。
+已完成统一应用 Release v7、核心 v3、原生输入核验 v4、暂存 v4；新 AOT 为 `5F8B4B7D7097F1F87C7C9E2767E8C5D3E54E728DFD40077B68DAB6BAAE0DA52D`，运行 manifest 为 `A5FEDC71FBCC318F6AB35D7FBFB9C7C0463C7CB8812388B2BC484CD1A3C225EA`。独立包审计 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/release7-actual-independent-audit-fresh.md`)重算 59 个运行成员与源码/原生输入，旧 AOT 以非运行 blob 保留，可重建旧包；同类运行交付仍为 5 份。身份清单的旧 `sourceProvenanceAccepted=false` 未改写，谱系由独立构建回执证明。
 
-[来源重试实机审计](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/source7-actual-independent-audit-new.md>)确认加载本包 18 个模块。root 亲看：首页保留两张缓存卡并明确“正在显示上次缓存，本次刷新失败”；目标卡片在 API 仍断开时重试真实失败，再只恢复 API 后从同一卡片重试原分类成功。9 次 GET 全为 API，媒体请求为 0；失败为发响应头前断连，不能改称 503。回首页后的两次详情访问与之前分类重试分开归属。当前分类变成功，历史 detail/resolve 失败及其余 12 条非 home/list 记录完整不变。自然退出后 6 个配置文件字节一致，home 只变更新时间；driver 为重走原 Ask 曾备份并移除 closeAction，不能说全程没有资料变动。
+来源重试实机审计 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/source7-actual-independent-audit-new.md`)确认加载本包 18 个模块。root 亲看：首页保留两张缓存卡并明确“正在显示上次缓存，本次刷新失败”；目标卡片在 API 仍断开时重试真实失败，再只恢复 API 后从同一卡片重试原分类成功。9 次 GET 全为 API，媒体请求为 0；失败为发响应头前断连，不能改称 503。回首页后的两次详情访问与之前分类重试分开归属。当前分类变成功，历史 detail/resolve 失败及其余 12 条非 home/list 记录完整不变。自然退出后 6 个配置文件字节一致，home 只变更新时间；driver 为重走原 Ask 曾备份并移除 closeAction，不能说全程没有资料变动。
 
 本场原 Ask/Quit 自然退出 0，150 个完整零成员样本，Windows 8.0223950 秒与聚合 monotonic 8.022393699997338 秒；fixture 也自然退出 0。step020 对“返回”role20 调用返回 S_OK 但页面未变，原件保留，实际返回由后继匿名 role43 子项和新读树确认。有限来源重试/提示恢复已验，不扩大为配置 ABA、参考源或全类型保存通过。
 
-受控窗口工作区路线取得新的真实拒绝：[失败审计](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/workarea-real-failure-review-new.md>)确认原窗口左侧跨出所选屏幕 83 像素，`BOUNDED_WHOLE_WINDOW_SAME_MONITOR_REQUIRED` 正确拒绝；没有 SetWindowPos。默认、错误源码哈希、错误 ready 哈希和自然过期观察四项控制按预期，proposal 相关控制、fit/restore 未执行。root 亲看原首页与 Ask，客户端自然退出 0、149 个完整零样本和双钟超过 8 秒。原断言保持，不能把该失败当缓存管理按钮可见或普通焦点通过。
+受控窗口工作区路线取得新的真实拒绝：失败审计 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/workarea-real-failure-review-new.md`)确认原窗口左侧跨出所选屏幕 83 像素，`BOUNDED_WHOLE_WINDOW_SAME_MONITOR_REQUIRED` 正确拒绝；没有 SetWindowPos。默认、错误源码哈希、错误 ready 哈希和自然过期观察四项控制按预期，proposal 相关控制、fit/restore 未执行。root 亲看原首页与 Ask，客户端自然退出 0、149 个完整零样本和双钟超过 8 秒。原断言保持，不能把该失败当缓存管理按钮可见或普通焦点通过。
 
 播放器慢输入、停滞终态与在途切集/切线继续串行实跑；缓存管理/FIFO/活动块保护、普通焦点任务栏、参考 APK、保存编辑、主题/尺寸/输入及其余本轮 diff 仍待验。计划仍 proposed/实施中，全部 17 项未完成；用户之前清除的持续目标不重建，未推送或正式发布。
 
 ### 2026-11-23 播放器实机 RED 与原生就绪续播修复
 
-Release 7 的三场原始实机记录均已自然退出并完成原句柄、Job 双时钟排空。慢输入截图显示同一集从 11.917s/frame286 经 37.875s/frame909 到 93.042s/frame2233，取样间隔 117.2925524s；只确认所见慢缓冲和恢复，不外推全程内部期限。停滞场在 22.958s/frame551 出现“缓冲长时间没有进展”的非阻断终态，随后同集恢复到 51.417s/frame1234；服务自然 null 序列先结束，19.0701673s 后才执行 stall-off，因此不宣称人为 off 导致恢复，也仍缺同集停滞前/恢复后各连续两帧。完整证据见 [三场实机汇总](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/player-actual-state-preparation-finish-new.md>)。
+Release 7 的三场原始实机记录均已自然退出并完成原句柄、Job 双时钟排空。慢输入截图显示同一集从 11.917s/frame286 经 37.875s/frame909 到 93.042s/frame2233，取样间隔 117.2925524s；只确认所见慢缓冲和恢复，不外推全程内部期限。停滞场在 22.958s/frame551 出现“缓冲长时间没有进展”的非阻断终态，随后同集恢复到 51.417s/frame1234；服务自然 null 序列先结束，19.0701673s 后才执行 stall-off，因此不宣称人为 off 导致恢复，也仍缺同集停滞前/恢复后各连续两帧。完整证据见 三场实机汇总 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/player-actual-state-preparation-finish-new.md`)。
 
-在途切线实际确认 RED：同集主线 29.500s/frame708 切至 alternate 后回到 12.292s/frame295；日志先写“续播31s已生效”，但发生在新媒体请求和首帧之前。root 已亲看两张原始实机截图。旧 stall/slow 请求以 10053 不完整结束，不能算“迟到成功回调已被拒收”。[独立原件审查](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/player-inflight-actual-independent-audit-new.md>)保留该 RED，不因后来组件通过改绿。
+在途切线实际确认 RED：同集主线 29.500s/frame708 切至 alternate 后回到 12.292s/frame295；日志先写“续播31s已生效”，但发生在新媒体请求和首帧之前。root 已亲看两张原始实机截图。旧 stall/slow 请求以 10053 不完整结束，不能算“迟到成功回调已被拒收”。独立原件审查 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/player-inflight-actual-independent-audit-new.md`)保留该 RED，不因后来组件通过改绿。
 
 生产修复把 native raw duration 与清单权威总时长分开：新候选退休旧续播 waiter，新的 open 重置 raw 读数；原生零时长不释放等待，完成本次 open 后的正 raw 读数才释放。清单值仍用于显示及目标夹取；seek await 后再核 token，日志改为“已发送续播请求”。原 12 秒兜底、用户主动 seek 优先级未改。原生 duration 广播没有来源 token，因此只声明已观测 open 边界，不声称任意迟到广播均可精确归属。
 
-组件原始 [red-v4](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/resume-native-readiness-red-v4.log>)先通过无清单正控，再在 raw0/清单120s误发42s seek 处真实失败；缺库和 Flutter guarded-callback 仪器失败 v1/v2/v3 原件另存。最终 [原生事件与重试16项](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/resume-native-readiness-green-v2.log>)、[原seek入口16项](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/resume-entry-priority-full-green-v1.log>)均退出0。旧时长 suite 在修改前源码也有 DLL126 与 RemoteBridge 待清定时器失败；原件保留，其两项行为由可靠原生 mount/dispose 夹具等义补验。旧seek suite 保留业务断言，明确隔离 core 取数并先 stop/unmount 再排空；这些受控 open/seek/纹理边界不是实际解码证据。详见[最终独立审查](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/resume-final-fixture-independent-review-new.md>)。
+组件原始 red-v4 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/resume-native-readiness-red-v4.log`)先通过无清单正控，再在 raw0/清单120s误发42s seek 处真实失败；缺库和 Flutter guarded-callback 仪器失败 v1/v2/v3 原件另存。最终 原生事件与重试16项 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/resume-native-readiness-green-v2.log`)、原seek入口16项 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/resume-entry-priority-full-green-v1.log`)均退出0。旧时长 suite 在修改前源码也有 DLL126 与 RemoteBridge 待清定时器失败；原件保留，其两项行为由可靠原生 mount/dispose 夹具等义补验。旧seek suite 保留业务断言，明确隔离 core 取数并先 stop/unmount 再排空；这些受控 open/seek/纹理边界不是实际解码证据。详见最终独立审查 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/resume-final-fixture-independent-review-new.md`)。
 
 本轮新增 diff 精确为播放器及两个测试文件，已冻结 source-inventory-v4/freeze-v5；280个 Rust 输入未变，core-reuse-v1 明确复用原 core-v3，不伪造新 Rust 构建。Release 8 构建、切线实际续播落点及相关冷/暖重开仍待后继。另发现最早 runtime-1506 使历史交付实际为6份，已提出逐成员保留 blob 再清理旧可运行目录的计划，完成前不声称数量合规。全部17项与本轮diff仍实施中；无推送、无正式发布，既有 goalId=null 不虚构完成。
 
@@ -287,9 +287,9 @@ Release 7 的三场原始实机记录均已自然退出并完成原句柄、Job 
 
 Release 8 已完成统一构建、部署及完整成员绑定，manifest SHA `E97FAFF5864F16AA2B3156F1A467F10829E2B97F31E2D1969099DC6C47A073C2`。原 runtime-1506 的59成员已逐字节归档为可还原 blob 后移除旧可运行布局；当前为5份交付加1处编译输出，旧日志和失败原件均保留。此段更新前节“待后继”状态，不改原始记录。
 
-真实慢源切线使用新隔离 profile `resume-release8-owned-v2`：主线画面5.292s/frame127→23.625s/frame567，切换时原请求仍未完成，新请求与旧请求重叠；alternate 等待后恢复为41.083s/frame986→57.417s/frame1378。root亲看上述原PNG，恢复先于 slow-off，不能归因于解除节流。初次 v1因自动换集且未节流时已完整下载，不能用于关闭切线 RED。见[独立运行审查](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/r8-runtime-evidence-independent-new.md>)。
+真实慢源切线使用新隔离 profile `resume-release8-owned-v2`：主线画面5.292s/frame127→23.625s/frame567，切换时原请求仍未完成，新请求与旧请求重叠；alternate 等待后恢复为41.083s/frame986→57.417s/frame1378。root亲看上述原PNG，恢复先于 slow-off，不能归因于解除节流。初次 v1因自动换集且未节流时已完整下载，不能用于关闭切线 RED。见独立运行审查 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/r8-runtime-evidence-independent-new.md`)。
 
-同 profile自然退出后，闭进程数据库快照记录 alternate 的104/120秒。新PID从历史入口续播，首图111.167s/frame2668且媒体零回源；第二图已自动换集，不能作同集双帧。随后正常选择原集，持久缓存真图7.833s/frame188→38.625s/frame927，退出保存59秒。关闭 origin且29083无监听后再次新PID启动，历史入口却 `resume_lookup none`，继而详情网络失败，无解码；该受控缺网结果保持 RED。各客户端和origin均自然退出0，原Ask、句柄与Job双时钟排空完整。见[重启与离线原件审查](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/r8-offline-followup-audit-new.md>)。
+同 profile自然退出后，闭进程数据库快照记录 alternate 的104/120秒。新PID从历史入口续播，首图111.167s/frame2668且媒体零回源；第二图已自动换集，不能作同集双帧。随后正常选择原集，持久缓存真图7.833s/frame188→38.625s/frame927，退出保存59秒。关闭 origin且29083无监听后再次新PID启动，历史入口却 `resume_lookup none`，继而详情网络失败，无解码；该受控缺网结果保持 RED。各客户端和origin均自然退出0，原Ask、句柄与Job双时钟排空完整。见重启与离线原件审查 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/r8-offline-followup-audit-new.md`)。
 
 另一个实机 RED 是 alternate 在等待目标数据期间两张画面都停在0秒/frame0且没有等待提示。修复增加按attempt/seek归属的恢复位置等待，首帧或seek回显不算完成；目标后的连续进展才解除，重复位置不续期也不抹掉已有进展，用户seek优先，真实增长的buffer end与绘图区间校验分别处理。原代码组件真实失败为 `resume-wait-ui-red-v1.log`，后继 `resume-wait-ui-green-v2.log` 的60项通过；首次green的旧人工waiter前置不完整失败原件保留，仅补足受控firstFrame/open前置，未改业务断言。seek异常终态与迟到width的审查边界仍在修订，未据组件通过关闭产品 RED。
 
@@ -301,7 +301,7 @@ Release 8 已完成统一构建、部署及完整成员绑定，manifest SHA `E9
 
 Release 9 统一构建、原生输入核验 v6、暂存 v6 与绑定已完成，运行 manifest SHA `CFFB14223CDC14ABB30590157049D176C4F44C89B8AE70A823B82F3ADFBCEA9F`。本次 root 又按完整相对路径、字节数和 SHA256 核对59个实际运行成员；构建清单与运行清单的排序及额外时间元数据不同，原 audit-v1 格式断言失败另存，后继 audit-v2 比较完整成员身份，未改原清单或降低包身份条件。原 Rust 输入未变，复用既有 core；不声称重新构建 Rust。
 
-在新 PID39244、原隔离 profile `resume-release8-owned-v2` 上，origin 保持关闭且29083无监听，历史卡片明确选择 alternate 的 Owned Slow Valid。原日志取得 `descriptor_found`、严格 `native_reopen cache_only`、59秒续播请求与真实首帧。root亲看同一测试视频65.917秒/frame1582 → 104.375秒/frame2505。右侧详情仍明确显示网络失败，不据视频可播宣称整个详情页或第17项通过。原 Ask/彻底退出自然 exit0，127个完整零成员采样，Windows8.0660301秒与聚合monotonic8.066030900000442秒；无forced cleanup、monitor或cleanup错误。详见[原件审计](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/takeover-r9-offline-and-slow-audit-v2.json>)。旧 Release8 离线 RED 保留，此处只增加精确历史选集的有限实际后继。
+在新 PID39244、原隔离 profile `resume-release8-owned-v2` 上，origin 保持关闭且29083无监听，历史卡片明确选择 alternate 的 Owned Slow Valid。原日志取得 `descriptor_found`、严格 `native_reopen cache_only`、59秒续播请求与真实首帧。root亲看同一测试视频65.917秒/frame1582 → 104.375秒/frame2505。右侧详情仍明确显示网络失败，不据视频可播宣称整个详情页或第17项通过。原 Ask/彻底退出自然 exit0，127个完整零成员采样，Windows8.0660301秒与聚合monotonic8.066030900000442秒；无forced cleanup、monitor或cleanup错误。详见原件审计 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/takeover-r9-offline-and-slow-audit-v2.json`)。旧 Release8 离线 RED 保留，此处只增加精确历史选集的有限实际后继。
 
 此前三次启动变最小化，用户已明确确认“是我最小化的，可继续验证”；原中止记录保持failed，不将它们认定为客户端自动最小化缺陷。后继 slow-v1 使用新资料与新媒体nonce，主线真实5.417秒/frame130 → 37.542秒/frame901；第6步alternate具名按钮返回S_OK，但后续图与日志仍为main，没有alternate open。第8步读取界面的helper超时，原driver保持`passed=false/forcedCleanup=true`，未完成原Ask/自然退出，不能算换线路或等待提示通过。fixture另行按其当前token自然退出0，全部handler和活动请求排空。原因尚未定论，后续须新场重验，不能只凭COM返回S_OK标动作成功。
 
@@ -309,11 +309,11 @@ SetText业务补丁尚未进入产品。依赖同步此前停在CIPD自更新；
 
 ### 2026-11-24 Windows 工具前置与串行接续
 
-`takeover-sync-nohooks-v4` 已自然退出1，原日志保留缺少 `git.bat` 的错误。随后执行固定版本官方 `bootstrap/win_tools.bat`，任务内 Git 2.41.0、Python 3.11.6 与生成启动器已核验；[工具回执](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/takeover-settext-win-bootstrap-verified-v1.json>) 保留输入、输出摘要及执行范围。未修改 depot 源码或共享 Git 配置。
+`takeover-sync-nohooks-v4` 已自然退出1，原日志保留缺少 `git.bat` 的错误。随后执行固定版本官方 `bootstrap/win_tools.bat`，任务内 Git 2.41.0、Python 3.11.6 与生成启动器已核验；工具回执 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/takeover-settext-win-bootstrap-verified-v1.json`) 保留输入、输出摘要及执行范围。未修改 depot 源码或共享 Git 配置。
 
-后继 `takeover-sync-nohooks-v5` 自然退出1，原件保留 Git 创建依赖长路径失败；v6 同样退出1，原件保留半完成 checkout 的本地/未跟踪文件冲突。仅[任务进程启用 Git 长路径](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/takeover-settext-longpaths-v4-reviewed-v1.json>)，不写系统或共享 Git 配置。出错目录已完整移入[独立留档](<D:/WishProject/daidai_scripts/sourin-settext-e1/runs/takeover-packages-checkout-recovery-v1/result.json>)，关键 Git 元数据摘要一致，未执行删除、reset 或 rebase；新 v7 使用已有下载缓存继续同步，尚未完成。
+后继 `takeover-sync-nohooks-v5` 自然退出1，原件保留 Git 创建依赖长路径失败；v6 同样退出1，原件保留半完成 checkout 的本地/未跟踪文件冲突。仅任务进程启用 Git 长路径 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/takeover-settext-longpaths-v4-reviewed-v1.json`)，不写系统或共享 Git 配置。出错目录已完整移入独立留档 (`D:/WishProject/daidai_scripts/sourin-settext-e1/runs/takeover-packages-checkout-recovery-v1/result.json`)，关键 Git 元数据摘要一致，未执行删除、reset 或 rebase；新 v7 使用已有下载缓存继续同步，尚未完成。
 
-已[准备绑定 v4 环境的调试构建入口](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/takeover-settext-native-debug-prepared-v2.json>)，只完成静态阅读和语法检查，尚未运行。当前测试、构建、部署、GUI 全部串行，不派子代理；同步、递归安装脚本审查与实际安装完成后，才应用任务内 SDK 和 native 测试补丁。Dart 配置生成实际调用可联网的 `pub get`，后续引擎步骤才明确使用 `--offline`，两者均绑定任务缓存；Vulkan 递归 DEPS 无额外 hook 或下一层 recursedeps。SetText RED/GREEN、匹配 AOT、真实全文保存重启及全部17项验收仍未完成。
+已准备绑定 v4 环境的调试构建入口 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/takeover-settext-native-debug-prepared-v2.json`)，只完成静态阅读和语法检查，尚未运行。当前测试、构建、部署、GUI 全部串行，不派子代理；同步、递归安装脚本审查与实际安装完成后，才应用任务内 SDK 和 native 测试补丁。Dart 配置生成实际调用可联网的 `pub get`，后续引擎步骤才明确使用 `--offline`，两者均绑定任务缓存；Vulkan 递归 DEPS 无额外 hook 或下一层 recursedeps。SetText RED/GREEN、匹配 AOT、真实全文保存重启及全部17项验收仍未完成。
 
 ### 2026-11-24 固定依赖和实际原生构建后继
 
@@ -327,13 +327,13 @@ SetText业务补丁尚未进入产品。依赖同步此前停在CIPD自更新；
 
 ### 2026-11-24 SetText 原生 RED/GREEN 与隔离环境后继
 
-上述 baseline Ninja 已在05:02:46Z自然退出0，实际两个测试可执行文件已核SHA。Windows注册清单取得397条；两项精确SetText测试实际运行、无跳过且都失败。root读取原XML，确认可编辑节点未公开kSetValue、真实MSAA put_accValue返回E_FAIL、embedder端投递为0。原失败回执与XML保持不变，另写[root原件审查与生产补丁回执](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/takeover-native-red-and-production-apply-v1/root-red-review.json>)。
+上述 baseline Ninja 已在05:02:46Z自然退出0，实际两个测试可执行文件已核SHA。Windows注册清单取得397条；两项精确SetText测试实际运行、无跳过且都失败。root读取原XML，确认可编辑节点未公开kSetValue、真实MSAA put_accValue返回E_FAIL、embedder端投递为0。原失败回执与XML保持不变，另写root原件审查与生产补丁回执 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/takeover-native-red-and-production-apply-v1/root-red-review.json`)。
 
-读取有效RED后才应用生产三个文件的补丁。git apply产生的换行表示与候选不同，逐字确认正文相同并保存apply原件后，只使这三个任务文件匹配候选字节；没有调整测试断言或全局换行。相同SDK26100与PYTHONUTF8环境、完整20成员工具清单下GN和Ninja后继均自然退出0。[SetText两项GREEN](<D:/WishProject/daidai_scripts/sourin-settext-e1/runs/takeover-settext-fixed-green-v1/result.json>)通过，Windows桥接20项与公共桥接23项相邻回归全部通过、无跳过。Windows20项包含上述两项，不能相加为45个不同测试。这里只确认真实COM到原生bridge/engine proc边界，不声称Dart onChanged、原Save或重启读回已经通过。
+读取有效RED后才应用生产三个文件的补丁。git apply产生的换行表示与候选不同，逐字确认正文相同并保存apply原件后，只使这三个任务文件匹配候选字节；没有调整测试断言或全局换行。相同SDK26100与PYTHONUTF8环境、完整20成员工具清单下GN和Ninja后继均自然退出0。SetText两项GREEN (`D:/WishProject/daidai_scripts/sourin-settext-e1/runs/takeover-settext-fixed-green-v1/result.json`)通过，Windows桥接20项与公共桥接23项相邻回归全部通过、无跳过。Windows20项包含上述两项，不能相加为45个不同测试。这里只确认真实COM到原生bridge/engine proc边界，不声称Dart onChanged、原Save或重启读回已经通过。
 
 匹配Release引擎已完成GN生成，args SHA为`9C92A21A54E1B46804540730F9691E18EC08DED2F7C38B6C8B508529F45BE8B1`。当前Ninja在独立host_release目录串行构建，包含Windows DLL、匹配gen_snapshot和local-engine实际需要的platform kernel、sky_engine及编译工具。它仍未结束；新AOT/统一运行包和真实全文保存重启均待后继。原Release9运行包保持原有身份与有限验收边界。
 
-用户明确回复没有专用Windows会话或ARM64设备、可继续准备隔离方案。官方Emulator37.1.11在任务专属AVD下实际拒绝ARM64镜像在x86_64宿主启动，原日志/自然exit1保留，不称guest已运行。现有x86_64 TV镜像实际声明ARM64 ABI与libndk_translation转换层，已准备独立目录的候选，但仍须完成专属ADB/Job/boot及APK库装载核验，尚未执行。[隔离环境准备记录](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/isolation-prep-v1/README.md>)同时保留Windows系统功能查询需要管理员权限的限制；未提权、未改系统功能、未启动Windowsguest。全部17项及本轮diff仍实施中，无推送、无正式发布或整体通过声明。
+用户明确回复没有专用Windows会话或ARM64设备、可继续准备隔离方案。官方Emulator37.1.11在任务专属AVD下实际拒绝ARM64镜像在x86_64宿主启动，原日志/自然exit1保留，不称guest已运行。现有x86_64 TV镜像实际声明ARM64 ABI与libndk_translation转换层，已准备独立目录的候选，但仍须完成专属ADB/Job/boot及APK库装载核验，尚未执行。隔离环境准备记录 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/advance-20261123/isolation-prep-v1/README.md`)同时保留Windows系统功能查询需要管理员权限的限制；未提权、未改系统功能、未启动Windowsguest。全部17项及本轮diff仍实施中，无推送、无正式发布或整体通过声明。
 
 ## Alternatives considered
 

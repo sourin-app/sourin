@@ -1,4 +1,8 @@
-# Windows播放入口性能采样与窗口范围读取
+# Agent Note: Windows播放入口性能采样与窗口范围读取
+
+Status: implemented
+
+## Problem
 
 日期：2026-11-28。关联[进入播放前等待页](../bug-fix/2026-11-28-windows-playback-entry-wait.md)和Windows合并计划07/15/18。
 
@@ -15,3 +19,15 @@
 `entry-benchmark-v253-new-2/result.json`：v103同条件轮次false。首次进入/暂停/返回完成；第二次进入的树读取在节点277的get_accName期间达到helper截止时间，守卫拒收并强制清理，无清理错误。两次媒体open/首帧不能替代五次整轮通过。失败恢复脚本保存变化后核对七表/20文件全部恢复；不能记成正常退出。没有放宽时间、节点或输入限制。
 
 `detail-large-catalogue-red-v254/result.json`：真实DetailPage在360×900侧栏创建了500个按钮，少于80个的有界构建断言失败；明暗两项远距离当前集跟随通过。此证据对应长列表产品构建负担，不以测试工具失败本身作为产品修复依据。后继优化及实际对比继续，07/15/18保持开放。声音不属于无音轨合成样本的覆盖范围。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

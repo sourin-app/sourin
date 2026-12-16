@@ -1,6 +1,10 @@
-# Windows 系统动画后继中断与恢复
+# Agent Note: Windows 系统动画后继中断与恢复
 
-Status: v288 整轮失败保留；v289 恢复完整性检查通过，后继继续。
+Status: implemented
+
+## Problem
+
+历史状态说明：v288 整轮失败保留；v289 恢复完整性检查通过，后继继续。
 
 Relations: 接续[v107 独立桌面播放](2026-11-29-windows-v107-private-video-followup.md)及[隔离系统恢复](2026-11-29-windows-guest-recovery-v285.md)，对应[合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)14、16、17、18。
 
@@ -15,3 +19,15 @@ v289恢复使用原系统磁盘、原测试账号及原SourinGuestResume。前�
 同一个v107 ZIP再次部署至guest别名v1072，命令179核对67文件通过，旧目录保留。这不是新产品构建。命令180重设非持久化1440×900，命令181启动后继；系统动画仍Off以继续验收，结束后恢复原值。
 
 证据：外置windows-feedback-20261124-v1/windows-full-session-isolation-v1/guest-v1下interrupted-v288.json、recovery-audit-v289.json、post-restart-v289-app-175-tail.log、restage-v289.json、guest-v288/289截图与回执173–181。小视频和服务分别位于guest-light-media-v288及guest-player-fixture-v288/v290。当前记录不关闭完整工作项。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

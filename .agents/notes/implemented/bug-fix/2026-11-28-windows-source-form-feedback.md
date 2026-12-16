@@ -1,6 +1,8 @@
-# 源配置表单名称与错误反馈
+# Agent Note: 源配置表单名称与错误反馈
 
-Status: implemented; HTTP feedback and live configuration accepted on Windows
+Status: implemented
+
+历史状态说明：implemented; HTTP feedback and live configuration accepted on Windows
 
 Date: 2026-11-28
 
@@ -26,3 +28,7 @@ v86/v163原HTTP保存被401拒绝时，表单露出了SourinCoreException(networ
 ## Consequences
 
 辅助工具可以按三个明确名称独立编辑，用户看到的连接失败提示包含下一步检查方向。请求响应正文仍用于日志诊断，表单保持原草稿和重试按钮。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

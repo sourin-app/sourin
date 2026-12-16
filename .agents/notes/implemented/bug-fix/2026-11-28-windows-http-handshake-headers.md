@@ -1,6 +1,8 @@
-# HTTP源首次连接携带配置的请求头
+# Agent Note: HTTP源首次连接携带配置的请求头
 
-Status: implemented; HTTP handshake accepted on Windows
+Status: implemented
+
+历史状态说明：implemented; HTTP handshake accepted on Windows
 
 Date: 2026-11-28
 
@@ -26,3 +28,7 @@ v85/v161实际编辑HTTP源后，地址和自定义请求头已落盘，同进�
 ## Consequences
 
 填在HTTP编辑框里的自定义头从第一步连接开始生效；需要身份头的源可以进入原有契约校验。服务端是否接受具体值仍由服务端决定，不将401改成成功。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

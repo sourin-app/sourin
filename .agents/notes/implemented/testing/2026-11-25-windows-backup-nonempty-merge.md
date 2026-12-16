@@ -4,6 +4,10 @@ Status: implemented
 
 Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)05；[干净系统冷启动](2026-11-25-windows-guest-cold-start.md)。仅确认以下实际范围，WebDAV 已配置与初始化失败仍继续。
 
+## Problem
+
+本篇历史笔记的背景与问题见下文各节。
+
 ## Decision
 
 沿用后台 Windows10 专用账号、原隔离资料和唯一 namespace。固定无凭据 ZIP 含进度、历史、片头片尾各一条，使用产品系统选择器、预览、取消和确认导入入口。没有修改个人资料或向宿主注入输入。
@@ -21,3 +25,7 @@ v30 新 AOT 构建 exit0，838 个源码输入与 repo 匹配，67 个包成员�
 ## Consequences
 
 05 的本地初始、文件选择取消、合法非空预览取消、损坏包及确认合并均已取得实际 Windows 证据。WebDAV 已配置/初始化失败继续，05和18项整体不提前关闭。v30 后发现关闭选项显示不同步，详见[后继修复](../bug-fix/2026-11-25-windows-close-choice-live-state.md)，因此 v30 仍为候选。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

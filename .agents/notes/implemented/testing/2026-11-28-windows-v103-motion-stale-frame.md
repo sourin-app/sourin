@@ -1,4 +1,8 @@
-# v103真实Windows动画预览与旧帧问题
+# Agent Note: v103真实Windows动画预览与旧帧问题
+
+Status: implemented
+
+## Problem
 
 日期：2026-11-28。关联合并计划15/16/18，以及[页面焦点修复](../bug-fix/2026-11-28-windows-page-focus-ownership.md)。
 
@@ -17,3 +21,15 @@
 v251后继：同一v103包新进程PID12260在首次进入设置、尚未访问预览时，关闭Windows动画后实际显示“系统已关闭动态效果”（截图018）。receipt117取样早于系统设置落定，仍为true，不能拿它当Off证明。下一次点击预览前Windows自行开始关机，019像素守卫拒绝输入；020为“Getting Windows ready”。本次关机原因等待Event1074核实，不能沿用前次许可原因。`system-motion-actual-v251/result.json`保持false，command118无完成回执，正常退出、资料审计和系统动画恢复均待后继处理。
 
 `motion-return-sequence-v251/result.json`为一个针对该时序的组件检查：真实SourinApp设置→预览→Esc返回后，通过原生通道边界依次通知Off/On/Off/On，每次再次预览返回，提示更新且稳定后SnapshotController关闭。检查通过，未在组件层复现旧帧；这不是产品修复或实际Windows验收，不据此关闭现场失败。未修改产品源码。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

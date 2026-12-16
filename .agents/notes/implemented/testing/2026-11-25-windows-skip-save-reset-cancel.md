@@ -6,6 +6,10 @@ Status: implemented
 
 本记录继续[非法时间后恢复编辑焦点](../bug-fix/2026-11-25-windows-skip-invalid-input-focus.md)的实际包验收；保留其原失败与组件证据，补齐保存/取消/新进程读回，并记录新发现的重置取消失败，不取代完整17项。
 
+## Problem
+
+本篇历史笔记的背景与问题见下文各节。
+
 ## Verification
 
 证据根：`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1`。
@@ -19,3 +23,15 @@ Status: implemented
 重置应为草稿，确认前不写库；确认时必须支持完整四点快照中的空值，不能继续使用部分更新的 COALESCE 保留被清除的旧点。需要保留原部分更新调用语义，并验证完整保存、清空、保存失败、关闭未保存、新进程读回。其他主题/尺寸、片尾跳过和完整 17/18 项仍开放。
 
 只测试 Windows，不 push/发布、不派代理；不操作宿主输入、焦点、安全桌面或个人资料。已通过的 JS 全文与排序不重测。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

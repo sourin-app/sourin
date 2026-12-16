@@ -1,10 +1,16 @@
-# Windows danmaku settings tab visibility
+# Agent Note: Windows danmaku settings tab visibility
 
-Status: implemented; actual editor draft and cancellation acceptance passed
+Status: implemented
+
+历史状态说明：implemented; actual editor draft and cancellation acceptance passed
 
 Related: extends the retained settings navigation in
 [player progress and danmaku modal workflow](2026-11-04-player-progress-and-danmaku-modal-workflow.md).
 Only the content transition changes; its binding and scroll ownership remain.
+
+## Problem
+
+本篇历史笔记的背景与问题见下文各节。
 
 ## Problem and change
 
@@ -75,3 +81,15 @@ finish sequence 44 using the actual normal-exit receipt.
 
 Actual frame cadence, remaining binding retry cases and full items 16/18 remain
 open. No personal profile or host input was used.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

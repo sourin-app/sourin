@@ -25,3 +25,11 @@ v33 的 900×600 深色实际截图却显示片尾开始部分被裁、片尾结
 - `skip-short-window-adjacent-v33-r2`：19 项通过，包含前述两项。旧多宽度 helper 重复挂同一 MaterialApp 导致旧 Modal 遮住下一次 open，命中警告原件保留；增加卸载前一条路由后 `skip-pair-height-widths-green-v33-r3` 10 项通过，每个宽度都新开弹窗，不重复计为 29 项。静态分析无 error/warning，四条既有 info 未改。
 
 对应矮窗新 AOT 与[原四点输入、550秒预览和保存实际后继](../testing/2026-11-25-windows-skip-short-window-native.md)已通过；范围提示、下方开关、键盘和片尾自动跳过等剩余场景继续推进。完整 17、18 项与真实数据普通启动保持开放。只测试 Windows，不 push/发布、不派代理、不修改个人资料。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

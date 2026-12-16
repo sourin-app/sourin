@@ -1,6 +1,8 @@
-# Windows 弹幕设置动画期间连续切换
+# Agent Note: Windows 弹幕设置动画期间连续切换
 
-Status: implemented; packaged Windows interruption sequence passed
+Status: implemented
+
+历史状态说明：implemented; packaged Windows interruption sequence passed
 
 Relations: 补充[连续页签与无动画偏好](2026-11-27-windows-danmaku-tab-runtime.md)，对应[Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)16。
 
@@ -36,3 +38,7 @@ v119/v122原动作间隔长于180毫秒，未覆盖动画未结束时再次切�
 13步及原Ask/Quit自然exit0、Job零8.034秒通过；七表、20个配置/插件文件完整恢复，夹具正常退出。849冻结输入、67包成员、ZIP逐SHA一致。一次误用另一driver运输脚本在哈希门禁处被拒绝，没有命令入队或UI动作；`transport-008.prequeue-rejected.log`保留，改用正确绑定脚本后只执行一次。
 
 宿主系统动画前后只读查询均开启，没有改系统设置；系统关闭动画的实际后继和完整16仍开放。本轮无宿主输入、焦点或桌面切换，也未重复已接受的JS编辑矩阵。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

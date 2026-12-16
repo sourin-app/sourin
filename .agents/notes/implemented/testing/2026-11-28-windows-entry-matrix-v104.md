@@ -1,4 +1,8 @@
-# Windows v104 播放页进入性能矩阵
+# Agent Note: Windows v104 播放页进入性能矩阵
+
+Status: implemented
+
+## Problem
 
 日期：2026-11-28。关联合并计划07；完整07仍开放。
 
@@ -28,3 +32,15 @@ Relations: 补充[进入页测量范围](2026-11-28-windows-entry-benchmark-wind
 - v253新500集MSAA超时和v254旧短目录lease过期的原失败保留。v256沿用相同守卫，没有放宽读取、退出或资料恢复要求。
 
 本次仅补实际验收记录，无产品代码修改。v104包和之前目录惰性创建修复保持原样。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

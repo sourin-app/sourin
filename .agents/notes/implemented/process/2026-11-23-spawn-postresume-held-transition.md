@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-[原helper成员失败](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/helper-member-race-independent-review-v1.md>) 发生于已有4次full-live成功的spawn helper76244/held568：QFPI error5前后原Wait0仍258，owner3仅持suspended初始证明而未记录postresume完整资格，因而强失败。额外成员决定的spawn/extra边界保留于[既有笔记](<2026-11-22-job-member-retained-handle-evidence.md>)，不重写它为本决定。
+原helper成员失败 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/helper-member-race-independent-review-v1.md`) 发生于已有4次full-live成功的spawn helper76244/held568：QFPI error5前后原Wait0仍258，owner3仅持suspended初始证明而未记录postresume完整资格，因而强失败。额外成员决定的spawn/extra边界保留于[既有笔记](<2026-11-22-job-member-retained-handle-evidence.md>)，不重写它为本决定。
 
 ## Decision
 
@@ -26,10 +26,10 @@ Status: implemented
 
 ## Verification
 
-- [原owner3业务RED](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/spawn-member-controls-v1/runs/baseline-red-2/result.json>)：targetReached/businessRed/priorOriginalFullLive真，exit1、RAW_IMAGE失败、无boundedWait，真实child自然0/fullJob0双8.04876s，无forced/cleanup错误。
-- [七原生控汇总](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/spawn-member-controls-v1/native-owner4-summary.json>)：positive/normal两exit0，live250timeout/缺prior/第二真实heldwrongbirth/关闭DuplicateHandle副本error6/未知affinityerror6五expected退出1；全部真API/targetContract到达，所有owned child自然0、完整Job0双钟各≥8。正常控零窗口前1/1样本保留，只zeroStart后150真零算窗口。
+- 原owner3业务RED (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/spawn-member-controls-v1/runs/baseline-red-2/result.json`)：targetReached/businessRed/priorOriginalFullLive真，exit1、RAW_IMAGE失败、无boundedWait，真实child自然0/fullJob0双8.04876s，无forced/cleanup错误。
+- 七原生控汇总 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/spawn-member-controls-v1/native-owner4-summary.json`)：positive/normal两exit0，live250timeout/缺prior/第二真实heldwrongbirth/关闭DuplicateHandle副本error6/未知affinityerror6五expected退出1；全部真API/targetContract到达，所有owned child自然0、完整Job0双钟各≥8。正常控零窗口前1/1样本保留，只zeroStart后150真零算窗口。
 - 正控同held492/PID77728、QFPI原生capacity0真实122，failure后Wait0与preboundWait0均258→nativeWait250 signal，freshbirth134398882044966564/exit134398882047460134/双exit0，priorseq1<curr2、原2/2槽保留；QPC实等待约54ms，非预先5秒等退出。
-- [GUI v6原件](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/cache-management-binding-fixed-v6/result.json>) 具正式helper/树资格并Root亲见1→5 GiB恢复及原800/Ask，SQL限5368709120、133块/126770198bytes保持。actualApp自然0、145完整零/Windows80404497ticks=8.0404497s/mono8.040455800000927s/noForce/noCleanup；但原主monitor LIVE_BIRTH_OR_EXIT_DRIFT，整run失败/lifecycle null，严格不追认主guard/全部管理通过。
+- GUI v6原件 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/smoke-runs/cache-management-binding-fixed-v6/result.json`) 具正式helper/树资格并Root亲见1→5 GiB恢复及原800/Ask，SQL限5368709120、133块/126770198bytes保持。actualApp自然0、145完整零/Windows80404497ticks=8.0404497s/mono8.040455800000927s/noForce/noCleanup；但原主monitor LIVE_BIRTH_OR_EXIT_DRIFT，整run失败/lifecycle null，严格不追认主guard/全部管理通过。
 - 节点/角色/祖先/文本截断、无OS输入/焦点、原主guard与500ms/2s媒体预算保持。单项/全清、cancel、toggle、FIFO/bodypin、SDK Save及其余完整矩阵仍待；主新终态失败另行原生诊断。
 
 ## Relations

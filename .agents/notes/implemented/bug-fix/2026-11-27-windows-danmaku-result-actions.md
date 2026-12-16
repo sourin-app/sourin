@@ -1,6 +1,8 @@
-# Windows danmaku result actions
+# Agent Note: Windows danmaku result actions
 
-Status: implemented; independent actions accepted on Windows, full item coverage pending
+Status: implemented
+
+历史状态说明：implemented; independent actions accepted on Windows, full item coverage pending
 
 Relations: extends [selected loading and retry](2026-11-27-windows-danmaku-selected-load.md).
 
@@ -94,3 +96,15 @@ phase logging in separate tool copies, without changing the 15-second timeout
 or input/desktop/lifecycle guards. Six no-GUI control groups pass. The timeout
 did not recur in this run; its root cause is not established. Full item 16 still
 needs its remaining animation/reduced-motion and request-ownership coverage.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

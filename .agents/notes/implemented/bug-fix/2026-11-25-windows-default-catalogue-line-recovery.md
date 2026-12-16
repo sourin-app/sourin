@@ -33,3 +33,7 @@ Type1 TVBox `tvbox.rs:detail` 仅返回 provider source `default`，同时返回
 ## Consequences
 
 09 的总源线路同步继续推进；缺集上部未知原因提示与其他矩阵、18 项整体、真实数据普通启动保持开放。不 push/发布，不测试 Android/TV，不派子代理，隔离资料/唯一凭据命名空间和宿主输入约束保留。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

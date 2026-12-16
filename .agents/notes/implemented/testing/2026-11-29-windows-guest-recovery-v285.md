@@ -1,6 +1,10 @@
-# Windows guest recovery after v107 interruption
+# Agent Note: Windows guest recovery after v107 interruption
 
-Status: recovery audit passed; product acceptance continues.
+Status: implemented
+
+## Problem
+
+历史状态说明：recovery audit passed; product acceptance continues.
 
 Related: [hardware fallback resume](../bug-fix/2026-11-29-windows-hwdec-probe-resume.md), [Windows plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md).
 
@@ -17,3 +21,15 @@ The complete v107 archive was verified and deployed again without replacing the 
 Evidence root: `D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/windows-full-session-isolation-v1/guest-v1`.
 
 Key records: `recovery-audit-v285.json`, `logs-v161-interruption-v285.json`, `restage-v285.json`, receipt IDs 162–166, and `guest-v285-*` screenshots. Original v281 and WHPX failures remain unchanged. Items 02, 07 and 13–18 remain open.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

@@ -1,6 +1,8 @@
-# Windows hardware probe failure preserves resume
+# Agent Note: Windows hardware probe failure preserves resume
 
-Status: source, focused regressions and actual resume progression passed; full run interrupted by guest shutdown, stale frames remain open.
+Status: implemented
+
+历史状态说明：source, focused regressions and actual resume progression passed; full run interrupted by guest shutdown, stale frames remain open.
 
 Related: [Windows plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md), items 04, 07, 14 and 18.
 
@@ -18,6 +20,10 @@ Original Alt+F4 reached the normal quit handler, released textures and detached 
 
 Default-off keyboard diagnostics now also report last build/raster/total frame durations and maximum build/raster durations. They do not request frames, change focus or capture typed text. The fixture has no audio and does not validate Quark.
 
+## Problem
+
+本篇历史笔记的背景与问题见下文各节。
+
 ## v107 actual successor
 
 `hwdec-fallback-analysis-comparison-v280.json` found no added diagnostics: both current and baseline had 16 warnings and 12 infos. The new AOT built successfully from commit `3ded15c6`, and all 853 frozen product sources and 67 package/deployed files matched. ZIP SHA256: `5997CA59D6820DDD14DDD3DD6562821145C6D4F51CAA7DE97D2714B8046E8529`; app.so: `9A73B210984CAE8CD149D6230E4D049441B7DF97F131BA4DDCAB8BA7B726ED09`. The core, engine and media plugin were unchanged from v106.
@@ -29,3 +35,15 @@ The overall run remains false. Home raster time reached 9.644457 seconds in the 
 ## Isolated environment comparison
 
 A read-only host query found an existing usable WHPX interface. A no-disk QEMU probe started virtual CPUs and exited normally, without enabling any host features. Reusing the task guest with WHPX then produced `DRIVER IRQL NOT LESS OR EQUAL` before the product ran; a second run with `kernel-irqchip=off` produced `KMODE EXCEPTION NOT HANDLED`. Screenshots and failures are preserved in `whpx-guest-failure-v282.json` and `whpx-guest-failure-v283.json`. Original ACPI power requests were sent, with no product normal-exit claim. Restore the original TCG configuration before continuing guest acceptance; these failures do not establish a product bug or a performance improvement.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

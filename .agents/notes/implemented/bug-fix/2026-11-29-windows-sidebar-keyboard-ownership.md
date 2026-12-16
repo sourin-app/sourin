@@ -1,6 +1,10 @@
-# Windows 详情栏的键盘归属
+# Agent Note: Windows 详情栏的键盘归属
 
-Status: 修复与页面回归通过；v109浅色实际Enter通过，滚动后焦点可见性另行修复。
+Status: implemented
+
+## Problem
+
+历史状态说明：修复与页面回归通过；v109浅色实际Enter通过，滚动后焦点可见性另行修复。
 
 Relations: 接续[最小窗口选集区](2026-11-29-windows-minimum-sidebar-episodes.md)，关联[Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)14/15/18。
 
@@ -19,3 +23,15 @@ v297原X正常exit0，窗口恢复1280×800，system主题和系统动画On。�
 上述真实窗口有限通过与新键盘源码修复分别记录。候选新包的明暗最小窗口、实际Tab/ShiftTab/Enter及完整15/18继续；不关闭夸克声音、渲染旧帧或性能缺口。
 
 证据根：`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/`。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

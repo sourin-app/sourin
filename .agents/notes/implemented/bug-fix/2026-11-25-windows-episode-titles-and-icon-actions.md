@@ -28,3 +28,7 @@ Status: implemented
 ## Consequences
 
 只推进 09/15 的两个缺口。18 项整体、快速切线/解析候选、其余展示矩阵、最终真实数据普通启动继续开放；无 push/发布。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

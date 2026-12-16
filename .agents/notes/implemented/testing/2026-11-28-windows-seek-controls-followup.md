@@ -1,4 +1,8 @@
-# Windows 进度条与主动跳转补验
+# Agent Note: Windows 进度条与主动跳转补验
+
+Status: implemented
+
+## Problem
 
 日期：2026-11-28。对应合并计划14、17的部分边界，实际候选EXE键盘验收仍继续。
 
@@ -12,3 +16,15 @@ Relations: 补充[Windows合并计划](../../proposed/feature/2026-11-24-windows
 `bottom-controls-v263`另有7项组件回归通过并自然exit0：进度圆点和端点不裁切、鼠标移出收起、键盘焦点留在面板且Esc可关闭、拖动未释放时保持、触摸释放不误触鼠标关闭、按钮与面板共享hover生命周期。仍不代替候选窗口中的真实输入。
 
 证据根：`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1/`。原日志、退出码、输入文件SHA与运行参数均位于上述run目录。无产品源码修改。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

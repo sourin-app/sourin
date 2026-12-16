@@ -1,6 +1,8 @@
-# Windows 启动更新失败提示
+# Agent Note: Windows 启动更新失败提示
 
-Status: implemented; component regressions and packaged follow-up passed
+Status: implemented
+
+历史状态说明：implemented; component regressions and packaged follow-up passed
 
 Date: 2026-11-28
 
@@ -41,3 +43,7 @@ Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-clie
 ## Consequences
 
 失败原因可见并提供正确的重试入口，不新增下载请求、弹窗、计时器或安装操作。实际后继覆盖上述两条生产入口，组件回归另覆盖网络失败、未操作静默与旧界面失效边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

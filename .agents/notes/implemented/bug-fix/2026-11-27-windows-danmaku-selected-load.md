@@ -1,6 +1,8 @@
-# Windows selected danmaku loading and retry
+# Agent Note: Windows selected danmaku loading and retry
 
-Status: implemented; selected failure and retry accepted on Windows v76
+Status: implemented
+
+历史状态说明：implemented; selected failure and retry accepted on Windows v76
 
 Relations: extends [search states](2026-11-27-windows-danmaku-search-states.md)
 and the cancellation tests accompanying [binding ownership](2026-11-27-windows-bili-binding-ownership.md).
@@ -76,3 +78,15 @@ exited 0 before restoration. It is not a product failure or a passing run.
 The result-row dropdown and more menu still merge into the checkbox's native
 accessible node; they were not claimed as independently tested. Their follow-up
 and the full item 16/18 coverage remain open.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

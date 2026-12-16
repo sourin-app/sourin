@@ -1,6 +1,10 @@
-# Windows 目录回填保留正在播放的剧集
+# Agent Note: Windows 目录回填保留正在播放的剧集
 
-Status: 源码修复和34项相关回归通过；匹配候选与实际后继待验。
+Status: implemented
+
+## Problem
+
+历史状态说明：源码修复和34项相关回归通过；匹配候选与实际后继待验。
 
 Relations: 补充[Windows合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)14及[接续证据](../testing/2026-11-29-windows-resumed-evidence.md)。证据根为外置`windows-feedback-20261124-v1`。
 
@@ -15,3 +19,15 @@ v111/v318实际从旧历史请求a36，当前夹具目录只返回a1/a2。日志
 - `ordinary-episode-analysis-v321`：修改前后均28条既有诊断，没有新增。
 
 上述测试使用真实页面与native媒体对象、隔离transport/纹理和跳过媒体打开；不能代替候选EXE实际视频验收。此次没有改引擎或核心。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

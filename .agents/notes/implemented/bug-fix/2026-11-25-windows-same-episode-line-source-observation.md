@@ -27,3 +27,7 @@ Status: implemented
 ## Consequences
 
 新线路会话同步已修源码，须重新构建 AOT 并通过同一实际 Windows 失败路线。18 项整体、缺集错误原因文字、快速切线/解析候选及最终真实数据普通启动仍开放；不 push/发布，不派子代理，不修改个人资料。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

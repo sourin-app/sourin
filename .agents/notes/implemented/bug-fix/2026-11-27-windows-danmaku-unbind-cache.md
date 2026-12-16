@@ -1,10 +1,16 @@
-# Windows danmaku unbinding and stale controls
+# Agent Note: Windows danmaku unbinding and stale controls
 
-Status: implemented; actual unbind successor passed; full item 16 open
+Status: implemented
+
+历史状态说明：implemented; actual unbind successor passed; full item 16 open
 
 Related: continues [route status and mapping labels](2026-11-27-windows-danmaku-feed-status.md)
 and [session ownership](2026-11-26-windows-danmaku-completed-search-session.md).
 It preserves those results and adds the actual unbind failure and repair.
+
+## Problem
+
+本篇历史笔记的背景与问题见下文各节。
 
 ## Actual failure
 
@@ -88,3 +94,15 @@ evidence root. The v70 visual failure remains preserved.
 
 Full item 16 and the 18-item Windows plan remain open. External-video binding
 ownership is a separate next repair.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

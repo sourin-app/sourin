@@ -32,3 +32,7 @@ Status: implemented
 app/driver 原 Ask/Quit 自然 exit 0，Job 零成员，夹具自然结束。退出后只读 SQLite backup 的 B 第3集标题/非零历史与实际 TWO 媒体响应共同通过，汇总 `windows-missing-episode-v20.json` 的 `knownMissingEpisodeLabelAccurate` 为 true。836产品文件和59包文件逐 SHA 相符，仅新界面 AOT 改变。
 
 候选 v16 ZIP 字节与此前失败证据保留。完整09/18项及最终真实数据普通启动仍开放；只测试 Windows，不 push/发布，不派子代理。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

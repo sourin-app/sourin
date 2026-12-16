@@ -1,6 +1,8 @@
-# 源配置改回原值后拒收旧请求状态
+# Agent Note: 源配置改回原值后拒收旧请求状态
 
-Status: implemented; component regression and packaged Windows A-B-A follow-up passed
+Status: implemented
+
+历史状态说明：implemented; component regression and packaged Windows A-B-A follow-up passed
 
 Date: 2026-11-28
 
@@ -42,3 +44,7 @@ Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-clie
 ## Consequences
 
 迟到结果不再只因地址改回原值就重新有效。快照按配置变化创建，多个在途请求共享；不增加网络请求、计时器或持久化格式。没有已知配置令牌的旧兼容响应仍沿用既有 lease/epoch 规则，其边界没有扩大为已验收范围。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

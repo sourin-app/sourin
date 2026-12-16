@@ -1,6 +1,8 @@
-# 关于页更新结果的页面归属
+# Agent Note: 关于页更新结果的页面归属
 
-Status: implemented; Windows regression and packaged About successors passed
+Status: implemented
+
+历史状态说明：implemented; Windows regression and packaged About successors passed
 
 Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)06；承接[启动更新失败反馈](2026-11-28-windows-update-failure-feedback.md)。
 

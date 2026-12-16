@@ -1,6 +1,10 @@
-# Windows 最小窗口的选集区
+# Agent Note: Windows 最小窗口的选集区
 
-Status: 修复与页面回归通过，候选程序后继仍待验。
+Status: implemented
+
+## Problem
+
+历史状态说明：修复与页面回归通过，候选程序后继仍待验。
 
 Relations: 补充[长剧集目录](2026-11-28-windows-large-episode-catalogue.md)的真实最小窗口范围，以及[信息弹窗键盘](../testing/2026-11-29-windows-dialog-keyboard-v286.md)以外的播放器键盘入口，不取代原证据。
 
@@ -18,3 +22,15 @@ v107/v295 在隔离 guest 的真实 900×600 窗口显示 500 集，但右侧选
 - `minimum-sidebar-analysis-v296`：修改前后均2条既有诊断，无新增。首次未启用跳过用例及一次标签选择未运行的工具记录保留。
 
 候选包实际明暗最小窗口、500集键盘、正常退出与资料审计继续；完整15/18尚未接受。v295高分辨率旧画面与07性能不由这份小视频证据关闭。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

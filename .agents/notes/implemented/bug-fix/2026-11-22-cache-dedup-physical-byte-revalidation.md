@@ -6,9 +6,9 @@ Status: implemented
 
 ## Problem
 
-[原生产FS RED](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/pinned-corrupt-dedup-original-red-v1.log>) 编译正常并exact运行1例：原有效BlockLease持pin，实际FS等长xor坏块，第二pubread真实SHA miss，drop旧pin之后store原data仍仅比较索引digest并Oktrue，但1709物理SHA断言失败，exit101。索引摘要不证明当前实体字节完整。
+原生产FS RED (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/pinned-corrupt-dedup-original-red-v1.log`) 编译正常并exact运行1例：原有效BlockLease持pin，实际FS等长xor坏块，第二pubread真实SHA miss，drop旧pin之后store原data仍仅比较索引digest并Oktrue，但1709物理SHA断言失败，exit101。索引摘要不证明当前实体字节完整。
 
-[独立实机注入](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/physical-cache-fault-v1/injection.json>) 的Two块1MiB/offset4096 xor1原554e…→坏2c61…，metadata/index未手种。全离线入口真实strict miss75ms/0.34s有限错误；原左Retry恢复origin后真实Two.ts206/40080472B并解码，但 [postRetry](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/physical-cache-fault-v1/post-original-retry.json>) 仍坏blob/complete0。该实机日志没有/s或admission，故不把全部未修复归因backend store；真正store缺陷由独立pubFS RED隔离证明。
+独立实机注入 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/physical-cache-fault-v1/injection.json`) 的Two块1MiB/offset4096 xor1原554e…→坏2c61…，metadata/index未手种。全离线入口真实strict miss75ms/0.34s有限错误；原左Retry恢复origin后真实Two.ts206/40080472B并解码，但 postRetry (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/physical-cache-fault-v1/post-original-retry.json`) 仍坏blob/complete0。该实机日志没有/s或admission，故不把全部未修复归因backend store；真正store缺陷由独立pubFS RED隔离证明。
 
 ## Decision
 
@@ -31,9 +31,9 @@ valid同digest不重写、不reserve、不改变mtime、入库次序或pins。mi
 ## Verification
 
 - [test源](<../../../../rust/sourin_core/src/streamproxy_disk_cache_tests.rs>) 的原22控前缀未改，新增phys-repair、valid-pinned noRewrite/admission、stale-epoch noTouch三控；真实pub API和临时FS，不手种SQLite。
-- [实际25 GREEN](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/pinned-corrupt-dedup-fixed-green-v1.log>) / [exit0](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/pinned-corrupt-dedup-fixed-green-v1.exit>)：25passed/0failed/0ignored，15.36s，实际运行不是仅编译；旧RED101/1709保留。
-- [native release](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/pinned-corrupt-dedup-rust-release-v1.log>) exit0；只受影响Rust构建，未重编无变DartAOT。完整新60成员包MH29CBE5…320E6从原MH2922…A3CCBB派生，仅替换coreDLL(C68D0A…27A75C)，741-source新谱系与原包独立。身份绑定不等产品通过。
-- [新包实际修复链](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/physical-cache-fault-v1/repaired-new-pid-full-off-proof.json>) 已成立：online PID41132/birth134398317413557751同profile无reseed，从真实native miss37ms转vodHLS登记及/s streamproxy Two.ts206，Root亲见7.000/168→98.917/2374与原Ask；post-new-native-admission从旧id47转新准入id132，同1MiB blobSHA恢复554e正确且complete1。[全物理审计](<D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/physical-cache-fault-v1/post-new-native-full-physical-audit.json>) 39实际blob逐SHA/长度，唯一连续[0,40080472)完整覆盖。
+- 实际25 GREEN (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/pinned-corrupt-dedup-fixed-green-v1.log`) / exit0 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/pinned-corrupt-dedup-fixed-green-v1.exit`)：25passed/0failed/0ignored，15.36s，实际运行不是仅编译；旧RED101/1709保留。
+- native release (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/pinned-corrupt-dedup-rust-release-v1.log`) exit0；只受影响Rust构建，未重编无变DartAOT。完整新60成员包MH29CBE5…320E6从原MH2922…A3CCBB派生，仅替换coreDLL(C68D0A…27A75C)，741-source新谱系与原包独立。身份绑定不等产品通过。
+- 新包实际修复链 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/physical-cache-fault-v1/repaired-new-pid-full-off-proof.json`) 已成立：online PID41132/birth134398317413557751同profile无reseed，从真实native miss37ms转vodHLS登记及/s streamproxy Two.ts206，Root亲见7.000/168→98.917/2374与原Ask；post-new-native-admission从旧id47转新准入id132，同1MiB blobSHA恢复554e正确且complete1。全物理审计 (`D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/physical-cache-fault-v1/post-new-native-full-physical-audit.json`) 39实际blob逐SHA/长度，唯一连续[0,40080472)完整覆盖。
 - 自然退出后再新PID39064/birth134398326776474457，API/media同时断开，原descriptor选Two，native cache_only108ms/strict-b，Root7.250/174→60.542/1453真实解码与原Ask亲见；driver/app0，150完整真零样本，Windows80530490ticks=8.053049秒/mono8.053050999998959秒，无force/monitor/cleanup错误，API5sent0/media0/0。原裸originRetry的cachePersistentRepairfalse不追认，missing/FIFO/clear/SDK Save/全部17仍独立待验。
 
 ## Relations

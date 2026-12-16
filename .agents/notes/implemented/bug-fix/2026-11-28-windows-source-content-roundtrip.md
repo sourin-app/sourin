@@ -1,6 +1,8 @@
-# 源配置更新后拒收旧详情与播放地址
+# Agent Note: 源配置更新后拒收旧详情与播放地址
 
-Status: implemented; regression and packaged Windows detail and episode success/failure successors passed
+Status: implemented
+
+历史状态说明：implemented; regression and packaged Windows detail and episode success/failure successors passed
 
 Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)12；承接[健康归属](2026-11-28-windows-source-health-roundtrip.md)与[搜索配置往返](../testing/2026-11-28-windows-search-config-roundtrip.md)。
 

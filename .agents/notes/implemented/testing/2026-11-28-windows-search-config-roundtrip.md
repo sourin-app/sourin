@@ -1,6 +1,8 @@
-# Windows 搜索配置改回原值后的迟到响应
+# Agent Note: Windows 搜索配置改回原值后的迟到响应
 
-Status: implemented; packaged Windows success and failure responses passed
+Status: implemented
+
+历史状态说明：implemented; packaged Windows success and failure responses passed
 
 Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)12；补充[健康状态配置归属](../bug-fix/2026-11-28-windows-source-health-roundtrip.md)。
 
@@ -35,3 +37,7 @@ v187首次导航在 ready 文件生成前被拒绝，没有命令入队和 UI �
 ## Consequences
 
 搜索成功/失败的实际配置往返边界补齐，未修改产品源码。分类、详情和解析的完整配置矩阵仍需继续核对；本记录不关闭完整12，也不替代真实媒体播放或普通桌面性能验收。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

@@ -1,6 +1,8 @@
-# Windows 播放请求配置更新提示
+# Agent Note: Windows 播放请求配置更新提示
 
-Status: implemented; component checks and packaged Windows player exit/update/reopen acceptance passed
+Status: implemented
+
+历史状态说明：implemented; component checks and packaged Windows player exit/update/reopen acceptance passed
 
 Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)12、14；接续[内容请求归属](2026-11-28-windows-source-content-roundtrip.md)。
 
@@ -42,3 +44,7 @@ v94对应产品提交`ac4d4e31f27ba1f6c73cd655e88f7ed85d9d11f0`，重新构建AO
 七表与20个资料文件逐轮恢复，插件文件内容保持；夹具自然退出，无宿主输入、焦点抢占或桌面切换。v217的step001、v218的step003截图超过transport 25秒等待，原false日志保留；原receipt随后成功，检查原图后从下一步续跑，没有重复GUI动作。
 
 本路径在父更新前已销毁PlayerPage；保留页面时配置变化、正确配置提示和原“重试”由上面的6项组件场景证明，不能混称实际包已覆盖。测试视频无音轨、无封面URL，不计入声音、网盘或封面验收。完整12的JS榜单等请求归属继续。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

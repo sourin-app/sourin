@@ -1,6 +1,10 @@
-# Windows v105 render and exit follow-up
+# Agent Note: Windows v105 render and exit follow-up
 
-Status: actual stale-frame failure preserved; normal exit passed for this run
+Status: implemented
+
+## Problem
+
+历史状态说明：actual stale-frame failure preserved; normal exit passed for this run
 
 Related: [render lock fix](../bug-fix/2026-11-28-windows-video-render-lock-cycle.md), [Windows plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md), items 14 and 18.
 
@@ -15,3 +19,15 @@ The read-only process snapshot is `render-stale-v272.dmp`, SHA256 `6901F4EC195E7
 `recovery-audit-v272.json` independently confirms that the preceding guest shutdown was initiated by `wlms.exe` because the Windows evaluation license expired. Command 133 was processed by the new agent after restart and is not evidence of the old product's normal exit. The original interruption record remains unchanged. Database integrity passed, with expected history/progress and fixture-source changes; no full byte-for-byte profile restoration is claimed.
 
 The opt-in keyboard diagnostic now includes scheduler lifecycle, pending-frame state, transient callbacks, raster-frame count and time since the last timing report. It does not request frames, change focus or log text. `frame-diagnostic-v274/result.json` verifies control-key dispatch and privacy remain intact. Actual successor diagnosis remains pending; no product behavior fix is claimed for this diagnostic change.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

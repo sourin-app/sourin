@@ -1,6 +1,8 @@
-# Windows long-duration skip marker layout
+# Agent Note: Windows long-duration skip marker layout
 
-Status: implemented; actual Windows long-duration layout and outro acceptance passed
+Status: implemented
+
+历史状态说明：implemented; actual Windows long-duration layout and outro acceptance passed
 
 ## Problem
 
@@ -52,3 +54,11 @@ Continue item 17 of the [18-item plan](../../proposed/feature/2026-11-24-windows
 Retain earlier actual save/reopen/cancel and intro-skip evidence. A matching new
 application AOT is in v79; v78 predates this fix. The actual successors verify
 845 product inputs and all 67 runtime/ZIP members against v79.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

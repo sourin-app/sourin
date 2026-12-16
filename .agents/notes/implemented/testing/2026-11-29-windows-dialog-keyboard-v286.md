@@ -1,6 +1,10 @@
-# Windows 信息弹窗实际键盘后继
+# Agent Note: Windows 信息弹窗实际键盘后继
 
-Status: 本轮限定范围通过；完整 15、18 继续验收。
+Status: implemented
+
+## Problem
+
+历史状态说明：本轮限定范围通过；完整 15、18 继续验收。
 
 Relations: 补充 [隔离 Windows 恢复审计](2026-11-29-windows-guest-recovery-v285.md)与[首页及窗口覆盖核对](2026-11-28-windows-home-window-coverage-audit.md)，对应[合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)15、18。
 
@@ -13,3 +17,15 @@ Relations: 补充 [隔离 Windows 恢复审计](2026-11-29-windows-guest-recover
 原审计脚本的退出标记、换行比较与日志截断三次失败保留，r4 审计成功。最大观测 raster 为 12918984 微秒，仍有明显 TCG 延迟，不接受普通性能。应用退出后暂停虚拟机，再串行开展 private desktop 播放回归。
 
 证据：外置 windows-feedback-20261124-v1/windows-full-session-isolation-v1/guest-v1 下的 dialog-keyboard-v286-result.json、guest-v286-*.same-view.json、对应截图、dialog-v286-command-{167,168,169,172}-app-tail.log、paused-v286.json 及命令 162、164、166、170–172 回执。宿主输入和桌面均未改动。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

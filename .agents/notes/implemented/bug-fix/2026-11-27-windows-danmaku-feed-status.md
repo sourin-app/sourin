@@ -1,6 +1,8 @@
-# Windows danmaku route status and local mapping labels
+# Agent Note: Windows danmaku route status and local mapping labels
 
-Status: implemented; successor actual validation pending
+Status: implemented
+
+历史状态说明：implemented; successor actual validation pending
 
 ## Problem
 
@@ -51,3 +53,15 @@ Continues [preview visibility](2026-11-26-windows-danmaku-preview-visibility.md)
 and [completed search ownership](2026-11-26-windows-danmaku-completed-search-session.md).
 Item 16 and the [18-item Windows plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)
 remain open until their complete actual matrix is covered.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

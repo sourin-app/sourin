@@ -1,6 +1,8 @@
-# Windows JS 重载后的请求归属
+# Agent Note: Windows JS 重载后的请求归属
 
-Status: implemented; component and packaged Windows reload acceptance passed
+Status: implemented
+
+历史状态说明：implemented; component and packaged Windows reload acceptance passed
 
 Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)12；[浏览页配置归属](2026-11-28-windows-browse-config-roundtrip.md)。
 
@@ -38,3 +40,7 @@ v95对应产品提交`4c94e96cf05457befcb95742411ffbb38d16130e`，新AOT构建�
 两轮均从原刷新、设置、源、更多操作、重新加载JS一路触发；请求经过真实JS桥接。原重载后当前榜单成功完成，再收到旧结果，页面与磁盘只保留当前成功，原返回首页仍显示“当前榜单作品”。每轮7步全部通过，原Ask/Quit自然exit0，Job零分别8.032/8.004秒；七表不变、20文件恢复，原插件SHA不变，新增夹具文件归档后移除。四张截图已查看，没有旧标题或错误；没有封面URL，不冒称封面通过。
 
 v220的真实失败保持false，v221/v222不覆盖原证据。helper的34项组合资格与原5组守卫检查通过，所有实际动作使用当前树中的原控件；无宿主输入、焦点变化或桌面切换。测试不重复JS全文编辑、模式切换或排序。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

@@ -21,3 +21,7 @@ Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-clie
 ## Consequences
 
 本次补齐普通启动焦点、默认无窗口按钮蓝框、最大化/还原、Tab和Alt+F4子项。未重复之前最小化/任务栏/托盘/重复启动验收。TCG环境时间不用于播放页性能；真实资料普通启动和完整18项仍开放。没有push、发布或派子代理。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

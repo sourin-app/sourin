@@ -1,9 +1,15 @@
 # Agent Note: Saved danmaku connection changes retire old requests
 
-Status: implemented; actual search and binding configuration changes accepted
+Status: implemented
+
+历史状态说明：implemented; actual search and binding configuration changes accepted
 
 Relations: extends [item 16 coverage](../testing/2026-11-27-windows-danmaku-coverage-audit.md)
 and the [Windows plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md).
+
+## Problem
+
+本篇历史笔记的背景与问题见下文各节。
 
 ## Behavior
 
@@ -145,3 +151,15 @@ Screenshots and delayed-request timestamps remain with the acceptance record.
 The synthetic clip has no audio track; this does not establish Quark playback,
 audio or ordinary-desktop performance. Remaining item 16 animation coverage and
 the full 18-item plan stay open.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

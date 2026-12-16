@@ -1,6 +1,10 @@
-# Windows 侧栏选集焦点下 Esc 返回
+# Agent Note: Windows 侧栏选集焦点下 Esc 返回
 
-Status: 源码修复、14项页面回归和静态分析通过；v111候选最小窗口明暗Esc实际后继通过。
+Status: implemented
+
+## Problem
+
+历史状态说明：源码修复、14项页面回归和静态分析通过；v111候选最小窗口明暗Esc实际后继通过。
 
 关联 Windows 合并计划15/18，接续[焦点可见性](2026-11-29-windows-sidebar-focus-visibility.md)。证据根为外置 `windows-feedback-20261124-v1`。
 
@@ -20,3 +24,15 @@ v110/v303实际900×600浅色和深色窗口均完成滚轮后Tab将屏幕外选
 v111新AOT构建通过，67个运行文件与ZIP逐SHA一致，相对v110仅app.so变化。ZIP SHA256为`53A170ECE144550722887D174C7CB9F23EAE0C624A3BB53BF8DDB776D6785B7D`。本地候选未发布。
 
 v303/v305 fixture把500集别名映射到合成无音轨视频，不证明夸克或声音。v305只接续侧栏Esc，不替代完整键盘、性能或高分辨率旧帧矩阵；完整15以及02/07/14/18继续开放。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

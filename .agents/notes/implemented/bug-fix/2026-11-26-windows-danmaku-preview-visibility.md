@@ -1,6 +1,8 @@
-# Windows danmaku preview visibility and binding controls
+# Agent Note: Windows danmaku preview visibility and binding controls
 
-Status: implemented; v68 actual scoped successor passed, overall item remains open
+Status: implemented
+
+历史状态说明：implemented; v68 actual scoped successor passed, overall item remains open
 
 ## Problem
 
@@ -53,3 +55,15 @@ the additional route-status and picker-label failures as an overall false.
 Continues [completed-search ownership](2026-11-26-windows-danmaku-completed-search-session.md)
 and item 16 of [the Windows plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md).
 The complete binding matrix, item 16 and the full 18-item plan remain open.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

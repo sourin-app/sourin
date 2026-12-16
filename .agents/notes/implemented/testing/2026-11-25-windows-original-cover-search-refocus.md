@@ -21,3 +21,11 @@ Status: implemented
 - `search-refocus-after-results-v36`：新针对性测试误把 EditableText 与结果卡片同文案计为一个，整轮失败保留；不算产品故障。改为定位结果 Text 后，`search-refocus-after-results-v36-r2` 一项通过，真实 SearchPage 的原 tap、重新读取、setText、提交和两个关键词结果均通过。没有改产品源码。
 
 另六张原封面、首页刷新与完整 01/18 的实际后继继续推进。现有 JS 全文保存、重开、取消与排序不重测；只验 Windows，不 push 或发布，不派代理。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

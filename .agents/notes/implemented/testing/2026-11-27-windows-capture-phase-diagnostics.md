@@ -1,6 +1,8 @@
-# Windows isolated capture phase diagnostics
+# Agent Note: Windows isolated capture phase diagnostics
 
-Status: implemented; startup capture observed, later helper timeout retained
+Status: implemented
+
+历史状态说明：implemented; startup capture observed, later helper timeout retained
 
 ## Problem
 
@@ -64,3 +66,11 @@ The next actual Windows capture failure can be assigned to a concrete stage.
 Rebuild the application AOT before using the new diagnostics. Continue the
 [18-item plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)
 without repeating previously completed JS, source-card, sorting or cover tests.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

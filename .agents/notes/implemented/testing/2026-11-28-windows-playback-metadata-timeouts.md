@@ -4,6 +4,10 @@ Status: implemented
 
 日期：2026-11-28。关联 [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)第14项、[阶段等待保护](../bug-fix/2026-11-21-playback-attempt-phase-deadlines.md)。本记录补两种实际等待终态，不关闭完整14或18。
 
+## Problem
+
+本篇历史笔记的背景与问题见下文各节。
+
 ## 实际范围
 
 沿用 v96、唯一隔离资料 `w24-toast-player-v50` 和既有凭据命名空间。两次均从原首页作品卡进入第2集、线路A，再用原错误卡的“重试”。使用独立非输入 Windows desktop，未移动宿主鼠标、注入宿主键盘、切换桌面、恢复用户窗口或触及个人资料；没有产品源码改动、重构建和 Android/TV 测试。
@@ -35,3 +39,15 @@ Status: implemented
 两次均在正常退出、Job排空后恢复全部七张业务表与20个原配置/插件文件；修改前后原件保留，夹具自然退出。各次重新核对849个冻结源码输入、67个包成员和ZIP一致。产品源码仍为 `37bdebcc621661ae0cdd7f4bd6cba2cad14c839a`，本次不需要重建。
 
 已覆盖解析网络等待失败、metadata watchdog 终态及各自原重试恢复。详情/其他等待阶段的剩余路径、底栏鼠标/键盘/seek实际矩阵仍开放，合计仍为10/18整项完成。媒体无音轨，本轮不计真实网盘声音验收。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

@@ -26,3 +26,7 @@ Status: implemented
 ## Consequences
 
 只测Windows，不push/发布、不派代理。保留所有原失败；沿用隔离桌面、资料、凭据命名空间与原退出守卫，无宿主输入或焦点变更。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

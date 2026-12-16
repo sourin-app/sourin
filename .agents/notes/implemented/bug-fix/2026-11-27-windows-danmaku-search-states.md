@@ -1,6 +1,8 @@
-# Windows danmaku search failure and empty results
+# Agent Note: Windows danmaku search failure and empty results
 
-Status: implemented; actual Windows search-state acceptance passed
+Status: implemented
+
+历史状态说明：implemented; actual Windows search-state acceptance passed
 
 Relations: [Windows plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md) item 16;
 [settings tabs](2026-11-27-windows-danmaku-tab-visibility.md).
@@ -64,3 +66,15 @@ successfully loaded 120 comments but left the search details loading and the
 reload button disabled. See [selected comment loading](2026-11-27-windows-danmaku-selected-load.md).
 These do not invalidate the search-state acceptance, and full item 16 remains
 open until its remaining cases have evidence.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

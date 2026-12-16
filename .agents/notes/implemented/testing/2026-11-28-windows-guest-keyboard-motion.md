@@ -1,4 +1,8 @@
-# Windows 隔离系统连续弹窗与系统动画验收
+# Agent Note: Windows 隔离系统连续弹窗与系统动画验收
+
+Status: implemented
+
+## Problem
 
 日期：2026-11-28
 
@@ -17,3 +21,15 @@
 旧中断原因更正：v7恢复回执`windows-full-session-isolation-v1/guest-v1/receipts/1795858978818391800-0017.json`的Event1074、record844明确记录`wlms.exe`因Windows试用许可到期关闭系统。此前“关机/更新”的描述未证实更新，应以此次事件记录为准；不是Sourin崩溃证据。没有调整时钟、许可或安全设置。
 
 本轮实际输入仅在既有QMP隔离guest中，无宿主输入、抢焦点或个人资料操作。完整15、16、18仍开放。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

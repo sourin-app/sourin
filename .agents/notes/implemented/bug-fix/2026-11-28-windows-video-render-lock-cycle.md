@@ -1,6 +1,8 @@
 # Agent Note: Windows video render callback lock cycle
 
-Status: implemented; candidate executable verification pending
+Status: implemented
+
+历史状态说明：implemented; candidate executable verification pending
 
 Related: [Windows feedback plan](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md), items 14 and 18; [native disposal ordering](2026-11-12-native-video-disposal-order.md).
 
@@ -31,3 +33,7 @@ The guest subsequently stopped before command 133 returned. Its shutdown cause a
 ## Consequences
 
 The native plugin must be rebuilt and bound to the matching candidate manifest. Repeat pause/resume, popup/keyboard repaint, and normal active-player exit in the isolated guest. Items 02, 07, 13–18 remain open until their separate missing conditions are met.
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

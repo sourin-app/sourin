@@ -1,6 +1,10 @@
-# Windows engine timer investigation
+# Agent Note: Windows engine timer investigation
 
-Status: controlled reproduction did not fail; stale-frame cause remains open.
+Status: implemented
+
+## Problem
+
+历史状态说明：controlled reproduction did not fail; stale-frame cause remains open.
 
 Relations: [Windows feedback items 14 and 18](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md), [v105 stale-frame evidence](2026-11-29-windows-v105-stale-frame-followup.md).
 
@@ -16,3 +20,15 @@ External evidence is under `windows-feedback-20261124-v1`:
 Both runs extracted source SHA256 `5662571A16F58AD4D64E0F7184BC24A23A3020F7F42D0405EE75294F89E7291D`. No timer patch or engine rebuild was performed. The prepared, unapplied patch utility is retained only in external diagnostic evidence. These controls do not establish that every timer interleaving is correct and do not close the actual 960×540 guest stale-frame case.
 
 Run from an MSVC x64 environment with `python tools/test_windows_engine_timer.py --engine-root <engine/src/flutter> --output <new-directory> --engine-toolchain`.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

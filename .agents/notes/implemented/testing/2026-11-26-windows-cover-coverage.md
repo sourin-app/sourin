@@ -25,3 +25,7 @@ Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-clie
 ## Consequences
 
 01按上述边界完成覆盖验收。完整18项及真实资料普通启动仍未完成。当前v66匹配产品源码；本轮后继只修改测试和记录，无需重建同一AOT。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

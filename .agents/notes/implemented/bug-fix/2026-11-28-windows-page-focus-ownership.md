@@ -1,4 +1,8 @@
-# Windows 页面延后焦点归属
+# Agent Note: Windows 页面延后焦点归属
+
+Status: implemented
+
+## Problem
 
 日期：2026-11-28
 
@@ -19,3 +23,15 @@ v102真实Windows动画预览页先收到容器焦点，稍后自动焦点移到
 v103候选包已包含新AOT，851个源码输入和67个运行文件核对通过；与v102相比产品源码仅`spatial_nav.dart`、包内仅`data/app.so`变化。ZIP SHA256为`792C672C3729E8772F264569191C005483973D0624372452B9F1987661F74F51`。
 
 v250真实Windows PID2304在系统动画开启时，预览页返回按钮获得焦点，原Esc返回设置；`preview-escape-actual-v250/result.json`为该范围通过。关闭系统动画后发现独立的旧帧停留问题，详见[实际记录](../testing/2026-11-28-windows-v103-motion-stale-frame.md)。整包实际验收不通过，完整15/16/18保持开放。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

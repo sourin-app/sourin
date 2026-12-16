@@ -1,10 +1,16 @@
-# Windows 聚合订阅配置实际验收
+# Agent Note: Windows 聚合订阅配置实际验收
 
-Status: implemented; subscription form acceptance passed, item 12 remains open
+Status: implemented
+
+历史状态说明：implemented; subscription form acceptance passed, item 12 remains open
 
 Date: 2026-11-28
 
 Relations: [Windows 18 项计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)12；接续[配置表单反馈](../bug-fix/2026-11-28-windows-source-form-feedback.md)。
+
+## Problem
+
+本篇历史笔记的背景与问题见下文各节。
 
 ## Scope
 
@@ -29,3 +35,15 @@ v170 的本机 CMS 夹具返回空列表，产品按既有探测规则跳过该�
 结果：`subscription-actual-v170/result.json`、`fixture-failure.json`，以及 `subscription-actual-v171/result.json`、`verified-requests.json`、`edit-result.json`。审计脚本为 `audit_subscription_v170.py` 和 `audit_subscription_v171.py`；原树、截图与退出记录在相邻 smoke-runs 的三个对应目录中。
 
 HTTP、直播和聚合订阅的本轮保存/取消/重开矩阵已分别实测。配置 A→B→A 与旧分类、搜索、详情、解析及健康结果归属仍需继续验证；完整第 12 项、18 项计划及真实资料普通启动不在此关闭。
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

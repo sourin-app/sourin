@@ -1,10 +1,16 @@
-# Windows danmaku coverage audit
+# Agent Note: Windows danmaku coverage audit
 
-Status: implemented; evidence indexed, item 16 remains open
+Status: implemented
+
+历史状态说明：implemented; evidence indexed, item 16 remains open
 
 Relations: consolidates [independent result actions](../bug-fix/2026-11-27-windows-danmaku-result-actions.md)
 and [settings tab visibility](../bug-fix/2026-11-27-windows-danmaku-tab-visibility.md)
 for [plan item 16](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md).
+
+## Problem
+
+本篇历史笔记的背景与问题见下文各节。
 
 ## Verified coverage
 
@@ -76,3 +82,15 @@ under items07/14, and the full18 plan is not complete. No product code changed.
 Evidence root:
 `D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/resume-current/windows-feedback-20261124-v1`.
 Index: `danmaku-coverage-v116/result.json`.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

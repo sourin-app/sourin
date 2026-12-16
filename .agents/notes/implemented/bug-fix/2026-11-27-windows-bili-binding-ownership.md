@@ -1,9 +1,15 @@
-# Windows external-video binding ownership
+# Agent Note: Windows external-video binding ownership
 
-Status: implemented; matching package and real external-video bind/switch/unbind accepted; full item 16 remains open
+Status: implemented
+
+历史状态说明：implemented; matching package and real external-video bind/switch/unbind accepted; full item 16 remains open
 
 Related: continues [completed-search session ownership](2026-11-26-windows-danmaku-completed-search-session.md)
 and [unbind cache and empty frame](2026-11-27-windows-danmaku-unbind-cache.md).
+
+## Problem
+
+本篇历史笔记的背景与问题见下文各节。
 
 ## Problem and change
 
@@ -83,3 +89,15 @@ This is actual real-network comment retrieval over an isolated silent fixture
 video; it does not prove Quark playback, audio, normal desktop window behavior
 or the full 18-item plan. All earlier failed runs remain preserved; no personal
 profile or host input is used.
+
+## Decision
+
+详见正文记录的具体改动、实现方式与验证范围。
+
+## Consequences
+
+详见正文记录的验证结果、影响范围与遗留边界。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

@@ -26,3 +26,7 @@ Status: implemented
 ## Consequences
 
 仅Windows，不push/发布、不派代理。完整17、18与真实数据普通启动继续开放，已通过JS保存/重开/取消与排序不重测。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

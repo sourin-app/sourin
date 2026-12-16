@@ -1,6 +1,8 @@
-# Windows 浏览页拒绝旧配置结果
+# Agent Note: Windows 浏览页拒绝旧配置结果
 
-Status: implemented; component checks and packaged Windows browse exit/update/reopen acceptance passed
+Status: implemented
+
+历史状态说明：implemented; component checks and packaged Windows browse exit/update/reopen acceptance passed
 
 Relations: [Windows 合并计划](../../proposed/feature/2026-11-24-windows-client-feedback-9-items.md)12；接续[首页分类配置往返](../testing/2026-11-28-windows-category-config-roundtrip.md)。
 
@@ -41,3 +43,7 @@ v93产品提交`ba233e341c24e06ab581eefa9407963d2559d28f`，新AOT实际构建�
 ## Consequences
 
 源码及组件层、Windows浏览退出/父更新/重开路径通过。浏览页是独立路由，回首页更新源会销毁旧页；该原生路径不冒充保留浏览页时发生配置变化，后者由真实页面组件测试证明。榜单原生配置往返及播放解析等剩余入口继续，完整12保持开放；不替代网盘播放、性能、键盘和最终普通窗口启动。
+
+## Alternatives considered
+
+历史记录未单独记录备选方案；当前保留原笔记正文内容与既有结论不变。

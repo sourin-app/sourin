@@ -615,22 +615,12 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
   bool _listBusy = false;
 
   // ── ④ 123 账号密码登录（只给 123：它没有扫码这条路）──
-  //
-  // 为什么状态是单份而不是按盘 map：**只有 123 有表单**（其余 8 家走扫码/设备码），
-  // 一份控制器就够；等真有第二家密码登录再抽成 map（不为"将来可能要"提前抽象）。
-  final TextEditingController _pwdAccount = TextEditingController();
-  final TextEditingController _pwdPassword = TextEditingController();
   bool _pwdBusy = false;
 
-  /// 失败原因（显示在「登录」按钮下方；空 = 没有错误）
-  String _pwdError = '';
-
-  /// 成功文案（空 = 还没成功过）
+  /// 最近一次 123 登录成功文案（空 = 还没成功过）
   String _pwdOkText = '';
 
   String _linkError = '';
-  final GlobalKey _pan123FormAnchorKey = GlobalKey();
-  final FocusNode _pwdAccountFocus = FocusNode();
 
   @override
   void initState() {
@@ -642,10 +632,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
   @override
   void dispose() {
     _shareText.dispose();
-    _pwdAccount.dispose();
-    _pwdPassword.dispose();
     _baiduToken.dispose();
-    _pwdAccountFocus.dispose();
     super.dispose();
   }
 
@@ -915,48 +902,27 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
     return SourinCore.callAsync(command, arguments);
   }
 
-  // ── ④ 123 账号密码登录：校验 → 调命令 → 就地刷新登录状态 ──
-  //
-  // ★ 为什么不 trim 再传：账号里的空格归服务端/实现层判定（Rust 侧自己 trim），
-  //   界面**不改写用户输入** —— 否则"我明明填对了"会变成一句无法复现的抱怨。
-  Future<void> _passwordLogin() async {
-    final account = _pwdAccount.text;
-    final password = _pwdPassword.text;
-    if (account.trim().isEmpty) {
-      setState(() {
-        _pwdError = '请先填 123 云盘的账号（手机号或邮箱）';
-        _pwdOkText = '';
-      });
-      return;
-    }
-    if (password.isEmpty) {
-      setState(() {
-        _pwdError = '请先填 123 云盘的密码';
-        _pwdOkText = '';
-      });
-      return;
-    }
-    setState(() {
-      _pwdBusy = true;
-      _pwdError = '';
-      _pwdOkText = '';
-    });
+  // ── ④ 123 账号密码登录：弹窗输入 → 校验 → 调命令 → 刷新登录状态 ──
+  Future<void> _openPan123LoginDialog(PanAccountStatus account) async {
+    if (_pwdBusy || _loginBusy || !account.keyringAvailable) return;
+    setState(() => _pwdBusy = true);
     try {
-      final f = debugPasswordLogin;
-      final PanPasswordLoginResult r = f != null
-          ? await f(pan123KindCode, account, password)
-          : await SourinApi.panPasswordLogin(pan123KindCode, account, password);
-      if (!mounted) return;
+      final result = await showAppDialog<PanPasswordLoginResult>(
+        context: context,
+        builder: (_) => _Pan123PasswordLoginDialog(
+          initialAccount: account.account,
+        ),
+      );
+      if (!mounted || result == null || !result.ok) return;
+      final displayAccount = result.account.isNotEmpty
+          ? result.account
+          : account.account.trim();
       setState(() {
-        _pwdOkText = '登录成功：${r.account.isEmpty ? account.trim() : r.account}';
-        // ★ 成功即清掉输入框里的密码（内存里少留一份就少一份）
-        _pwdPassword.clear();
+        _pwdOkText = displayAccount.isEmpty
+            ? '登录成功'
+            : '登录成功：$displayAccount';
       });
-      // ★ 就地刷新登录状态（凭据已在 Rust 侧落盘 ⇒ 这里读回来才是真状态）
       await _loadStatuses();
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _pwdError = userErrorText(e, fallback: '登录没有完成，请稍后重试'));
     } finally {
       if (mounted) setState(() => _pwdBusy = false);
     }
@@ -1018,21 +984,6 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
     final ok = await openExternalUrl(rawUrl);
     if (!mounted || ok) return;
     setState(() => _linkError = '无法打开网址（$rawUrl），请检查系统默认浏览器设置');
-  }
-
-  void _focusPan123Form() {
-    final targetContext = _pan123FormAnchorKey.currentContext;
-    if (targetContext != null) {
-      unawaited(
-        Scrollable.ensureVisible(
-          targetContext,
-          duration: Motion.base,
-          curve: Motion.easeOut,
-          alignment: 0.15,
-        ),
-      );
-    }
-    _pwdAccountFocus.requestFocus();
   }
 
   static const double _baseCardHeight = 208;
@@ -1153,7 +1104,6 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
         final maxWidth = constraints.hasBoundedWidth
             ? constraints.maxWidth
             : MediaQuery.sizeOf(context).width;
-        final hasPan123 = _accounts.any((a) => a.kind == pan123KindCode);
         final hasBaiduOpen = _accounts.any(
           (a) => a.kind == 'baidu' && a.keyringAvailable,
         );
@@ -1213,14 +1163,22 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
                     isError: true,
                   ),
                 ],
+                if (_pwdOkText.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: Sp.x2),
+                  _inlineNoticeBanner(
+                    colors,
+                    key: const ValueKey<String>('pan-password-123-ok'),
+                    message: _pwdOkText,
+                    isError: false,
+                    onDismiss: () => setState(() => _pwdOkText = ''),
+                  ),
+                ],
                 if (!_statusLoading &&
                     _statusError.isEmpty &&
-                    (hasPan123 || hasBaiduOpen)) ...<Widget>[
+                    hasBaiduOpen) ...<Widget>[
                   const SizedBox(height: Sp.x3),
                   _credentialFormsSection(
                     colors,
-                    maxWidth,
-                    showPan123: hasPan123,
                     showBaiduOpen: hasBaiduOpen,
                   ),
                 ],
@@ -1510,88 +1468,35 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
   }
 
   Widget _credentialFormsSection(
-    ColorScheme colors,
-    double maxWidth, {
-    required bool showPan123,
+    ColorScheme colors, {
     required bool showBaiduOpen,
   }) {
-    final pan123Panel = showPan123
-        ? Container(
-            key: _pan123FormAnchorKey,
-            padding: const EdgeInsets.all(Sp.x4),
-            decoration: _surfacePanelDecoration(colors),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                _panelHeaderWithSite(
-                  colors,
-                  leading: _panBrandTile(colors, pan123KindCode, size: 34),
-                  title: '123 云盘账号密码登录',
-                  subtitle: '123 云盘暂不提供扫码协议，直接输入账号与密码保存凭据',
-                  siteUrl: panOfficialSiteUrl(pan123KindCode),
-                  urlKey: const ValueKey<String>('pan-123-form-url'),
-                ),
-                _passwordLoginForm(colors),
-              ],
-            ),
-          )
-        : null;
-
-    final baiduPanel = showBaiduOpen
-        ? Container(
-            padding: const EdgeInsets.all(Sp.x4),
-            decoration: _surfacePanelDecoration(colors),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                _panelHeaderWithSite(
-                  colors,
-                  leading: _panBrandTile(colors, 'baidu', size: 34),
-                  title: '百度开放平台授权',
-                  subtitle: '用于补充百度网盘接口取流授权，令牌仅保存在系统钥匙串中',
-                  siteUrl: panOfficialSiteUrl('baidu'),
-                  urlKey: const ValueKey<String>('pan-baidu-form-url'),
-                ),
-                _baiduOpenPlatformForm(colors),
-              ],
-            ),
-          )
-        : null;
-
-    final Widget content;
-    if (pan123Panel != null && baiduPanel != null && maxWidth >= 760) {
-      content = IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Expanded(child: pan123Panel),
-            const SizedBox(width: Sp.x4),
-            Expanded(child: baiduPanel),
-          ],
-        ),
-      );
-    } else {
-      content = Column(
+    if (!showBaiduOpen) return const SizedBox.shrink();
+    final baiduPanel = Container(
+      padding: const EdgeInsets.all(Sp.x4),
+      decoration: _surfacePanelDecoration(colors),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (pan123Panel != null) pan123Panel,
-          if (pan123Panel != null && baiduPanel != null)
-            const SizedBox(height: Sp.x3),
-          if (baiduPanel != null) baiduPanel,
+          _panelHeaderWithSite(
+            colors,
+            leading: _panBrandTile(colors, 'baidu', size: 34),
+            title: '百度开放平台授权',
+            subtitle: '用于补充百度网盘接口取流授权，令牌仅保存在系统钥匙串中',
+            siteUrl: panOfficialSiteUrl('baidu'),
+            urlKey: const ValueKey<String>('pan-baidu-form-url'),
+          ),
+          _baiduOpenPlatformForm(colors),
         ],
-      );
-    }
+      ),
+    );
 
     return Column(
       key: const ValueKey<String>('pan-credential-forms-section'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        content,
-      ],
+      children: <Widget>[baiduPanel],
     );
   }
 
@@ -1940,8 +1845,10 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
         _compactActionButton(
           key: const ValueKey('pan-account-pwdjump-123'),
           foregroundColor: linkColor,
-          onPressed: _pwdBusy || !a.keyringAvailable ? null : _focusPan123Form,
-          child: const Text('前往密码登录'),
+          onPressed: _pwdBusy || _loginBusy || !a.keyringAvailable
+              ? null
+              : () => unawaited(_openPan123LoginDialog(a)),
+          child: Text(a.hasCredential ? '重新登录' : '登录'),
         ),
     ];
     final trailingAction = a.hasCredential
@@ -2043,7 +1950,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
               a.account.isEmpty) ...<Widget>[
             const SizedBox(height: Sp.x1),
             _ellipsisLine(
-              '请在下方账号密码登录区填写凭据',
+              '123 云盘暂不提供扫码协议，请点击登录输入账号与密码',
               style: TextStyle(
                 fontSize: FontSizes.cap,
                 color: colors.onSurfaceVariant,
@@ -2368,80 +2275,6 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
                 : () => unawaited(_openProviderAccountLogin(p, displayName)),
             child: const Text('登录管理'),
           ),
-        ],
-      ),
-    );
-  }
-
-  // ───────────────────────────────────────────────────────────────
-  //  ④ 123 的账号密码表单（账号 / 密码 + 登录；失败原因在按钮下方）
-  // ───────────────────────────────────────────────────────────────
-  Widget _passwordLoginForm(ColorScheme colors) {
-    return Padding(
-      padding: const EdgeInsets.only(top: Sp.x3),
-      child: Column(
-        key: const ValueKey<String>('pan-password-123-form'),
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          // ★ 含 TextField ⇒ 就地补透明 Material 宿主（外壳规矩，同扫码/分享两区）
-          Material(
-            type: MaterialType.transparency,
-            child: ui.TextField(
-              key: const ValueKey<String>('pan-password-123-account'),
-              controller: _pwdAccount,
-              focusNode: _pwdAccountFocus,
-              enabled: !_pwdBusy,
-              decoration: const InputDecoration(
-                labelText: '123 账号（手机号或邮箱）',
-                isDense: true,
-              ),
-            ),
-          ),
-          const SizedBox(height: Sp.x2),
-          Material(
-            type: MaterialType.transparency,
-            child: ui.TextField(
-              key: const ValueKey<String>('pan-password-123-password'),
-              controller: _pwdPassword,
-              enabled: !_pwdBusy,
-              // ★ 密码框必须遮蔽（不许明文回显在屏幕上/截图里）
-              obscureText: true,
-              decoration: const InputDecoration(labelText: '密码', isDense: true),
-              onSubmitted: (_) => _passwordLogin(),
-            ),
-          ),
-          const SizedBox(height: Sp.x2),
-          Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: Sp.x2,
-            runSpacing: Sp.x1,
-            children: <Widget>[
-              AppTextButton(
-                key: const ValueKey<String>('pan-password-123-submit'),
-                onPressed: _pwdBusy ? null : _passwordLogin,
-                foregroundColor: _actionLinkColor(colors),
-                child: Text(_pwdBusy ? '正在登录…' : '登录'),
-              ),
-            ],
-          ),
-          // 失败原因显示在**按钮下方**（用户视线的落点），原样透出后端那句话
-          if (_pwdError.isNotEmpty) ...<Widget>[
-            const SizedBox(height: Sp.x1),
-            Text(
-              _pwdError,
-              key: const ValueKey<String>('pan-password-123-error'),
-              style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
-            ),
-          ],
-          if (_pwdOkText.isNotEmpty) ...<Widget>[
-            const SizedBox(height: Sp.x1),
-            Text(
-              _pwdOkText,
-              key: const ValueKey<String>('pan-password-123-ok'),
-              style: TextStyle(fontSize: FontSizes.cap, color: colors.primary),
-            ),
-          ],
         ],
       ),
     );
@@ -3330,5 +3163,193 @@ class _SiteAccountLoginDialogState extends State<_SiteAccountLoginDialog> {
     final ok = await openExternalUrl(url);
     if (!mounted || ok) return;
     setState(() => _error = '无法打开网址（$url），请检查系统默认浏览器设置');
+  }
+}
+
+/// 123 云盘账号密码登录弹窗（账号/密码逐字透传给后端，不 trim 改写用户输入）
+class _Pan123PasswordLoginDialog extends StatefulWidget {
+  const _Pan123PasswordLoginDialog({this.initialAccount = ''});
+
+  final String initialAccount;
+
+  @override
+  State<_Pan123PasswordLoginDialog> createState() =>
+      _Pan123PasswordLoginDialogState();
+}
+
+class _Pan123PasswordLoginDialogState
+    extends State<_Pan123PasswordLoginDialog> {
+  final TextEditingController _account = TextEditingController();
+  final TextEditingController _password = TextEditingController();
+  bool _busy = false;
+  bool _obscurePassword = true;
+  String _error = '';
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialAccount.isNotEmpty) {
+      _account.text = widget.initialAccount;
+    }
+  }
+
+  @override
+  void dispose() {
+    _account.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_busy) return;
+    final account = _account.text;
+    final password = _password.text;
+    if (account.trim().isEmpty) {
+      setState(() => _error = '请先填 123 云盘的账号（手机号或邮箱）');
+      return;
+    }
+    if (password.isEmpty) {
+      setState(() => _error = '请先填 123 云盘的密码');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = '';
+    });
+    try {
+      final f = debugPasswordLogin;
+      final PanPasswordLoginResult r = f != null
+          ? await f(pan123KindCode, account, password)
+          : await SourinApi.panPasswordLogin(pan123KindCode, account, password);
+      if (!mounted) return;
+      _password.clear();
+      Navigator.of(context).pop(
+        PanPasswordLoginResult(
+          ok: r.ok,
+          account: r.account.isEmpty ? account.trim() : r.account,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = userErrorText(e, fallback: '登录没有完成，请稍后重试'));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final linkColor = _PanSettingsBodyState._actionLinkColor(colors);
+    return AppGlassDialog(
+      title: '123 云盘账号密码登录',
+      maxWidth: 440,
+      actions: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: <Widget>[
+          AppTextButton(
+            key: const ValueKey<String>('pan-password-123-cancel'),
+            onPressed: _busy ? null : () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+          const SizedBox(width: Sp.x1),
+          AppTextButton(
+            key: const ValueKey<String>('pan-password-123-submit'),
+            onPressed: _busy ? null : _submit,
+            foregroundColor: linkColor,
+            child: Text(_busy ? '正在登录…' : '登录'),
+          ),
+        ],
+      ),
+      content: DefaultTextStyle.merge(
+        textAlign: TextAlign.left,
+        child: Column(
+          key: const ValueKey<String>('pan-password-123-form'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                _PanSettingsBodyState._panBrandTile(
+                  colors,
+                  pan123KindCode,
+                  size: 34,
+                ),
+                const SizedBox(width: Sp.x3),
+                Expanded(
+                  child: Text(
+                    '123 云盘暂不提供扫码协议，直接输入账号与密码保存凭据',
+                    style: TextStyle(
+                      fontSize: FontSizes.cap,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: Sp.x3),
+            Material(
+              type: MaterialType.transparency,
+              child: ui.TextField(
+                key: const ValueKey<String>('pan-password-123-account'),
+                controller: _account,
+                enabled: !_busy,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: '123 账号（手机号或邮箱）',
+                  isDense: true,
+                ),
+              ),
+            ),
+            const SizedBox(height: Sp.x2),
+            Material(
+              type: MaterialType.transparency,
+              child: ui.TextField(
+                key: const ValueKey<String>('pan-password-123-password'),
+                controller: _password,
+                enabled: !_busy,
+                obscureText: _obscurePassword,
+                decoration: InputDecoration(
+                  labelText: '密码',
+                  isDense: true,
+                  suffixIcon: AppTextButton(
+                    key: const ValueKey<String>(
+                      'pan-password-123-toggle-visibility',
+                    ),
+                    onPressed: _busy
+                        ? null
+                        : () => setState(
+                            () => _obscurePassword = !_obscurePassword,
+                          ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Sp.x2,
+                      vertical: 4,
+                    ),
+                    minimumSize: const Size(44, 28),
+                    child: Text(
+                      _obscurePassword ? '显示' : '隐藏',
+                      style: TextStyle(
+                        fontSize: FontSizes.cap,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+                onSubmitted: (_) => _submit(),
+              ),
+            ),
+            if (_error.isNotEmpty) ...<Widget>[
+              const SizedBox(height: Sp.x2),
+              Text(
+                _error,
+                key: const ValueKey<String>('pan-password-123-error'),
+                style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 }

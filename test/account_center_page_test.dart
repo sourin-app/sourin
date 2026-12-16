@@ -618,7 +618,8 @@ void main() {
           reason: '宽度 $width 下卡片 $key 高度必须一致',
         );
       }
-      expect(find.byKey(const ValueKey<String>('pan-password-123-form')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('pan-password-123-form')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('pan-account-pwdjump-123')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('pan-baidu-open-token')), findsOneWidget);
       final qrPanelSize = tester.getSize(
         find.byKey(const ValueKey<String>('pan-tools-qr-panel')),

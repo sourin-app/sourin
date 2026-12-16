@@ -75,13 +75,24 @@ Widget host(Widget child) => MaterialApp(
     );
 
 /// 页面里那几个 key（**逐字**，改一个就是改契约）
+const ValueKey<String> kOpenDialogKey = ValueKey<String>(
+  'pan-account-pwdjump-123',
+);
 const ValueKey<String> kFormKey = ValueKey<String>('pan-password-123-form');
 const ValueKey<String> kAccountKey = ValueKey<String>('pan-password-123-account');
 const ValueKey<String> kPasswordKey =
     ValueKey<String>('pan-password-123-password');
+const ValueKey<String> kToggleVisibilityKey =
+    ValueKey<String>('pan-password-123-toggle-visibility');
 const ValueKey<String> kSubmitKey = ValueKey<String>('pan-password-123-submit');
+const ValueKey<String> kCancelKey = ValueKey<String>('pan-password-123-cancel');
 const ValueKey<String> kErrorKey = ValueKey<String>('pan-password-123-error');
 const ValueKey<String> kOkKey = ValueKey<String>('pan-password-123-ok');
+
+Future<void> openPan123Dialog(WidgetTester t) async {
+  await t.tap(find.byKey(kOpenDialogKey));
+  await t.pumpAndSettle();
+}
 
 void main() {
   tearDown(() {
@@ -90,34 +101,60 @@ void main() {
   });
 
   // ───────────────────────────────────────────────────────────────
-  //  ① 表单只挂在 123 行
+  //  ① 表单改为点击 123 卡片登录按钮后弹出 Modal
   // ───────────────────────────────────────────────────────────────
-  group('① 表单只挂在 123 这一行', () {
-    testWidgets('★★★ 有 123 ⇒ 账号/密码/登录三件套都在，密码框被遮蔽', (t) async {
+  group('① 表单只通过 123 卡片登录按钮弹出 Modal', () {
+    testWidgets('★★★ 初始不直接铺表单，点击 123 登录按钮后弹出 Modal 且默认遮蔽密码',
+        (t) async {
       debugPanCredentialStatusFetcher = () async => accountsOnly123();
       await t.pumpWidget(host(const PanSettingsBody()));
       await t.pump();
 
+      expect(find.byKey(kFormKey), findsNothing,
+          reason: '★★★ 初始打开账号中心时页面上不直接渲染 123 表单');
+      expect(find.byKey(kOpenDialogKey), findsOneWidget);
+
+      await openPan123Dialog(t);
+
       expect(find.byKey(kFormKey), findsOneWidget,
-          reason: '★★★ 123 这一行必须展开成账号密码表单（它没有扫码这条路）');
+          reason: '★★★ 点击 123 登录按钮后必须弹出 Modal 表单');
       expect(find.byKey(kAccountKey), findsOneWidget);
       expect(find.byKey(kPasswordKey), findsOneWidget);
       expect(find.byKey(kSubmitKey), findsOneWidget);
-      expect(find.text('登录'), findsOneWidget, reason: '★ 按钮文案就是「登录」');
+      expect(find.byKey(kCancelKey), findsOneWidget);
 
-      final pw = t.widget<TextField>(find.byKey(kPasswordKey));
-      expect(pw.obscureText, isTrue,
-          reason: '★★★ 密码框必须 obscureText —— 注入「去掉 obscureText」本条立刻红');
+      final pwEditable = t.widget<EditableText>(
+        find.descendant(
+          of: find.byKey(kPasswordKey),
+          matching: find.byType(EditableText),
+        ),
+      );
+      expect(pwEditable.obscureText, isTrue,
+          reason: '★★★ 密码框默认必须 obscureText');
+
+      await t.tap(find.byKey(kToggleVisibilityKey));
+      await t.pump();
+      final pwShown = t.widget<EditableText>(
+        find.descendant(
+          of: find.byKey(kPasswordKey),
+          matching: find.byType(EditableText),
+        ),
+      );
+      expect(pwShown.obscureText, isFalse, reason: '★ 支持点击切换密码显隐');
+
+      await t.tap(find.byKey(kCancelKey));
+      await t.pumpAndSettle();
+      expect(find.byKey(kFormKey), findsNothing);
     });
 
-    testWidgets('★★★ 没有 123 的行 ⇒ 整页不出现账号密码表单', (t) async {
+    testWidgets('★★★ 没有 123 的行 ⇒ 整页不出现账号密码表单与入口按钮', (t) async {
       debugPanCredentialStatusFetcher = () async => accountsWithout123();
       await t.pumpWidget(host(const PanSettingsBody()));
       await t.pump();
 
+      expect(find.byKey(kOpenDialogKey), findsNothing);
       expect(find.byKey(kFormKey), findsNothing,
-          reason: '★★★ 其余盘（夸克/百度…）**没有**密码登录这条路 ⇒ 不许出现表单；'
-              '注入「把 if (a.kind == "123") 去掉」本条立刻红');
+          reason: '★★★ 其余盘（夸克/百度…）**没有**密码登录这条路 ⇒ 不许出现表单');
       expect(find.byKey(kAccountKey), findsNothing);
       expect(find.byKey(kPasswordKey), findsNothing);
       expect(find.byKey(kSubmitKey), findsNothing);
@@ -125,10 +162,10 @@ void main() {
   });
 
   // ───────────────────────────────────────────────────────────────
-  //  ② 参数逐字 + 成功文案 + 就地刷新
+  //  ② 参数逐字 + 自动关闭弹窗 + 成功文案 + 就地刷新
   // ───────────────────────────────────────────────────────────────
-  group('② 输入 → 点登录 → 参数逐字 + 成功文案 + 状态刷新', () {
-    testWidgets('★★★ 调到的 kind/account/password 逐字；成功后真的重拉登录状态',
+  group('② 输入 → 点登录 → 参数逐字 + 关闭弹窗 + 成功文案 + 状态刷新', () {
+    testWidgets('★★★ 调到的 kind/account/password 逐字；成功后关闭弹窗并重拉登录状态',
         (t) async {
       final calls = <List<String>>[];
       var statusFetches = 0;
@@ -150,11 +187,11 @@ void main() {
       await t.pump();
       expect(statusFetches, 1, reason: '首屏读一次登录状态');
 
+      await openPan123Dialog(t);
       await t.enterText(find.byKey(kAccountKey), kAccount);
       await t.enterText(find.byKey(kPasswordKey), kPassword);
       await t.tap(find.byKey(kSubmitKey));
-      await t.pump();
-      await t.pump();
+      await t.pumpAndSettle();
 
       expect(calls.length, 1, reason: '★ 点一次只调一次');
       expect(calls.single[0], '123',
@@ -164,7 +201,9 @@ void main() {
       expect(calls.single[2], kPassword,
           reason: '★★★ 密码必须**逐字**传（"$kPassword" 带空格与感叹号）');
 
-      expect(find.byKey(kOkKey), findsOneWidget, reason: '★ 成功要有一句文案');
+      expect(find.byKey(kFormKey), findsNothing,
+          reason: '★ 登录成功后应自动关闭 Modal 弹窗');
+      expect(find.byKey(kOkKey), findsOneWidget, reason: '★ 主页面要展示成功文案');
       expect(find.textContaining('登录成功'), findsOneWidget);
       expect(find.text('登录成功：$kAccount'), findsOneWidget,
           reason: '★ 成功文案带上账号名（用户要知道登的是哪个）');
@@ -184,30 +223,37 @@ void main() {
       );
     });
 
-    testWidgets('★★ 成功后密码框被清空（不在内存/界面里多留一份）', (t) async {
+    testWidgets('★★ 成功后关闭弹窗，再次打开时密码框为空（不在内存/界面里多留一份）', (t) async {
       debugPanCredentialStatusFetcher = () async => accountsOnly123();
       debugPasswordLogin = (kind, account, password) async =>
           PanPasswordLoginResult(ok: true, account: account);
 
       await t.pumpWidget(host(const PanSettingsBody()));
       await t.pump();
+      await openPan123Dialog(t);
       await t.enterText(find.byKey(kAccountKey), kAccount);
       await t.enterText(find.byKey(kPasswordKey), kPassword);
       await t.tap(find.byKey(kSubmitKey));
-      await t.pump();
-      await t.pump();
+      await t.pumpAndSettle();
 
-      final field = t.widget<TextField>(find.byKey(kPasswordKey));
-      expect(field.controller?.text, isEmpty,
+      expect(find.byKey(kFormKey), findsNothing);
+      await openPan123Dialog(t);
+      final field = t.widget<EditableText>(
+        find.descendant(
+          of: find.byKey(kPasswordKey),
+          matching: find.byType(EditableText),
+        ),
+      );
+      expect(field.controller.text, isEmpty,
           reason: '★ 成功后密码框要清空（与"别把密码留在内存里"同一条纪律）');
     });
   });
 
   // ───────────────────────────────────────────────────────────────
-  //  ③ 失败 ⇒ 错误在按钮下方，且没有成功文案
+  //  ③ 失败 ⇒ 错误显示在弹窗内，且没有成功文案
   // ───────────────────────────────────────────────────────────────
   group('③ 失败文案', () {
-    testWidgets('★★★ 登录失败 ⇒ 显示后端那句可读错误（在按钮下方），不显示成功',
+    testWidgets('★★★ 登录失败 ⇒ 弹窗保持打开并显示后端那句可读错误，不显示成功',
         (t) async {
       debugPanCredentialStatusFetcher = () async => accountsOnly123();
       // Rust 侧失败是**抛**（错误里带 HTTP 码 + 响应摘要，不含密码）
@@ -220,11 +266,11 @@ void main() {
 
       await t.pumpWidget(host(const PanSettingsBody()));
       await t.pump();
+      await openPan123Dialog(t);
       await t.enterText(find.byKey(kAccountKey), kAccount);
       await t.enterText(find.byKey(kPasswordKey), kPassword);
       await t.tap(find.byKey(kSubmitKey));
-      await t.pump();
-      await t.pump();
+      await t.pumpAndSettle();
 
       final err = find.byKey(kErrorKey);
       expect(err, findsOneWidget,
@@ -250,6 +296,7 @@ void main() {
 
       await t.pumpWidget(host(const PanSettingsBody()));
       await t.pump();
+      await openPan123Dialog(t);
 
       // 账号空
       await t.tap(find.byKey(kSubmitKey));

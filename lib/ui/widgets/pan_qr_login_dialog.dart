@@ -58,10 +58,12 @@ class PanQrLoginDialog extends StatefulWidget {
     required this.kind,
     this.commandCaller,
     this.onFailure,
+    this.now,
   });
   final String kind;
   final PanLoginCommandCaller? commandCaller;
   final void Function(Object error)? onFailure;
+  final DateTime Function()? now;
 
   @override
   State<PanQrLoginDialog> createState() => _PanQrLoginDialogState();
@@ -120,6 +122,18 @@ class _PanQrLoginDialogState extends State<PanQrLoginDialog> {
     }
   }
 
+  static const Duration _initialPollDelay = Duration(milliseconds: 600);
+  static const Duration _normalPollInterval = Duration(milliseconds: 1500);
+  static const Duration _fastPollDelay = Duration(milliseconds: 300);
+
+  void _scheduleNextPoll(int generation, Duration delay) {
+    _timer?.cancel();
+    if (!_current(generation)) return;
+    _timer = Timer(delay, () {
+      if (_current(generation)) unawaited(_poll());
+    });
+  }
+
   Future<void> _start() async {
     if (_webBusy) return;
     final generation = ++_generation;
@@ -151,10 +165,7 @@ class _PanQrLoginDialogState extends State<PanQrLoginDialog> {
         _busy = false;
         _state = '等待扫码…';
       });
-      _timer = Timer.periodic(
-        const Duration(seconds: 2),
-        (_) => unawaited(_poll()),
-      );
+      _scheduleNextPoll(generation, _initialPollDelay);
       _deadline = Timer(const Duration(minutes: 3), () {
         if (_current(generation)) _stop('本次扫码已超时，请重新获取二维码');
       });
@@ -169,6 +180,8 @@ class _PanQrLoginDialogState extends State<PanQrLoginDialog> {
     if (_finished || _pollBusy || _key.isEmpty) return;
     final generation = _generation;
     _pollBusy = true;
+    final now = widget.now ?? DateTime.now;
+    final startedAt = now();
     try {
       final result = await callPanLoginCommand('pan_qr_login_poll', {
         'kind': widget.kind,
@@ -189,8 +202,15 @@ class _PanQrLoginDialogState extends State<PanQrLoginDialog> {
           Navigator.of(context).pop(true);
         case 'pending':
           setState(() => _state = '等待扫码…');
+          final elapsed = now().difference(startedAt);
+          final remaining = _normalPollInterval - elapsed;
+          _scheduleNextPoll(
+            generation,
+            remaining <= _fastPollDelay ? _fastPollDelay : remaining,
+          );
         case 'scanned':
           setState(() => _state = '已扫码，请在手机上确认');
+          _scheduleNextPoll(generation, _fastPollDelay);
         case 'expired':
           _stop('二维码已失效，请重新获取');
         default:

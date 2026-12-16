@@ -284,20 +284,20 @@ void main() {
               '注入「自己画个方块冒充二维码」这条依旧绿但 ⑥ 的复用判据会红');
       expect(find.byKey(const ValueKey<String>('pan-qr-login-view')), findsOneWidget);
 
-      // pending（轮询定时器 2 秒一跳）
-      await t.pump(const Duration(seconds: 2));
+      // pending（首次轮询 600ms 后触发）
+      await t.pump(const Duration(milliseconds: 600));
       await t.pump();
       expect(find.text('等待扫码…'), findsOneWidget);
 
-      // scanned
+      // scanned（pending 后补齐 1.5s 触发下一轮）
       pollStatuses.removeAt(0);
-      await t.pump(const Duration(seconds: 2));
+      await t.pump(const Duration(milliseconds: 1500));
       await t.pump();
       expect(find.text('已扫码，请在手机上确认'), findsOneWidget);
 
-      // confirmed ⇒ 终态停表 + 重新拉登录状态
+      // confirmed ⇒ scanned 后缩短至 300ms 触发下一轮 → 终态停表 + 重新拉登录状态
       pollStatuses.removeAt(0);
-      await t.pump(const Duration(seconds: 2));
+      await t.pump(const Duration(milliseconds: 300));
       await t.pump();
       await t.pump();
       await t.pump(const Duration(milliseconds: 400));

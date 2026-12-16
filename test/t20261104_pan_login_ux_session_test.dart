@@ -419,4 +419,57 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     }
   });
+
+  testWidgets('QR chained poll accelerates after scanned and slow long-poll', (
+    tester,
+  ) async {
+    var polls = 0;
+    var fakeNow = DateTime(2026, 1, 1);
+    final firstPoll = Completer<Map<String, dynamic>>();
+    Future<dynamic> caller(String command, Map<String, dynamic> _) async {
+      if (command == 'pan_qr_login_start') return qr;
+      if (command == 'pan_auth_status') return status(kind: '115');
+      polls++;
+      if (polls == 1) return firstPoll.future;
+      if (polls == 2) return {'status': 'scanned'};
+      return {'status': 'confirmed'};
+    }
+
+    try {
+      await tester.pumpWidget(
+        host(
+          PanQrLoginDialog(
+            kind: '115',
+            commandCaller: caller,
+            now: () => fakeNow,
+          ),
+        ),
+      );
+      await tester.pump();
+      // 首次轮询在 600ms 时触发，早于原 2s 周期
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(polls, 1);
+
+      // 模拟长轮询耗时 2.5s 后返回 pending，期间不产生并发轮询
+      fakeNow = fakeNow.add(const Duration(milliseconds: 2500));
+      await tester.pump(const Duration(milliseconds: 2500));
+      expect(polls, 1);
+      firstPoll.complete({'status': 'pending'});
+      await tester.pump();
+
+      // 长轮询耗时已 >= 1.5s，300ms 内应立即触发下一轮，且不需再等完整周期
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(polls, 2);
+      await tester.pump();
+      expect(find.text('已扫码，请在手机上确认'), findsOneWidget);
+
+      // scanned 状态下 300ms 触发下一轮确认
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      expect(polls, 3);
+    } finally {
+      if (!firstPoll.isCompleted) firstPoll.complete({'status': 'expired'});
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
 }

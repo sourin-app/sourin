@@ -288,7 +288,14 @@ pub fn aes_cbc_decrypt(b64: &str, key: &str, iv: &str) -> Result<Vec<u8>, String
 pub fn decode_body(v: &Value, cfg: &Cfg, what: &str) -> Result<Value, String> {
     match v.get("code").and_then(|c| c.as_i64()) {
         Some(1) => {}
-        Some(c) => return Err(format!("上游 {what} 返回 code={c}")),
+        Some(c) => {
+            let msg = v.get("msg").and_then(|m| m.as_str()).unwrap_or("").trim();
+            return Err(if msg.is_empty() {
+                format!("上游 {what} 返回 code={c}")
+            } else {
+                format!("上游 {what} 返回 code={c}（{msg}）")
+            });
+        }
         None => {
             return Err(format!(
                 "上游 {what} 响应里没有 code 字段（可能被拦或改协议了）"

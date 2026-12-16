@@ -488,6 +488,12 @@ mod tests {
         let state = AppState::bootstrap(dir.clone()).await.unwrap();
 
         state.registry.register(Arc::new(ProbeTestProvider {
+            manifest: test_manifest("demo", Capabilities { vod: true, ..Default::default() }, false),
+            behavior: ProbeBehavior::OkCategories,
+            active: None,
+            peak: None,
+        }));
+        state.registry.register(Arc::new(ProbeTestProvider {
             manifest: test_manifest("vod-ok", Capabilities { vod: true, ..Default::default() }, false),
             behavior: ProbeBehavior::OkCategories,
             active: None,

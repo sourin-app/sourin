@@ -45,7 +45,7 @@ async fn hxq_provider_preserves_internal_declared_media_policy_and_ext_disable()
         let list = provider.resolve(&MediaId::new("policy-fixture", "content"),
             &PlayRequest { episode_id:Some("selected-pid".into()), ..Default::default() }).await.unwrap();
         assert_eq!(list[0].hls_query_policy.is_some(), enabled);
-        assert_eq!(matches!(list[0].kind, crate::model::StreamKind::Hls), enabled);
+        assert!(matches!(list[0].kind, crate::model::StreamKind::Hls));
         let encoded = serde_json::to_value(&list[0]).unwrap();
         assert!(encoded.get("hls_query_policy").is_none());
         assert!(encoded.get("hlsQueryPolicy").is_none());

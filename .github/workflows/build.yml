@@ -53,6 +53,10 @@ on:
         description: '发布 Release 的 tag（留空=不发布），例如 v1.0.0'
         type: string
         default: ''
+      skip_legacy_tests:
+        description: '跳过历史存量全量测试（仅保留静态分析 + 构建 + 产物核验，用于快速发测试版）'
+        type: boolean
+        default: false
 
 # ★ 同一分支的新 push 取消上一次未完成的构建
 concurrency:
@@ -519,8 +523,14 @@ jobs:
         run: cargo build --release
 
       - name: Rust 单元测试
+        if: ${{ !inputs.skip_legacy_tests }}
         working-directory: rust/sourin_core
-        run: cargo test --release --lib
+        env:
+          SOURIN_NO_REMOTE_AUTOSTART: "1"
+          SOURIN_KEYRING_SERVICE: "sourin-w24-core-test-ci"
+          SOURIN_HEALTH_LEASE_BATCH: ${{ runner.temp }}\sourin-health-lease-batch
+          SOURIN_FEEDBACK_ARTIFACT_ROOT: ${{ runner.temp }}\sourin-feedback-artifacts
+        run: cargo test --release --lib -- --test-threads=1
 
       - name: 把核心放进 Windows 构建目录
         shell: pwsh
@@ -555,6 +565,7 @@ jobs:
         run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
 
       - name: 全量测试
+        if: ${{ !inputs.skip_legacy_tests }}
         run: flutter test --reporter expanded
 
       # ── ② 全量测试之后：断言「没有因缺件而静默 skip 的用例」──
@@ -1036,6 +1047,7 @@ jobs:
         run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
 
       - name: 全量测试
+        if: ${{ !inputs.skip_legacy_tests }}
         run: flutter test
 
       - name: 构建 macOS 发布版

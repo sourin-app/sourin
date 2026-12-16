@@ -10740,6 +10740,7 @@ mod t_ext_import {
     // ③ 该类的必需键都在（site / url / dataKey / host+appkey）
     // ```
     #[test]
+    #[ignore = "需要本机 .probe/ext-real-fragments.json 私有取证样本"]
     fn real_ext_fragment_passes_through_collect_sites() {
         let cfg_text = config_from_fixture();
         let cfg = parse_loose_json(&cfg_text).expect("配置必须可解析");

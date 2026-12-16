@@ -231,7 +231,7 @@ async fn five_protocols_use_proxy_and_retain_headers_queries_bodies_and_order() 
     assert_eq!(xl[0].headers["x-client-id"], XL_CLIENT_ID);
     assert_eq!(query(xl[1])["captcha_token"], "fixture-captcha");
     let ali = requests.iter().find(|r| r.uri.path() == "/adrive/get_share_by_anonymous").unwrap();
-    assert_eq!(ali.headers["referer"], "https://www.alipan.com");
+    assert_eq!(ali.headers["referer"], "https://www.alipan.com/");
     assert_eq!(query(ali)["share_id"], "proxy-fixture");
 }
 

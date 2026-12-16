@@ -737,6 +737,27 @@ class AppLog {
     return redact(trimmed);
   }
 
+  static final RegExp _kDiagUrlRe = RegExp(r'''https?://[^\s<>'"\])},;]+''');
+
+  /// 供诊断报告定位源站/线路/流地址：保留 `scheme://host/path`，剥离 userinfo、
+  /// 敏感 query 参数与凭据，便于精准区分源站、分享 ID 与线路路径。
+  static String sanitizeDiagnosticLocation(String? value, {String fallback = '-'}) {
+    final trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) return fallback;
+    final replaced = trimmed.replaceAllMapped(_kDiagUrlRe, (match) {
+      final rawUrl = match.group(0)!;
+      final uri = Uri.tryParse(rawUrl);
+      if (uri == null || uri.host.isEmpty) return redact(rawUrl);
+      final portPart = uri.hasPort ? ':${uri.port}' : '';
+      final pathPart = uri.path.isEmpty ? '/' : uri.path;
+      final queryPart = uri.hasQuery ? '?<query已隐去>' : '';
+      return '${uri.scheme}://${uri.host}$portPart$pathPart$queryPart';
+    });
+    return replaced.contains('http://') || replaced.contains('https://')
+        ? replaced
+        : redact(replaced);
+  }
+
   static String _formatCandidateSummary(
     int index,
     PlaybackDiagnosticCandidate candidate,
@@ -803,6 +824,9 @@ class AppLog {
     int? episodeIndex,
     String? sourceName,
     String? sourceId,
+    String? sourceUrl,
+    String? episodeId,
+    String? streamUrl,
     String? currentLine,
     List<PlaybackDiagnosticCandidate> candidates = const [],
     String? failureStage,
@@ -849,7 +873,16 @@ class AppLog {
     final srcName = _cleanField(sourceName);
     final srcId = _cleanField(sourceId);
     b.writeln('当前源：$srcName（ID：$srcId）');
+    if (sourceUrl != null && sourceUrl.trim().isNotEmpty) {
+      b.writeln('源站地址：${sanitizeDiagnosticLocation(sourceUrl)}');
+    }
+    if (episodeId != null && episodeId.trim().isNotEmpty) {
+      b.writeln('集/线路标识：${sanitizeDiagnosticLocation(episodeId)}');
+    }
     b.writeln('当前线路：${_cleanField(currentLine)}');
+    if (streamUrl != null && streamUrl.trim().isNotEmpty) {
+      b.writeln('当前流地址：${sanitizeDiagnosticLocation(streamUrl)}');
+    }
 
     b.writeln();
     b.writeln('[同集候选摘要]（共 ${candidates.length} 条）');
@@ -925,6 +958,9 @@ class AppLog {
     int? episodeIndex,
     String? sourceName,
     String? sourceId,
+    String? sourceUrl,
+    String? episodeId,
+    String? streamUrl,
     String? currentLine,
     List<PlaybackDiagnosticCandidate> candidates = const [],
     String? failureStage,
@@ -947,6 +983,9 @@ class AppLog {
       episodeIndex: episodeIndex,
       sourceName: sourceName,
       sourceId: sourceId,
+      sourceUrl: sourceUrl,
+      episodeId: episodeId,
+      streamUrl: streamUrl,
       currentLine: currentLine,
       candidates: candidates,
       failureStage: failureStage,

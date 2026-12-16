@@ -134,7 +134,11 @@ import '../core/player_gestures.dart';
 import '../core/playback_entry_snapshot.dart';
 import '../core/progress_origin.dart';
 import '../core/source_origin_display.dart'
-    show EntryQualityCache, SourceQualityCache, normalizeVideoHeight;
+    show
+        EntryQualityCache,
+        SourceOriginRegistry,
+        SourceQualityCache,
+        normalizeVideoHeight;
 import '../core/sourin_api.dart';
 // ★ ②（2026-11-01）：候选「空 / 被摘」的留痕要读 `StreamPreparer` 的两个静态
 //   字段（它们**不在** `sourin_api.dart` 的导出链里 —— 那边只 export models.dart）。
@@ -7239,12 +7243,32 @@ class _PlayerPageState extends State<PlayerPage>
       failureStage = _attempt.phase.name;
     }
 
-    final episodeTitle = (_epIndex >= 0 && _epIndex < _episodes.length)
-        ? _episodes[_epIndex].title
-        : _unlistedEpisodeTitle;
+    final activeEpisode = (_epIndex >= 0 && _epIndex < _episodes.length)
+        ? _episodes[_epIndex]
+        : null;
+    final episodeTitle = activeEpisode?.title ?? _unlistedEpisodeTitle;
+    final episodeId = activeEpisode?.id;
     final currentLine = _current?.displayName ?? _selectedFlag;
+    final streamUrl = _current?.url;
     final errorKind = _errorKind ?? classified?.kind.name;
     final proxyDiagnostic = _formatProxyDiagnostic(_startFailureProxyDiagnostic);
+
+    String? sourceUrl;
+    try {
+      final catalog = SourceOriginRegistry.catalog ??
+          await SourceOriginRegistry.refresh();
+      final origin = catalog?.origins
+          .where((o) => o.providerIds.contains(_provider))
+          .firstOrNull;
+      final endpoint = origin?.lastSuccessfulUrl?.trim().isNotEmpty == true
+          ? origin!.lastSuccessfulUrl!.trim()
+          : (origin?.primaryUrl.trim() ?? '');
+      if (endpoint.isNotEmpty) {
+        sourceUrl = endpoint;
+      }
+    } catch (_) {
+      sourceUrl = null;
+    }
 
     String? appVersion;
     try {
@@ -7265,6 +7289,9 @@ class _PlayerPageState extends State<PlayerPage>
         episodeIndex: _episodes.isNotEmpty ? _epIndex : null,
         sourceName: _providerName ?? _provider,
         sourceId: _provider,
+        sourceUrl: sourceUrl,
+        episodeId: episodeId,
+        streamUrl: streamUrl,
         currentLine: currentLine,
         candidates: candidates,
         failureStage: failureStage,
@@ -7283,6 +7310,9 @@ class _PlayerPageState extends State<PlayerPage>
         episodeIndex: _episodes.isNotEmpty ? _epIndex : null,
         sourceName: _providerName ?? _provider,
         sourceId: _provider,
+        sourceUrl: sourceUrl,
+        episodeId: episodeId,
+        streamUrl: streamUrl,
         currentLine: currentLine,
         candidates: candidates,
         failureStage: failureStage,

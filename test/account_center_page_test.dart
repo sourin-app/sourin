@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sourin_spike/core/device.dart';
 import 'package:sourin_spike/core/external_url.dart';
 import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
@@ -774,6 +775,19 @@ void main() {
     expect(parseExternalHttpUrl('https://pan.quark.cn/\x00test'), isNull);
   });
 
+  test('iOS 系统浏览器保留网址中的中文路径、编码参数和片段', () {
+    final uri = parseExternalHttpUrl(
+      'https://example.org/网盘?next=%2Ffolder%3Fa%3D1%26b%3D2&lang=zh#help',
+    )!;
+    final url = externalBrowserPluginUrl(uri, operatingSystem: 'ios');
+    expect(url, isNotNull);
+    expect(url.toString(), uri.toString());
+    expect(url!.queryParameters['next'], '/folder?a=1&b=2');
+    for (final os in ['macos', 'windows', 'linux', 'android']) {
+      expect(externalBrowserPluginUrl(uri, operatingSystem: os), isNull);
+    }
+  });
+
   testWidgets('浅色与深色主题在 420px 与 1200px 下无布局溢出且未登录态不出现已登录', (
     tester,
   ) async {
@@ -793,12 +807,19 @@ void main() {
 
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
+    addTearDown(() => Device.overrideKind(null));
 
     for (final brightness in const <Brightness>[Brightness.light, Brightness.dark]) {
       for (final width in const <double>[420, 1200]) {
+        Device.overrideKind(width == 420 ? DeviceKind.touchOnly : DeviceKind.desktop);
         tester.view.physicalSize = Size(width, 900);
+        await tester.pumpWidget(const SizedBox.shrink());
         await tester.pumpWidget(_host(const PanSettingsPage(), brightness: brightness));
         await tester.pumpAndSettle();
+        if (Device.isTouchOnly) {
+          expect(find.textContaining('WebView2'), findsNothing);
+          expect(find.text('网页登录'), findsNothing);
+        }
         expect(find.textContaining('已登录'), findsNothing);
         expect(find.textContaining('登录成功'), findsNothing);
         expect(tester.takeException(), isNull);

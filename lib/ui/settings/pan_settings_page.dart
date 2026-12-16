@@ -550,12 +550,10 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
    */
   bool? _qrBackendAvailable;
   /*
-   * ★ 网页登录（W1，2026-10-31）：WebView2 Runtime 探测结果。
+   * 网页登录可用性探测结果。
    * ```text
    * null  = 还没探完（首屏）⇒ 按钮先照常画，点了走 startPanWebLogin 的双保险；
-   * false = 本机没有 WebView2 Runtime ⇒ 「网页登录」按钮**置灰**，
-   *         且登录状态区给一句人话提示（去哪装 Runtime）——
-   *         不许"点了没反应"（Lead 批复附加 ③）。
+   * false = 「网页登录」不可用，仅 Windows 提示安装 WebView2。
    * true  = 可用，按钮正常。
    * ```
    */
@@ -1141,7 +1139,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
                       '网盘登录态在个人盘与各网盘分享源之间自动复用；这里显示应用读取到的账号状态，远端会话是否有效由实际请求确认',
                 ),
                 const SizedBox(height: Sp.x3),
-                if (_webLoginAvailable == false) ...<Widget>[
+                if (panWebLoginUsesWebView2 && _webLoginAvailable == false) ...<Widget>[
                   _inlineNoticeBanner(
                     colors,
                     key: const ValueKey<String>('pan-weblogin-unavailable'),

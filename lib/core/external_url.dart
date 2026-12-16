@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart'
+    show InAppBrowser, WebUri;
 
 import 'app_log.dart';
 
@@ -21,6 +23,10 @@ Uri? parseExternalHttpUrl(String raw) {
   return uri;
 }
 
+WebUri? externalBrowserPluginUrl(Uri uri, {required String operatingSystem}) {
+  return operatingSystem == 'ios' ? WebUri.uri(uri) : null;
+}
+
 /// 使用系统默认浏览器打开 HTTP/HTTPS 网址；校验失败或拉起失败时返回 false。
 Future<bool> openExternalUrl(String rawUrl) async {
   final uri = parseExternalHttpUrl(rawUrl);
@@ -28,8 +34,16 @@ Future<bool> openExternalUrl(String rawUrl) async {
   final override = debugExternalUrlLauncher;
   if (override != null) return override(uri);
 
-  final target = uri.toString();
   try {
+    final pluginUrl = externalBrowserPluginUrl(
+      uri,
+      operatingSystem: Platform.operatingSystem,
+    );
+    if (pluginUrl != null) {
+      await InAppBrowser.openWithSystemBrowser(url: pluginUrl);
+      return true;
+    }
+    final target = uri.toString();
     final ProcessResult result;
     if (Platform.isMacOS) {
       result = await Process.run('open', <String>[target]);
@@ -54,7 +68,7 @@ Future<bool> openExternalUrl(String rawUrl) async {
     }
     return result.exitCode == 0;
   } catch (e) {
-    AppLog.write('EXTERNAL_URL', '打开外部链接失败 ($target): $e');
+    AppLog.write('EXTERNAL_URL', '打开外部链接失败 (${e.runtimeType})');
     return false;
   }
 }

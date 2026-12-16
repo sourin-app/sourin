@@ -194,7 +194,9 @@ class CapturedCookie {
   final String value;
 }
 
-/// WebView2 Runtime 是否可用（设置页/扫码弹窗用它决定"网页登录"按钮的置灰）
+bool get panWebLoginUsesWebView2 => Device.isDesktop && Platform.isWindows;
+
+/// 网页登录是否可用（设置页/扫码弹窗用它决定"网页登录"按钮的置灰）
 ///
 /// # 为什么是异步探测而不是编译期常量
 /// ```text
@@ -418,7 +420,9 @@ Future<bool> showPanWebLogin(
     if (!context.mounted) return false;
     await showAppDialog<void>(
       context: context,
-      builder: (_) => const _WebView2MissingDialog(),
+      builder: (_) => panWebLoginUsesWebView2
+          ? const _WebView2MissingDialog()
+          : const _PanWebLoginUnsupportedDialog(reason: '当前设备无法打开登录窗口，请使用扫码登录。'),
     );
     return false;
   }

@@ -621,6 +621,30 @@ void main() {
       expect(find.byKey(const ValueKey<String>('pan-password-123-form')), findsNothing);
       expect(find.byKey(const ValueKey<String>('pan-account-pwdjump-123')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('pan-baidu-open-token')), findsOneWidget);
+      final tianyiCard = find.byKey(const ValueKey<String>('pan-account-tianyi'));
+      expect(
+        find.descendant(
+          of: tianyiCard,
+          matching: find.byKey(const ValueKey('pan-account-qrlogin-tianyi')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: tianyiCard,
+          matching: find.text('扫码登录'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: tianyiCard,
+          matching: find.byKey(const ValueKey('pan-account-weblogin-tianyi')),
+        ),
+        findsNothing,
+      );
+      expect(find.textContaining('天翼登录协议尚未完成'), findsNothing);
+      expect(find.text('暂不支持登录'), findsNothing);
       final qrPanelSize = tester.getSize(
         find.byKey(const ValueKey<String>('pan-tools-qr-panel')),
       );

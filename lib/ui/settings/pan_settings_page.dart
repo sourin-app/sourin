@@ -583,6 +583,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
     'baidu',
     'aliyun',
     '115',
+    'tianyi',
     'guangya',
     'xunlei',
   };
@@ -1920,18 +1921,6 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
               ),
             ),
           ],
-          if (a.kind == 'tianyi') ...<Widget>[
-            const SizedBox(height: Sp.x1),
-            _ellipsisLine(
-              '天翼登录协议尚未完成，当前没有可用的登录方式',
-              style: TextStyle(
-                fontSize: FontSizes.cap,
-                color: colors.onSurfaceVariant,
-                height: 1.3,
-              ),
-              maxLines: 2,
-            ),
-          ],
           if (retiredReason != null) ...<Widget>[
             const SizedBox(height: Sp.x1),
             _ellipsisLine(
@@ -1977,8 +1966,6 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
         dividerColor: colors.outlineVariant.withValues(alpha: 0.45),
         leading: leadingActions,
         trailing: trailingAction,
-        emptyHint: a.kind == 'tianyi' ? '暂不支持登录' : null,
-        emptyHintColor: colors.onSurfaceVariant,
       ),
     );
   }
@@ -2339,6 +2326,7 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
               'baidu': '百度网盘',
               'aliyun': '阿里云盘',
               '115': '115 网盘',
+              'tianyi': '天翼云盘',
               'guangya': '光鸭网盘',
               'xunlei': '迅雷云盘',
             }.entries)
@@ -2831,15 +2819,11 @@ class _CardActionFooter extends StatelessWidget {
     required this.dividerColor,
     required this.leading,
     this.trailing,
-    this.emptyHint,
-    this.emptyHintColor,
   });
 
   final Color dividerColor;
   final List<Widget> leading;
   final Widget? trailing;
-  final String? emptyHint;
-  final Color? emptyHintColor;
 
   @override
   Widget build(BuildContext context) {
@@ -2853,18 +2837,7 @@ class _CardActionFooter extends StatelessWidget {
         SizedBox(
           height: 36,
           child: !hasActions
-              ? Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    emptyHint ?? '',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: FontSizes.cap,
-                      color: emptyHintColor,
-                    ),
-                  ),
-                )
+              ? const SizedBox.shrink()
               : Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: <Widget>[

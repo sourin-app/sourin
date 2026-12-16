@@ -172,6 +172,14 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
+/// 当前时刻（Unix 毫秒）
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 //  落盘日志 —— **现场可读性的前提**
 // ═══════════════════════════════════════════════════════════════════════
@@ -1485,6 +1493,14 @@ fn pan115_token_url() -> &'static str {
     "https://qrcodeapi.115.com/api/1.0/qandroid/1.0/token/"
 }
 
+/// 115 长轮询单次超时（与百度 3 秒长轮询一致，超时按 Pending 处理）
+const PAN115_POLL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// 115 轮询（纯函数，带防缓存毫秒时间戳）
+fn pan115_status_url_with_ts(uid: &str, time: &str, sign: &str, ts_ms: i64) -> String {
+    format!("https://qrcodeapi.115.com/get/status/?uid={uid}&time={time}&sign={sign}&_={ts_ms}")
+}
+
 /// 115 轮询（纯函数）
 ///
 /// ★★★ 2026-10-28 现场读数（Owner 扫码"没反应"）：
@@ -1493,8 +1509,9 @@ fn pan115_token_url() -> &'static str {
 /// （每一轮都是这条，UI 就永远"等待扫码"）。
 /// 真读数（curl 取码接口）：`data{uid,time,sign,qrcode}` —— **time 与 sign 必须一起带上**。
 /// ```
+#[cfg(test)]
 fn pan115_status_url(uid: &str, time: &str, sign: &str) -> String {
-    format!("https://qrcodeapi.115.com/get/status/?uid={uid}&time={time}&sign={sign}&_=0")
+    pan115_status_url_with_ts(uid, time, sign, 0)
 }
 
 /// 115 换 cookie（纯函数；POST，表单只带 uid）
@@ -1758,8 +1775,8 @@ async fn pan115_poll(uid: &str) -> Result<PollOutcome, String> {
      * ```
      */
     let resp = match c
-        .get(pan115_status_url(uid, tm, sign))
-        .timeout(std::time::Duration::from_secs(8))
+        .get(pan115_status_url_with_ts(uid, tm, sign, now_millis()))
+        .timeout(PAN115_POLL_TIMEOUT)
         .header("Accept", "application/json, text/plain, */*")
         .header("Referer", "https://115.com/")
         .send()
@@ -2546,15 +2563,34 @@ pub struct KindStatus {
     pub expired: bool,
 }
 
+/// 检查凭据串里是否带有非空的 `refresh_token=...`（兼容分号和空格分隔）
+fn has_refresh_token(cookie: &str) -> bool {
+    cookie
+        .split(|c: char| c == ';' || c.is_whitespace())
+        .any(|part| {
+            part.strip_prefix("refresh_token=")
+                .map(|v| !v.is_empty())
+                .unwrap_or(false)
+        })
+}
+
 /// 查一个盘的登录状态
 pub fn status_of(kind: PanKind) -> KindStatus {
     let cred = crate::pan_auth::load(kind);
+    let expired = cred
+        .as_ref()
+        .map(|c| {
+            c.is_expired(now())
+                && !(matches!(kind, PanKind::Aliyun | PanKind::Xunlei | PanKind::Guangya)
+                    && has_refresh_token(&c.cookie))
+        })
+        .unwrap_or(false);
     KindStatus {
         kind,
         kind_name: kind.display(),
         logged_in: cred.is_some(),
         account: cred.as_ref().map(|c| c.account.clone()).unwrap_or_default(),
-        expired: cred.as_ref().map(|c| c.is_expired(now())).unwrap_or(false),
+        expired,
     }
 }
 
@@ -2925,6 +2961,87 @@ mod tests {
         );
         assert_eq!(pan115_status_of(r#"{"data":{"status":0}}"#), (QrStatus::Pending, Some(0)));
         assert_eq!(pan115_status_of("not json"), (QrStatus::Pending, None));
+    }
+
+    #[test]
+    fn pan115_status_url_with_ts_and_timeout() {
+        assert_eq!(
+            pan115_status_url_with_ts("u1", "1793197822", "s1", 1700000000123),
+            "https://qrcodeapi.115.com/get/status/?uid=u1&time=1793197822&sign=s1&_=1700000000123"
+        );
+        assert_eq!(PAN115_POLL_TIMEOUT, Duration::from_secs(3));
+        assert!(PAN115_POLL_TIMEOUT < HTTP_TIMEOUT);
+    }
+
+    #[test]
+    fn oauth_pan_with_refresh_token_is_not_expired_when_access_token_lapses() {
+        let _guard = crate::pan_auth::debug_override_credentials(vec![
+            crate::pan_auth::PanCredential {
+                kind: PanKind::Aliyun,
+                account: "aliyun-test".to_string(),
+                cookie: "access_token=AT1; refresh_token=RT123".to_string(),
+                saved_at: 1,
+                expires_at: Some(1),
+            },
+            crate::pan_auth::PanCredential {
+                kind: PanKind::Xunlei,
+                account: "xunlei-test".to_string(),
+                cookie: "access_token=AT2 refresh_token=RT123".to_string(),
+                saved_at: 1,
+                expires_at: Some(1),
+            },
+            crate::pan_auth::PanCredential {
+                kind: PanKind::Guangya,
+                account: "guangya-test".to_string(),
+                cookie: "access_token=AT3; refresh_token=RT123".to_string(),
+                saved_at: 1,
+                expires_at: Some(1),
+            },
+        ]);
+
+        for kind in [PanKind::Aliyun, PanKind::Xunlei, PanKind::Guangya] {
+            let st = status_of(kind);
+            assert!(st.logged_in, "{kind:?} should stay logged in");
+            assert!(!st.expired, "{kind:?} with refresh_token should not report expired");
+        }
+    }
+
+    #[test]
+    fn oauth_pan_without_refresh_token_still_reports_expired() {
+        let _guard = crate::pan_auth::debug_override_credentials(vec![
+            crate::pan_auth::PanCredential {
+                kind: PanKind::Aliyun,
+                account: "aliyun-no-rt".to_string(),
+                cookie: "access_token=AT1".to_string(),
+                saved_at: 1,
+                expires_at: Some(1),
+            },
+            crate::pan_auth::PanCredential {
+                kind: PanKind::Xunlei,
+                account: "xunlei-empty-rt".to_string(),
+                cookie: "access_token=AT2; refresh_token=".to_string(),
+                saved_at: 1,
+                expires_at: Some(1),
+            },
+            crate::pan_auth::PanCredential {
+                kind: PanKind::Quark,
+                account: "quark-expired".to_string(),
+                cookie: "__pus=1; refresh_token=RT123".to_string(),
+                saved_at: 1,
+                expires_at: Some(1),
+            },
+        ]);
+
+        for kind in [PanKind::Aliyun, PanKind::Xunlei, PanKind::Quark] {
+            let st = status_of(kind);
+            assert!(st.logged_in, "{kind:?} should still report logged_in");
+            assert!(st.expired, "{kind:?} should report expired");
+        }
+
+        assert!(has_refresh_token("access_token=a; refresh_token=RT123"));
+        assert!(has_refresh_token("access_token=a refresh_token=RT123"));
+        assert!(!has_refresh_token("access_token=a; refresh_token="));
+        assert!(!has_refresh_token("access_token=a; xrefresh_token=RT123"));
     }
 
     // ══════════════════════════════════════════════════════════════════

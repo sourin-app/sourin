@@ -51,13 +51,27 @@ pub(crate) fn default_data_dir_with(
     Some(std::path::PathBuf::from(base).join("app.sourin.player"))
 }
 
+fn ffi_data_dir() -> Option<std::path::PathBuf> {
+    crate::ffi::state().map(|state| state.data_dir.clone())
+}
+
 pub(crate) fn default_data_dir() -> Option<std::path::PathBuf> {
     if cfg!(target_os = "ios") {
-        return crate::ffi::state().map(|state| state.data_dir.clone());
+        return ffi_data_dir();
     }
     let appdata = std::env::var("APPDATA").ok();
     let home = std::env::var("HOME").ok();
     default_data_dir_with(appdata.as_deref(), home.as_deref(), cfg!(windows))
+}
+
+fn log_data_dir(
+    os: &str,
+    sandbox_dir: impl FnOnce() -> Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    match os {
+        "ios" | "android" => sandbox_dir(),
+        _ => default_data_dir(),
+    }
 }
 
 pub(crate) fn resolve_log_file_path_with(
@@ -87,7 +101,7 @@ pub(crate) fn log_file_path() -> Option<std::path::PathBuf> {
     resolve_log_file_path_with(
         log_file.as_deref(),
         log_dir.as_deref(),
-        default_data_dir,
+        || log_data_dir(std::env::consts::OS, ffi_data_dir),
         in_test_process(),
         &day,
     )
@@ -254,12 +268,18 @@ mod tests {
 
     #[test]
     fn sandbox_logs_follow_application_support_directory() {
-        let support = PathBuf::from("container/Library/Application Support");
         let day = "2026-12-16";
-        assert_eq!(resolve_log_file_path_with(None, None, || None, false, day), None);
-        assert_eq!(
-            resolve_log_file_path_with(None, None, || Some(support.clone()), false, day),
-            Some(support.join("logs").join("sourin-2026-12-16.log"))
-        );
+        for (os, dir) in [
+            ("ios", "container/Library/Application Support"),
+            ("android", "/data/user/0/app.sourin.sourin_spike/files"),
+        ] {
+            assert_eq!(log_data_dir(os, || None), None);
+            let support = PathBuf::from(dir);
+            let data_dir = || log_data_dir(os, || Some(support.clone()));
+            assert_eq!(
+                resolve_log_file_path_with(None, None, data_dir, false, day),
+                Some(support.join("logs").join("sourin-2026-12-16.log"))
+            );
+        }
     }
 }

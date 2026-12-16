@@ -1953,6 +1953,13 @@ fn safe_tag(line: &str) -> Option<String> {
             .filter(|v| v.is_finite() && *v >= 0.0)?;
         return Some(format!("#EXTINF:{duration},"));
     }
+    if let Some(value) = line.strip_prefix("#EXT-X-BITRATE:") {
+        if !(1..=20).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        value.parse::<u64>().ok()?;
+        return Some(line.to_string());
+    }
     if line == "#EXT-X-KEY:METHOD=NONE" {
         return Some(line.to_string());
     }
@@ -2781,4 +2788,66 @@ pub(super) async fn handle_cached_media(
         "当前分片不在可用缓存中，请恢复网络后重试",
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod bitrate_tests {
+    use super::*;
+
+    #[test]
+    fn bitrate_requires_an_hls_decimal_integer() {
+        for value in ["0", "377", "000377", "18446744073709551615"] {
+            let tag = format!("#EXT-X-BITRATE:{value}");
+            assert_eq!(safe_tag(&tag).as_deref(), Some(tag.as_str()));
+        }
+        for value in [
+            "",
+            "-1",
+            "+1",
+            "1.5",
+            " 377",
+            "377 ",
+            "18446744073709551616",
+            "000000000000000000000",
+            "377,URI=\"seg.ts\"",
+        ] {
+            assert!(safe_tag(&format!("#EXT-X-BITRATE:{value}")).is_none(), "{value}");
+        }
+    }
+
+    #[test]
+    fn bitrate_round_trips_only_in_supported_vod_leaves() {
+        let root = std::env::temp_dir().join(format!("sourin-bitrate-{}", super::super::new_token()));
+        fs::create_dir(&root).unwrap();
+        let url = "https://example.org/v2/prog_index.m3u8";
+        let base = "http://127.0.0.1:1234/p/test/";
+        let session = CacheSession::new(
+            DiskCache::open(&root).unwrap(),
+            "bitrate".into(),
+            "vod_hls".into(),
+            url.into(),
+            None,
+            false,
+        );
+        let parse = |text: &str| {
+            let rewritten = super::super::rewrite_playlist(text, url, base);
+            leaf_template(&session, text, &rewritten, base, &[])
+        };
+        let vod = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n#EXT-X-BITRATE:377\nseg.ts\n#EXT-X-ENDLIST\n";
+        let saved = parse(vod).unwrap();
+        let rendered = render_leaf(&saved, base).unwrap();
+        assert!(rendered.lines().any(|line| line == "#EXT-X-BITRATE:377"));
+        assert!(parse(vod.trim_end_matches("#EXT-X-ENDLIST\n")).is_none());
+        for tag in [
+            "#EXT-X-BYTERANGE:1024@0",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"",
+            "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"key.bin\"",
+            "#EXT-X-BITRATE:377.5",
+            "#EXT-X-BITRATE-UNKNOWN:377",
+        ] {
+            assert!(parse(&vod.replace("seg.ts", &format!("{tag}\nseg.ts"))).is_none(), "{tag}");
+        }
+        drop(session);
+        fs::remove_dir_all(root).unwrap();
+    }
 }

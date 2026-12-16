@@ -35,7 +35,6 @@
 import 'dart:io';
 
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/ui/spatial_nav.dart';
@@ -46,7 +45,6 @@ import 'package:sourin_spike/ui/spatial_nav.dart';
 ///    测试会"通过"但什么都没测到（`focus_narrow_test.dart` 记过这个坑）。
 class _Cell extends StatelessWidget {
   const _Cell({
-    super.key,
     required this.node,
     required this.label,
     this.w = 100,
@@ -926,12 +924,19 @@ void main() {
           .replaceAll(RegExp(r'/\*.*?\*/', dotAll: true), '')
           .replaceAll(RegExp(r'//[^\n]*'), '');
 
-      expect(code, contains('FocusManager.instance.addEarlyKeyEventHandler('),
+      final shell = RegExp(
+        r'^class _ShellPageState\b.*?^}',
+        multiLine: true,
+        dotAll: true,
+      ).firstMatch(code)!.group(0)!;
+      expect(shell,
+          contains('FocusManager.instance.addEarlyKeyEventHandler(_onEarlyKey)'),
           reason: '★ 必须用 early handler 注册 —— 只有它的返回值能真正中止派发');
-      expect(code, isNot(contains('HardwareKeyboard.instance.addHandler(')),
+      expect(shell, isNot(contains('HardwareKeyboard.instance.addHandler(')),
           reason: '★★ 不能再用 HardwareKeyboard.addHandler —— '
               '它的返回值不中止派发，会导致"一次按键移动两格"（真机实测）');
-      expect(code, contains('removeEarlyKeyEventHandler('),
+      expect(shell,
+          contains('FocusManager.instance.removeEarlyKeyEventHandler(_onEarlyKey)'),
           reason: '注册与注销必须配对，否则页面销毁后 handler 仍活着');
     });
   });

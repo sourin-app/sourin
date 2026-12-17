@@ -164,6 +164,10 @@ void main() {
 
     expect(find.byKey(railKey), findsNothing);
     expect(find.byKey(chipsKey), findsOneWidget);
+    final chips = t.getRect(find.byKey(chipsKey));
+    expect(chips.height, 32);
+    expect(chips.top, greaterThan(t.getBottomLeft(find.byType(EditableText)).dy));
+    expect(chips.bottom, lessThan(t.getTopLeft(find.byKey(const Key('search-summary-bar'))).dy));
     expect(
       find.descendant(of: find.byKey(chipsKey), matching: find.text('全部')),
       findsOneWidget,
@@ -180,6 +184,29 @@ void main() {
     await t.pump();
     expect(find.text('老舅乙一'), findsOneWidget);
     expect(find.text('老舅甲一'), findsNothing);
+  });
+
+  testWidgets('窄屏单源只显示摘要，多源可滑动到最后一项并过滤', (t) async {
+    final state = await seeded(t, const Size(390, 850), withHits: false);
+    state.debugBeginSearch('示例');
+    state.debugFeedHit(hit('source-0', [item('示例0', 'source-0::0')]));
+    await t.pump();
+    expect(find.byKey(chipsKey), findsNothing);
+    expect(find.descendant(of: find.byKey(const Key('search-summary-bar')),
+        matching: find.text('source-0')), findsOneWidget);
+    for (var i = 1; i <= 10; i++) {
+      state.debugFeedHit(hit('source-$i', [item('示例$i', 'source-$i::$i')]));
+    }
+    state.debugEndSearch();
+    await t.pump();
+    final list = find.descendant(of: find.byKey(chipsKey),
+        matching: find.byType(Scrollable));
+    final last = find.text('source-10 1');
+    await t.scrollUntilVisible(last, 180, scrollable: list);
+    await t.tap(last);
+    await t.pump();
+    expect(find.text('示例10'), findsOneWidget);
+    expect(find.text('示例0'), findsNothing);
   });
 
   testWidgets('④ 默认（不点任何东西）⇒ 三组全部照常渲染（零破坏底线）', (t) async {

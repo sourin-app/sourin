@@ -38,11 +38,12 @@ import 'package:flutter/widgets.dart';
 void installImeFallbackChannel() {
   if (_installed) return;
   _installed = true;
+  final commits = _ImeCommits();
   _channel.setMethodCallHandler((call) async {
     if (call.method != 'commit') return null;
     final text = call.arguments;
     if (text is! String || text.isEmpty) return null;
-    insertIntoFocusedEditable(text);
+    commits.enqueue(text);
     return null;
   });
 }
@@ -61,24 +62,49 @@ const MethodChannel _channel = MethodChannel('sourin/ime');
 /// 现象就是"打了中文，框里什么都没有"（实测两次都是 len=0）。
 /// ⇒ 推到当前帧渲染之后再写，让引擎那次空更新先落地。
 /// ```
-void insertIntoFocusedEditable(String text) {
-  if (text.isEmpty) return;
-  WidgetsBinding.instance.addPostFrameCallback((_) {
-    _insertNow(text);
-  });
-  // 若此刻没有已排队的帧（纯输入事件常常不触发重绘），主动要一帧，
-  // 否则 addPostFrameCallback 会一直挂着不执行。
-  SchedulerBinding.instance.ensureVisualUpdate();
+class _ImeCommits {
+  EditableTextState? _target;
+  TextEditingValue? _initial;
+  String _pending = '';
+
+  void enqueue(String text) {
+    final target = _focusedEditable();
+    if (target == null) return;
+    final controller = target.widget.controller;
+    final before = controller.value;
+    if (before.composing.isValid && !before.composing.isCollapsed) return;
+    if (_target == target && _initial == before) {
+      _pending += text;
+      return;
+    }
+    _target = target;
+    _initial = before;
+    _pending = text;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_target != target || _initial != before) return;
+      final commit = _pending;
+      _target = null;
+      _initial = null;
+      _pending = '';
+      if (!target.mounted ||
+          target.widget.controller != controller ||
+          target != _focusedEditable()) {
+        return;
+      }
+      // 原生引擎若已提交，保留它写入的值，避免再次插入。
+      if (controller.text != before.text) return;
+      _insertNow(commit, target);
+    });
+    SchedulerBinding.instance.ensureVisualUpdate();
+  }
 }
 
 /// 同步插入（测试与"下一帧插入"共用同一份实现）。
 @visibleForTesting
-bool insertIntoFocusedEditableNow(String text) => _insertNow(text);
+bool insertIntoFocusedEditableNow(String text) => _insertNow(text, _focusedEditable());
 
-bool _insertNow(String text) {
-  if (text.isEmpty) return false;
-  final state = _focusedEditable();
-  if (state == null) return false;
+bool _insertNow(String text, EditableTextState? state) {
+  if (text.isEmpty || state == null) return false;
 
   final value = state.currentTextEditingValue;
   /*
@@ -108,12 +134,30 @@ bool _insertNow(String text) {
 
 /// 深度优先找**当前有焦点**的 `EditableText` 的 State。
 EditableTextState? _focusedEditable() {
+  final focus = FocusManager.instance.primaryFocus;
+  if (focus == null || !focus.canRequestFocus) return null;
+  final context = focus.context;
+  if (context != null && context.mounted) {
+    final state = context.findAncestorStateOfType<EditableTextState>();
+    if (state != null && state.widget.focusNode == focus) {
+      if (state.widget.readOnly) return null;
+      var visible = true;
+      context.visitAncestorElements((element) {
+        final widget = element.widget;
+        visible = widget is! Offstage || !widget.offstage;
+        return visible;
+      });
+      return visible ? state : null;
+    }
+  }
   EditableTextState? found;
   void visit(Element e) {
     if (found != null) return;
+    final widget = e.widget;
+    if (widget is Offstage && widget.offstage) return;
     if (e is StatefulElement && e.state is EditableTextState) {
       final s = e.state as EditableTextState;
-      if (s.widget.focusNode.hasFocus) {
+      if (s.widget.focusNode == focus && !s.widget.readOnly) {
         found = s;
         return;
       }

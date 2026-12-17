@@ -26,6 +26,14 @@ import 'package:flutter_test/flutter_test.dart';
 String _read(String p) => File(p).readAsStringSync();
 
 void main() {
+  test('Windows 正式入口在绑定初始化后接入 IME 通道', () {
+    final source = _read('lib/shell.dart');
+    expect(source, contains("import 'core/ime_fallback.dart';"));
+    expect(source, contains('''Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isWindows) installImeFallbackChannel();'''));
+  });
+
   test('① runner 真的读了合成串（ImmGetCompositionStringW + GCS_RESULTSTR）', () {
     final src = _read('windows/runner/win32_window.cpp');
     expect(src.contains('ImmGetCompositionStringW'), isTrue,

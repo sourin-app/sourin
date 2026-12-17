@@ -7572,18 +7572,8 @@ class LiveSearchField extends StatelessWidget {
                   horizontal: Sp.x3,
                   vertical: Sp.x2,
                 ),
-                border: OutlineInputBorder(
-                  borderRadius: Radii.rSm,
-                  borderSide: BorderSide(color: colors.outlineVariant),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: Radii.rSm,
-                  borderSide: BorderSide(color: colors.outlineVariant),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: Radii.rSm,
-                  borderSide: BorderSide(color: colors.primary),
-                ),
+                border: InputBorder.none,
+                focusedBorder: InputBorder.none,
               ),
             ),
           ),

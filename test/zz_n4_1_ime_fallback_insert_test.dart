@@ -14,6 +14,7 @@
 //       ⇒ ① 的"替换选区"与 ② 都会红。
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sourin_spike/core/ime_fallback.dart';
 
@@ -24,6 +25,69 @@ Widget _host(TextEditingController c, FocusNode f) => MaterialApp(
     );
 
 void main() {
+  Future<void> commit(WidgetTester t, String text) async {
+    await t.binding.defaultBinaryMessenger.handlePlatformMessage(
+      'sourin/ime',
+      const StandardMethodCodec().encodeMethodCall(MethodCall('commit', text)),
+      null,
+    );
+  }
+
+  testWidgets('IME 连续提交不丢字，引擎已有中文和英文时不重插', (t) async {
+    installImeFallbackChannel();
+    final c = TextEditingController();
+    final f = FocusNode();
+    addTearDown(c.dispose);
+    addTearDown(f.dispose);
+    await t.pumpWidget(_host(c, f));
+    await t.pumpAndSettle();
+    await commit(t, '电');
+    await commit(t, '影');
+    await t.pump();
+    expect(c.text, '电影');
+    for (final value in ['搜索', 'ABC']) {
+      final next = c.text + value;
+      await commit(t, value);
+      t.testTextInput.enterText(next);
+      await t.pump();
+      expect(c.text, next);
+    }
+    await commit(t, 'ABC');
+    await t.pump();
+    expect(c.text, '电影搜索ABCABC');
+  });
+
+  testWidgets('隐藏、只读及提交后已切换的输入框均不接收 IME 补写', (t) async {
+    installImeFallbackChannel();
+    final first = FocusNode();
+    final second = FocusNode();
+    final one = TextEditingController();
+    final two = TextEditingController();
+    addTearDown(first.dispose);
+    addTearDown(second.dispose);
+    addTearDown(one.dispose);
+    addTearDown(two.dispose);
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: Column(children: [
+      Offstage(child: TextField(focusNode: first, controller: one)),
+      TextField(focusNode: second, controller: two),
+      const TextField(readOnly: true),
+    ]))));
+    first.requestFocus();
+    await t.pumpAndSettle();
+    expect(first.hasPrimaryFocus, isTrue);
+    expect(insertIntoFocusedEditableNow('隐藏'), isFalse);
+    await t.tap(find.byType(TextField).last);
+    await t.pumpAndSettle();
+    expect(insertIntoFocusedEditableNow('只读'), isFalse);
+    second.requestFocus();
+    await t.pumpAndSettle();
+    await commit(t, '旧内容');
+    first.requestFocus();
+    await t.pumpAndSettle();
+    expect(one.text, isEmpty);
+    expect(two.text, isEmpty);
+  });
+
   testWidgets('① 有焦点：中文插在光标处，光标跟在后面，composing 清空', (t) async {
     final c = TextEditingController(text: 'ab');
     final f = FocusNode();

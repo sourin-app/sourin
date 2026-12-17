@@ -856,6 +856,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
         onChanged: (value) => setState(() => _query = value),
         decoration: const InputDecoration(
           hintText: '搜索源名称或备注',
+          border: InputBorder.none,
           prefixIcon: Icon(Icons.search),
         ),
       ),
@@ -2052,7 +2053,10 @@ class _OriginSearchResultsState extends State<_OriginSearchResults> {
           ui.TextField(
             autofocus: true,
             onChanged: (value) => setState(() => _query = value),
-            decoration: const InputDecoration(hintText: '搜索聚合来源'),
+            decoration: const InputDecoration(
+              hintText: '搜索聚合来源',
+              border: InputBorder.none,
+            ),
           ),
           Flexible(
             child: ConstrainedBox(

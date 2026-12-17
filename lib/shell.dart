@@ -94,6 +94,7 @@ import 'core/playback_entry_timing.dart';
 import 'ui/playback_entry_page.dart';
 import 'core/playback_resume.dart' show CachedPlaybackIdentity;
 import 'core/ffi.dart';
+import 'core/ime_fallback.dart';
 import 'core/ui_prefs.dart';
 import 'core/window_bounds.dart';
 import 'core/windows_acceptance_capture.dart';
@@ -397,6 +398,7 @@ class ShellScope extends InheritedNotifier<ValueNotifier<AppTab>> {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isWindows) installImeFallbackChannel();
 
   if (PlaybackEntryTiming.allowed(
     Platform.environment,
@@ -4032,7 +4034,7 @@ class _ShellPageState extends State<ShellPage>
 
   void _switchTo(AppTab t) {
     if (t == _tab) return;
-    if (Device.isTouchOnly) FocusManager.instance.primaryFocus?.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
     final from = _tab;
     /*
      * ★★★ task-14 ⑨ 白屏修复（2026-10-04）：把离场页**留在合成里**一个窗口期
@@ -4130,6 +4132,13 @@ class _ShellPageState extends State<ShellPage>
     debugPrint('[NAV] ${from.name} -> ${t.name}');
     // 通知探针（诊断用；正式代码不传这个回调，等于无开销）
     widget.onTabChanged?.call(t);
+    if (t == AppTab.search && Device.isDesktop) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _tab == AppTab.search && ModalRoute.isCurrentOf(context) == true) {
+          _searchKey.currentState?.focusInput();
+        }
+      });
+    }
 
     /*
      * ★ 切回「发现」时刷新（对应原版 HomeView 的 `onActivated`）
@@ -5054,7 +5063,13 @@ class _ShellPageState extends State<ShellPage>
                                    *    Stack 的子节点**按位置**匹配，
                                    *    槽位数量变化会让后面的页面错位重建（保活失效）。
                                    */
-                            child: _contentFor(t) ?? const SizedBox.shrink(),
+                            child: ExcludeFocus(
+                              excluding: t != _tab,
+                              child: IgnorePointer(
+                                ignoring: t != _tab,
+                                child: _contentFor(t) ?? const SizedBox.shrink(),
+                              ),
+                            ),
                           ),
                         ),
                       ),

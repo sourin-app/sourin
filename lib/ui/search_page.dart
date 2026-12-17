@@ -68,6 +68,7 @@ import 'widgets/fade_in_sliver.dart';
 import 'widgets/poster_card.dart';
 import 'widgets/shelf_tabs.dart';
 import 'widgets/settings_kit.dart';
+import 'widgets/sourin_scroll_behavior.dart';
 import 'widgets/source_origin_badge.dart';
 import 'widgets/source_pan_badge.dart';
 import 'widgets/work_source_detail_page.dart' show SearchHit;
@@ -418,6 +419,10 @@ class SearchPageState extends State<SearchPage> {
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
 
+  void focusInput() {
+    if (mounted && _focusNode.canRequestFocus) _focusNode.requestFocus();
+  }
+
   /// 「文本是否为空」的上一次取值（[_onSearchChanged] 的重建闸门用）
   ///
   /// ★ task-3 IME：清空按钮的可见性、搜索按钮的可用性都只依赖
@@ -590,8 +595,6 @@ class SearchPageState extends State<SearchPage> {
     // ★ 聚合源"按源分组"的组标题（零网络命令；失败只退回子站 id）
     _loadAggChannelNames();
     unawaited(SourceOriginRegistry.refresh());
-    // MiuixTextField owns the focus border animation. The page does not render
-    // focus-dependent state, so focus changes must not rebuild its result tree.
   }
 
   @override
@@ -1130,6 +1133,7 @@ class SearchPageState extends State<SearchPage> {
           child: LayoutBuilder(
             builder: (context, cons) {
               final barHeight = _searchBarHeightOf(context);
+              final isNarrow = cons.maxWidth < _kSourceRailBreakpoint;
               final results = CustomScrollView(
                 key: const ValueKey<String>('search-results-scroll'),
                 clipBehavior: Clip.antiAlias,
@@ -1166,6 +1170,7 @@ class SearchPageState extends State<SearchPage> {
                         padding: Layout.contentInsetOf(context),
                         child: miuix.MiuixCard(
                           key: _searchBoxKey,
+                          onPressed: focusInput,
                           cornerRadius: Radii.lg,
                           colors: miuix.MiuixCardColors(
                             color: miuixColors.surface,
@@ -1187,13 +1192,15 @@ class SearchPageState extends State<SearchPage> {
                                   controller: _controller,
                                   semanticLabel: '搜索关键词',
                                   focusNode: _focusNode,
-                                  autofocus: true,
+                                  cursorColor: colors.primary,
                                   textInputAction: TextInputAction.search,
                                   onSubmitted: (_) => _doSearch(),
                                   onChanged: (_) => _onSearchChanged(),
                                   decoration: InputDecoration(
                                     isDense: true,
                                     hintText: '输入片名、剧名或关键词…',
+                                    border: InputBorder.none,
+                                    focusedBorder: InputBorder.none,
                                     fillColor: miuixColors.surface,
                                   ),
                                   style: const TextStyle(
@@ -1246,6 +1253,17 @@ class SearchPageState extends State<SearchPage> {
 
                   const SliverToBoxAdapter(child: SizedBox(height: Sp.x3)),
 
+                  if (isNarrow && (_hits.length > 1 || _selectedSource != null)) ...[
+                    SliverToBoxAdapter(
+                      child: _SourceChips(
+                        key: const Key('search-source-chips'),
+                        selected: _selectedSource,
+                        sources: _sourceRailData ?? const [],
+                        onSelect: (name) => setState(() => _selectedSource = name),
+                      ),
+                    ),
+                    const SliverToBoxAdapter(child: SizedBox(height: Sp.x2)),
+                  ],
                   if (_providerLoading)
                     const SliverToBoxAdapter(
                       child: EmptyState(
@@ -1296,10 +1314,11 @@ class SearchPageState extends State<SearchPage> {
                                 sourceCount: _hits.length,
                                 workCount: aggregatedWorks.length,
                                 totalResults: _totalResults,
-                                selectedGroup: _selectedSource == null ||
-                                        _visibleHits.isEmpty
-                                    ? null
-                                    : _visibleHits.first,
+                                selectedGroup: _selectedSource != null ||
+                                        (isNarrow && _hits.length == 1)
+                                    ? _visibleHits.firstOrNull
+                                    : null,
+                                showViewMode: _selectedSource == null,
                                 viewMode: _viewMode,
                                 onViewModeChanged: (mode) {
                                   if (_viewMode != mode) {
@@ -1343,8 +1362,7 @@ class SearchPageState extends State<SearchPage> {
                   ),
                 ],
               );
-              if (_hits.isEmpty) return results;
-              if (cons.maxWidth >= _kSourceRailBreakpoint) {
+              if (!isNarrow && _hits.isNotEmpty) {
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1369,17 +1387,7 @@ class SearchPageState extends State<SearchPage> {
                   ],
                 );
               }
-              return Column(
-                children: [
-                  _SourceChips(
-                    key: const ValueKey<String>('search-source-chips'),
-                    selected: _selectedSource,
-                    sources: _sourceRailData!,
-                    onSelect: (name) => setState(() => _selectedSource = name),
-                  ),
-                  Expanded(child: results),
-                ],
-              );
+              return results;
             },
           ),
         ),
@@ -2016,6 +2024,7 @@ class _SearchResultSummaryBar extends StatelessWidget {
     required this.workCount,
     required this.totalResults,
     required this.selectedGroup,
+    required this.showViewMode,
     required this.viewMode,
     required this.onViewModeChanged,
   });
@@ -2024,6 +2033,7 @@ class _SearchResultSummaryBar extends StatelessWidget {
   final int workCount;
   final int totalResults;
   final SearchHitGroup? selectedGroup;
+  final bool showViewMode;
   final SearchViewMode viewMode;
   final ValueChanged<SearchViewMode> onViewModeChanged;
 
@@ -2094,7 +2104,7 @@ class _SearchResultSummaryBar extends StatelessWidget {
                 color: colors.onSurfaceVariant,
               ),
             ),
-          if (group == null)
+          if (showViewMode)
             _ViewModeSegment(
               key: const ValueKey<String>('search-view-mode-switch'),
               mode: viewMode,
@@ -2695,21 +2705,37 @@ class _SourceChips extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final names = [null, for (final source in sources) source.name];
-    final index = names.indexOf(selected);
-    return Padding(
-      padding: EdgeInsets.symmetric(
-        horizontal: Layout.contentPaddingOf(context),
-        vertical: Sp.x2,
-      ),
-      child: MiuixSegmentedTabs(
-        tabs: [
-          '全部',
-          for (final source in sources)
-            '${source.name} ${ShelfTabs.displayCount(source.count)}',
-        ],
-        selected: index < 0 ? 0 : index,
-        onSelected: (value) => onSelect(names[value]),
+    final colors = Theme.of(context).colorScheme;
+    final isDark = colors.brightness == Brightness.dark;
+    return SizedBox(
+      height: 32,
+      child: SourinHorizontalRail(
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          padding: Layout.contentInsetOf(context),
+          itemCount: sources.length + 1,
+          separatorBuilder: (_, _) => const SizedBox(width: Sp.x2),
+          itemBuilder: (context, index) {
+            final source = index == 0 ? null : sources[index - 1];
+            final active = selected == source?.name;
+            return ui.ChoiceChip(
+              label: Text(source == null
+                  ? '全部'
+                  : '${source.name} ${ShelfTabs.displayCount(source.count)}'),
+              selected: active,
+              showCheckmark: false,
+              shape: const RoundedRectangleBorder(borderRadius: Radii.rFull),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              selectedColor: colors.primary.withValues(alpha: isDark ? 0.22 : 0.12),
+              backgroundColor: colors.onSurface.withValues(alpha: isDark ? 0.08 : 0.05),
+              labelStyle: TextStyle(
+                color: active ? colors.primary : colors.onSurfaceVariant,
+                fontSize: FontSizes.cap,
+              ),
+              onSelected: (_) => onSelect(source?.name),
+            );
+          },
+        ),
       ),
     );
   }

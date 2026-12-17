@@ -23,6 +23,25 @@ Widget host(Widget child, {Brightness brightness = Brightness.light}) =>
     );
 
 void main() {
+  testWidgets('无边框输入保留光标，错误边框优先于无边框配置', (t) async {
+    for (final decoration in const [
+      InputDecoration(border: InputBorder.none),
+      InputDecoration(focusedBorder: InputBorder.none),
+      InputDecoration(border: InputBorder.none, errorText: '输入有误'),
+    ]) {
+      await t.pumpWidget(host(ui.TextField(decoration: decoration)));
+      await t.tap(find.byType(EditableText));
+      await t.pumpAndSettle();
+      final finder = find.byType(miuix.MiuixTextField);
+      final field = t.widget<miuix.MiuixTextField>(finder);
+      expect(field.colors!.borderColor, decoration.errorText == null
+          ? Colors.transparent
+          : Theme.of(t.element(find.byType(ui.TextField))).colorScheme.error);
+      expect(t.widget<EditableText>(find.byType(EditableText)).cursorColor.a,
+          greaterThan(0));
+    }
+  });
+
   for (final brightness in [Brightness.light, Brightness.dark]) {
     testWidgets(
       'Tab paints a visible focus border on a filled text button in $brightness',

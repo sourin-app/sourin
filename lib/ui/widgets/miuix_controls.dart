@@ -731,6 +731,8 @@ class TextField extends StatelessWidget {
     final d = decoration;
     final dense = d?.isDense ?? false;
     final separateLabel = d?.labelText != null && d?.hintText != null;
+    final borderless = d?.border == InputBorder.none ||
+        d?.focusedBorder == InputBorder.none;
     final defaults = miuix.MiuixTextFieldDefaults.textFieldColors(context);
     Widget field = miuix.MiuixTextField(
       controller: controller,
@@ -754,13 +756,15 @@ class TextField extends StatelessWidget {
       textInputAction: textInputAction,
       textCapitalization: textCapitalization,
       obscureText: obscureText,
-      cursorColor: cursorColor,
+      cursorColor: cursorColor ?? defaults.borderColor,
       onChanged: onChanged,
       colors: miuix.MiuixTextFieldColors(
         backgroundColor: d?.fillColor ?? defaults.backgroundColor,
         labelColor: d?.hintStyle?.color ?? defaults.labelColor,
         borderColor: d?.errorText != null
             ? Theme.of(context).colorScheme.error
+            : borderless
+            ? Colors.transparent
             : defaults.borderColor,
       ),
       onSubmitted: (v) {

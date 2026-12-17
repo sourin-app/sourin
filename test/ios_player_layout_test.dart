@@ -1,14 +1,116 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sourin_spike/core/device.dart';
+import 'package:sourin_spike/core/models.dart' show Episode, MediaDetail;
 import 'package:sourin_spike/design/icons/app_icons.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/detail_page.dart';
 import 'package:sourin_spike/ui/media_page.dart';
 import 'package:sourin_spike/ui/player/player_bottom_bar.dart';
 import 'package:sourin_spike/ui/player/player_popover.dart';
 import 'package:sourin_spike/ui/player_page.dart';
 
 void main() {
+  for (final failed in [false, true]) {
+    testWidgets('横屏小窗${failed ? "出错" : "播放"}时可滚动详情并选集', (t) async {
+      Device.overrideKind(DeviceKind.touchOnly);
+      addTearDown(() => Device.overrideKind(null));
+      t.view.devicePixelRatio = 3;
+      t.view.physicalSize = const Size(2622, 1206);
+      t.view.padding = const FakeViewPadding(left: 186, right: 186, bottom: 63);
+      t.view.viewPadding = t.view.padding;
+      addTearDown(t.view.reset);
+      final theme = AppTheme.themeFor(Brightness.light);
+      final detailKey = GlobalKey<State<DetailPage>>();
+      final episodes = [
+        for (final line in ['高清', '标清', '备用'])
+          for (var i = 1; i <= 3; i++)
+            Episode(id: '$line-$i', title: '第$i集', flag: line),
+      ];
+      final detail = MediaDetail(
+        id: 'garden:iris',
+        title: 'Iris 花间',
+        kind: 'series',
+        description: '花瓣与枝叶随风轻轻摇曳，一只蜜蜂在花丛中停留。' * 5,
+        episodes: episodes,
+      );
+      var retries = 0;
+      String? selected;
+      await t.pumpWidget(MaterialApp(
+        theme: theme,
+        builder: (_, child) => AppThemeHost(data: theme, child: child!),
+        home: AppScaffold(
+          child: MediaVerticalLayout(
+            touchOnly: true,
+            player: Stack(
+              key: const Key('video'),
+              fit: StackFit.expand,
+              children: [
+                if (failed)
+                  PlayerErrorCardForProbe(
+                    contextLabel: 'Iris 花间 · 第2集 · 故障 503 · 花园甲',
+                    onRetry: () => retries++,
+                    onLines: () {},
+                    onSource: () {},
+                    onCopyDiagnostics: () {},
+                    onBack: () {},
+                  )
+                else
+                  playerTopBarForTest(
+                    touchOnly: true,
+                    title: detail.title,
+                    episodeTitle: '第2集',
+                    providerName: '花园甲',
+                    resolutionLabel: '540P',
+                    speedLabel: '',
+                    onBack: () {},
+                  ),
+              ],
+            ),
+            detailPanel: DetailPage(
+              key: detailKey,
+              provider: 'garden',
+              id: 'iris',
+              embedded: true,
+              compactHeader: true,
+              currentEpisodeId: '高清-2',
+              onPlay: (request) => selected = request.episodeId,
+            ),
+          ),
+        ),
+      ));
+      await t.pump();
+      (detailKey.currentState! as dynamic).debugSetDetail(detail, episodes: episodes);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      expect(t.takeException(), isNull);
+      for (final size in [const Size(2622, 1206), const Size(2001, 960)]) {
+        t.view.physicalSize = size;
+        await t.pump();
+        final video = find.byKey(const Key('video'));
+        final bounds = t.getRect(video);
+        if (failed) {
+          await t.ensureVisible(find.text('重试'));
+          await t.pump();
+          await t.tap(find.text('重试'));
+        }
+        final episode = find.descendant(of: find.byType(DetailPage), matching: find.text('第3集'));
+        await t.ensureVisible(episode);
+        await t.pump();
+        expect(t.getRect(video), bounds);
+        expect(t.getRect(episode).top, greaterThanOrEqualTo(bounds.bottom));
+        expect(t.getRect(episode).bottom, lessThanOrEqualTo(size.height / 3 - 21));
+        selected = null;
+        await t.tap(episode);
+        await t.pump();
+        expect(selected, '高清-3');
+        expect(t.takeException(), isNull);
+      }
+      expect(retries, failed ? 2 : 0);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
   for (final (landscape, full) in const [
     (false, false),
     (true, false),

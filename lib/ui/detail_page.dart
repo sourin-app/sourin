@@ -47,6 +47,7 @@ import 'widgets/miuix_controls.dart' as ui;
 import 'package:flutter/foundation.dart' show ValueListenable;
 
 import '../core/app_log.dart';
+import '../core/device.dart';
 import '../core/download_dir.dart';
 import '../core/download_queue.dart';
 import '../core/sourin_api.dart';
@@ -3370,7 +3371,19 @@ class _DetailPageState extends State<DetailPage> {
      * 否则同一份内容在两种入口下底色不同。★ 不许另造颜色常量。
      */
     if (widget.embedded) {
-      return ColoredBox(color: colors.surface, child: content);
+      final scrollDetail = Device.isTouchOnly &&
+          MediaQuery.orientationOf(context) == Orientation.landscape &&
+          !_loading;
+      return ColoredBox(
+        color: colors.surface,
+        child: scrollDetail
+            ? SingleChildScrollView(
+                primary: false,
+                padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
+                child: content,
+              )
+            : content,
+      );
     }
 
     return AppScaffold(
@@ -4016,6 +4029,7 @@ class _DetailPageState extends State<DetailPage> {
          *    它靠**框架自己算的上界**夹住，不需要知道头部有多高。
          */
         return Column(
+          mainAxisSize: c.hasBoundedHeight ? MainAxisSize.max : MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             KeyedSubtree(

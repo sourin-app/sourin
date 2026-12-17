@@ -26,6 +26,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'package:sourin_spike/design/icons/app_icons.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/widgets/live_embedded_player.dart';
@@ -94,6 +95,30 @@ void main() {
   tearDown(() {
     debugSkipPlayerCreation = false;
     debugForcePlaying = null;
+  });
+
+  testWidgets('触屏轻触预览唤回已隐藏的全屏按钮，不触发穿透', (t) async {
+    var opens = 0;
+    await t.pumpWidget(_host(LiveEmbeddedPlayer(
+      stream: null,
+      title: '触屏唤起',
+      isTouchOnly: true,
+      onToggleFullscreen: () => opens++,
+    )));
+    final fullscreen = find.byIcon(AppIcons.fullscreen);
+    final button = t.getCenter(fullscreen);
+    await t.tapAt(t.getCenter(find.byType(LiveEmbeddedPlayer)));
+    await t.pump(const Duration(seconds: 4));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(fullscreen.hitTestable(), findsNothing);
+    await t.tapAt(button);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(opens, 0);
+    expect(fullscreen.hitTestable(), findsOneWidget);
+    await t.tap(fullscreen);
+    await t.pump();
+    expect(opens, 1);
+    await t.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('① 初始可见 → 3s 后自动隐藏（hitTestable 归 0）', (t) async {

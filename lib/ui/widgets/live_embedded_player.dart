@@ -2869,6 +2869,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
       child: ClipRRect(
         borderRadius: Radii.rLg,
         child: GestureDetector(
+          onTap: isTouch ? revealControls : null,
           // ★ 只在"全屏可用且非触摸端"时挂 —— 否则为 null（见上面互斥说明）
           onDoubleTap: doubleTapToFullscreen
               ? () {

@@ -5,6 +5,7 @@ import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/detail_page.dart';
 import 'package:sourin_spike/ui/open_detail.dart';
 import 'package:sourin_spike/ui/player_page.dart';
+import 'package:sourin_spike/ui/widgets/app_loading.dart';
 
 Widget _host(Widget child) {
   final theme = AppTheme.themeFor(Brightness.dark);
@@ -41,6 +42,11 @@ void main() {
         localTitle: title,
         onOpenDetail: (_, _, {resumeFrom, episodeIndex}) {},
       )));
+      final loading = find.descendant(
+        of: find.byType(DetailPage),
+        matching: find.byType(AppLoading),
+      );
+      expect(tester.getCenter(loading).dy, closeTo((760 - 34) / 2, 0.5));
       await tester.pump();
       final dynamic detail = tester.state(find.byType(DetailPage));
       detail.debugSetError('源不可用');

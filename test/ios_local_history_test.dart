@@ -59,6 +59,38 @@ void main() {
     }
   });
 
+  test('默认目录和自选目录允许尾斜杠及系统路径别名', () {
+    final key = iosLocalPathKey(actual.path);
+    expect(iosLocalPathKey('/private/var/mobile/video.mp4'), '/var/mobile/video.mp4');
+    expect(iosLocalPathKey('/private/other/video.mp4'), '/private/other/video.mp4');
+    final result = resolveIosLocalHistory(
+      row(key),
+      dataDir: '$dataDir///',
+      configuredDir: null,
+    );
+    expect(result?.localPath, actual.path);
+  });
+
+  test('非入口分集只恢复同一下载目录中唯一对应的旧进度键', () {
+    final newDevice = device.replaceFirst(uuid, 'AAAAAAAA-2222-3333-4444-555555555555');
+    final entry = '/private$newDevice/downloads/花园/第01集.mp4';
+    final current = '$newDevice/$suffix';
+    const old = '/private$device/$suffix';
+    final rows = [
+      row(old),
+      row('$sim/downloads/其他/$file'),
+      row(current, provider: 'cms'),
+      row(current, episode: '其他.mp4'),
+      row('/other/$suffix'),
+    ];
+    expect(iosLocalProgressIds(rows, entryPath: entry), {current: old});
+    rows.add(row('$sim/$suffix'));
+    expect(iosLocalProgressIds(rows, entryPath: entry), isEmpty);
+    rows.add(row('/private$current'));
+    expect(iosLocalProgressIds(rows, entryPath: entry), {current: '/private$current'});
+    expect(iosLocalProgressIds(rows, entryPath: '/custom/花园/第01集.mp4'), isEmpty);
+  });
+
   test('保留已有集名和有效自选目录', () {
     final custom = '${sandbox.path}/custom';
     final target = File('$custom/花园/$file');
@@ -67,7 +99,7 @@ void main() {
     final result = resolveIosLocalHistory(
       row(target.path, title: '原集名'),
       dataDir: dataDir,
-      configuredDir: custom,
+      configuredDir: '$custom/',
     )!;
     expect(result.localPath, target.path);
     expect(result.episodeTitle, '原集名');

@@ -92,6 +92,7 @@ import 'app_scaffold.dart';
 import '../core/app_log.dart' show AppLog;
 import '../core/device.dart' show Device;
 import '../core/download_queue.dart' show DownloadQueue, DownloadTask;
+import '../core/ios_local_history.dart';
 import '../core/models.dart' show Episode, MediaDetail;
 import '../core/sourin_api.dart' show Progress, SourinApi, WorkCoverCache;
 import '../core/playback_resume.dart' show CachedPlaybackIdentity;
@@ -1197,11 +1198,11 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
     final works = _diskWorks;
     if (works == null || works.isEmpty) return null;
 
-    final want = canonicalLocalPath(
+    final want = _diskPathKey(
       Platform.isIOS ? _resolvedLocalPath ?? _contentId : _contentId,
     );
     for (final w in works) {
-      if (canonicalLocalPath(w.path) == want) return w;
+      if (_diskPathKey(w.path) == want) return w;
     }
 
     /*
@@ -1236,7 +1237,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
       final sep = Platform.pathSeparator;
       for (final w in works) {
         for (final e in w.episodes) {
-          if (canonicalLocalPath('${w.path}$sep${e.fileName}') == want) {
+          if (_diskPathKey('${w.path}$sep${e.fileName}') == want) {
             return w;
           }
         }
@@ -1346,7 +1347,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
 
     _onDetailPlay(PlayRequestData(
       provider: req.provider,
-      id: req.mediaId,
+      id: _localProgressId(req.mediaId),
       title: req.title,
       episodeId: item.fileName,
       episodeTitle: item.episodeTitle,
@@ -1455,11 +1456,21 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
     return out;
   }
 
+  String _diskPathKey(String path) {
+    final key = canonicalLocalPath(path);
+    return Platform.isIOS ? iosLocalPathKey(key) : key;
+  }
+
+  Map<String, String> _iosProgressIds = const {};
+
   String _localProgressId(String mediaId) {
-    if (Platform.isIOS && _provider == kLocalProvider && mediaId == _resolvedLocalPath) {
-      return _contentId;
+    final entry = _resolvedLocalPath;
+    if (!Platform.isIOS || _provider != kLocalProvider || entry == null) {
+      return mediaId;
     }
-    return mediaId;
+    final key = iosLocalPathKey(mediaId);
+    if (key == _diskPathKey(entry)) return _contentId;
+    return _iosProgressIds[key] ?? mediaId;
   }
 
   /// ★ Owner ⑬：某一集**看过多少**（0 = 没看过）
@@ -1493,6 +1504,12 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
           for (final p in all)
             if (p.provider == kLocalProvider) p.nativeId: p,
         };
+        if (Platform.isIOS) {
+          _iosProgressIds = iosLocalProgressIds(
+            _localProgress.values,
+            entryPath: _resolvedLocalPath,
+          );
+        }
       });
     } catch (e) {
       // 读不到就当"都没看过"—— 绝不让它把整页搞崩

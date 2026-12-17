@@ -10,12 +10,54 @@ final _iosDownload = RegExp(
   r'([^/]+)/([^/]+)$',
 );
 
+String iosLocalPathKey(String path) =>
+    path.startsWith('/private/var/') ? path.substring('/private'.length) : path;
+
+String _trimDirectory(String path) => path.replaceFirst(RegExp(r'/+$'), '');
+
+Map<String, String> iosLocalProgressIds(
+  Iterable<Progress> rows, {
+  required String entryPath,
+}) {
+  final entry = iosLocalPathKey(entryPath);
+  final directory = entry.substring(0, entry.lastIndexOf('/') + 1);
+  final current = _iosDownload.firstMatch(entry);
+  final direct = <String, String>{};
+  final migrated = <String, String?>{};
+  for (final row in rows) {
+    if (row.provider != kProgressLocalProvider) continue;
+    final path = iosLocalPathKey(row.nativeId);
+    final file = path.substring(path.lastIndexOf('/') + 1);
+    if (!isVideoFileName(file) ||
+        (row.episodeId?.isNotEmpty == true && row.episodeId != file)) {
+      continue;
+    }
+    final target = '$directory$file';
+    if (path == target) {
+      if (path == row.nativeId || !direct.containsKey(target)) {
+        direct[target] = row.nativeId;
+      }
+      continue;
+    }
+    if (current == null || _iosDownload.firstMatch(path)?[1] != current[1]) {
+      continue;
+    }
+    // 多个旧容器均有同名文件时，保留各自的历史，不猜测进度归属。
+    migrated.update(target, (_) => null, ifAbsent: () => row.nativeId);
+  }
+  return {
+    for (final item in migrated.entries)
+      if (item.value != null) item.key: item.value!,
+    ...direct,
+  };
+}
+
 ({String localPath, String? episodeTitle})? resolveIosLocalHistory(
   Progress progress, {
   required String dataDir,
   required String? configuredDir,
 }) {
-  final id = progress.nativeId;
+  final id = iosLocalPathKey(progress.nativeId);
   if (!dataDir.startsWith('/') ||
       progress.provider != kProgressLocalProvider ||
       !id.startsWith('/') ||
@@ -24,16 +66,18 @@ final _iosDownload = RegExp(
       id.split('/').any((part) => part == '.' || part == '..')) {
     return null;
   }
-  final downloads = '$dataDir/downloads';
+  final downloads = '${_trimDirectory(dataDir)}/downloads';
+  final configured = configuredDir == null ? null : _trimDirectory(configuredDir);
   final custom =
-      configuredDir != null &&
-      configuredDir.startsWith('/') &&
-      !id.startsWith('$downloads/') &&
-      id.startsWith('$configuredDir/');
-  final root = custom ? configuredDir : downloads;
+      configured != null &&
+      configured.startsWith('/') &&
+      !id.startsWith('${iosLocalPathKey(downloads)}/') &&
+      id.startsWith('${iosLocalPathKey(configured)}/');
+  final root = custom ? configured : downloads;
+  final rootKey = iosLocalPathKey(root);
   final match = _iosDownload.firstMatch(id);
-  final relative = id.startsWith('$root/')
-      ? id.substring(root.length + 1).split('/')
+  final relative = id.startsWith('$rootKey/')
+      ? id.substring(rootKey.length + 1).split('/')
       : match == null
       ? null
       : [match[1]!, match[2]!];

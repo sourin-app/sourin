@@ -80,6 +80,32 @@ Future<void> _capture(WidgetTester tester, String name) async {
 }
 
 void main() {
+  testWidgets('剧集更新取消缓存请求时保留重试并隐藏插件归因', (tester) async {
+    final failure = PlaybackErrorText.classify(
+      '剧集信息已更新，已取消旧缓存请求。请重新选择剧集或重试。',
+      hadCandidates: false,
+    );
+    var retries = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: PlayerErrorCardForProbe(
+          episodeUpdated: true,
+          failure: failure,
+          onRetry: () => retries++,
+          onBack: () {},
+        ),
+      ),
+    ));
+    expect(find.text('剧集信息已更新'), findsOneWidget);
+    expect(find.text('请重新选择剧集或重试。'), findsOneWidget);
+    expect(find.text('这个源没有返回可播放地址'), findsNothing);
+    expect(find.text('插件侧问题'), findsNothing);
+    await tester.tap(find.text('重试'));
+    expect(retries, 1);
+    await tester.pumpWidget(_errorCard(failure));
+    expect(find.text('插件侧问题'), findsOneWidget);
+  });
+
   testWidgets('typed AList network failure hides the internal category prefix', (
     tester,
   ) async {

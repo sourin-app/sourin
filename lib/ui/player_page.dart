@@ -8222,7 +8222,7 @@ class _PlayerPageState extends State<PlayerPage>
       _loading = false;
       _current = null;
       _streams = [];
-      _error = '剧集信息已更新，本次缓存播放已取消，请重试当前剧集。';
+      _error = '剧集信息已更新，已取消旧缓存请求。请重新选择剧集或重试。';
       _errorKind = null;
       _errorLoginKind = null;
     });
@@ -21421,6 +21421,8 @@ class _PlayerPageState extends State<PlayerPage>
                     // ── 错误 ──
                     if (_error != null)
                       _ErrorOverlay(
+                        episodeUpdated: _cacheTupleCancelled &&
+                            _attempt.phase == PlaybackAttemptPhase.cancelled,
                         message: _error!,
                         phaseHeadline: _attempt.timeout?.headline,
                         contextLabel: _attempt.contextLabel,
@@ -23303,17 +23305,20 @@ class _LoadingOverlay extends StatelessWidget {
 
 class _ErrorOverlay extends StatelessWidget {
   const _ErrorOverlay({
-    required this.message,
+    required String message,
+    bool episodeUpdated = false,
     required this.onRetry,
     required this.onBack,
     this.onLogin,
     this.onLines,
     this.onSource,
     this.onCopyDiagnostics,
-    this.phaseHeadline,
+    String? phaseHeadline,
     this.contextLabel,
-    this.failure,
-  });
+    PlaybackFailure? failure,
+  }) : message = episodeUpdated ? '请重新选择剧集或重试。' : message,
+       phaseHeadline = episodeUpdated ? '剧集信息已更新' : phaseHeadline,
+       failure = episodeUpdated ? null : failure;
 
   final String message;
   final VoidCallback onRetry;
@@ -23565,6 +23570,7 @@ class PlayerErrorCardForProbe extends StatelessWidget {
   const PlayerErrorCardForProbe({
     super.key,
     this.failure,
+    this.episodeUpdated = false,
     this.rawOnly,
     this.contextLabel,
     required this.onRetry,
@@ -23577,6 +23583,7 @@ class PlayerErrorCardForProbe extends StatelessWidget {
 
   /// 归类后的失败（与生产完全同一个类型）
   final PlaybackFailure? failure;
+  final bool episodeUpdated;
 
   /// 改前对照：把这条原文**原样**上屏（不归类、不净化）
   final String? rawOnly;
@@ -23603,6 +23610,7 @@ class PlayerErrorCardForProbe extends StatelessWidget {
       return _BeforeErrorCard(message: raw, onBack: onBack);
     }
     return _ErrorOverlay(
+      episodeUpdated: episodeUpdated,
       message: failure?.detail ?? '',
       failure: failure,
       contextLabel: contextLabel,

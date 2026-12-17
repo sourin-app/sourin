@@ -1734,6 +1734,13 @@ void main() {
     now = const Duration(seconds: 61);
     await tester.pump(const Duration(seconds: 1));
     expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.failed);
+    debugPlayerPushBufferingForProbe(false);
+    debugPlayerSetPlayingForProbe(true);
+    for (var second = 0; second <= 5; second++) {
+      debugPlayerPushPositionForProbe(Duration(seconds: second));
+    }
+    await debugPlayerSaveProgressForProbe();
+    expect(saves, isEmpty, reason: '片头重新推进时仍须保护未确认的续播目标');
     final resolve = Completer<List<StreamCandidate>>();
     var resolving = false;
     SourinApi.debugResolveStreamFetcher = (_, __, {PlayRequest? req}) {

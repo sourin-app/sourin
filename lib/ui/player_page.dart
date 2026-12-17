@@ -113,6 +113,10 @@ import 'package:flutter/foundation.dart';
  */
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+// media_kit_video 1.3.1 does not re-export its Android surface controller.
+// ignore: implementation_imports
+import 'package:media_kit_video/src/video_controller/android_video_controller/android_video_controller.dart';
+import 'package:synchronized/synchronized.dart' show Lock;
 import 'package:window_manager/window_manager.dart';
 
 import '../core/app_log.dart';
@@ -890,6 +894,47 @@ Duration? refreshedCachePosition({
     return null;
   }
   return Duration(seconds: progress.position);
+}
+
+@visibleForTesting
+Future<bool> waitForAndroidResumeOutput({
+  required Lock lock,
+  required ValueListenable<int?> wid,
+  required ValueListenable<Rect?> rect,
+  required PlayerState Function() state,
+  required bool Function() ownsSeek,
+  required Duration timeout,
+}) async {
+  final elapsed = Stopwatch()..start();
+  while (ownsSeek()) {
+    final media = state();
+    final params = media.videoParams;
+    final rotated = params.rotate != 0 && params.rotate != 180;
+    final width = rotated ? params.dh : params.dw;
+    final height = rotated ? params.dw : params.dh;
+    final tracks = media.tracks;
+    if (width == null &&
+        !tracks.video.any((t) => t.id != 'auto' && t.id != 'no') &&
+        tracks.audio.any((t) => t.id != 'auto' && t.id != 'no')) {
+      return true;
+    }
+    final remaining = timeout - elapsed.elapsed;
+    if (remaining <= Duration.zero) throw TimeoutException('等待视频画面就绪超时');
+    final surface = wid.value;
+    if (surface != null && surface != 0 &&
+        (width ?? 0) > 0 && (height ?? 0) > 0 &&
+        rect.value?.width == width && rect.value?.height == height) {
+      // widListener enqueues seek(0) before publishing this surface to us.
+      // Never wait for a surface or call the player while holding its lock.
+      await lock.synchronized(() {}, timeout: remaining);
+      if (!ownsSeek()) return false;
+      if (wid.value == surface && state().videoParams == params) return true;
+      continue;
+    }
+    const interval = Duration(milliseconds: 100);
+    await Future<void>.delayed(remaining < interval ? remaining : interval);
+  }
+  return false;
 }
 
 // One exact cache request owns the FFI reply and its guarded native open.
@@ -8165,7 +8210,9 @@ class _PlayerPageState extends State<PlayerPage>
      */
     final rejectedResumeTarget = _attempt.unconfirmedResumePosition;
     final resumeFailureRecovered =
-        _resumeFailureAttempt != _attempt.token ||
+        (_resumeFailureAttempt != _attempt.token &&
+            (_attempt.timeout == null || rejectedResumeTarget == null ||
+                _position > rejectedResumeTarget)) ||
         (_resumeFailedWithoutSeeking &&
             rejectedResumeTarget != null &&
             _position > rejectedResumeTarget);
@@ -10079,6 +10126,18 @@ class _PlayerPageState extends State<PlayerPage>
       if (!support.allows(target)) {
         AppLog.write('PLAY', '续播未提交：当前媒体跳转受限，保留原历史位置');
         throw const UnsupportedResumeSeek();
+      }
+      final output = _controller.notifier.value;
+      if (Platform.isAndroid && output is AndroidVideoController) {
+        final ready = await waitForAndroidResumeOutput(
+          lock: output.lock,
+          wid: output.wid,
+          rect: output.rect,
+          state: () => _player.state,
+          ownsSeek: () => mounted && ownsSeek(),
+          timeout: const Duration(seconds: 10),
+        );
+        if (!ready || !mounted || !ownsSeek()) return;
       }
       if (!_attempt.prepareResumeSeek(attemptToken, resumeWait, t, _attemptNow)) {
         return;
@@ -17347,8 +17406,9 @@ class _PlayerPageState extends State<PlayerPage>
       'seekByCalls=$_seekByCalls  playing=$_playing',
     );
     if (_playing) {
-      if (_transferHandle != null && !_attempt.hasFrame &&
-          _attempt.phase == PlaybackAttemptPhase.firstFrame) {
+      if (_attempt.waitingForResume ||
+          (_transferHandle != null && !_attempt.hasFrame &&
+              _attempt.phase == PlaybackAttemptPhase.firstFrame)) {
         _attemptPaused = true;
         _attempt.pause(_attempt.token, true, _attemptNow);
         _syncAttemptWatchdog();

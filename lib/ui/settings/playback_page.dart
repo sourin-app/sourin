@@ -138,6 +138,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -276,22 +277,24 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
 
   /// 读**真实生效**的下载目录（走 DownloadDir.root()，与下载时同一个函数
   /// ⇒ 界面显示的就是文件真的会落到的地方）
-  Future<void> _refreshDownloadDir() async {
+  Future<String?> _refreshDownloadDir() async {
     try {
       final dir = await DownloadDir.root();
-      if (!mounted) return;
+      if (!mounted) return null;
       setState(() {
         _dlDir = dir;
         _dlDirUnavailable = false;
       });
+      return dir;
     } catch (e) {
       AppLog.write('DL', '读下载目录失败：$e');
-      if ((Platform.isAndroid || Platform.isIOS) && mounted) {
+      if (mounted) {
         setState(() {
           _dlDir = '';
           _dlDirUnavailable = true;
         });
       }
+      return null;
     }
   }
 
@@ -727,6 +730,11 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
 
   // ── ★★★ 2026-10-09（Owner 第 20 条）整片下载：目录 + 并发 ─────────────────
   Widget _queueBlock(ColorScheme colors) {
+    final isIOS = defaultTargetPlatform == TargetPlatform.iOS;
+    final isAndroid = defaultTargetPlatform == TargetPlatform.android;
+    final unavailable = isIOS
+        ? '下载目录不可用，请检查存储空间'
+        : '暂无可写目录，请检查存储空间或更改目录';
     return SettingsBlock(
       title: '整片下载',
       trailing: Text(
@@ -738,9 +746,11 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
       ),
       children: [
         Text(
-          Platform.isAndroid || Platform.isIOS
-              ? '清理片段缓存不会删除整片下载。更改目录仅影响新下载的文件。'
-              : '「下载」按钮（详情页头部 / 每一集）落在哪个目录、同时下几集。'
+          isIOS
+              ? '清理片段缓存不会删除整片下载。'
+              : isAndroid
+                  ? '清理片段缓存不会删除整片下载。更改目录仅影响新下载的文件。'
+                  : '「下载」按钮（详情页头部 / 每一集）落在哪个目录、同时下几集。'
                     '与上面「片段下载并发」是「两笔账」：片段进缓存会被自动淘汰，'
                     '整片是你自己的文件，永远不会被自动删。',
           style: TextStyle(
@@ -802,33 +812,37 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
         const SizedBox(height: Sp.x3),
         SettingsInfoRow(
           label: '下载目录',
-          value: _dlDirUnavailable ? '暂无可写目录，请检查存储空间或更改目录' : _dlDir,
+          value: _dlDirUnavailable ? unavailable : _dlDir,
         ),
-        const SizedBox(height: Sp.x2),
-        Row(
-          children: [
-            ui.OutlinedButton.icon(
-              onPressed: _pickDownloadDir,
-              icon: const Icon(AppIcons.folder_open, size: 18),
-              label: const Text('改目录'),
-            ),
-            const SizedBox(width: Sp.x2),
-            ui.TextButton(
-              onPressed: _resetDownloadDir,
-              child: const Text('恢复默认'),
-            ),
-            if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) ...[
-              const Spacer(),
-              ui.TextButton.icon(
-                onPressed: _dlDir.isEmpty ? null : () => DownloadDir.open(_dlDir),
-                icon: const Icon(AppIcons.open_in_new, size: 16),
-                label: const Text('打开'),
+        if (!isIOS || DownloadDir.hasConfiguredDir) ...[
+          const SizedBox(height: Sp.x2),
+          Row(
+            children: [
+              if (!isIOS) ...[
+                ui.OutlinedButton.icon(
+                  onPressed: _pickDownloadDir,
+                  icon: const Icon(AppIcons.folder_open, size: 18),
+                  label: const Text('改目录'),
+                ),
+                const SizedBox(width: Sp.x2),
+              ],
+              ui.TextButton(
+                onPressed: _resetDownloadDir,
+                child: const Text('恢复默认'),
               ),
+              if (!isIOS && !isAndroid) ...[
+                const Spacer(),
+                ui.TextButton.icon(
+                  onPressed: _dlDir.isEmpty ? null : () => DownloadDir.open(_dlDir),
+                  icon: const Icon(AppIcons.open_in_new, size: 16),
+                  label: const Text('打开'),
+                ),
+              ],
             ],
-          ],
-        ),
+          ),
+        ],
         const SizedBox(height: Sp.x2),
-        if (Platform.isAndroid || Platform.isIOS) ...[
+        if (isAndroid || isIOS) ...[
           const SettingsInfoRow(label: '默认目录', value: '应用私有目录，卸载应用时会一并删除'),
           if (_dlDir.isNotEmpty &&
               DownloadDir.hasConfiguredDir &&
@@ -863,9 +877,8 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
         return;
       }
       DownloadDir.setConfiguredDir(picked);
-      final dir = await DownloadDir.root();
-      if (!mounted) return;
-      setState(() => _dlDir = dir);
+      final dir = await _refreshDownloadDir();
+      if (dir == null) return;
       _flash(dir == picked ? '下载目录已改为 $dir' : '这个目录用不了（$picked），已回到默认：$dir');
     } catch (e) {
       _flash(Platform.isAndroid ? '无法选择该目录，请改选本机目录' : '改目录失败：$e');
@@ -880,10 +893,8 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
       return;
     }
     DownloadDir.setConfiguredDir(null);
-    final dir = await DownloadDir.root();
-    if (!mounted) return;
-    setState(() => _dlDir = dir);
-    _flash('下载目录已回到默认：$dir');
+    final dir = await _refreshDownloadDir();
+    _flash(dir == null ? '默认下载目录不可用' : '已恢复默认下载设置');
   }
 
   // ── ④ 缓存上限 ────────────────────────────────────────────────────────

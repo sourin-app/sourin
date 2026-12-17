@@ -578,13 +578,13 @@ void main() {
       //     ⇒ 重建归零，且"看不见时点不到"由 IgnorePointer 保证
       // ```
       // ⇒ 真源从 `_chromeVisible` 换成 `_bottomOccupied`，**判据实质未变**：
-      //   底栏渲染点仍只读一个 getter，不自己拼条件。
+      //   底部占据条件仍统一交给 getter，触控另有等待状态。
       //
       // # 新锚点守的是什么（不能只是"字符串存在"）
       // ```text
       // ① `bool get _bottomOccupied =>` 必须存在（真源本体）
       // ② 它必须列全那几个"底部归占据者"的状态
-      // ③ 渲染点必须写 `if (_bottomOccupied)` 并在该支返回 shrink
+      // ③ 底部被占据或触控等待时，渲染点必须返回 shrink。
       //    —— 漏了 ③ 就会"一刀切常挂" ⇒ 错误提示上叠底栏按钮（可点）
       //    （结构级行为由 zz_t66_n11_bottombar_test.dart T2 用故障注入守着）
       // ```
@@ -601,8 +601,13 @@ void main() {
         expect(bcond.contains(k), isTrue,
             reason: '★ 底栏占据条件少了 $k（在 _bottomOccupied 里）');
       }
-      expect(_page.contains('if (_bottomOccupied) {'), isTrue,
-          reason: '★ 底栏渲染点必须读唯一真源 `_bottomOccupied` —— T27-13 的唯一真源');
+      expect(
+        _page.replaceAll(RegExp(r'\s+'), ' ').contains(
+            'if (_bottomOccupied || _waitingForTouchControls) { '
+            'return const SizedBox.shrink(); } return child!; }, child: _BottomBar('),
+        isTrue,
+        reason: '底部被占据或触控等待时必须移除底栏，其余情况保留子树',
+      );
       // 验实际自动隐藏分支，换行不影响守卫；不接受别处同名条件充数。
       final autoHide = sourceBlock(_page, 'void _autoHideNow() {');
       final guard = sourceBlock(autoHide, 'if (');
@@ -634,23 +639,27 @@ void main() {
        *     `t68_android_adapt_test.dart` 的 E④ 对那个切片做源码级计数
        *     （「恰好一根 Slider」+「含 max: 100」），滑条进去就会把它顶红。
        */
-      final bar = File('lib/ui/player/player_bottom_bar.dart').readAsStringSync();
-      final iCard = bar.indexOf('if (zoomOpen)');
-      // ★ 新底栏的窄/宽分支变量叫 `wide`（旧版叫 compactRow）
-      final iCompact = bar.indexOf('final wide = avail >= _kBarRowWidth;');
-      expect(iCompact, greaterThan(0), reason: '★ 底栏的宽/窄分支应当还在');
-      expect(iCard, greaterThan(0), reason: '★ 缩放滑条卡片必须仍然挂在底栏这一层');
-      expect(iCard, lessThan(iCompact), reason: '★ 滑条卡片必须在 compactRow 切片之外');
-      expect(bar.contains('class PlayerZoomSliderCard'), isTrue);
-      expect(bar.contains('min: 50,'), isTrue, reason: '★ 缩放下限 50%');
-      expect(bar.contains('max: 200,'), isTrue, reason: '★ 缩放上限 200%');
+      final bar = stripComments(
+          File('lib/ui/player/player_bottom_bar.dart').readAsStringSync());
+      final body = sourceBlock(bar, 'Widget _body(BuildContext context) {')
+          .replaceAll(RegExp(r'\s+'), ' ');
+      final buttons = sourceBlock(bar, 'Widget _buttonsRow(BuildContext context) {');
+      final iCard = indexOfExactly(body, 'if (zoomOpen) PlayerZoomSliderCard(');
+      expect(iCard, lessThan(indexOfExactly(body, '_buttonsRow(context)')));
+      expect(buttons, isNot(contains('PlayerZoomSliderCard(')));
+      expect(buttons.replaceAll(RegExp(r'\s+'), ' '),
+          contains('final wide = avail >= _kBarRowWidth || (touchOnly && avail >= 400);'));
+      final card = sourceBlock(bar, 'class PlayerZoomSliderCard extends StatelessWidget {');
+      final slider = sourceBlock(card, 'ui.Slider(');
+      expect(slider, contains('min: 50,'), reason: '★ 缩放下限 50%');
+      expect(slider, contains('max: 200,'), reason: '★ 缩放上限 200%');
       // 拖动中每帧回调、松手再回调一次（宿主只在后者写偏好）
-      expect(bar.contains('onChanged: onChanged'), isTrue);
-      expect(bar.contains('onChangeEnd: onDone'), isTrue);
+      expect(slider, contains('onChanged: onChanged'));
+      expect(slider, contains('onChangeEnd: onDone'));
       // ⚠️ 新实现去掉了 `divisions:`（滑杆不再分 30 档）。
       //   那不是回归 —— 旧值也是装饰性的：value 由宿主给的是整数百分比，
       //   而 divisions 只影响拖动时的吸附步长。
-      expect(bar.contains('value: zoom.clamp(50.0, 200.0)'), isTrue,
+      expect(slider, contains('value: zoom.clamp(50.0, 200.0)'),
           reason: '★ 滑杆取值必须夹在量程内，否则会抛断言');
     });
 
@@ -667,13 +676,20 @@ void main() {
        *
        *   ⚠️ 仍然要守的：**入口不许消失**，且滑条仍然能开。
        */
-      expect(_page.contains("label: '画面缩放'"), isTrue,
-          reason: '★ 缩放入口必须还在（现在在「更多」浮层的画面组）');
-      expect(_page.contains('onTap: () => setState(() => _zoomOpen = !_zoomOpen)'),
-          isTrue,
-          reason: '★ 点一下必须切换滑条的开关（长按手势已随底栏瘦身改成点按）');
-      // 图标仍然只有一处入口（滑条卡片左边那个装饰图标是第二处）
-      expect(_page.contains('Icons.zoom_in_map'), isTrue);
+      final menu = sourceBlock(_page,
+          'List<MoreMenuGroup> _moreMenuGroups(BuildContext context) {');
+      final entry = menu.split('MoreMenuEntry(').singleWhere(
+          (item) => item.trimLeft().startsWith("label: '画面缩放'"));
+      final zoom = sourceBlock('MoreMenuEntry($entry', 'MoreMenuEntry(');
+      expect(zoom, contains('icon: AppIcons.zoom_in_map'));
+      expect(zoom.replaceAll(RegExp(r'\s+'), ' '),
+          contains('onTap: widget.isTouchOnly '
+              '? () => _popover.toggleOpen(PlayerPopoverIds.zoom) '
+              ': () => setState(() => _zoomOpen = !_zoomOpen)'));
+      final bar = stripComments(
+          File('lib/ui/player/player_bottom_bar.dart').readAsStringSync());
+      final panel = sourceBlock(bar, 'PlayerPopoverIds.zoom => _panelSurface(');
+      expect(panel, contains('PlayerZoomSliderCard('));
     });
 
     test('⑦ 低频项收进「更多」，全屏仍恒在最右', () {

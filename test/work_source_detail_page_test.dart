@@ -41,6 +41,7 @@ Widget _host(
 
 void main() {
   setUp(() {
+    WorkCoverCache.debugClear();
     SourceOriginRegistry.debugReset();
     SourceAvailabilityStore.clear();
     SourceQualityCache.debugReset();
@@ -52,6 +53,7 @@ void main() {
   });
 
   tearDown(() {
+    WorkCoverCache.debugClear();
     LineQualityBuilder.debugProbeRunner = null;
     LineQualityBuilder.debugClearCache();
     WorkSourceDetailPage.debugResetRunners();
@@ -549,13 +551,20 @@ void main() {
 
     var searchCalls = 0;
     final detailRequested = <String>[];
+    LineQualityBuilder.debugProbeRunner = (_, __, ___) async => const {};
     final resolver = DoubanAutoPlayResolver(
       detailRunner: (provider, id) async {
         detailRequested.add('$provider:$id');
         return MediaDetail(
           id: '$provider:$id',
           title: '三体',
-          episodes: [Episode(id: 'ep-$provider-1', title: '第1集', index: 1)],
+          episodes: [
+            Episode(
+              id: 'ep-$provider-1',
+              title: provider == 'src-fast' ? '极速第1集' : '慢速第1集',
+              index: 1,
+            ),
+          ],
         );
       },
     );
@@ -606,8 +615,9 @@ void main() {
     // 不自动触发全网重搜，立即展示 2 个预加载源并优先选中低延迟的极速源加载选集
     expect(searchCalls, 0);
     expect(find.text('共 2 个可用源'), findsOneWidget);
-    expect(detailRequested, ['src-fast:2']);
-    expect(find.text('第1集'), findsOneWidget);
+    expect(detailRequested, unorderedEquals(['src-fast:2', 'src-slow:1']));
+    expect(find.text('极速第1集'), findsOneWidget);
+    expect(find.text('慢速第1集'), findsNothing);
 
     // 返回与刷新按钮禁用蓝色焦点边框
     final backBtn = tester.widget<ui.IconButton>(
@@ -660,6 +670,52 @@ void main() {
     await tester.pumpAndSettle();
     expect(searchCalls, 1);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('选源复用进行中的预探测详情，失败后再次点击可重试', (tester) async {
+    LineQualityBuilder.debugProbeRunner = (_, __, ___) async => const {};
+    final pending = Completer<MediaDetail>();
+    var attempts = 0;
+    const item = MediaItem(id: 'src-first:1', provider: 'src-first', title: '三体');
+    await tester.pumpWidget(_host(WorkSourceDetailPage(
+      item: item,
+      preferProvider: 'src-first',
+      initialHits: const [
+        (provider: 'src-first', providerName: '一号源', item: item),
+        (
+          provider: 'src-second',
+          providerName: '二号源',
+          item: MediaItem(id: 'src-second:2', title: '三体'),
+        ),
+      ],
+      resolver: DoubanAutoPlayResolver(detailRunner: (provider, id) async {
+        if (provider == 'src-second' && ++attempts == 1) return pending.future;
+        return MediaDetail(
+          id: '$provider:$id',
+          title: '三体',
+          episodes: [Episode(id: 'ep-$provider', title: provider == 'src-first' ? '原集' : '重试集')],
+        );
+      }),
+      historyRunner: ({limit = 100}) async => const [],
+      favoritesRunner: () async => const [],
+      providerNameRunner: (id) async => id,
+      onPlayEpisode: (_) {},
+    )));
+    await tester.pump();
+    expect(find.text('原集'), findsOneWidget);
+    expect(attempts, 1);
+    final second = find.byKey(const ValueKey<String>('work-detail-source-src-second'));
+    await tester.ensureVisible(second);
+    await tester.tap(second);
+    await tester.pump();
+    expect(attempts, 1);
+    pending.completeError(StateError('详情加载失败'));
+    await tester.pumpAndSettle();
+    expect(find.text('该播放源详情加载失败，请切换其他可用源'), findsOneWidget);
+    await tester.tap(second);
+    await tester.pumpAndSettle();
+    expect(attempts, 2);
+    expect(find.text('重试集'), findsOneWidget);
   });
 
   testWidgets('5. 详情页流式检索过滤非正片删减片段与无关泛词噪声，仅保留相关正片候选', (

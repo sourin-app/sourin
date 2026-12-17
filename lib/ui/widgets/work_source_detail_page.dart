@@ -221,6 +221,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   final Map<String, _DetailSourceCandidate> _candidatesByKey =
       <String, _DetailSourceCandidate>{};
   final Map<String, MediaDetail> _detailCache = <String, MediaDetail>{};
+  final _pendingDetails = <String, Future<MediaDetail>>{};
   final Map<String, List<Episode>> _episodesCache = <String, List<Episode>>{};
   final Map<String, String> _resolvedProviderNames = <String, String>{};
   final ScrollController _sourcesScrollController = ScrollController();
@@ -1113,6 +1114,16 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     _enqueuePreprobeForCurrentCandidates();
   }
 
+  Future<MediaDetail> _fetchCandidateDetail(_DetailSourceCandidate candidate) {
+    return _pendingDetails.putIfAbsent(candidate.key, () {
+      return widget.resolver
+          .fetchDetail(candidate.provider, candidate.mediaId)
+          .whenComplete(() {
+            _pendingDetails.remove(candidate.key);
+          });
+    });
+  }
+
   Future<void> _preprobeSingleCandidate(
     _DetailSourceCandidate candidate,
     int epoch,
@@ -1128,10 +1139,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       if (cachedDetail != null) {
         detail = cachedDetail;
       } else {
-        detail = await widget.resolver.fetchDetail(
-          candidate.provider,
-          candidate.mediaId,
-        );
+        detail = await _fetchCandidateDetail(candidate);
         if (_disposed || !mounted || epoch != _preprobeEpoch) return;
         _detailCache[candidate.key] = detail;
       }
@@ -1299,6 +1307,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   }) async {
     if (!forceReload &&
         _selectedKey == candidate.key &&
+        _detailError == null &&
         _selectedDetail != null &&
         !_loadingDetail) {
       return;
@@ -1322,10 +1331,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       detail = cached;
     } else {
       try {
-        detail = await widget.resolver.fetchDetail(
-          candidate.provider,
-          candidate.mediaId,
-        );
+        detail = await _fetchCandidateDetail(candidate);
         _detailCache[candidate.key] = detail;
       } catch (_) {
         if (_disposed || !mounted || epoch != _detailEpoch) return;

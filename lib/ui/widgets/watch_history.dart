@@ -62,8 +62,12 @@ WatchHistory watchHistoryPreview({
   required int limit,
 }) {
   final latest = <(String, String), Progress>{};
+  final localEpisodes = <String, Progress?>{};
   for (final p in progress) {
     latest.putIfAbsent((p.provider, p.nativeId), () => p);
+    if (p.provider == kProgressLocalProvider && (p.episodeId?.isNotEmpty ?? false)) {
+      localEpisodes.update(p.nativeId, (_) => null, ifAbsent: () => p);
+    }
   }
   final candidates = <(String, String)>{...latest.keys.take(limit)};
   for (final entry in history) {
@@ -89,7 +93,35 @@ WatchHistory watchHistoryPreview({
       updatedAt: entry.watchedAt,
     );
   }
-  final rows = [for (final key in candidates) latest[key]!];
+  final rows = [
+    for (final key in candidates)
+      if (key.$1 == kProgressLocalProvider)
+        _restoreLocalEpisode(latest[key]!, localEpisodes[key.$2])
+      else
+        latest[key]!,
+  ];
   rows.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
   return (rows: rows.take(limit).toList(), count: latest.length);
+}
+
+Progress _restoreLocalEpisode(Progress latest, Progress? original) {
+  if (original == null || (latest.episodeId?.isNotEmpty ?? false)) return latest;
+  final path = latest.nativeId.replaceAll('\\', '/');
+  if (!path.startsWith('/') && !RegExp(r'^[A-Za-z]:/').hasMatch(path)) return latest;
+  final file = path.split('/').last;
+  if (original.episodeId != file || !isVideoFileName(file)) return latest;
+  return Progress(
+    key: original.key,
+    provider: latest.provider,
+    nativeId: latest.nativeId,
+    title: latest.title.trim().isEmpty ? original.title : latest.title,
+    cover: (latest.cover?.trim().isNotEmpty ?? false) ? latest.cover : original.cover,
+    episodeId: original.episodeId,
+    episodeTitle: (latest.episodeTitle?.trim().isNotEmpty ?? false)
+        ? latest.episodeTitle : original.episodeTitle,
+    position: latest.position,
+    duration: latest.duration,
+    finished: latest.finished,
+    updatedAt: latest.updatedAt,
+  );
 }

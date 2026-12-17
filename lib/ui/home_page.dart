@@ -1101,6 +1101,7 @@ class HomePage extends StatefulWidget {
     this.onWorkTap,
     this.fetchHeroBackdrop,
     this.onOpenProgressDetail,
+    this.onOpenLocalHistory,
     this.onOpenLive,
     this.onBrowse,
     this.onShelfPlay,
@@ -1143,6 +1144,7 @@ class HomePage extends StatefulWidget {
   /// Opens the same detail route while retaining the clicked history episode.
   final void Function(String provider, String id, String episodeId)?
       onOpenProgressDetail;
+  final ValueChanged<Progress>? onOpenLocalHistory;
 
   /// 点直播频道 → 直接进播放器（直播没有剧集/多源，跳详情是多余一步）
   ///
@@ -3206,6 +3208,7 @@ class HomePageState extends State<HomePage> {
             onPlay: widget.onShelfPlay,
             onOpenDetail: widget.onOpenDetail,
             onOpenProgressDetail: widget.onOpenProgressDetail,
+            onOpenLocalHistory: widget.onOpenLocalHistory,
             onSeeAll: widget.onSeeAllShelf,
           ),
         ),
@@ -3341,6 +3344,7 @@ class HomePageState extends State<HomePage> {
                         onPlay: widget.onShelfPlay,
                         onOpenDetail: widget.onOpenDetail,
                         onOpenProgressDetail: widget.onOpenProgressDetail,
+                        onOpenLocalHistory: widget.onOpenLocalHistory,
                         // ★ task-65：「查看更多」→ 交给 shell 切 tab
                         onSeeAll: widget.onSeeAllShelf,
                       ),

@@ -121,6 +121,7 @@ class FollowPage extends StatefulWidget {
     this.onPlay,
     this.onOpenDetail,
     this.onOpenProgressDetail,
+    this.onOpenLocalHistory,
     this.onUnreadChanged,
     this.isTv = false,
     this.initialTab,
@@ -142,6 +143,7 @@ class FollowPage extends StatefulWidget {
   /// Opens the same detail route while retaining the clicked history episode.
   final void Function(String provider, String id, String episodeId)?
       onOpenProgressDetail;
+  final ValueChanged<Progress>? onOpenLocalHistory;
 
   /// 未读数变化 → 通知 shell 更新底栏徽章
   final ValueChanged<int>? onUnreadChanged;
@@ -1090,6 +1092,11 @@ class FollowPageState extends State<FollowPage> with WidgetsBindingObserver {
         'id="${p.nativeId}"（数据不完整）',
       );
       _flash('这条记录缺少来源信息，无法打开详情');
+      return;
+    }
+    final openLocal = widget.onOpenLocalHistory;
+    if (p.provider == kProgressLocalProvider && openLocal != null) {
+      openLocal(p);
       return;
     }
     final episodeId = p.episodeId;

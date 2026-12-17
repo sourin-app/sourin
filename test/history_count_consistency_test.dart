@@ -7,13 +7,25 @@ import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/progress_origin.dart' show kProgressLocalProvider;
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
+import 'package:sourin_spike/shell.dart' show ShellPage;
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/follow_page.dart';
+import 'package:sourin_spike/ui/media_page.dart';
+import 'package:sourin_spike/ui/remote_bridge.dart';
 import 'package:sourin_spike/ui/widgets/my_shelf.dart';
 import 'package:sourin_spike/ui/widgets/poster_card.dart';
 import 'package:sourin_spike/ui/widgets/shelf_tabs.dart';
 import 'package:sourin_spike/ui/widgets/watch_history.dart';
+
+class _HistoryRouteObserver extends NavigatorObserver {
+  Route<dynamic>? current;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    current = route;
+  }
+}
 
 Progress _history(int index) => Progress(
   key: 'fixture:series-$index:e1',
@@ -61,6 +73,7 @@ Future<void> _mount(
   GlobalKey<FollowPageState> followKey, {
   bool compact = true,
   void Function(String, String, String)? onOpenProgressDetail,
+  ValueChanged<Progress>? onOpenLocalHistory,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(1280, 900);
@@ -79,12 +92,14 @@ Future<void> _mount(
                   key: shelfKey,
                   compact: compact,
                   onOpenProgressDetail: onOpenProgressDetail,
+                  onOpenLocalHistory: onOpenLocalHistory,
                 ),
               ),
             ),
             Expanded(child: FollowPage(
               key: followKey,
               onOpenProgressDetail: onOpenProgressDetail,
+              onOpenLocalHistory: onOpenLocalHistory,
             )),
           ],
         ),
@@ -107,6 +122,44 @@ void _expectBothCounts(WidgetTester tester, int count) {
 }
 
 void main() {
+  const path = '/downloads/花园/第05集 第2集.mp4';
+  const original = Progress(
+    key: 'original', provider: 'local', nativeId: path, title: '花园',
+    cover: 'poster.jpg', episodeId: '第05集 第2集.mp4', episodeTitle: '第05集 第2集',
+    position: 15, duration: 96, updatedAt: 10,
+  );
+  const latest = Progress(
+    key: 'latest', provider: 'local', nativeId: path, title: '',
+    position: 37, duration: 100, updatedAt: 20,
+  );
+
+  test('本地历史按完整路径恢复唯一旧分集，保留最新观看状态', () {
+    final preview = watchHistoryPreview(
+      history: const [], progress: const [latest, original], limit: 1,
+    );
+    expect(preview.count, 1);
+    final row = preview.rows.single;
+    expect(row.title, original.title);
+    expect(row.cover, original.cover);
+    expect(row.episodeId, original.episodeId);
+    expect(row.episodeTitle, original.episodeTitle);
+    expect((row.position, row.duration, row.updatedAt), (37, 100, 20));
+    expect(progressDisplayEpisode(row), '第2集');
+  });
+
+  test('本地历史不合并同名异路径、其他来源或多个分集', () {
+    for (final older in [
+      [Progress.fromJson({...original.toJson(), 'native_id': '/other/第05集 第2集.mp4'})],
+      [Progress.fromJson({...original.toJson(), 'provider': 'cms'})],
+      [original, Progress.fromJson({...original.toJson(), 'episode_id': '不同集.mp4'})],
+    ]) {
+      final preview = watchHistoryPreview(
+        history: const [], progress: [latest, ...older], limit: 1,
+      );
+      expect(preview.rows.single, same(latest));
+    }
+  });
+
   test('旧下载历史显示站点集号，保留原文件名、进度键和续播位置', () {
     const path = '/downloads/花园/第05集 第2集.mp4';
     const row = Progress(
@@ -187,6 +240,39 @@ void main() {
     });
   });
 
+  testWidgets('从首页打开修复后的本地历史，合并页保留作品与分集信息', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 900);
+    addTearDown(tester.view.reset);
+    final observer = _HistoryRouteObserver();
+    final theme = AppTheme.themeFor(Brightness.light);
+    await tester.pumpWidget(MaterialApp(
+      navigatorObservers: [observer],
+      theme: theme,
+      builder: (_, child) => AppThemeHost(data: theme, child: child!),
+      home: const ShellPage(),
+    ));
+    RemoteBridge.instance.stop();
+    await tester.pump();
+    final shelf = tester.state<MyShelfState>(find.byType(MyShelf));
+    final preview = watchHistoryPreview(
+      history: const [], progress: const [latest, original], limit: 1,
+    );
+    shelf.debugSetData(history: preview.rows, tab: ShelfTab.history);
+    await tester.pump();
+    final title = find.descendant(of: find.byType(MyShelf), matching: find.text('花园'));
+    await tester.ensureVisible(title);
+    await tester.tap(title);
+    final route = observer.current! as MaterialPageRoute<void>;
+    final media = route.builder(shelf.context) as MediaPage;
+    expect((media.provider, media.id), ('local', path));
+    expect((media.title, media.cover), (original.title, original.cover));
+    expect((media.episodeId, media.episodeTitle), (original.episodeId, original.episodeTitle));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+    expect(tester.takeException(), isNull);
+  });
+
   for (final compact in [true, false]) {
     testWidgets('首页和追更页只标识本地历史，点击保留原分集身份 compact=$compact', (tester) async {
       const path = '/downloads/花园/第05集 第2集.mp4';
@@ -204,9 +290,11 @@ void main() {
         ),
       ];
       final opened = <(String, String, String)>[];
+      final local = <Progress>[];
       final shelf = GlobalKey<MyShelfState>();
       final follow = GlobalKey<FollowPageState>();
       await _mount(tester, shelf, follow, compact: compact,
+          onOpenLocalHistory: local.add,
           onOpenProgressDetail: (provider, id, ep) => opened.add((provider, id, ep)));
       shelf.currentState!.debugSetData(history: rows, tab: ShelfTab.history);
       follow.currentState!.debugSetContinueList(rows);
@@ -219,12 +307,13 @@ void main() {
         final titles = find.descendant(of: page, matching: find.text('花园'));
         await tester.tap(titles.first);
         await tester.pump();
-        expect(opened.last, (kProgressLocalProvider, path, file));
+        expect(local.last, same(rows.first));
         await tester.tap(titles.last);
         await tester.pump();
         expect(opened.last, ('cms', '201', 'e2'));
       }
-      expect(opened, hasLength(4));
+      expect(local, hasLength(2));
+      expect(opened, hasLength(2));
       expect(tester.takeException(), isNull);
     });
   }

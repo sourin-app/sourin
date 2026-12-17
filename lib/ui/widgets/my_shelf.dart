@@ -215,6 +215,7 @@ class MyShelf extends StatefulWidget {
     this.onPlay,
     this.onOpenDetail,
     this.onOpenProgressDetail,
+    this.onOpenLocalHistory,
     this.isTv = false,
     this.onSeeAll,
     this.compact = false,
@@ -235,6 +236,7 @@ class MyShelf extends StatefulWidget {
   /// Opens the same detail route while retaining the clicked history episode.
   final void Function(String provider, String id, String episodeId)?
       onOpenProgressDetail;
+  final ValueChanged<Progress>? onOpenLocalHistory;
 
   final bool isTv;
   final bool compact;
@@ -1252,7 +1254,13 @@ class MyShelfState extends State<MyShelf> {
   // ═══════════════════════════════════════════════════════════════════
 
   void _openCardDetail(_Card card) {
-    final episodeId = card.episodeId;
+    final progress = card.progress;
+    final openLocal = widget.onOpenLocalHistory;
+    if (progress != null && progress.provider == kProgressLocalProvider && openLocal != null) {
+      openLocal(progress);
+      return;
+    }
+    final episodeId = progress?.episodeId;
     final openProgress = widget.onOpenProgressDetail;
     if (_tab == ShelfTab.history && episodeId != null &&
         episodeId.isNotEmpty && openProgress != null) {
@@ -1532,7 +1540,7 @@ class MyShelfState extends State<MyShelf> {
                 pct: p.percent,
                 provider: p.provider,
                 id: p.nativeId,
-                episodeId: p.episodeId,
+                progress: p,
               );
               },
             )
@@ -2154,7 +2162,7 @@ class _Card {
     this.badge,
     this.pct,
     this.unread,
-    this.episodeId,
+    this.progress,
   });
 
   final String title;
@@ -2170,7 +2178,7 @@ class _Card {
   final int? unread;
   final String provider;
   final String id;
-  final String? episodeId;
+  final Progress? progress;
 }
 
 /// 卡片轨道的高度 = 海报 + 文字区预留

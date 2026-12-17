@@ -113,7 +113,7 @@ import 'core/home_failure_retry.dart';
  * 无差别引入 `models.dart` 的全部类型会埋下与页面同名符号冲突的隐患
  * （本项目已因"两套 Material"吃过一次命名冲突的苦）。
  */
-import 'core/models.dart' show Episode, MediaItem, followRemainingByKey;
+import 'core/models.dart' show Episode, MediaItem, Progress, followRemainingByKey;
 import 'core/douban_autoplay_resolver.dart' show DoubanAutoPlayMatch;
 import 'core/home_click_action.dart';
 import 'core/home_mode.dart';
@@ -5168,6 +5168,7 @@ class _ShellPageState extends State<ShellPage>
           onWorkTap: _openHomeWork,
           fetchHeroBackdrop: SourinApi.doubanBackdrop,
           onOpenProgressDetail: _openProgressDetail,
+          onOpenLocalHistory: _openLocalHistory,
           onOpenLive: _openLiveChannel,
           onBrowse: _openBrowse,
           /*
@@ -5382,6 +5383,7 @@ class _ShellPageState extends State<ShellPage>
           },
           onOpenDetail: _openDetail,
           onOpenProgressDetail: _openProgressDetail,
+          onOpenLocalHistory: _openLocalHistory,
         );
       case AppTab.search:
         return SearchPage(
@@ -5579,6 +5581,16 @@ class _ShellPageState extends State<ShellPage>
 
   /// 测试门禁：当前正在解析的条目数（断言被挡下的第二次没有进入解析）
   int get debugResumeResolveInFlightCount => _resumeResolveInFlight.length;
+
+  void _openLocalHistory(Progress progress) {
+    Navigator.of(context).push(_mediaRoute(
+      progress.provider, progress.nativeId,
+      title: progress.title,
+      cover: progress.cover,
+      episodeId: progress.episodeId,
+      episodeTitle: progress.episodeTitle,
+    ));
+  }
 
   void _openProgressDetail(String provider, String id, String episodeId) {
     unawaited(_openDetailResolvingResume(provider, id,

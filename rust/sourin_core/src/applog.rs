@@ -56,21 +56,20 @@ fn ffi_data_dir() -> Option<std::path::PathBuf> {
 }
 
 pub(crate) fn default_data_dir() -> Option<std::path::PathBuf> {
-    if cfg!(target_os = "ios") {
-        return ffi_data_dir();
-    }
-    let appdata = std::env::var("APPDATA").ok();
-    let home = std::env::var("HOME").ok();
-    default_data_dir_with(appdata.as_deref(), home.as_deref(), cfg!(windows))
+    platform_data_dir(std::env::consts::OS, ffi_data_dir)
 }
 
-fn log_data_dir(
+fn platform_data_dir(
     os: &str,
     sandbox_dir: impl FnOnce() -> Option<std::path::PathBuf>,
 ) -> Option<std::path::PathBuf> {
     match os {
         "ios" | "android" => sandbox_dir(),
-        _ => default_data_dir(),
+        _ => {
+            let appdata = std::env::var("APPDATA").ok();
+            let home = std::env::var("HOME").ok();
+            default_data_dir_with(appdata.as_deref(), home.as_deref(), os == "windows")
+        }
     }
 }
 
@@ -101,7 +100,7 @@ pub(crate) fn log_file_path() -> Option<std::path::PathBuf> {
     resolve_log_file_path_with(
         log_file.as_deref(),
         log_dir.as_deref(),
-        || log_data_dir(std::env::consts::OS, ffi_data_dir),
+        default_data_dir,
         in_test_process(),
         &day,
     )
@@ -273,9 +272,10 @@ mod tests {
             ("ios", "container/Library/Application Support"),
             ("android", "/data/user/0/app.sourin.sourin_spike/files"),
         ] {
-            assert_eq!(log_data_dir(os, || None), None);
+            assert_eq!(platform_data_dir(os, || None), None);
             let support = PathBuf::from(dir);
-            let data_dir = || log_data_dir(os, || Some(support.clone()));
+            let data_dir = || platform_data_dir(os, || Some(support.clone()));
+            assert_eq!(data_dir().unwrap().join("exports"), support.join("exports"));
             assert_eq!(
                 resolve_log_file_path_with(None, None, data_dir, false, day),
                 Some(support.join("logs").join("sourin-2026-12-16.log"))

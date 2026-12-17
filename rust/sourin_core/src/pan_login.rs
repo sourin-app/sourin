@@ -246,7 +246,7 @@ fn write_log(msg: &str) {
 ///   ——没有全量，离线分析就是瞎猜。凭据敏感 ⇒ 只落本机 exports（仓库外 +
 ///   .gitignore 双保险），绝不进 git。测试进程不落（保持夹具干净）。
 fn dump_pan_body(kind: &str, body: &str) -> Option<String> {
-    if in_test_process() {
+    if cfg!(target_os = "android") || in_test_process() {
         return None;
     }
     let dir = crate::applog::default_data_dir()?.join("exports");
@@ -267,6 +267,9 @@ fn dump_pan_body(kind: &str, body: &str) -> Option<String> {
 /// ★ 硬规矩：cookie 是登录凭据，**不许进日志**（与 `pan_auth` 只把 cookie 放钥匙串同源）。
 ///   但"有几条键、多少字节"足够判"Set-Cookie 形状对不对"，且不泄密。
 fn cookie_digest(cookie: &str) -> String {
+    if cfg!(target_os = "android") {
+        return hidden_response(cookie);
+    }
     let keys: Vec<&str> = cookie
         .split(';')
         .filter_map(|p| p.split('=').next())
@@ -2414,8 +2417,14 @@ fn account_from_body(body: &str) -> Option<String> {
     None
 }
 
-/// 摘要一行响应（报错时给用户看，不要甩整页 HTML）
-fn tail(s: &str) -> String {
+fn hidden_response(s: &str) -> String {
+    format!("响应内容已隐藏（共 {} 字节）", s.len())
+}
+
+pub(crate) fn tail(s: &str) -> String {
+    if cfg!(target_os = "android") {
+        return hidden_response(s);
+    }
     let t = s.trim();
     let cut = t.char_indices().nth(200).map(|(i, _)| i).unwrap_or(t.len());
     format!("{}…（共 {} 字节）", &t[..cut], t.len())
@@ -2489,9 +2498,8 @@ pub async fn qr_login_poll(kind: PanKind, key: &str) -> Result<PollOutcome, Stri
         if let Some(cred) = &out.credential {
             crate::pan_auth::save(cred)?;
             write_log(&format!(
-                "凭据已落盘 kind={} account={} 摘要={}",
+                "凭据已落盘 kind={} 摘要={}",
                 kind.code(),
-                cred.account,
                 cookie_digest(&cred.cookie)
             ));
         }
@@ -2536,9 +2544,8 @@ pub async fn qr_login_poll(kind: PanKind, key: &str) -> Result<PollOutcome, Stri
     if let Some(cred) = &out.credential {
         crate::pan_auth::save(cred)?;
         write_log(&format!(
-            "凭据已落盘 kind={} account={} 摘要={}",
+            "凭据已落盘 kind={} 摘要={}",
             kind.code(),
-            cred.account,
             cookie_digest(&cred.cookie)
         ));
         // 会话用完即弃（凭据已落盘；再轮询同一 key 没有意义）
@@ -2825,6 +2832,12 @@ mod tests {
         assert_eq!(QrStatus::Confirmed.code(), "confirmed");
         assert_eq!(QrStatus::Expired.code(), "expired");
         assert_eq!(QrStatus::Failed.code(), "failed");
+    }
+
+    #[test]
+    fn android_login_diagnostic_only_shows_length() {
+        let body = r#"{"access_token":"synthetic-marker"}"#;
+        assert_eq!(hidden_response(body), format!("响应内容已隐藏（共 {} 字节）", body.len()));
     }
 
     #[test]
@@ -3901,9 +3914,8 @@ pub fn command_save_credential(
     crate::pan_auth::save(&cred)?;
     // ★ 唯一一行日志：键名 + 总长（cookie_digest 的既有纪律：绝不写值）
     write_log(&format!(
-        "网页登录凭据已落盘 kind={} account={} 摘要={}",
+        "网页登录凭据已落盘 kind={} 摘要={}",
         kind.code(),
-        account,
         cookie_digest(&cookie)
     ));
     Ok(serde_json::json!({ "ok": true, "account": account }))

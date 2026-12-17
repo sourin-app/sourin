@@ -242,6 +242,34 @@ fn decode_bundle(raw: &str) -> Option<ServiceCredMap> {
     Some(map)
 }
 
+fn android_bundle(raw: Result<Option<String>, String>) -> Result<ServiceCredMap, String> {
+    match raw {
+        Ok(None) => Ok(ServiceCredMap::new()),
+        Ok(Some(value)) => decode_bundle(&value).ok_or_else(|| "网盘凭据格式异常，已保留原记录".into()),
+        Err(_) => Err("无法读取网盘凭据，请稍后重试".into()),
+    }
+}
+
+fn service_cache<'a>(
+    cache: &'a mut HashMap<String, ServiceCredMap>,
+    service: &str,
+    backend: &dyn KeyringBackend,
+) -> Result<&'a mut ServiceCredMap, String> {
+    use std::collections::hash_map::Entry;
+    match cache.entry(service.to_owned()) {
+        Entry::Occupied(entry) => Ok(entry.into_mut()),
+        Entry::Vacant(entry) => {
+            // Android 旧版只有进程内凭据，无逐项旧记录。读取失败时禁止将空值写回。
+            let initial = if cfg!(target_os = "android") {
+                android_bundle(backend.get(service, BUNDLE_ENTRY))?
+            } else {
+                init_service_cache(service, backend)
+            };
+            Ok(entry.insert(initial))
+        }
+    }
+}
+
 fn init_service_cache(service: &str, backend: &dyn KeyringBackend) -> ServiceCredMap {
     match backend.get(service, BUNDLE_ENTRY) {
         Ok(Some(raw)) => {
@@ -277,9 +305,7 @@ fn save_with_backend(
     backend: &dyn KeyringBackend,
 ) -> Result<(), String> {
     let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
-    let current = guard
-        .entry(service.to_string())
-        .or_insert_with(|| init_service_cache(service, backend));
+    let current = service_cache(&mut guard, service, backend)?;
 
     let mut next = current.clone();
     if cred.cookie.trim().is_empty() {
@@ -303,9 +329,7 @@ fn load_with_backend(
         return None;
     }
     let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
-    let current = guard
-        .entry(service.to_string())
-        .or_insert_with(|| init_service_cache(service, backend));
+    let current = service_cache(&mut guard, service, backend).ok()?;
     current.get(kind.code()).cloned()
 }
 
@@ -315,9 +339,7 @@ fn clear_with_backend(
     backend: &dyn KeyringBackend,
 ) -> Result<(), String> {
     let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
-    let current = guard
-        .entry(service.to_string())
-        .or_insert_with(|| init_service_cache(service, backend));
+    let current = service_cache(&mut guard, service, backend)?;
 
     let mut next = current.clone();
     next.remove(kind.code());
@@ -718,6 +740,19 @@ mod tests {
 
     fn reset_service_cache(service: &str) {
         cache().lock().unwrap().remove(service);
+    }
+
+    #[test]
+    fn android_bundle_only_initializes_empty_for_missing_entry() {
+        assert!(android_bundle(Ok(None)).unwrap().is_empty());
+        assert!(android_bundle(Ok(Some("{}".into()))).unwrap().is_empty());
+        for invalid in [Err("private-marker".into()), Ok(Some("private-marker".into()))] {
+            assert!(!android_bundle(invalid).unwrap_err().contains("private-marker"));
+        }
+        let mut initial = ServiceCredMap::new();
+        initial.insert("quark", cred(PanKind::Quark, "synthetic-value", None));
+        let bundle = android_bundle(Ok(Some(encode_bundle(&initial).unwrap()))).unwrap();
+        assert_eq!(bundle, initial);
     }
 
     #[test]

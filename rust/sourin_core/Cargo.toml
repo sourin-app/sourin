@@ -184,17 +184,6 @@ chrono = { version = "0.4", features = ["serde"] }
 # 局域网遥控要生成二维码（手机扫码直连，不用手输内网 IP）
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 
-# ★ 凭据安全：系统钥匙串
-#
-# ⚠️ 这是**唯一一个需要平台适配**的依赖：
-# ```text
-# Windows → windows-native（Credential Manager）
-# macOS   → apple-native（Keychain）
-# Android → 没有 android-native feature，
-#           要换成别的实现（见下面 cfg 段）
-# ```
-keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
-
 # ★ JS 插件引擎
 #
 # # 三个 feature 各有原因（原工程的注释记录得很清楚）
@@ -242,6 +231,14 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 # 建了个临时 crate 单独编 armv7，**0.14 通过、0.9 失败** ——
 # 确认是上游修复，不是我们绕过去的。
 rquickjs = { version = "0.14", default-features = false, features = ["bindgen", "futures", "macro", "parallel"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+keyring = { package = "keyring-core", version = "1" }
+android-native-keyring-store = "=2.0.0"
+jni = "0.21"
 
 [dev-dependencies]
 # Drive the actual scheduler clock while retaining real loopback requests.

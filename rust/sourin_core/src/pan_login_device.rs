@@ -419,12 +419,7 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
-/// 摘要一行响应（报错时给用户看，不要甩整页 HTML）
-fn tail(s: &str) -> String {
-    let t = s.trim();
-    let cut = t.char_indices().nth(200).map(|(i, _)| i).unwrap_or(t.len());
-    format!("{}…（共 {} 字节）", &t[..cut], t.len())
-}
+use crate::pan_login::tail;
 
 /// JSON **顶层键名**（逗号分隔；**只键名，不取值**）
 ///

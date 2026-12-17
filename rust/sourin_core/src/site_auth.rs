@@ -259,8 +259,10 @@ pub fn clear(kind: SiteAccountKind) -> Result<(), String> {
     }
 
     let e = entry(kind)?;
-    let _ = e.delete_credential();
-    Ok(())
+    match e.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err("系统钥匙串删除失败，请重试注销".into()),
+    }
 }
 
 /// 探测系统钥匙串是否可用。

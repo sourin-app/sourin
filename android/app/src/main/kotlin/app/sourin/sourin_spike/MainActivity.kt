@@ -78,7 +78,18 @@ class MainActivity : FlutterActivity() {
     /** 记录 Flutter 侧请求的比例，onUserLeaveHint 时复用 */
     private var lastAspectRatio: Rational = Rational(16, 9)
 
+    private external fun initializeKeystore(context: android.content.Context): Boolean
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        val ready = try {
+            System.loadLibrary("sourin_core")
+            initializeKeystore(applicationContext)
+        } catch (_: LinkageError) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+        if (!ready) android.util.Log.w("Sourin", "Android Keystore unavailable")
         super.configureFlutterEngine(flutterEngine)
 
         MethodChannel(

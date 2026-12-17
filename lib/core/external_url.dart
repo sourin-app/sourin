@@ -24,7 +24,9 @@ Uri? parseExternalHttpUrl(String raw) {
 }
 
 WebUri? externalBrowserPluginUrl(Uri uri, {required String operatingSystem}) {
-  return operatingSystem == 'ios' ? WebUri.uri(uri) : null;
+  return operatingSystem == 'ios' || operatingSystem == 'android'
+      ? WebUri.uri(uri)
+      : null;
 }
 
 /// 使用系统默认浏览器打开 HTTP/HTTPS 网址；校验失败或拉起失败时返回 false。
@@ -55,14 +57,6 @@ Future<bool> openExternalUrl(String rawUrl) async {
       ]);
     } else if (Platform.isLinux) {
       result = await Process.run('xdg-open', <String>[target]);
-    } else if (Platform.isAndroid) {
-      result = await Process.run('am', <String>[
-        'start',
-        '-a',
-        'android.intent.action.VIEW',
-        '-d',
-        target,
-      ]);
     } else {
       return false;
     }

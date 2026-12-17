@@ -775,15 +775,17 @@ void main() {
     expect(parseExternalHttpUrl('https://pan.quark.cn/\x00test'), isNull);
   });
 
-  test('iOS 系统浏览器保留网址中的中文路径、编码参数和片段', () {
+  test('手机系统浏览器保留网址中的中文路径、编码参数和片段', () {
     final uri = parseExternalHttpUrl(
       'https://example.org/网盘?next=%2Ffolder%3Fa%3D1%26b%3D2&lang=zh#help',
     )!;
-    final url = externalBrowserPluginUrl(uri, operatingSystem: 'ios');
-    expect(url, isNotNull);
-    expect(url.toString(), uri.toString());
-    expect(url!.queryParameters['next'], '/folder?a=1&b=2');
-    for (final os in ['macos', 'windows', 'linux', 'android']) {
+    for (final os in ['ios', 'android']) {
+      final url = externalBrowserPluginUrl(uri, operatingSystem: os);
+      expect(url, isNotNull);
+      expect(url.toString(), uri.toString());
+      expect(url!.queryParameters['next'], '/folder?a=1&b=2');
+    }
+    for (final os in ['macos', 'windows', 'linux']) {
       expect(externalBrowserPluginUrl(uri, operatingSystem: os), isNull);
     }
   });

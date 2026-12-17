@@ -1081,6 +1081,8 @@ class DetailPage extends StatefulWidget {
   State<DetailPage> createState() => _DetailPageState();
 }
 
+typedef _DownloadContext = (String, String, String, int, List<Episode>, String?);
+
 class _DetailPageState extends State<DetailPage> {
   MediaDetail? _detail;
   bool _loading = true;
@@ -1276,9 +1278,7 @@ class _DetailPageState extends State<DetailPage> {
   // （第一条线路），与 PlayerEpisodePanel 的兜底逐字同源。
   // ```
   //
-  // ⚠️ 只收窄**渲染**：[_episodes] 本身一个字不动 ——
-  //    高亮/滚动（_epKeys 按 id）、_currentEpisodeIndex（episodeIndex 落库
-  //    用的全集下标）、下载全部集这些读数的语义**全部保持原样**。
+  // 下载范围跟随选集网格，物理文件名仍使用完整目录中的下标。
   String? _browsedLineFlag;
   bool _manualSourcePicked = false;
   bool _manualLinePicked = false;
@@ -3010,14 +3010,33 @@ class _DetailPageState extends State<DetailPage> {
   //  ★★★ 2026-10-08（Owner 第 4 条）整片下载
   // ═══════════════════════════════════════════════════════════════════
 
-  /// 下载**当前这一集**（整片）
-  ///
-  /// 「当前」的判据与 [_play] 完全一致：
-  /// `_activeEpisodeId`（播放器在播的 → 用户刚点的 → 上次观看 → 第一集）。
-  /// ★ 用同一个 getter 而不是另写一套 —— 否则会出现
-  ///   「播的是第 5 集、下载的是第 1 集」这种最难查的错位。
-  void _downloadCurrent() {
-    final ep = _episodeById(_activeEpisodeId);
+  _DownloadContext get _downloadContext => (
+    widget.provider,
+    widget.id,
+    _activeSource,
+    _episodeLoadGeneration,
+    _episodes,
+    effectiveFlag(_episodes, _currentLineFlag),
+  );
+
+  bool _canDownload(_DownloadContext snapshot) {
+    if (!mounted) return false;
+    if (!_epsLoading && snapshot == _downloadContext) return true;
+    _flash('播放源或线路已变化，请重新选择下载内容');
+    return false;
+  }
+
+  void _downloadCurrent(
+    _DownloadContext snapshot,
+    List<Episode> line,
+    String? episodeId,
+  ) {
+    if (!_canDownload(snapshot)) return;
+    final ep = line.where((episode) => episode.id == episodeId).singleOrNull;
+    if (episodeId != _activeEpisodeId) {
+      _flash('播放剧集已变化，请重新选择下载内容');
+      return;
+    }
     if (ep == null) {
       _flash('这一集还没有可下载的剧集信息');
       return;
@@ -3025,12 +3044,13 @@ class _DetailPageState extends State<DetailPage> {
     _enqueueOne(ep);
   }
 
-  /// 下载**所有集**（整片，串行队列）
+  /// 下载当前线路的所有集。
   ///
   /// ⚠️ 二次确认**必须**有：一次点下去可能是 24 集 × 几百 MB，
   ///    而它在后台跑、用户看不到成本（流量 + 磁盘）。
-  Future<void> _downloadAll() async {
-    final n = _episodes.length;
+  Future<void> _downloadAll(_DownloadContext snapshot, List<Episode> line) async {
+    if (!_canDownload(snapshot)) return;
+    final n = line.length;
     if (n == 0) {
       _flash('还没有剧集列表');
       return;
@@ -3042,10 +3062,7 @@ class _DetailPageState extends State<DetailPage> {
         //   弹出仍走 showAppDialog（保住 task-104 的 animationStyle 与
         //   3.47 的 DialogRoute 语义 —— 见 app_glass_dialog.dart 文件头）
         title: '下载全部集',
-        content: Text(
-          '将下载全部 $n 集到「视频 / 源影 / ${_detail?.title ?? ''}」，'
-          '一次只下一集（把带宽留给播放），可以随时取消。',
-        ),
+        content: Text('将当前线路的 $n 集加入下载队列，可随时取消。'),
         actions: AppGlassDialogActions(
           onCancel: () => Navigator.of(ctx).pop(false),
           onConfirm: () => Navigator.of(ctx).pop(true),
@@ -3055,9 +3072,9 @@ class _DetailPageState extends State<DetailPage> {
         ),
       ),
     );
-    if (ok != true || !mounted) return;
+    if (ok != true || !_canDownload(snapshot)) return;
     var added = 0;
-    for (final ep in _episodes) {
+    for (final ep in line) {
       if (_enqueueOne(ep, quiet: true)) added++;
     }
     _flash(added == 0 ? '这些剧集都已经在下载队列里了' : '已加入 $added 集到下载队列');
@@ -3103,7 +3120,7 @@ class _DetailPageState extends State<DetailPage> {
     if (!quiet) {
       _flash(
         added
-            ? '已加入下载队列（${_episodes.length > 1 ? '共 ${_episodes.length} 集，' : ''}后台串行下载）'
+            ? '已将本集加入下载队列'
             : '这一集已经在下载队列里了',
       );
     }
@@ -3645,7 +3662,10 @@ class _DetailPageState extends State<DetailPage> {
        * 单线路： 「N 集」（与改前逐字一致 —— 单线路没有"共 M 条"可报）
        * ```
        */
-      final lineN = widget.isLocalFile ? 0 : _lineEpisodes.length;
+      final line = widget.isLocalFile ? const <Episode>[] : _lineEpisodes;
+      final lineN = line.length;
+      final downloadContext = _downloadContext;
+      final currentEpisodeId = _activeEpisodeId;
       final lineM = _lineCount;
       final badge = lineM > 1 ? '本线路 $lineN 集 · 共 $lineM 条线路' : '$lineN 集';
       /*
@@ -3685,8 +3705,8 @@ class _DetailPageState extends State<DetailPage> {
         onToggleFav: _toggleFav,
         onToggleFollow: _toggleFollow,
         onSwitchSource: _openSwitchSource,
-        onDownloadCurrent: _downloadCurrent,
-        onDownloadAll: _downloadAll,
+        onDownloadCurrent: () => _downloadCurrent(downloadContext, line, currentEpisodeId),
+        onDownloadAll: line.isEmpty ? null : () => _downloadAll(downloadContext, line),
       );
     }
 

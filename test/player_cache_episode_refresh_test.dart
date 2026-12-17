@@ -6,6 +6,7 @@ import 'package:sourin_spike/core/disk_cache.dart';
 import 'package:sourin_spike/core/models.dart';
 import 'package:sourin_spike/core/playback_resume.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
+import 'package:sourin_spike/ui/player/playback_attempt_status.dart';
 import 'package:sourin_spike/ui/player_page.dart';
 import 'package:sourin_spike/ui/widgets/line_quality_builder.dart';
 
@@ -122,6 +123,65 @@ void main() {
     expect(resolve([first, second, other]), same(second));
     expect(resolve([other, second, first], title: 'EP02'), same(second));
     expect(resolve([second, other, first], title: '02'), same(second));
+  });
+
+  test('缓存未命中后首份目录仍核对原集，旧连接先失败或后失败均拦截缺集和歧义', () async {
+    final root = await Directory.systemTemp.createTemp('sourin-catalogue-');
+    DiskCache.debugResetForTest(root.path);
+    addTearDown(() async {
+      DiskCache.debugResetForTest();
+      await root.delete(recursive: true);
+    });
+    expect(await PlaybackResumeMetadata.recordIdentity(
+      sourceId: progress.provider, contentId: progress.nativeId,
+      episodeId: oldAddress, lineId: '高清', episodeOrder: 2,
+    ), isTrue);
+    final identity = (await PlaybackResumeMetadata.lookup(
+      sourceId: progress.provider, contentId: progress.nativeId,
+      selectedEpisodeId: oldAddress, progress: [progress],
+    ))!;
+    final attempt = PlaybackAttemptStatus();
+    CachedPlaybackIdentity? awaiting({String provider = 'cms', String id = 'show',
+        String episode = oldAddress, int session = 0}) => cacheIdentityAwaitingCatalogue(
+      identity: identity, provider: provider, contentId: id, episodeId: episode,
+      hasFrame: attempt.hasFrame, session: session,
+    );
+    const missing = [
+      Episode(id: '1', title: '第1集', flag: '高清'),
+      Episode(id: '3', title: '第3集', flag: '高清'),
+      other,
+    ];
+    for (final failedFirst in [false, true]) {
+      final token = attempt.begin(phase: PlaybackAttemptPhase.firstFrame,
+          now: Duration.zero, contextLabel: '第2集');
+      if (failedFirst) attempt.fail(token);
+      final hint = awaiting()!;
+      Episode? target(List<Episode> episodes) => refreshedCacheEpisode(
+        episodeId: hint.episodeId, title: hint.episodeTitle, lineId: hint.lineId,
+        requireUniqueNumber: false, episodes: episodes,
+      );
+      expect(target(missing), isNull);
+      expect(target([...missing, replacement, const Episode(
+        id: 'duplicate', title: 'EP02', flag: '高清',
+      )]), isNull);
+      expect(target([...missing, replacement]), same(replacement));
+      expect(target([...missing, played]), same(played));
+      attempt.cancel();
+      attempt.fail(token);
+      expect(attempt.phase, PlaybackAttemptPhase.cancelled);
+    }
+    expect(awaiting(session: 1), isNull);
+    expect(awaiting(episode: 'other'), isNull);
+    expect(awaiting(id: 'other'), isNull);
+    expect(awaiting(provider: 'other'), isNull);
+    final token = attempt.begin(phase: PlaybackAttemptPhase.firstFrame,
+        now: Duration.zero, contextLabel: '第2集');
+    attempt.firstFrame(token, const Duration(milliseconds: 1));
+    expect(awaiting(), isNull);
+    DiskCache.debugResetForTest();
+    attempt.begin(phase: PlaybackAttemptPhase.resolving,
+        now: Duration.zero, contextLabel: '第2集');
+    expect(awaiting(), isNull);
   });
 
   test('历史入口换址，画质排序前后均自动续播高清第2集并恢复旧进度', () async {

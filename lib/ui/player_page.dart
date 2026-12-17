@@ -863,6 +863,21 @@ Episode? refreshedCacheEpisode({
 }
 
 @visibleForTesting
+CachedPlaybackIdentity? cacheIdentityAwaitingCatalogue({
+  required CachedPlaybackIdentity? identity,
+  required String provider,
+  required String contentId,
+  required String? episodeId,
+  required bool hasFrame,
+  required int session,
+}) {
+  if (identity == null || hasFrame || session != 0 ||
+      identity.episodeId != episodeId ||
+      !identity.matches(sourceId: provider, contentId: contentId)) return null;
+  return identity;
+}
+
+@visibleForTesting
 Episode? automaticHistoryReplacement({
   required CachedPlaybackIdentity? identity,
   required Episode? replacement,
@@ -5733,7 +5748,9 @@ class _PlayerPageState extends State<PlayerPage>
       unawaited(_bootLocalFile());
     } else {
       // ← 原来那行（现在是 else 分支）——**逐字节不变**
-      WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_cacheEpisodeUpdated) unawaited(_load());
+      });
     }
 
     /*
@@ -8032,7 +8049,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// 返回 `true` = 这条错误来自"已有画面之后的抖动"（走非阻断横幅）。
   bool _handleStreamError(String e) {
     final had = _sawFirstFrame;
-    if (_attempt.timeout != null ||
+    if (_cacheEpisodeUpdated || _attempt.timeout != null ||
         _playClosed ||
         AppPlayer.lifecycle.isClosing ||
         _resumeFailureAttempt == _attempt.token ||
@@ -8457,7 +8474,7 @@ class _PlayerPageState extends State<PlayerPage>
     _pendingCachePlayback = null;
   }
 
-  void _cancelCacheOwner(_CachePlaybackOwner owner, {Episode? replacement}) {
+  void _cancelCacheOwner(_CachePlaybackOwner owner) {
     final ownsPending = identical(_pendingCachePlayback, owner);
     final ownsAttempt = !owner.openCompleted && _isCurrentPlayResolve(owner.generation) &&
         owner.session == _playSessionGen && owner.attemptToken == _attempt.token;
@@ -8466,7 +8483,12 @@ class _PlayerPageState extends State<PlayerPage>
       if (ownsPending) _pendingCachePlayback = null;
       return;
     }
-    // Retire only the still-pending cache request; a completed open is excluded.
+    _replaceCachedEpisode(owner.initialIdentity, owner.lineId, null);
+  }
+
+  void _replaceCachedEpisode(CachedPlaybackIdentity? identity, String lineId,
+      Episode? replacement) {
+    if (_nativeOpenAttempt == _attempt.token) _stopPlaybackBeforeSwitch();
     _playGeneration = ++_globalPlayGeneration;
     _advancePlaySession();
     _candidateOpenGeneration++;
@@ -8476,17 +8498,18 @@ class _PlayerPageState extends State<PlayerPage>
     _cancelAttempt();
     _clearInitialCachedIdentity();
     final resumeTarget = automaticHistoryReplacement(
-      identity: owner.initialIdentity,
+      identity: identity,
       replacement: replacement,
     );
     _attemptRetry = replacement != null && resumeTarget == null
-        ? () => _retryUpdatedEpisode(owner, replacement)
+        ? () => _retryUpdatedEpisode(identity, lineId, replacement)
         : null;
     _progressTimer?.cancel();
     _progressTimer = null;
     _attemptView.value++;
     setState(() {
-      _loading = resumeTarget != null;
+      _neutralizeErrorState(loading: resumeTarget != null);
+      _attempt.contextLabel = _attemptContext;
       _current = null;
       _streams = [];
       _error = switch ((replacement, resumeTarget)) {
@@ -8495,39 +8518,40 @@ class _PlayerPageState extends State<PlayerPage>
         _ => null,
       };
       _errorKind = replacement == null ? 'episode_selection_required' : null;
-      if (replacement == null || owner.initialIdentity != null) _pendingSeek = null;
-      _errorLoginKind = null;
+      if (replacement == null || identity != null) _pendingSeek = null;
     });
-    if (resumeTarget != null) unawaited(_retryUpdatedEpisode(owner, resumeTarget));
+    if (resumeTarget != null) {
+      unawaited(_retryUpdatedEpisode(identity, lineId, resumeTarget));
+    }
   }
 
   static const _episodeSelectionMessage = '无法确认原线路上的剧集，请重新选集。';
 
-  Future<void> _retryUpdatedEpisode(_CachePlaybackOwner owner, Episode target) async {
+  Future<void> _retryUpdatedEpisode(CachedPlaybackIdentity? identity, String lineId,
+      Episode target) async {
     final session = _playSessionGen;
     final token = _attempt.token;
     final switching = _rewatchToken;
     bool matches() => mounted && !_playClosed && session == _playSessionGen &&
         switching == _rewatchToken && token == _attempt.token &&
-        _provider == owner.sourceId && !_needsEpisodeSelection &&
-        _contentId == owner.contentId && _selectedFlag == owner.lineId &&
+        !_needsEpisodeSelection && _selectedFlag == lineId &&
+        (identity == null || (identity.sourceId == _provider && identity.contentId == _contentId)) &&
         currentEpisodeId == target.id &&
-        refreshedCacheEpisode(episodeId: owner.episodeId,
+        refreshedCacheEpisode(episodeId: target.id,
             requireUniqueNumber: true,
-            title: target.title, lineId: owner.lineId,
+            title: target.title, lineId: lineId,
             episodes: _episodes)?.id == target.id;
     if (!matches()) return;
-    final identity = owner.initialIdentity;
-    if (identity != null && identity.isCurrent) {
+    if (identity != null) {
       try {
         final previous = await _progressForEpisode(
-          owner.sourceId, owner.contentId, owner.episodeId,
+          identity.sourceId, identity.contentId, identity.episodeId,
         );
         if (!matches()) return;
         if (identity.isCurrent) {
           _pendingSeek = refreshedCachePosition(
-            progress: previous, provider: owner.sourceId,
-            contentId: owner.contentId, episodeId: owner.episodeId, target: target,
+            progress: previous, provider: identity.sourceId,
+            contentId: identity.contentId, episodeId: identity.episodeId, target: target,
           );
           _resumedThisSession = _pendingSeek != null;
         }
@@ -15848,6 +15872,7 @@ class _PlayerPageState extends State<PlayerPage>
   ///   无害时刻白重启一次流（正是 `updateDisplayTitle` 那条注释记录的教训）。
   @override
   void updateEpisodes(List<Episode> episodes) {
+    if (episodes.isEmpty || !mounted || _playClosed || AppPlayer.lifecycle.isClosing) return;
     final selectedSource = _sourceCode;
     final selectedEpisode = currentEpisodeId;
     final pendingCache = _pendingCachePlayback;
@@ -15864,8 +15889,6 @@ class _PlayerPageState extends State<PlayerPage>
       // media as an episode at the same array index in another source.
       return;
     }
-    _clearInitialCachedIdentity();
-    if (episodes.isEmpty) return;
     final same =
         _episodes.length == episodes.length &&
         Iterable<int>.generate(_episodes.length).every(
@@ -15878,18 +15901,28 @@ class _PlayerPageState extends State<PlayerPage>
 
     final previousId = currentEpisodeId;
     final previousTitle = _currentEpisodeTitle ?? _unlistedEpisodeTitle;
-    // A cache request may precede the first catalogue. Its index has no meaning.
-    if (pendingCacheNeedsCatalogue || _cacheEpisodeUpdated) {
-      final line = pendingCacheNeedsCatalogue ? pendingCache.lineId : _selectedFlag;
+    // A cache miss, retry or native open can release the request before the first catalogue.
+    final initial = _episodes.isEmpty && !_isLive && widget.localPath == null &&
+            widget.pushedStream == null
+        ? cacheIdentityAwaitingCatalogue(
+            identity: widget.initialCachedIdentity,
+            provider: _provider, contentId: _contentId, episodeId: previousId,
+            hasFrame: _sawFirstFrame || _attempt.hasFrame, session: _playSessionGen,
+          )
+        : null;
+    _clearInitialCachedIdentity();
+    final checkingCache = pendingCacheNeedsCatalogue || initial != null;
+    if (checkingCache || _cacheEpisodeUpdated) {
+      final line = pendingCacheNeedsCatalogue ? pendingCache.lineId : initial?.lineId ?? _selectedFlag;
       final target = refreshedCacheEpisode(
         episodeId: previousId ?? '',
-        requireUniqueNumber: !pendingCacheNeedsCatalogue,
-        title: previousTitle,
+        requireUniqueNumber: !checkingCache,
+        title: initial?.episodeTitle ?? previousTitle,
         lineId: line ?? '',
         episodes: episodes,
       );
       final retained = target != null && target.id == previousId;
-      final selected = pendingCacheNeedsCatalogue || retained ? target : null;
+      final selected = checkingCache || retained ? target : null;
       setState(() {
         _episodes = episodes;
         _unlistedEpisodeId = null;
@@ -15898,7 +15931,7 @@ class _PlayerPageState extends State<PlayerPage>
         _selectedFlag = line;
         _syncSelectedFlag();
         if (!retained) _sourceCode = _selectedFlag;
-        if (!pendingCacheNeedsCatalogue && !retained) {
+        if (!checkingCache && !retained) {
           _loading = false;
           _error = _episodeSelectionMessage;
           _errorKind = 'episode_selection_required';
@@ -15906,8 +15939,8 @@ class _PlayerPageState extends State<PlayerPage>
           _pendingSeek = null;
         }
       });
-      if (pendingCacheNeedsCatalogue && !retained) {
-        _cancelCacheOwner(pendingCache, replacement: selected);
+      if (checkingCache && !retained) {
+        _replaceCachedEpisode(initial ?? pendingCache?.initialIdentity, line!, selected);
       }
       _reportEpisodeChanged();
       if (selected != null && biliAutoUpdateEnabled()) unawaited(_biliAutoRefresh());

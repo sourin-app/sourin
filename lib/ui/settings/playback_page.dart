@@ -211,6 +211,9 @@ class PlaybackSettingsPage extends StatefulWidget {
 }
 
 class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
+  bool get _isAndroid => defaultTargetPlatform == TargetPlatform.android;
+  bool get _isIOS => defaultTargetPlatform == TargetPlatform.iOS;
+
   int _concurrency = ClipDownloader.concurrency;
   int _cacheLimit = ClipDownloader.cacheLimitMb;
 
@@ -279,7 +282,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
   /// ⇒ 界面显示的就是文件真的会落到的地方）
   Future<String?> _refreshDownloadDir() async {
     try {
-      final dir = await DownloadDir.root();
+      final dir = await (_isAndroid ? DownloadDir.androidRoot() : DownloadDir.root());
       if (!mounted) return null;
       setState(() {
         _dlDir = dir;
@@ -712,7 +715,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
            * 这一段如果只写"并发生效了"用户没法验证 ——
            * 必须告诉他从哪点能触发下载，否则这个滑杆看起来就是死的。
            */
-          Platform.isAndroid || Platform.isIOS
+          _isAndroid || _isIOS
               ? '片段缓存使用上面的并发上限。整片下载单独设置，按作品分文件夹保存。'
               : '片段缓存入口：播放页 → 播放设置（齿轮）→ 「下载本集到缓存」。'
                     '那里用的就是上面这个上限。\n\n'
@@ -730,9 +733,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
 
   // ── ★★★ 2026-10-09（Owner 第 20 条）整片下载：目录 + 并发 ─────────────────
   Widget _queueBlock(ColorScheme colors) {
-    final isIOS = defaultTargetPlatform == TargetPlatform.iOS;
-    final isAndroid = defaultTargetPlatform == TargetPlatform.android;
-    final unavailable = isIOS
+    final unavailable = _isIOS
         ? '下载目录不可用，请检查存储空间'
         : '暂无可写目录，请检查存储空间或更改目录';
     return SettingsBlock(
@@ -746,9 +747,9 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
       ),
       children: [
         Text(
-          isIOS
+          _isIOS
               ? '清理片段缓存不会删除整片下载。'
-              : isAndroid
+              : _isAndroid
                   ? '清理片段缓存不会删除整片下载。更改目录仅影响新下载的文件。'
                   : '「下载」按钮（详情页头部 / 每一集）落在哪个目录、同时下几集。'
                     '与上面「片段下载并发」是「两笔账」：片段进缓存会被自动淘汰，'
@@ -814,11 +815,11 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
           label: '下载目录',
           value: _dlDirUnavailable ? unavailable : _dlDir,
         ),
-        if (!isIOS || DownloadDir.hasConfiguredDir) ...[
+        if (!_isIOS || DownloadDir.hasConfiguredDir) ...[
           const SizedBox(height: Sp.x2),
           Row(
             children: [
-              if (!isIOS) ...[
+              if (!_isIOS) ...[
                 ui.OutlinedButton.icon(
                   onPressed: _pickDownloadDir,
                   icon: const Icon(AppIcons.folder_open, size: 18),
@@ -830,7 +831,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
                 onPressed: _resetDownloadDir,
                 child: const Text('恢复默认'),
               ),
-              if (!isIOS && !isAndroid) ...[
+              if (!_isIOS && !_isAndroid) ...[
                 const Spacer(),
                 ui.TextButton.icon(
                   onPressed: _dlDir.isEmpty ? null : () => DownloadDir.open(_dlDir),
@@ -842,7 +843,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
           ),
         ],
         const SizedBox(height: Sp.x2),
-        if (isAndroid || isIOS) ...[
+        if (_isAndroid || _isIOS) ...[
           const SettingsInfoRow(label: '默认目录', value: '应用私有目录，卸载应用时会一并删除'),
           if (_dlDir.isNotEmpty &&
               DownloadDir.hasConfiguredDir &&
@@ -858,11 +859,11 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
   Future<void> _pickDownloadDir() async {
     try {
       final picked = await getDirectoryPath(
-        initialDirectory: Platform.isAndroid || _dlDir.isEmpty ? null : _dlDir,
+        initialDirectory: _isAndroid || _dlDir.isEmpty ? null : _dlDir,
         confirmButtonText: '选这里',
       );
       if (picked == null) return;
-      if (Platform.isAndroid) {
+      if (_isAndroid) {
         if (await DownloadDir.trySetAndroidDirectory(picked)) {
           if (!mounted) return;
           setState(() {
@@ -881,12 +882,12 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
       if (dir == null) return;
       _flash(dir == picked ? '下载目录已改为 $dir' : '这个目录用不了（$picked），已回到默认：$dir');
     } catch (e) {
-      _flash(Platform.isAndroid ? '无法选择该目录，请改选本机目录' : '改目录失败：$e');
+      _flash(_isAndroid ? '无法选择该目录，请改选本机目录' : '改目录失败：$e');
     }
   }
 
   Future<void> _resetDownloadDir() async {
-    if (Platform.isAndroid) {
+    if (_isAndroid) {
       final reset = await DownloadDir.trySetAndroidDirectory(null);
       await _refreshDownloadDir();
       _flash(reset ? '已恢复默认下载设置' : '默认目录不可写，未更改下载设置');

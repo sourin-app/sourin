@@ -171,7 +171,7 @@ class DownloadDir {
       return true;
     }
     final pending = _probes[path];
-    if (pending != null) return pending;
+    if (!refresh && pending != null) return pending;
     final check = _checkDirectory(dir);
     _probes[path] = check;
     try {

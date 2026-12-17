@@ -52,6 +52,7 @@ void main() {
       DownloadDir.setConfiguredDir('${blocked.path}/旧目录');
       await showSettings(tester);
       await expectDirectory(tester, '下载目录不可用，请检查存储空间');
+      expect(find.textContaining('片段缓存使用上面的并发上限'), findsOneWidget);
       expect(find.text('改目录'), findsNothing);
       expect(find.text('打开'), findsNothing);
       await blocked.delete();
@@ -69,9 +70,27 @@ void main() {
     await tester.runAsync(() async {
       await showSettings(tester);
       await expectDirectory(tester, '${sandbox.path}/downloads');
+      expect(find.textContaining('片段缓存使用上面的并发上限'), findsOneWidget);
       expect(find.text('改目录'), findsOneWidget);
       expect(find.text('恢复默认'), findsOneWidget);
       expect(find.text('打开'), findsNothing);
+    });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Android 默认目录被文件占用时恢复默认保留原目录', (tester) async {
+    await tester.runAsync(() async {
+      final chosen = await sandbox.createTemp('自选目录');
+      final blocked = File('${sandbox.path}/downloads');
+      await blocked.writeAsString('占位');
+      DownloadDir.setConfiguredDir(chosen.path);
+      await showSettings(tester);
+      await expectDirectory(tester, chosen.path);
+      final reset = find.text('恢复默认');
+      await tester.ensureVisible(reset);
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      expect(DownloadDir.configuredDir, chosen.path);
+      expect(await blocked.readAsString(), '占位');
     });
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 }

@@ -1,9 +1,39 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sourin_spike/core/clip_download.dart';
 import 'package:sourin_spike/core/download_dir.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
+
+final class _ProbeCounter extends IOOverrides {
+  _ProbeCounter(this.directory);
+
+  final String directory;
+  final _ready = Completer<void>();
+  int _stats = 0;
+  int writes = 0;
+
+  @override
+  Future<FileStat> stat(String path) async {
+    final result = await super.stat(path);
+    if (path == directory) {
+      if (++_stats == 2) _ready.complete();
+      await _ready.future.timeout(const Duration(seconds: 5));
+    }
+    return result;
+  }
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    if (file.parent.parent.path == directory &&
+        path.endsWith('${Platform.pathSeparator}probe.mp4')) {
+      writes++;
+    }
+    return file;
+  }
+}
 
 void main() {
   late Directory sandbox;
@@ -41,6 +71,27 @@ void main() {
     expect(roots, everyElement(chosen.path));
     expect(await existing.readAsBytes(), [1, 2, 3]);
     expect(await chosen.list().map((e) => e.path).toList(), [existing.path]);
+  });
+
+  test('Android 主动刷新独立探测，普通并发读取合并探测', () async {
+    final refresh = _ProbeCounter(chosen.path);
+    final saved = await IOOverrides.runWithIOOverrides(
+      () => Future.wait(List.generate(
+        2, (_) => DownloadDir.trySetAndroidDirectory(chosen.path),
+      )),
+      refresh,
+    );
+    expect(saved, [true, true]);
+    expect(refresh.writes, 2);
+
+    final reads = _ProbeCounter(chosen.path);
+    final roots = await IOOverrides.runWithIOOverrides(
+      () => Future.wait(List.generate(2, (_) => DownloadDir.androidRoot())),
+      reads,
+    );
+    expect(roots, [chosen.path, chosen.path]);
+    expect(reads.writes, 1);
+    expect(await chosen.list().toList(), isEmpty);
   });
 
   test('Android 无效选择保留原有目录，不创建缺失路径或覆盖文件', () async {

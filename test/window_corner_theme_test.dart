@@ -65,6 +65,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/theme/miuix_palette.dart';
 import 'package:sourin_spike/ui/widgets/window_frame.dart';
 
 void main() {
@@ -132,10 +133,10 @@ void main() {
         reason: '深/浅两套地板色必须不同，否则四角无法跟随主题',
       );
 
-      // 深色地板 = forui neutral.dark 的 background（#0A0A0A）
-      expect(dark, const Color(0xFF0A0A0A));
-      // 浅色地板 = 原版 --bg-base（#EEF0F6），不是 forui 的纯白
-      expect(light, const Color(0xFFEEF0F6));
+      expect(dark, miuixThemeData(Brightness.dark).colors.background);
+      expect(light, miuixThemeData(Brightness.light).colors.background);
+      expect(dark.computeLuminance(), lessThan(0.1));
+      expect(light.computeLuminance(), greaterThan(0.8));
     });
 
     testWidgets('backdrop 与内容底色同源时，圆角内外是同一个色系', (tester) async {

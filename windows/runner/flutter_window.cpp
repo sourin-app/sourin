@@ -48,6 +48,8 @@ bool FlutterWindow::OnCreate() {
         if (call.method_name() == "showInactive") {
           Show(); // ShowWindow returns prior visibility; false is not failure.
           result->Success();
+        } else if (call.method_name() == "windowCornerMode") {
+          result->Success(flutter::EncodableValue(std::string(WindowCornerMode())));
         } else {
           result->NotImplemented();
         }

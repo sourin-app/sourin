@@ -99,7 +99,9 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart' show Theme;
 import 'package:window_manager/window_manager.dart';
 
 import '../../core/window_bounds.dart';
@@ -362,6 +364,41 @@ class WindowFrame extends StatefulWidget {
   State<WindowFrame> createState() => _WindowFrameState();
 }
 
+class NativeWindowSurface extends StatelessWidget {
+  const NativeWindowSurface({
+    super.key,
+    required this.region,
+    required this.fullscreen,
+    required this.child,
+  });
+
+  final bool region;
+  final bool fullscreen;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    // Keep the same child element when the window fills or leaves a monitor.
+    final outline = region && !fullscreen;
+    return DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: outline
+          ? BoxDecoration(
+              borderRadius: BorderRadius.circular(kWindowCornerRadius),
+              border: Border.all(
+                width: 1 / MediaQuery.devicePixelRatioOf(context),
+                color: Theme.of(context)
+                    .colorScheme
+                    .outlineVariant
+                    .withValues(alpha: 0.35),
+              ),
+            )
+          : const BoxDecoration(),
+      child: child,
+    );
+  }
+}
+
 class _WindowFrameState extends State<WindowFrame> with WindowListener {
   /// 已经推给操作系统的窗口背景色（`null` = 还没推过）
   static Color? _pushedBg;
@@ -405,11 +442,27 @@ class _WindowFrameState extends State<WindowFrame> with WindowListener {
   ///   那么"放大状态下首次 build"会先按 `false` 画一次圆角/垫色，
   ///   等异步查询返回才纠正 ⇒ **用户会看到一帧白角闪烁**。
   bool? _filled;
+  String _cornerMode = Platform.isWindows ? 'dwm' : 'legacy';
+
+  Future<void> _readCornerMode() async {
+    const channel = MethodChannel('sourin/window_startup');
+    String? mode;
+    try {
+      mode = await channel.invokeMethod<String>('windowCornerMode');
+    } on MissingPluginException {
+      mode = 'legacy';
+    } on PlatformException {
+      mode = 'legacy';
+    }
+    if (!mounted || mode == _cornerMode) return;
+    setState(() => _cornerMode = mode == 'region' ? 'region' : 'legacy');
+  }
 
   @override
   void initState() {
     super.initState();
     if (!usesCustomWindowFrameForPlatform()) return;
+    if (Platform.isWindows) unawaited(_readCornerMode());
     _syncWindowBackground();
     // ★ 订阅结构性事件（同时覆盖 放大/还原 与 全屏/退出全屏）
     windowManager.addListener(this);
@@ -750,6 +803,13 @@ class _WindowFrameState extends State<WindowFrame> with WindowListener {
     WindowFrame.debugBuildCount++;
     if (WindowFrame.debugBuildCount <= 60) {
       debugPrint('[WINDOWFRAME#${WindowFrame.debugBuildCount}] $diag');
+    }
+    if (_cornerMode != 'legacy') {
+      return NativeWindowSurface(
+        region: _cornerMode == 'region',
+        fullscreen: fullscreen,
+        child: widget.child,
+      );
     }
     if (fullscreen) {
       return widget.child;

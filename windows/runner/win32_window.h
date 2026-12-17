@@ -49,6 +49,7 @@ class Win32Window {
   // Returns the backing Window handle to enable clients to set icon and other
   // window properties. Returns nullptr if the window has been destroyed.
   HWND GetHandle();
+  const char* WindowCornerMode() const;
 
   // If true, closing this window will quit the application.
   void SetQuitOnClose(bool quit_on_close);
@@ -90,6 +91,12 @@ class Win32Window {
 
   // Update the window frame's theme to match the system theme.
   static void UpdateTheme(HWND const window);
+  void ApplyWindowAlpha(HWND window, bool frame_changed = false);
+  bool TryApplyDwmRoundedCorners(HWND window, bool rounded, bool frame_changed);
+
+  enum class CornerMode { kUnresolved, kDwm, kRegion, kLegacy };
+  CornerMode corner_mode_ = CornerMode::kUnresolved;
+  bool dwm_rounded_ = false;
 
   bool quit_on_close_ = false;
 

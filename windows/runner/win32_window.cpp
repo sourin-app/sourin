@@ -5,6 +5,7 @@
 #include <imm.h>       // ★ IME：ImmGetContext/ImmAssociateContext（见 MaybeSubclassChild）
 #include <windowsx.h>  // GET_X_LPARAM / GET_Y_LPARAM（WM_NCHITTEST 用）
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 
@@ -1593,7 +1594,9 @@ bool ClearRoundedRegionIfAny(HWND window) {
   if (r != SIMPLEREGION && r != COMPLEXREGION) {
     return false;  // NULLREGION / ERROR ⇒ 本来就没有可清的 region
   }
-  ::SetWindowRgn(window, nullptr, TRUE);
+  if (::SetWindowRgn(window, nullptr, TRUE) == 0) {
+    return false;
+  }
   /*
    * ★ 缓存置为无效 —— region 现在是"没有"，不能让它看起来像"已设好"。
    *   见文件作用域那段注释（否则切回窗口态时圆角会永久丢失）。
@@ -1657,7 +1660,7 @@ void ApplyRoundedRegion(HWND window) {
 
   const double scale = GetWindowScale(window);
   // CreateRoundRectRgn 的椭圆宽高是"**直径**"，所以要乘 2
-  const int diameter = static_cast<int>(g_corner_radius * scale * 2.0);
+  const int diameter = static_cast<int>(std::lround(g_corner_radius * scale * 2.0));
 
   /*
    * ═══════════════════════════════════════════════════════════════════════
@@ -1734,6 +1737,56 @@ void ApplyRoundedRegion(HWND window) {
   g_region_cache_diameter = diameter;
 }
 
+bool UseDefaultCorners() {
+  for (const char* name : {"SOURIN_WIN_ALPHA", "SOURIN_WIN_ALPHA_RADIUS",
+                           "SOURIN_WIN_NCRENDERING", "SOURIN_WIN_SHADOW",
+                           "SOURIN_WIN_SHADOW_LEGACY", "SOURIN_WIN_SHADOW_FAST",
+                           "SOURIN_WIN_NOSHADOW", "SOURIN_WIN_FRAMELESS",
+                           "SOURIN_WIN_DROP_THICKFRAME"}) {
+    if (::GetEnvironmentVariableA(name, nullptr, 0) > 0) return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+const char* Win32Window::WindowCornerMode() const {
+  if (corner_mode_ == CornerMode::kDwm) return "dwm";
+  if (corner_mode_ == CornerMode::kRegion) return "region";
+  return "legacy";
+}
+
+bool Win32Window::TryApplyDwmRoundedCorners(HWND window, bool rounded,
+                                            bool frame_changed) {
+  if (corner_mode_ == CornerMode::kRegion || corner_mode_ == CornerMode::kLegacy) {
+    return false;
+  }
+  if (corner_mode_ == CornerMode::kDwm && dwm_rounded_ == rounded &&
+      !frame_changed) {
+    return true;
+  }
+  // Use the documented ABI even when building with a pre-Windows 11 SDK.
+  constexpr DWORD kWindowCornerPreference = 33;
+  constexpr DWORD kDoNotRound = 1;
+  constexpr DWORD kRound = 2;
+  const DWORD pref = rounded ? kRound : kDoNotRound;
+  const HRESULT hr = ::DwmSetWindowAttribute(window, kWindowCornerPreference,
+                                              &pref, sizeof(pref));
+  if (corner_mode_ == CornerMode::kUnresolved) {
+    corner_mode_ = SUCCEEDED(hr) ? CornerMode::kDwm : CornerMode::kRegion;
+    ::printf("[CORNER] mode=%s rounded=%d hr=0x%lX\n",
+             SUCCEEDED(hr) ? "dwm_native" : "region", rounded ? 1 : 0,
+             static_cast<unsigned long>(hr));
+  }
+  // Keep ownership stable for this HWND if composition is briefly unavailable.
+  if (FAILED(hr)) return corner_mode_ == CornerMode::kDwm;
+  ClearRoundedRegionIfAny(window);
+  const MARGINS margins = {0, 0, 0, rounded ? 1 : 0};
+  ::DwmExtendFrameIntoClientArea(window, &margins);
+  dwm_rounded_ = rounded;
+  return true;
+}
+
 /// 按当前方案给窗口应用"透明/圆角"
 ///
 /// ⚠️ 会被调用多次（首次创建 + 之后每次尺寸/激活变化）——
@@ -1746,7 +1799,7 @@ void ApplyRoundedRegion(HWND window) {
 /// `kBlurFrame` 会调 `DwmExtendFrameIntoClientArea` —— 它自己就会触发
 /// `WM_WINDOWPOSCHANGED`，而我们在那个消息里又调本函数 → **无限递归**。
 /// 用 `g_applying` 挡住重入（只挡嵌套，不挡后续的正常调用）。
-void ApplyWindowAlpha(HWND window) {
+void Win32Window::ApplyWindowAlpha(HWND window, bool frame_changed) {
   static bool g_applying = false;
   if (g_applying) {
     return;
@@ -1779,7 +1832,10 @@ void ApplyWindowAlpha(HWND window) {
       hr_frame = ApplyExtendFrameGlass(window);
       break;
     case AlphaMode::kRegion:
-      ApplyRoundedRegion(window);
+      if (!TryApplyDwmRoundedCorners(window, !IsFilledOnMonitor(window),
+                                     frame_changed || style_changed)) {
+        ApplyRoundedRegion(window);
+      }
       break;
     case AlphaMode::kColorKey:
       ApplyColorKey(window);
@@ -1846,7 +1902,7 @@ void ApplyWindowAlpha(HWND window) {
       case AlphaMode::kNone:      mode_name = "none";      break;
       case AlphaMode::kBlur:      mode_name = "blur";      break;
       case AlphaMode::kBlurFrame: mode_name = "blurframe"; break;
-      case AlphaMode::kRegion:    mode_name = "region";    break;
+      case AlphaMode::kRegion:    mode_name = WindowCornerMode(); break;
       case AlphaMode::kColorKey:  mode_name = "colorkey";  break;
       case AlphaMode::kComposition: mode_name = "composition"; break;
       case AlphaMode::kCompositionBlur: mode_name = "compositionblur"; break;
@@ -1871,6 +1927,8 @@ void ApplyWindowAlpha(HWND window) {
 
   g_applying = false;
 }
+
+namespace {
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
@@ -2435,6 +2493,8 @@ bool Win32Window::Create(const std::wstring& title,
                          const Size& size) {
   Destroy();
   startup_show_completed_ = false;
+  InvalidateRegionCache();
+  corner_mode_ = UseDefaultCorners() ? CornerMode::kUnresolved : CornerMode::kLegacy;
 
   const wchar_t* window_class =
       WindowClassRegistrar::GetInstance()->GetWindowClass();
@@ -2634,7 +2694,9 @@ bool Win32Window::Create(const std::wstring& title,
    * ⚠️ 失败不抛：阴影是"锦上添花"，不该让主窗口画不出来。
    * ⚠️ `SOURIN_WIN_SHADOW=0` 可关（A/B 对照用）。
    */
-  sourin::WindowShadow::Instance().Attach(window);
+  if (corner_mode_ != CornerMode::kDwm) {
+    sourin::WindowShadow::Instance().Attach(window);
+  }
 
   return OnCreate();
 }
@@ -3500,7 +3562,7 @@ Win32Window::MessageHandler(HWND hwnd,
      * 此时窗口四角会回到"黑角"。重新应用一次，让它恢复时立刻生效。
      */
     case WM_DWMCOMPOSITIONCHANGED:
-      ApplyWindowAlpha(hwnd);
+      ApplyWindowAlpha(hwnd, true);
       return 0;
 
     /*
@@ -3595,7 +3657,7 @@ Win32Window::MessageHandler(HWND hwnd,
         }
         next.right = next.left + pos->cx;
         next.bottom = next.top + pos->cy;
-        if (WillFillOnMonitor(hwnd, next)) {
+        if (corner_mode_ != CornerMode::kDwm && WillFillOnMonitor(hwnd, next)) {
           in_preclear = true;
           if (ClearRoundedRegionIfAny(hwnd)) {
             ::printf(
@@ -3627,7 +3689,8 @@ Win32Window::MessageHandler(HWND hwnd,
      *      WM_SIZE 可能被 SWP_NOSIZE 吃掉）。
      */
     case WM_WINDOWPOSCHANGED:
-      ApplyWindowAlpha(hwnd);
+      ApplyWindowAlpha(hwnd, lparam != 0 &&
+          (reinterpret_cast<const WINDOWPOS*>(lparam)->flags & SWP_FRAMECHANGED) != 0);
       /*
        * ═══════════════════════════════════════════════════════════════════
        * ★★★ 投影跟随（这是"阴影是静态的"那句话的落点）

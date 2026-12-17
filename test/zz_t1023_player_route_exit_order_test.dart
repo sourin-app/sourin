@@ -2,11 +2,22 @@
 library;
 
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:sourin_spike/ui/player_page.dart';
 import 'package:sourin_spike/ui/remote_bridge.dart';
+
+Future<void> _waitForFixtureError(WidgetTester tester) async {
+  final elapsed = Stopwatch()..start();
+  while (debugPlayerErrorForProbe() == null &&
+      elapsed.elapsed < const Duration(seconds: 5)) {
+    await tester.runAsync(() => Future<void>(() {}));
+    await tester.pump();
+  }
+  expect(debugPlayerErrorForProbe(), isNotNull);
+}
 
 void main() {
   setUpAll(() {
@@ -19,12 +30,13 @@ void main() {
   setUp(() => RemoteBridge.instance.stop());
   tearDown(() => RemoteBridge.instance.stop());
 
-  for (final (platform, tv) in [
-    (TargetPlatform.android, false),
-    (TargetPlatform.android, true),
-    (TargetPlatform.iOS, false),
+  for (final (platform, tv, viaKey) in [
+    (TargetPlatform.android, false, false),
+    (TargetPlatform.android, false, true),
+    (TargetPlatform.android, true, false),
+    (TargetPlatform.iOS, false, false),
   ]) {
-    testWidgets('failed line system back: $platform tv=$tv', (t) async {
+    testWidgets('failed line ${viaKey ? "goBack key" : "system back"}: $platform tv=$tv', (t) async {
       final navigator = GlobalKey<NavigatorState>();
       await t.pumpWidget(MaterialApp(
         navigatorKey: navigator,
@@ -44,24 +56,34 @@ void main() {
       navigator.currentState!.push<bool>(route);
       await t.pump();
       await t.pump(const Duration(milliseconds: 400));
+      await _waitForFixtureError(t);
       expect(debugPlayerMarkFirstFrameForProbe(), isTrue);
       await t.pump();
       expect(route.popDisposition, RoutePopDisposition.pop);
-      await debugPlayerResolveAndPlayForProbe(
+      await t.runAsync(() => debugPlayerResolveAndPlayForProbe(
         provider: 'fixture',
         id: 'film',
         episodeId: 'ep1',
         sourceCode: 'broken',
-      );
+      ));
       await t.pump();
       expect(debugPlayerErrorForProbe(), isNotNull);
       if (platform == TargetPlatform.android && !tv) {
         expect(route.popDisposition, RoutePopDisposition.doNotPop);
         final failedAttempt = debugPlayerAttemptSnapshotForProbe()!.token;
-        await t.binding.handlePopRoute();
+        if (viaKey) {
+          await t.sendKeyEvent(
+            LogicalKeyboardKey.goBack,
+            physicalKey: PhysicalKeyboardKey.escape,
+          );
+        } else {
+          await t.binding.handlePopRoute();
+        }
+        expect(route.isCurrent, isTrue);
         final recovery = debugPlayerAttemptSnapshotForProbe()!.token;
         expect(recovery, greaterThan(failedAttempt));
         await t.binding.handlePopRoute();
+        await _waitForFixtureError(t);
         await t.pump();
         expect(debugPlayerAttemptSnapshotForProbe()!.token, recovery);
         expect(route.isCurrent, isTrue);

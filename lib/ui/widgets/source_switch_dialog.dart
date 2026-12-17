@@ -275,6 +275,7 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
   );
 
   bool _searching = false;
+  String _submittedTitle = '';
   int _searchRevision = 0;
   int _settled = 0;
   int _totalProviders = 0;
@@ -326,7 +327,16 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
       return;
     }
     final kw = _kw.text.trim();
-    if (kw.isEmpty) return;
+    if (kw.isEmpty) {
+      _cancel();
+      setState(() {
+        _searching = false;
+        _submittedTitle = '';
+        _candidates.clear();
+        _misses.clear();
+      });
+      return;
+    }
     final revision = ++_searchRevision;
     bool isCurrent() => mounted && revision == _searchRevision;
     bool onEvent(SearchStreamEvent event) {
@@ -338,6 +348,7 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
     }
 
     setState(() {
+      _submittedTitle = kw;
       _searching = true;
       _settled = 0;
       _totalProviders = 0;
@@ -397,7 +408,7 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
              */
         // ★ 与搜索页用的是**同一个函数**（`bestTitleScore`），
         //  不再是"两处各写一份、靠记得改两遍"。
-        final best = bestTitleScore(widget.title, ev.items);
+        final best = bestTitleScore(_submittedTitle, ev.items);
         setState(() {
           _candidates.add(
             SwitchCandidate(
@@ -419,7 +430,7 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
                  * ⚠️ 必须用 `stableRankDesc`（同分保持原顺序）——
                  *   Dart 的 `List.sort` 不是稳定排序，同分项会乱跳。
                  */
-              items: rankItemsByTitleDesc(widget.title, ev.items),
+              items: rankItemsByTitleDesc(_submittedTitle, ev.items),
               score: best,
             ),
           );
@@ -545,19 +556,20 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
                 Expanded(
                   child: ui.TextField(
                     controller: _kw,
+                    autofocus: widget.title.trim().isEmpty,
                     textInputAction: TextInputAction.search,
                     onSubmitted: (_) => _run(),
                     decoration: const InputDecoration(
                       hintText: '关键词（可修改后重搜）',
                       isDense: true,
-                      border: OutlineInputBorder(),
+                      border: InputBorder.none,
                     ),
                   ),
                 ),
                 const SizedBox(width: Sp.x2),
                 ui.FilledButton(
                   onPressed: _searching ? null : _run,
-                  child: const Text('重搜'),
+                  child: Text(_submittedTitle.isEmpty ? '搜索' : '重搜'),
                 ),
               ],
             ),
@@ -600,7 +612,7 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
             child: sorted.isEmpty && !_searching
                 ? Center(
                     child: Text(
-                      '没有找到其他源',
+                      _submittedTitle.isEmpty ? '请输入片名搜索其他源' : '没有找到其他源',
                       style: TextStyle(
                         fontSize: FontSizes.sm,
                         color: colors.onSurfaceVariant,
@@ -617,7 +629,7 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
                           // ★ 传入原标题用于逐条算相似度 ——
                           //   不用 `findAncestorStateOfType`（那是脆弱写法，
                           //   依赖 widget 树形状，重构一下就崩）
-                          targetTitle: widget.title,
+                          targetTitle: _submittedTitle,
                           isCurrent: c.provider == widget.currentProvider,
                           onPick: _pick,
                         ),

@@ -70,6 +70,7 @@ import '../core/source_origin_display.dart';
 import '../core/ui_prefs.dart';
 import 'live_availability.dart';
 import 'browse_page.dart';
+import 'open_detail.dart';
 import 'tokens.dart';
 import 'widgets/app_menu.dart';
 import 'widgets/home_cinema_view.dart';
@@ -2913,7 +2914,7 @@ class HomePageState extends State<HomePage> {
       widget.onDirectPlayCatalogItem!(item);
       return;
     }
-    widget.onOpenDetail?.call(provider, id);
+    widget.onOpenDetail?.openWork(effectiveProvider, id, item.title);
   }
 
   void _openCinemaPickSource(MediaItem item) {
@@ -2988,7 +2989,7 @@ class HomePageState extends State<HomePage> {
       widget.onDirectPlayCatalogItem!(item);
       return;
     }
-    widget.onOpenDetail?.call(provider, id);
+    widget.onOpenDetail?.openWork(effectiveProvider, id, item.title);
   }
 
   Future<void> _refreshCinemaHistory() async {

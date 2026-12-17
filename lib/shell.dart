@@ -5629,7 +5629,7 @@ class _ShellPageState extends State<ShellPage>
         selectedEpisodeId: episodeId));
   }
 
-  void _openDetail(String provider, String id) {
+  void _openDetail(String provider, String id, {String title = ''}) {
     debugPrint('[NAV] 打开合并页: $provider:$id');
     /*
      * ★★★ T9（2026-10-16）：本方法原来只 push 一次就完事 —— 现在先解析
@@ -5638,7 +5638,7 @@ class _ShellPageState extends State<ShellPage>
      * ⚠️ 本方法是首页卡片 / 「我的」三合一 / 追更页 / 搜索 / 浏览页**共用的
      *    唯一收口**（见它上面的注释），所以修在这里 = 五个入口一起对。
      */
-    unawaited(_openDetailResolvingResume(provider, id));
+    unawaited(_openDetailResolvingResume(provider, id, title: title));
   }
 
   /// ★★★ T9：解析"该从哪一集开始"—— 治「最近追更点进去播第 1 集」
@@ -5682,6 +5682,7 @@ class _ShellPageState extends State<ShellPage>
   /// · 作品级入口失败保留原路径；历史卡显式选集未确认时提示错误并停止自动播放。
   /// ```
   Future<void> _openDetailResolvingResume(String provider, String id, {
+    String title = '',
     String? selectedEpisodeId,
   }) async {
     /*
@@ -5695,7 +5696,7 @@ class _ShellPageState extends State<ShellPage>
      */
     if (provider == kLocalProvider) {
       debugPrint('[NAV] 本地条目 ⇒ 跳过续播定位（不做注定失败的详情请求）');
-      Navigator.of(context).push(_mediaRoute(provider, id));
+      Navigator.of(context).push(_mediaRoute(provider, id, title: title));
       return;
     }
 
@@ -5766,7 +5767,7 @@ class _ShellPageState extends State<ShellPage>
       }
       if (pushed || !entryActive()) return;
       pushed = true;
-      showMedia(_mediaRoute(provider, id));
+      showMedia(_mediaRoute(provider, id, title: title));
     }
 
     try {
@@ -5777,13 +5778,20 @@ class _ShellPageState extends State<ShellPage>
        * 反馈必须打在这一行 —— 它是两次请求**之前**，也就是用户真正在等的那段。
        */
       debugPrint('[NAV] ⏳ 正在解析续播位置：$provider:$id …');
+      final elapsed = Stopwatch()..start();
+      Duration remaining() => const Duration(seconds: 20) - elapsed.elapsed;
       final delay = debugResumeResolveDelay;
-      if (delay != null) await delay(provider, id);
+      if (delay != null) await delay(provider, id).timeout(remaining());
 
       if (!entryActive()) return;
-      final rows = await SourinApi.listAllProgress();
+      final rows = await SourinApi.listAllProgress().timeout(remaining());
       timing?.mark('historyRead');
       if (!entryActive()) return;
+      if (title.trim().isEmpty) {
+        title = rows.where((row) => row.provider == provider &&
+            row.nativeId == id && row.title.trim().isNotEmpty)
+            .firstOrNull?.title ?? '';
+      }
       final mine = rows
           .where(
             (p) =>
@@ -5801,7 +5809,7 @@ class _ShellPageState extends State<ShellPage>
       final cachedIdentity = await PlaybackDiskCache.lookupResumeIdentity(
         sourceId: provider, contentId: id, progress: mine,
         selectedEpisodeId: selectedEpisodeId,
-      );
+      ).timeout(remaining());
       timing?.mark('cacheRead');
       if (pushed || !entryActive()) return;
       if (stopChangedConfiguration()) return;
@@ -5815,7 +5823,7 @@ class _ShellPageState extends State<ShellPage>
         pushed = true;
         showMedia(_mediaRoute(
           provider, id,
-          title: cachedIdentity.title,
+          title: cachedIdentity.title.trim().isEmpty ? title : cachedIdentity.title,
           cover: matchedProgress?.cover,
           episodeId: cachedIdentity.episodeId,
           episodeTitle: cachedIdentity.episodeTitle,
@@ -5824,7 +5832,7 @@ class _ShellPageState extends State<ShellPage>
         return;
       }
 
-      final d = await SourinApi.getDetail(provider, id);
+      final d = await SourinApi.getDetail(provider, id).timeout(remaining());
       timing?.mark('detailRead');
       if (!entryActive()) return;
       var eps = d.episodes;
@@ -5844,8 +5852,11 @@ class _ShellPageState extends State<ShellPage>
         sourceCode = rememberedSource.code;
         try {
           eps = d.catalogueFromDetail(sourceCode) ??
-              await SourinApi.getEpisodes(provider, id, sourceCode);
+              await SourinApi.getEpisodes(provider, id, sourceCode)
+                  .timeout(remaining());
           fetchedCatalogueSource = sourceCode;
+        } on TimeoutException {
+          rethrow;
         } catch (e) {
           debugPrint('[NAV] 记住的播放源目录加载失败：$e');
           stopSelected('上次播放线路的剧集加载失败，请稍后重试。');
@@ -5859,7 +5870,8 @@ class _ShellPageState extends State<ShellPage>
         final code = d.sources.isNotEmpty ? d.sources.first.code : null;
         if (code != null && code.isNotEmpty) {
           sourceCode = code;
-          eps = await SourinApi.getEpisodes(provider, id, code);
+          eps = await SourinApi.getEpisodes(provider, id, code)
+              .timeout(remaining());
           fetchedCatalogueSource = code;
         }
       }
@@ -5921,6 +5933,7 @@ class _ShellPageState extends State<ShellPage>
         _mediaRoute(
           provider,
           id,
+          title: d.title.trim().isEmpty ? title : d.title,
           episodeId: ep.id,
           episodeTitle: ep.title,
           sourceCode: sourceCode ?? ep.flag,

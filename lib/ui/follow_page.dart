@@ -58,6 +58,7 @@ import '../design/icons/app_icons.dart';
 import '../design/theme/app_theme.dart';
 import '../ui/app_palette.dart';
 import '../ui/theme/app_colors.dart';
+import 'open_detail.dart';
 import 'tokens.dart';
 import 'widgets/app_toast.dart';
 import 'widgets/follow_update_notice.dart';
@@ -1077,7 +1078,7 @@ class FollowPageState extends State<FollowPage> with WidgetsBindingObserver {
      * ⚠️ 只在 `unreadCount > 0` 时调用 —— 避免每次点卡片都白打一次 IPC。
      */
     if (f.unreadCount > 0) _markRead(f);
-    widget.onOpenDetail?.call(f.provider, f.nativeId);
+    widget.onOpenDetail?.openWork(f.provider, f.nativeId, f.title);
   }
 
   /// 继续观看 → 详情页（用户要求「播放历史 点进去也应该进详情页」）
@@ -1105,7 +1106,7 @@ class FollowPageState extends State<FollowPage> with WidgetsBindingObserver {
       openProgress(p.provider, p.nativeId, episodeId);
       return;
     }
-    widget.onOpenDetail?.call(p.provider, p.nativeId);
+    widget.onOpenDetail?.openWork(p.provider, p.nativeId, p.title);
   }
 
   /// 弹一条操作反馈 —— ★ 2026-10-18（Owner 第 12 条）：改走**统一 toast**

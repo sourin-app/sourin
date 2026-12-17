@@ -70,6 +70,7 @@ import '../../core/json_utils.dart' show jmapOrNull;
 import '../../core/progress_origin.dart' show kProgressLocalProvider;
 import '../../core/snapshot_cover_codec.dart';
 import '../../core/sourin_api.dart';
+import '../open_detail.dart';
 import '../tokens.dart';
 import 'poster_card.dart';
 import 'press_feedback.dart';
@@ -1267,7 +1268,7 @@ class MyShelfState extends State<MyShelf> {
       openProgress(card.provider, card.id, episodeId);
       return;
     }
-    widget.onOpenDetail?.call(card.provider, card.id);
+    widget.onOpenDetail?.openWork(card.provider, card.id, card.title);
   }
 
   static String? _validHttpCover(String? raw) {

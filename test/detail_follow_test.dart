@@ -1045,8 +1045,14 @@ group / section 概念　        * 用户要求「操作逻辑必须与原版一
        */
       expect(src, isNot(contains("'追更中' : null")),
           reason: '★ 用户要求去掉「追更中」角标（有意偏离原版 FollowView.vue:329）');
-      expect(src, isNot(contains('badge:')),
-          reason: '追更页不再传 badge');
+      final grid = src.split('class _FavGrid ').last.split('class ').first;
+      expect(grid, contains('PosterCard('));
+      expect(grid, isNot(contains('badge:')), reason: '追更卡不再传 badge');
+    });
+
+    test('继续观看只为本地记录标注本地角标', () {
+      final card = src.split('class _ContinueCard ').last.split('class ').first;
+      expect(card, contains("badge: p.provider == kProgressLocalProvider ? '本地' : null"));
     });
 
     test('★★ 未读数角标改为「还剩几集没看」（**有意偏离原版**，用户要求）', () {

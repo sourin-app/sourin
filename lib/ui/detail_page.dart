@@ -1088,6 +1088,7 @@ class _DetailPageState extends State<DetailPage> {
   bool _loading = true;
   String? _error;
   bool _detailLoadInFlight = false;
+  static const _sourceTimeout = Duration(seconds: 20);
   PlaybackEntrySnapshot? _entrySnapshot;
 
   /// ★★★ task-64：测试口子 —— 直接注入详情与剧集，**跳过 FFI**
@@ -2433,7 +2434,8 @@ class _DetailPageState extends State<DetailPage> {
       final progressEpoch = _progressEpoch;
       unawaited(progressFuture.catchError((Object _) => null));
       final rawDetail = entry?.detail ??
-          await SourinApi.getDetail(widget.provider, widget.id);
+          await SourinApi.getDetail(widget.provider, widget.id)
+              .timeout(_sourceTimeout);
       if (!mounted) return;
       final d = _withPreservedCover(rawDetail);
       setState(() {
@@ -2509,6 +2511,7 @@ class _DetailPageState extends State<DetailPage> {
           _scheduleEpisodeScroll();
         } else {
           await _loadEpisodes(preferredCode);
+          if (!mounted) return;
         }
       } else {
         setState(() {
@@ -2618,7 +2621,8 @@ class _DetailPageState extends State<DetailPage> {
        * 原版这里写的是重新调一次 `detail()` —— 那是**取不到指定源的剧集**的
        * （detail 返回的是默认源的剧集）。正确的命令是 get_episodes。
        */
-      final eps = await SourinApi.getEpisodes(provider, id, code);
+      final eps = await SourinApi.getEpisodes(provider, id, code)
+          .timeout(_sourceTimeout);
       if (isCurrent()) {
         setState(() {
           _episodes = eps;
@@ -2630,6 +2634,9 @@ class _DetailPageState extends State<DetailPage> {
       }
     } catch (e) {
       if (isCurrent()) {
+        if (_detailLoadInFlight && (e is TimeoutException || _episodes.isEmpty)) {
+          rethrow;
+        }
         debugPrint('[DETAIL] 加载剧集失败');
       }
     } finally {
@@ -3149,8 +3156,7 @@ class _DetailPageState extends State<DetailPage> {
   /// ⚠️ 顺带把进度带过去（`ep` / `pos`）——
   ///    这正是三个参考 App 的「保留进度」。
   Future<void> _openSwitchSource() async {
-    final d = _detail;
-    if (d == null) return;
+    final detailTitle = _detail?.title.trim() ?? '';
 
     /*
      * ★ 传**当前真实进度**而不是初始值
@@ -3200,7 +3206,7 @@ class _DetailPageState extends State<DetailPage> {
 
     final pick = await showSourceSwitchDialog(
       context,
-      title: d.title,
+      title: detailTitle.isEmpty ? widget.localTitle?.trim() ?? '' : detailTitle,
       currentProvider: widget.provider,
       currentProviderName: _activeSourceName,
       episodeIndex: epIdx,
@@ -3329,6 +3335,9 @@ class _DetailPageState extends State<DetailPage> {
         else if (_error != null)
           _ErrorView(
             message: _error!,
+            onSwitchSource: widget.isLocalFile || widget.onOpenDetail == null
+                ? null
+                : _openSwitchSource,
             onRetry: () => unawaited(_init()),
             /*
              * ★ 独立页面的错误视图有"返回"；合并页里那个返回**语义不同**
@@ -3399,7 +3408,9 @@ class _DetailPageState extends State<DetailPage> {
                 padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
                 child: content,
               )
-            : content,
+            : _loading || _error != null
+                ? SafeArea(top: false, left: false, right: false, child: content)
+                : content,
       );
     }
 
@@ -6784,11 +6795,13 @@ class _EpsSkeleton extends StatelessWidget {
 class _ErrorView extends StatelessWidget {
   const _ErrorView({
     required this.message,
+    required this.onSwitchSource,
     required this.onBack,
     required this.onRetry,
   });
 
   final String message;
+  final VoidCallback? onSwitchSource;
   final VoidCallback onRetry;
 
   /// ★ task-58：`null` = **不画返回按钮**
@@ -6878,6 +6891,8 @@ class _ErrorView extends StatelessWidget {
               runSpacing: Sp.x2,
               alignment: WrapAlignment.center,
               children: [
+                if (onSwitchSource != null)
+                  ui.FilledButton(onPressed: onSwitchSource, child: const Text('换源')),
                 AppOutlinedButton(onPressed: onRetry, child: const Text('重试')),
                 if (onBack != null)
                   AppOutlinedButton(onPressed: onBack, child: const Text('返回')),

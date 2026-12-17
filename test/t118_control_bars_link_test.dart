@@ -838,8 +838,8 @@ void main() {
             '底栏显隐的真源是 `_bottomFade`，`_chromeVisible` 若又当装卸判据 '
             '⇒ 就是第二个真源 ⇒ 分裂复发。',
       );
-      expect(codeOnly.contains('if (_bottomOccupied) {'), isTrue,
-          reason: '★★ 底栏**只在占据态**才卸下。'
+      expect(codeOnly.contains('if (_bottomOccupied || _waitingForTouchControls) {'), isTrue,
+          reason: '仅在占据态或触屏等待时卸下底栏。'
               '占据态那块归占据者 —— 留在树里会叠字 + 抢点击。');
     });
 

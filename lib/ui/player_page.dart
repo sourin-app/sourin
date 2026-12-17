@@ -1862,6 +1862,7 @@ class _PlayerPageState extends State<PlayerPage>
       debugPlayerAttemptNowForProbe?.call() ?? _attemptClock.elapsed;
   final ValueNotifier<int> _attemptView = ValueNotifier<int>(0);
   int? _revealedControlsAttempt;
+  Duration? _slowStartDeadline;
 
   bool get _waitingForTouchControls =>
       widget.isTouchOnly &&
@@ -1929,6 +1930,7 @@ class _PlayerPageState extends State<PlayerPage>
     _videoOutputToken++;
     _bufferPoller
         ?.clear(); // Retire in-flight native samples from the old open.
+    _slowStartDeadline = _attemptNow + const Duration(seconds: 4);
     final token = _attempt.begin(
       phase: phase,
       now: _attemptNow,
@@ -2007,6 +2009,11 @@ class _PlayerPageState extends State<PlayerPage>
         return;
       }
       unawaited(_pollTransferProgress(token, session));
+      final deadline = _slowStartDeadline;
+      if (deadline != null && !_attempt.hasFrame && _attemptNow >= deadline) {
+        _slowStartDeadline = null;
+        _attemptView.value++;
+      }
       final failure = _attempt.check(token, _attemptNow);
       if (failure == null) return;
       final failedBeforeFirstFrame = !_sawFirstFrame;
@@ -2110,9 +2117,16 @@ class _PlayerPageState extends State<PlayerPage>
               (!_loading && (_attemptPaused || !_attempt.waiting))) {
             return const SizedBox.shrink();
           }
+          final slowStart = _slowStartDeadline == null && !_attempt.hasFrame &&
+              _attempt.waiting && !_anySheetOpen;
           return _LoadingOverlay(
             touchOnly: widget.isTouchOnly,
             fullscreen: _fullscreen,
+            onBack: slowStart ? _onTopBarBack : null,
+            onSwitchSource: slowStart && !_isLive && !_isLocalSession &&
+                    widget.pushedStream == null
+                ? _openSwitchSource
+                : null,
             onReveal: _waitingForTouchControls
                 ? () {
                     _revealedControlsAttempt = _attempt.token;
@@ -17839,7 +17853,18 @@ class _PlayerPageState extends State<PlayerPage>
   /// ★ task-7 的要求也不回归：错误态、控制条还亮着时（刚进错误浮层那阵子）
   ///   `_controlsVisible` 仍为 true ⇒ 这一枚照旧可点 ⇒ 用户仍能从左上角退回上一层。
   bool get _canUseTopBarBack =>
-      Device.isDesktop && _error != null && !_anySheetOpen && _controlsVisible;
+      _error != null && !_anySheetOpen &&
+      (widget.isTouchOnly || (Device.isDesktop && _controlsVisible));
+
+  void _onTopBarBack() {
+    if (widget.isTouchOnly && _fullscreen) {
+      unawaited(_toggleFullscreen());
+    } else if (_error != null) {
+      _onErrorBack();
+    } else {
+      unawaited(_exitPlayer());
+    }
+  }
 
   /// ★★★ T27-13 —— 顶栏与底栏「该不该显示」的**唯一真源**（Owner 第 3 / 5 条）
   ///
@@ -22059,9 +22084,7 @@ class _PlayerPageState extends State<PlayerPage>
                        *   `_danmakuInfo.bindings`（见上面的 getter）。
                        */
                         onUnbindDanmakuRoute: _unbindDanmakuRoute,
-                        onBack: () => widget.isTouchOnly && _fullscreen
-                            ? unawaited(_toggleFullscreen())
-                            : unawaited(_exitPlayer()),
+                        onBack: _onTopBarBack,
                         onHints: hints.isEmpty ? null : _toggleHints,
                         /*
                      * ★ 常驻悬浮返回键（用户缺陷②）
@@ -23741,16 +23764,21 @@ class _CursorRegion extends StatelessWidget {
 
 @visibleForTesting
 Widget playerLoadingForTest({
+  bool touchOnly = true,
   required bool fullscreen,
   required String label,
   required String contextLabel,
   VoidCallback? onReveal,
+  VoidCallback? onBack,
+  VoidCallback? onSwitchSource,
 }) => _LoadingOverlay(
-  touchOnly: true,
+  touchOnly: touchOnly,
   fullscreen: fullscreen,
   label: label,
   contextLabel: contextLabel,
   onReveal: onReveal,
+  onBack: onBack,
+  onSwitchSource: onSwitchSource,
 );
 
 class _LoadingOverlay extends StatelessWidget {
@@ -23760,10 +23788,14 @@ class _LoadingOverlay extends StatelessWidget {
     required this.label,
     required this.contextLabel,
     this.onReveal,
+    this.onBack,
+    this.onSwitchSource,
   });
   final bool touchOnly;
   final bool fullscreen;
   final VoidCallback? onReveal;
+  final VoidCallback? onBack;
+  final VoidCallback? onSwitchSource;
   final String label;
   final String contextLabel;
 
@@ -23774,6 +23806,34 @@ class _LoadingOverlay extends StatelessWidget {
   /// ⚠ 文案**保留**（不改成别的字），只是颜色不再用纯白。
   @override
   Widget build(BuildContext context) {
+    if (onBack != null) {
+      return ColoredBox(
+        color: Colors.black54,
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              primary: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _regular(background: Colors.transparent),
+                  const SizedBox(height: Sp.x2),
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: Sp.x2,
+                    children: [
+                      if (onSwitchSource != null)
+                        ui.FilledButton(onPressed: onSwitchSource, child: const Text('换源')),
+                      ui.TextButton(onPressed: onBack, child: const Text('返回')),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     if (!touchOnly) return _regular();
     final insets = MediaQuery.paddingOf(context);
     final compact = PlayerBottomBar.compactPortrait(context, touchOnly, fullscreen);

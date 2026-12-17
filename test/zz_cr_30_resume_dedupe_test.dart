@@ -75,6 +75,7 @@ import 'package:sourin_spike/ui/media_page.dart';
 import 'package:sourin_spike/ui/remote_bridge.dart';
 import 'package:sourin_spike/ui/widgets/my_shelf.dart';
 import 'package:sourin_spike/ui/widgets/poster_card.dart';
+import 'package:sourin_spike/ui/widgets/compact_shelf_card.dart';
 
 /// 与生产外壳一致的包装（照抄 `test/bottom_bar_fit_test.dart:56-66`）
 ///
@@ -259,6 +260,12 @@ Finder _card() => find.text('测试剧集甲');
 /// ⇒ 平台/时序差异**无法**影响这条断言（macOS CI 上红的就是它）。
 /// ```
 void _tapCard(WidgetTester tester) {
+  final compact = tester.widgetList<CompactShelfCard>(find.byType(CompactShelfCard))
+      .where((c) => c.title == '测试剧集甲').firstOrNull;
+  if (compact != null) {
+    compact.onTap();
+    return;
+  }
   final cards = find.byType(PosterCard);
   expect(cards, findsWidgets, reason: '★ 卡片必须真的渲染出来，否则本用例是空的');
   final card = tester
@@ -397,6 +404,26 @@ void main() {
           reason: '★★★ 红度证明：去掉这条守卫就会叠出 2 个合并页'
               '（CodeRabbit 原话"当前代码会得到 2"）');
     });
+  });
+
+  testWidgets('续播预取总时限后保留作品标题，迟到结果不重复打开页面', (tester) async {
+    await _pumpShellWithOneFollowingCard(tester);
+    final st = debugShellKey.currentState!;
+    final gate = Completer<void>();
+    st.debugResumeResolveDelay = (_, _) => gate.future;
+    _tapCard(tester);
+    await tester.pump(const Duration(seconds: 19));
+    expect(st.debugResumeResolveInFlightCount, 1);
+    expect(_mediaPageCount(tester), 0);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    _claim(tester);
+    expect(st.debugResumeResolveInFlightCount, 0);
+    expect(tester.widget<MediaPage>(find.byType(MediaPage)).title, '测试剧集甲');
+    gate.complete();
+    await tester.pump();
+    _claim(tester);
+    expect(_mediaPageCount(tester), 1);
   });
 
   testWidgets('★★ 失败路径也必须解锁 + 回退到原路径', (tester) async {

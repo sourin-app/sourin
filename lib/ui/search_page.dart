@@ -63,6 +63,7 @@ import '../core/source_origin_display.dart';
 import '../core/title_match.dart';
 // 聚合源的 id 与「子站清单」FFI 契约的唯一所有者都在 home_page（不许在这里再写一遍字面量）
 import 'home_page.dart' show kTvboxAggregateId, TvboxAggChannelApi;
+import 'open_detail.dart';
 import 'tokens.dart';
 import 'widgets/fade_in_sliver.dart';
 import 'widgets/poster_card.dart';
@@ -1107,7 +1108,7 @@ class SearchPageState extends State<SearchPage> {
         cover: resolvedCover,
       );
     }
-    widget.onOpenDetail?.call(provider, id);
+    widget.onOpenDetail?.openWork(provider, id, item.title);
   }
 
   int get _totalResults => _hits.fold(0, (n, h) => n + h.items.length);

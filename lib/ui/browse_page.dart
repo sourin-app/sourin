@@ -28,6 +28,7 @@ import 'app_scaffold.dart';
 import '../core/models.dart' as models;
 import '../core/sourin_api.dart';
 import '../core/source_health.dart';
+import 'open_detail.dart';
 import 'tokens.dart';
 import 'widgets/app_page_header.dart';
 import 'widgets/fade_in_sliver.dart';
@@ -648,10 +649,7 @@ class BrowsePageState extends State<BrowsePage> {
       title: item.title,
       cover: item.cover,
     );
-    widget.onOpenDetail?.call(
-      provider,
-      id,
-    );
+    widget.onOpenDetail?.openWork(provider, id, item.title);
   }
 
   @override

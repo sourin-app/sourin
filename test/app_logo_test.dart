@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/app_logo.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
@@ -11,6 +12,74 @@ import 'package:sourin_spike/ui/settings/theme_page.dart';
 import 'package:sourin_spike/ui/widgets/app_logo.dart';
 
 void main() {
+  void checkIcon(img.Image icon, int size) {
+    expect((icon.width, icon.height, icon.numChannels), (size, size, 4));
+    for (final x in [0, size - 1]) {
+      for (final y in [0, size - 1]) {
+        expect(icon.getPixel(x, y).a, 0, reason: '$size × $size ($x, $y)');
+      }
+    }
+    expect(icon.getPixel(size ~/ 2, size ~/ 2).a, 255);
+  }
+
+  test('Windows executable, installer and tray share all rounded orbit sizes', () {
+    final orbit = File(AppLogoStyle.orbit.windowsAsset).readAsBytesSync();
+    for (final path in [
+      'windows/runner/resources/app_icon.ico',
+      'installer/app_icon.ico',
+      'assets/tray.ico',
+    ]) {
+      expect(File(path).readAsBytesSync(), orderedEquals(orbit), reason: path);
+    }
+    const sizes = [16, 24, 32, 48, 64, 128, 256];
+    for (final style in AppLogoStyle.values) {
+      final decoder = img.IcoDecoder();
+      final bytes = File(style.windowsAsset).readAsBytesSync();
+      expect(decoder.startDecode(bytes)!.numFrames, sizes.length);
+      for (final (i, size) in sizes.indexed) {
+        final frame = decoder.decodeFrame(i)!;
+        checkIcon(frame, size);
+        final inset = size ~/ 16;
+        expect(
+          frame.getPixel(inset, inset).a,
+          lessThan(frame.getPixel(inset, size ~/ 2).a),
+          reason: '$style at $size px',
+        );
+      }
+    }
+  });
+
+  test('macOS icons keep rounded corners, optical inset and shadow', () {
+    const directory = 'macos/Runner/Assets.xcassets/AppIcon.appiconset';
+    for (final size in [16, 32, 64, 128, 256, 512, 1024]) {
+      final bytes = File('$directory/app_icon_$size.png').readAsBytesSync();
+      final icon = img.decodePng(bytes)!;
+      checkIcon(icon, size);
+      if (size == 1024) {
+        expect(icon.getPixel(100, 100).a, 0);
+        expect(icon.getPixel(100, 512).a, 255);
+        expect(icon.getPixel(512, 930).a, inInclusiveRange(1, 100));
+      }
+    }
+  });
+
+  test('mobile launcher images retain full-bleed RGB originals', () {
+    const ios = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/AppIcon.png';
+    const android = 'android/app/src/main/res';
+    for (final entry in {
+      ios: 1024,
+      '$android/mipmap-mdpi/ic_launcher.png': 48,
+      '$android/mipmap-hdpi/ic_launcher.png': 72,
+      '$android/mipmap-xhdpi/ic_launcher.png': 96,
+      '$android/mipmap-xxhdpi/ic_launcher.png': 144,
+      '$android/mipmap-xxxhdpi/ic_launcher.png': 192,
+    }.entries) {
+      final icon = img.decodePng(File(entry.key).readAsBytesSync())!;
+      expect((icon.width, icon.height, icon.numChannels),
+          (entry.value, entry.value, 3), reason: entry.key);
+    }
+  });
+
   setUp(() {
     UiPrefs.debugResetForTest();
     AppLogoPreference.load();
@@ -56,6 +125,9 @@ void main() {
                 as AssetImage)
             .assetName;
     expect(renderedAsset(), 'assets/logos/01-orbit.png');
+    expect(find.descendant(of: find.byType(AppLogoImage),
+        matching: find.byType(ClipRSuperellipse)),
+        findsNWidgets(1 + AppLogoStyle.values.length));
     for (final id in ['03-current', '04-screen', '01-orbit']) {
       await tester.tap(find.byKey(ValueKey('app-logo-$id')));
       // Flush before fake time advances the debounce into an async disk write.

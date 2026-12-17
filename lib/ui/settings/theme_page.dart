@@ -12,6 +12,7 @@ import '../theme/theme_language.dart'
     show kDefaultRadius, kDefaultBorderWidth, kDefaultDividerThickness;
 import '../theme/theme_pack.dart';
 import '../tokens.dart';
+import '../widgets/app_logo.dart';
 import '../widgets/settings_kit.dart';
 import '../widgets/settings_sub_page.dart';
 import '../../design/icons/app_icons.dart';
@@ -95,11 +96,7 @@ class _ThemeSettingsPageState extends State<ThemeSettingsPage> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Image.asset(
-                            style.imageAsset,
-                            width: Sp.x16,
-                            height: Sp.x16,
-                          ),
+                          AppLogoImage(style: style, size: Sp.x16),
                           const SizedBox(height: Sp.x2),
                           Text(
                             style == AppLogoStyle.orbit

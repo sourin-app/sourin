@@ -1197,7 +1197,9 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
     final works = _diskWorks;
     if (works == null || works.isEmpty) return null;
 
-    final want = canonicalLocalPath(_contentId);
+    final want = canonicalLocalPath(
+      Platform.isIOS ? _resolvedLocalPath ?? _contentId : _contentId,
+    );
     for (final w in works) {
       if (canonicalLocalPath(w.path) == want) return w;
     }
@@ -1453,6 +1455,13 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
     return out;
   }
 
+  String _localProgressId(String mediaId) {
+    if (Platform.isIOS && _provider == kLocalProvider && mediaId == _resolvedLocalPath) {
+      return _contentId;
+    }
+    return mediaId;
+  }
+
   /// ★ Owner ⑬：某一集**看过多少**（0 = 没看过）
   ///
   /// ★ 键 = (kLocalProvider, canonicalLocalPath(文件绝对路径)) ——
@@ -1461,7 +1470,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
   /// ⚠️ 只查**已完成**的那几集，且查不到就当没看过：
   ///   进度读不出来绝不能让这一页出错（它只是"好看一点"的信息）。
   double _watchRatioOf(String mediaId) {
-    final p = _localProgress[mediaId];
+    final p = _localProgress[_localProgressId(mediaId)];
     if (p == null) return 0;
     if (p.duration <= 0) return 0;
     final r = p.position / p.duration;
@@ -1543,7 +1552,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
      */
     _onDetailPlay(PlayRequestData(
       provider: _provider,
-      id: canonicalLocalPath(ref.absolutePath),
+      id: _localProgressId(canonicalLocalPath(ref.absolutePath)),
       title: _detailTitleForDownloads,
       episodeId: ref.fileName,
       episodeTitle: ref.episodeTitle,

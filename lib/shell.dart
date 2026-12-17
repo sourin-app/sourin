@@ -86,6 +86,8 @@ import 'ui/widgets/app_logo.dart';
 import 'ui/app_update_bootstrap.dart';
 import 'core/device.dart';
 import 'core/disk_cache.dart';
+import 'core/download_dir.dart' show DownloadDir;
+import 'core/ios_local_history.dart';
 import 'core/playback_disk_cache.dart';
 import 'core/playback_entry_snapshot.dart';
 import 'core/playback_entry_timing.dart';
@@ -5583,12 +5585,27 @@ class _ShellPageState extends State<ShellPage>
   int get debugResumeResolveInFlightCount => _resumeResolveInFlight.length;
 
   void _openLocalHistory(Progress progress) {
+    String? localPath;
+    var episodeTitle = progress.episodeTitle;
+    if (Platform.isIOS) {
+      final dataDir = widget.coreDataDir;
+      final resolved = dataDir == null ? null : resolveIosLocalHistory(
+        progress, dataDir: dataDir, configuredDir: DownloadDir.configuredDir,
+      );
+      if (resolved == null) {
+        showAppToast(context, '未找到本地文件，请重新下载。');
+        return;
+      }
+      localPath = resolved.localPath;
+      episodeTitle = resolved.episodeTitle;
+    }
     Navigator.of(context).push(_mediaRoute(
       progress.provider, progress.nativeId,
       title: progress.title,
       cover: progress.cover,
       episodeId: progress.episodeId,
-      episodeTitle: progress.episodeTitle,
+      episodeTitle: episodeTitle,
+      localPath: localPath,
     ));
   }
 
@@ -5954,6 +5971,7 @@ class _ShellPageState extends State<ShellPage>
     String id, {
     String title = '',
     String? cover,
+    String? localPath,
     String? episodeId,
     String? episodeTitle,
     String? sourceCode,
@@ -5970,6 +5988,7 @@ class _ShellPageState extends State<ShellPage>
         // supply display information without pretending that details loaded.
         title: title,
         cover: cover,
+        localPath: localPath,
         initialCachedIdentity: initialCachedIdentity,
         entrySnapshot: entrySnapshot,
         // ★ T9：把"从哪一集开始"透传给播放器（三者同传，理由见上）。

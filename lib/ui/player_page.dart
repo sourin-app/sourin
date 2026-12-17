@@ -20243,6 +20243,8 @@ class _PlayerPageState extends State<PlayerPage>
         // 不 await：_onKey 是同步的（KeyEventResult 必须同步返回）。
         // _toggleFullscreen 内部自己处理异步，这里 fire-and-forget。
         unawaited(_toggleFullscreen());
+      } else if (_recoverOnSystemBack) {
+        _onErrorBack();
       } else {
         // ★ 走统一出口（会先退出全屏）—— 见 `_exitPlayer` 的说明
         unawaited(_exitPlayer());

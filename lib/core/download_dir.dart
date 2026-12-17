@@ -91,7 +91,7 @@ class DownloadDir {
     } else {
       UiPrefs.set(kDirKey, t);
     }
-    _cached = null;
+    invalidateCache();
     if (Platform.isAndroid) {
       AppLog.write('DL', t.isEmpty ? '下载目录 -> 应用私有目录' : '下载目录 -> 自选目录');
     } else {
@@ -113,16 +113,25 @@ class DownloadDir {
   }
 
   /// 测试用：清掉内存里的缓存（下次重新解析）
-  static void debugReset() => _cached = null;
+  static void debugReset() => invalidateCache();
+
+  static ({String path, int mode, DateTime until})? _writable;
+  static final _probes = <String, Future<bool>>{};
+
+  static void invalidateCache() {
+    _cached = null;
+    _writable = null;
+    _probes.clear();
+  }
 
   static Future<bool> trySetAndroidDirectory(String? path) async {
     if (path == null) {
       try {
-        await _androidDefault();
+        await _androidDefault(refresh: true);
       } on FileSystemException {
         return false;
       }
-    } else if (!await _canSaveWork(path)) {
+    } else if (!await _canSaveWork(path, refresh: true)) {
       return false;
     }
     setConfiguredDir(path);
@@ -135,22 +144,56 @@ class DownloadDir {
     return _androidDefault();
   }
 
-  static Future<String> _androidDefault() async {
+  static Future<String> _androidDefault({bool refresh = false}) async {
     final dir = Directory(
       '${await ClipDownloader.dataDir()}${Platform.pathSeparator}downloads',
     );
-    await dir.create(recursive: true);
-    if (!await _canSaveWork(dir.path)) {
+    if (!await dir.exists()) await dir.create(recursive: true);
+    if (!await _canSaveWork(dir.path, refresh: refresh)) {
       throw const FileSystemException('应用私有下载目录不可写');
     }
     return dir.path;
   }
 
   // Android 的目录选择授权不保证 dart:io 能在该目录下分剧写入文件。
-  static Future<bool> _canSaveWork(String path) async {
+  static Future<bool> _canSaveWork(String path, {bool refresh = false}) async {
     if (path != path.trim() || path.contains('\x00')) return false;
     final dir = Directory(path);
     if (!dir.isAbsolute) return false;
+    final stat = await dir.stat();
+    final cached = _writable;
+    if (stat.type != FileSystemEntityType.directory) {
+      if (cached?.path == path) _writable = null;
+      return false;
+    }
+    if (!refresh && cached != null && cached.path == path &&
+        cached.mode == stat.mode && DateTime.now().isBefore(cached.until)) {
+      return true;
+    }
+    final pending = _probes[path];
+    if (pending != null) return pending;
+    final check = _checkDirectory(dir);
+    _probes[path] = check;
+    try {
+      final result = await check;
+      if (identical(_probes[path], check)) {
+        if (result) {
+          _writable = (
+            path: path,
+            mode: stat.mode,
+            until: DateTime.now().add(const Duration(seconds: 30)),
+          );
+        } else if (_writable?.path == path) {
+          _writable = null;
+        }
+      }
+      return result;
+    } finally {
+      if (identical(_probes[path], check)) _probes.remove(path);
+    }
+  }
+
+  static Future<bool> _checkDirectory(Directory dir) async {
     try {
       final work = await dir.createTemp('.sourin-download-');
       try {
@@ -273,7 +316,12 @@ class DownloadDir {
     //   两者都能让 removeWork(force) 的递归删除跳出下载根。
     if (name.isEmpty || name == '.' || name == '..') name = '未命名';
     final d = Directory('$base${Platform.pathSeparator}$name');
-    if (!await d.exists()) await d.create(recursive: true);
+    try {
+      if (!await d.exists()) await d.create(recursive: true);
+    } on FileSystemException {
+      invalidateCache();
+      rethrow;
+    }
     return d.path;
   }
 

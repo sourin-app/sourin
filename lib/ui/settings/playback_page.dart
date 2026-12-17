@@ -286,7 +286,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
       });
     } catch (e) {
       AppLog.write('DL', '读下载目录失败：$e');
-      if (Platform.isAndroid && mounted) {
+      if ((Platform.isAndroid || Platform.isIOS) && mounted) {
         setState(() {
           _dlDir = '';
           _dlDirUnavailable = true;
@@ -709,7 +709,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
            * 这一段如果只写"并发生效了"用户没法验证 ——
            * 必须告诉他从哪点能触发下载，否则这个滑杆看起来就是死的。
            */
-          Platform.isAndroid
+          Platform.isAndroid || Platform.isIOS
               ? '片段缓存使用上面的并发上限。整片下载单独设置，按作品分文件夹保存。'
               : '片段缓存入口：播放页 → 播放设置（齿轮）→ 「下载本集到缓存」。'
                     '那里用的就是上面这个上限。\n\n'
@@ -738,7 +738,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
       ),
       children: [
         Text(
-          Platform.isAndroid
+          Platform.isAndroid || Platform.isIOS
               ? '清理片段缓存不会删除整片下载。更改目录仅影响新下载的文件。'
               : '「下载」按钮（详情页头部 / 每一集）落在哪个目录、同时下几集。'
                     '与上面「片段下载并发」是「两笔账」：片段进缓存会被自动淘汰，'
@@ -817,7 +817,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
               onPressed: _resetDownloadDir,
               child: const Text('恢复默认'),
             ),
-            if (!Platform.isAndroid) ...[
+            if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) ...[
               const Spacer(),
               ui.TextButton.icon(
                 onPressed: _dlDir.isEmpty ? null : () => DownloadDir.open(_dlDir),
@@ -828,7 +828,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
           ],
         ),
         const SizedBox(height: Sp.x2),
-        if (Platform.isAndroid) ...[
+        if (Platform.isAndroid || Platform.isIOS) ...[
           const SettingsInfoRow(label: '默认目录', value: '应用私有目录，卸载应用时会一并删除'),
           if (_dlDir.isNotEmpty &&
               DownloadDir.hasConfiguredDir &&

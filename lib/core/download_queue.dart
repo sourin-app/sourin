@@ -1423,6 +1423,7 @@ class DownloadQueue {
         );
       }
     } catch (e) {
+      if (e is FileSystemException) DownloadDir.invalidateCache();
       // ★★★ CR-14：失败也只写回**自己**；任务已被 remove() 摘掉时 at<0，
       //   旧代码这里会 _list[i] 直接 RangeError（实测栈迹：download_queue.dart:1025）。
       final at = indexOfId();

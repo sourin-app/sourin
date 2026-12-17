@@ -3569,7 +3569,9 @@ class LivePageState extends State<LivePage> {
      * ```
      */
     if (_pendingFullscreenChannel == null &&
-        (_selected?.id != s.id || _providerOf(_selected!) != provider)) return;
+        (_selected?.id != s.id || _providerOf(_selected!) != provider)) {
+      return;
+    }
     if (pausedInFullscreen != null) {
       _userPaused = pausedInFullscreen;
       debugPrint(

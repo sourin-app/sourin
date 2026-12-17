@@ -896,6 +896,60 @@ Duration? refreshedCachePosition({
   return Duration(seconds: progress.position);
 }
 
+({Episode episode, Duration position})? refreshedHistoryEpisode({
+  required String provider,
+  required String contentId,
+  required String episodeId,
+  required Iterable<Progress> history,
+  required List<Episode> episodes,
+  required String rememberedLine,
+}) {
+  final saved = history.where((row) => row.provider == provider &&
+      row.nativeId == contentId && row.episodeId == episodeId).singleOrNull;
+  if (saved == null || episodes.any((episode) => episode.id == episodeId)) {
+    return null;
+  }
+  // A TVBox line number alone can be reassigned when the provider reorders lines.
+  final prefix = RegExp(r'^tvbox-line:[1-9][0-9]*:').stringMatch(episodeId);
+  if (prefix == null) return null;
+  Uri? resource(String id) {
+    if (!id.startsWith(prefix)) return null;
+    final uri = Uri.tryParse(id.substring(prefix.length));
+    if (uri == null || !{'http', 'https'}.contains(uri.scheme) ||
+        uri.userInfo.isNotEmpty || uri.host.isEmpty || uri.path.length <= 1) {
+      return null;
+    }
+    return uri;
+  }
+  final previous = resource(episodeId);
+  if (previous == null) return null;
+  final candidate = episodes.where((episode) {
+    final next = resource(episode.id);
+    return next != null && next.scheme == previous.scheme && next.path == previous.path &&
+        next.query == previous.query && next.fragment == previous.fragment;
+  }).singleOrNull;
+  final line = candidate?.flag;
+  if (candidate == null || line == null ||
+      (rememberedLine.isNotEmpty && rememberedLine != line)) {
+    return null;
+  }
+  final target = refreshedCacheEpisode(
+    episodeId: episodeId,
+    requireUniqueNumber: true,
+    title: saved.episodeTitle,
+    lineId: line,
+    episodes: episodes,
+  );
+  if (target != candidate || episodes.where((e) => e.id == candidate.id).length != 1) {
+    return null;
+  }
+  final position = refreshedCachePosition(
+    progress: saved, provider: provider, contentId: contentId,
+    episodeId: episodeId, target: candidate,
+  );
+  return (episode: candidate, position: position ?? Duration.zero);
+}
+
 @visibleForTesting
 Future<bool> waitForAndroidResumeOutput({
   required Lock lock,
@@ -1128,6 +1182,7 @@ class PlayerPage extends StatefulWidget {
     this.episodeId,
     this.episodeTitle,
     this.initialCachedIdentity,
+    this.refreshedHistoryPosition,
     this.onSourceChanged,
     this.sourceCode,
     this.episodes = const [],
@@ -1234,6 +1289,7 @@ class PlayerPage extends StatefulWidget {
   final String? episodeId;
   final String? episodeTitle;
   final CachedPlaybackIdentity? initialCachedIdentity;
+  final Duration? refreshedHistoryPosition;
   /// An accepted source change carries its fetched detail and catalogue to the
   /// enclosing page. Updating the sidebar must not start a second playback.
   final void Function(PlaybackEntrySnapshot snapshot, String? episodeId)?
@@ -5293,6 +5349,12 @@ class _PlayerPageState extends State<PlayerPage>
     _livePlayerState = this;
     // ★ 多线路：默认选第一条线路（`_flagsOf` 为空 ⇒ 保持 null ⇒ 线路条不画）
     _syncSelectedFlag();
+    final position = widget.refreshedHistoryPosition;
+    if (position != null && currentEpisodeId == widget.episodeId &&
+        _selectedFlag == widget.sourceCode) {
+      _pendingSeek = position > Duration.zero ? position : null;
+      _resumedThisSession = true;
+    }
     // ★ 1.3：读回「线路时长缓存」（同剧同线路记一次 —— 跨页面实例、跨重启）
     _loadLineDurations();
 

@@ -8,6 +8,7 @@ class PlaybackEntrySnapshot {
     required this.id,
     required this.detail,
     this.sourceCode,
+    this.refreshedHistoryPosition,
     this.catalogueSource,
     List<Episode>? catalogue,
   }) : catalogue = catalogue == null ? null : List.unmodifiable(catalogue);
@@ -16,6 +17,7 @@ class PlaybackEntrySnapshot {
   final String id;
   final MediaDetail detail;
   final String? sourceCode;
+  final Duration? refreshedHistoryPosition;
   final String? catalogueSource;
   final List<Episode>? catalogue;
 

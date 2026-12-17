@@ -12,6 +12,57 @@ void main() {
   const first = Episode(id: 'one', title: '第1集', flag: 'A');
   const second = Episode(id: 'new', title: '第02集', flag: 'A');
   const other = Episode(id: 'other', title: '第2集', flag: 'B');
+  const oldAddress = 'tvbox-line:1:https://old.invalid/show/2/hd.mp4';
+  const replacement = Episode(
+    id: 'tvbox-line:1:https://new.invalid/show/2/hd.mp4',
+    title: '第02集',
+    flag: '高清',
+  );
+  const progress = Progress(
+    key: 'saved', provider: 'cms', nativeId: 'show', title: '剧集',
+    episodeId: oldAddress, episodeTitle: '第2集', position: 30, duration: 96,
+  );
+  ({Episode episode, Duration position})? redirected({
+    List<Episode> episodes = const [other, replacement, first],
+    List<Progress> history = const [progress],
+    String remembered = '',
+  }) => refreshedHistoryEpisode(
+    provider: 'cms', contentId: 'show', episodeId: oldAddress,
+    history: history, episodes: episodes, rememberedLine: remembered,
+  );
+
+  test('无缓存历史换址后复用同线路同一资源第 2 集的 30 秒进度', () {
+    expect(redirected(), (episode: replacement, position: const Duration(seconds: 30)));
+    expect(redirected(remembered: '高清')?.episode, same(replacement));
+    expect(redirected(remembered: '标清'), isNull);
+    expect(redirected(history: []), isNull);
+    expect(redirected(history: [progress, progress]), isNull);
+    for (final field in ['provider', 'native_id', 'episode_id']) {
+      final different = Progress.fromJson({...progress.toJson(), field: 'other'});
+      expect(redirected(history: [different]), isNull);
+    }
+    final finished = Progress.fromJson({...progress.toJson(), 'finished': true});
+    expect(redirected(history: [finished])?.position, Duration.zero);
+  });
+
+  test('无缓存历史拒绝跨线、换集、资源变化、重复地址及同集多候选', () {
+    for (final id in [
+      'tvbox-line:2:https://new.invalid/show/2/hd.mp4',
+      'tvbox-line:1:https://new.invalid/show/2/sd.mp4',
+      'tvbox-line:1:https://new.invalid/show/2/hd.mp4?item=other',
+      'https://new.invalid/show/2/hd.mp4',
+    ]) {
+      expect(redirected(episodes: [Episode(id: id, title: '第2集', flag: '高清')]), isNull);
+    }
+    expect(redirected(episodes: [replacement, replacement]), isNull);
+    expect(redirected(episodes: const [
+      replacement, Episode(id: 'different', title: 'EP02', flag: '高清'),
+    ]), isNull);
+    expect(redirected(episodes: [
+      Episode(id: replacement.id, title: '第1集', flag: '高清'),
+    ]), isNull);
+  });
+
   Episode? resolve(List<Episode> episodes, {String? title = '第2集'}) =>
       refreshedCacheEpisode(
         episodeId: 'old',

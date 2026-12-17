@@ -1750,6 +1750,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
       episodeId: widget.episodeId,
       episodeTitle: widget.episodeTitle,
       initialCachedIdentity: widget.initialCachedIdentity,
+      refreshedHistoryPosition: widget.entrySnapshot?.refreshedHistoryPosition,
       sourceCode: widget.sourceCode,
       episodes: widget.episodes,
       episodeIndex: widget.episodeIndex,

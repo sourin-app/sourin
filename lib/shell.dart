@@ -5825,18 +5825,34 @@ class _ShellPageState extends State<ShellPage>
       // A history card is an explicit episode selection. Work-only entries
       // retain the established furthest-episode policy.
       var best = -1;
+      Duration? refreshedHistoryPosition;
       if (selectedEpisodeId != null) {
         final selected = <int>[
           for (var i = 0; i < eps.length; i++)
             if (eps[i].id == selectedEpisodeId) i,
         ];
-        if (selected.length != 1) {
+        if (selected.isEmpty) {
+          final replacement = refreshedHistoryEpisode(
+            provider: provider,
+            contentId: id,
+            episodeId: selectedEpisodeId,
+            history: mine,
+            episodes: eps,
+            rememberedLine: remembered,
+          );
+          if (replacement != null) {
+            best = eps.indexOf(replacement.episode);
+            refreshedHistoryPosition = replacement.position;
+          }
+        } else if (selected.length == 1) {
+          best = selected.single;
+        }
+        if (best < 0) {
           stopSelected(selected.isEmpty
               ? '这条观看记录对应的剧集已不存在，请从作品卡片重新选择。'
               : '这条观看记录对应多条线路，请从作品卡片重新选择。');
           return;
         }
-        best = selected.single;
       } else {
         for (final p in mine) {
           final i = eps.indexWhere((e) => e.id == p.episodeId);
@@ -5870,6 +5886,7 @@ class _ShellPageState extends State<ShellPage>
             provider: provider,
             id: id,
             detail: d,
+            refreshedHistoryPosition: refreshedHistoryPosition,
             sourceCode: sourceCode ?? ep.flag,
             catalogueSource: fetchedCatalogueSource,
             catalogue: fetchedCatalogueSource == null ? null : eps,

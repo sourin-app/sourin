@@ -96,7 +96,7 @@ import 'player/episode_line_selection.dart';
 import 'widgets/provider_name.dart';
 import 'widgets/source_pan_badge.dart';
 import 'widgets/source_switch_dialog.dart';
-import 'widgets/watch_history.dart' show historyRemaining;
+import 'widgets/watch_history.dart' show historyEpisodeTitle, historyRemaining;
 import '../design/icons/app_icons.dart';
 
 /// 播放请求（交给播放器页）
@@ -3274,7 +3274,7 @@ class _DetailPageState extends State<DetailPage> {
   ///
   /// ⚠️ 文案与判据沿用原版 `DetailView.vue:542-546` 的 `fmtResume`，
   ///   不改语义（`episode_title || "单集"`）。
-  String _resumeTitle(Progress p) => p.episodeTitle ?? '单集';
+  String _resumeTitle(Progress p) => historyEpisodeTitle(p) ?? '单集';
 
   @override
   Widget build(BuildContext context) {

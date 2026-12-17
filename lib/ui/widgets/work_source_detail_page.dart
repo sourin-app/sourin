@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/douban_autoplay_resolver.dart';
 import '../../core/ffi.dart' show SourinCore;
+import '../../core/progress_origin.dart' show kProgressLocalProvider;
 import '../../core/provider_display.dart';
 import '../../core/source_origin_display.dart';
 import '../../core/sourin_api.dart';
@@ -746,6 +747,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     }
     if (matchedHistory == null && targetTitle.isNotEmpty) {
       for (final h in sortedHistory) {
+        if (h.provider == kProgressLocalProvider) continue;
         if (titleSimilarity(targetTitle, h.title) >= 0.90) {
           matchedHistory = h;
           break;

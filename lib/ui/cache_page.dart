@@ -95,6 +95,7 @@ import '../core/app_log.dart';
 import '../core/download_dir.dart';
 // ★ task-12 ②③：下载中区块（DownloadQueue.tasks）+ 整剧删除（removeWork）
 import '../core/download_queue.dart';
+import '../core/progress_origin.dart' show normalizeDownloadedEpisodeTitle;
 // ★ task-17 ①：旁文件缺失时按目录名去库里找回元数据（provider/cover）
 import '../core/sourin_api.dart';
 // ★ task-17 ①：标题匹配复用**唯一那份**判据（lib/core/title_match.dart）——
@@ -160,7 +161,7 @@ class CachedEpisode {
         ? fileName.substring(0, fileName.length - 5)
         : fileName;
     final dot = name.lastIndexOf('.');
-    return dot > 0 ? name.substring(0, dot) : name;
+    return normalizeDownloadedEpisodeTitle(dot > 0 ? name.substring(0, dot) : name);
   }
 }
 
@@ -1678,7 +1679,9 @@ class CachePageState extends State<CachePage> {
       DownloadState.failed => '失败',
       DownloadState.done => '已完成',
     };
-    final epTitle = t.episodeTitle.isNotEmpty ? t.episodeTitle : t.fileName;
+    final epTitle = normalizeDownloadedEpisodeTitle(
+      t.episodeTitle.isNotEmpty ? t.episodeTitle : t.fileName,
+    );
     return Padding(
       padding: const EdgeInsets.only(bottom: Sp.x2),
       child: Column(

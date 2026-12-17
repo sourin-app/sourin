@@ -1610,7 +1610,7 @@ class MyShelfState extends State<MyShelf> {
   /// ```
   static String _historyTitle(Progress p) {
     if (p.title.trim().isNotEmpty) return p.title;
-    final et = p.episodeTitle;
+    final et = historyEpisodeTitle(p);
     if (et != null && et.trim().isNotEmpty) return et;
     return '（标题未知）';
   }
@@ -1641,7 +1641,7 @@ class MyShelfState extends State<MyShelf> {
   ///    而不是在这里重写一遍"title 是否为空"——
   ///    否则两处判据会漂（本项目已踩过"两处同构必须一起改"的坑）。
   static String _historySubtitle(Progress p) {
-    final et = p.episodeTitle;
+    final et = historyEpisodeTitle(p);
     final remaining = historyRemaining(p);
     if (et == null || et.trim().isEmpty || _historyTitle(p) == et) {
       return remaining;

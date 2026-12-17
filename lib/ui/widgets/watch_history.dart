@@ -1,10 +1,27 @@
 import 'package:flutter/foundation.dart';
 
 import '../../core/progress_backfill.dart';
+import '../../core/progress_origin.dart';
 import '../../core/sourin_api.dart';
 
 typedef WatchHistory = ({List<Progress> rows, int count});
 typedef WatchHistoryLoad = ({WatchHistory? preview, List<Progress>? progress});
+
+String? historyEpisodeTitle(Progress progress) {
+  final title = progress.episodeTitle;
+  if (progress.provider != kProgressLocalProvider) return title;
+  final file = progress.nativeId.replaceAll('\\', '/').split('/').last;
+  final id = progress.episodeId;
+  if (!isVideoFileName(file) || (id != null && id.isNotEmpty && id != file)) {
+    return title;
+  }
+  final base = file.substring(0, file.lastIndexOf('.'));
+  if (title != null && title.isNotEmpty && title != base && title != file) {
+    return title;
+  }
+  final normalized = normalizeDownloadedEpisodeTitle(base);
+  return normalized == base ? title : normalized;
+}
 
 String historyRemaining(Progress p) {
   if (p.finished) return '已看完';

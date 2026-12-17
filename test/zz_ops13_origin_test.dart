@@ -32,7 +32,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/models.dart' show Progress;
 import 'package:sourin_spike/core/progress_origin.dart';
-import 'package:sourin_spike/ui/cache_page.dart' show kLocalProvider;
+import 'package:sourin_spike/ui/cache_page.dart' show CachedEpisode, kLocalProvider;
 // ★ 审计 B9：缺 dll 的统一处置（Windows ⇒ fail；其它平台 ⇒ 点名 skip）
 import 'support/core_gate.dart';
 
@@ -324,6 +324,33 @@ void main() {
   });
 
   group('⑥ mirrorProgressTitle：标题优先，退到文件名时要去后缀', () {
+    test('下载序号只从显示和镜像标题中移除，保留文件名与原集号', () {
+      for (final suffix in ['.mp4', '.ts.part']) {
+        final name = '第05集 第2集$suffix';
+        final episode = CachedEpisode(
+          fileName: name,
+          bytes: 1024,
+          isComplete: !suffix.endsWith('.part'),
+        );
+        expect(episode.displayName, '第2集');
+        expect(episode.fileName, name);
+        expect(mirrorProgressTitle(episodeTitle: '', episodeFileName: name), '第2集');
+      }
+      expect(
+        mirrorProgressTitle(episodeTitle: '第101集 第02集', episodeFileName: '正片.mp4'),
+        '第02集',
+      );
+    });
+
+    test('仅处理完整的下载序号与数字集号组合', () {
+      for (final title in [
+        '第2集', '第1集 第2集', '第00集 第2集', '第005集 第2集',
+        '第05集  第2集', '第05集 第2集 花絮', '第05集 第2季', '第05集 第2集.mp4',
+      ]) {
+        expect(normalizeDownloadedEpisodeTitle(title), title);
+      }
+    });
+
     test('★★★ 有集标题 => 用它（不看文件名）', () {
       expect(
         mirrorProgressTitle(episodeTitle: '第03集', episodeFileName: '第03集 x.mp4'),

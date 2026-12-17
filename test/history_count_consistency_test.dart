@@ -96,6 +96,43 @@ void _expectBothCounts(WidgetTester tester, int count) {
 }
 
 void main() {
+  test('旧下载历史显示站点集号，保留原文件名、进度键和续播位置', () {
+    const path = '/downloads/花园/第05集 第2集.mp4';
+    const row = Progress(
+      key: 'local-history', provider: 'local', nativeId: path, title: '花园',
+      episodeId: '第05集 第2集.mp4', episodeTitle: '第05集 第2集',
+      position: 15, duration: 96,
+    );
+    final preview = watchHistoryPreview(history: [], progress: [row], limit: 1);
+    final item = preview.rows.single;
+    expect(progressDisplayEpisode(item), '第2集');
+    expect(item, same(row));
+    expect(item.episodeTitle, '第05集 第2集');
+    expect(item.episodeId, '第05集 第2集.mp4');
+    expect(item.position, 15);
+    final historyOnly = watchHistoryPreview(history: const [
+      HistoryEntry(key: 'history', provider: 'local', nativeId: path, title: ''),
+    ], progress: [], limit: 1).rows.single;
+    expect(progressDisplayTitle(historyOnly), '第2集');
+    expect(progressDisplayEpisode(historyOnly), '单集');
+  });
+
+  test('线上双集号、文件名冲突与不明确的标题均保持原值', () {
+    const row = Progress(
+      key: 'history', provider: 'local', nativeId: '/shows/第05集 第2集.mp4',
+      title: '花园', episodeId: '第05集 第2集.mp4', episodeTitle: '第05集 第2集',
+    );
+    for (final change in [
+      {'provider': 'cms'},
+      {'native_id': '/shows/第05集 第3集.mp4'},
+      {'episode_id': '第05集 第3集.mp4'},
+      {'episode_title': '第05集 第2集 预告'},
+    ]) {
+      final other = Progress.fromJson({...row.toJson(), ...change});
+      expect(progressDisplayEpisode(other), other.episodeTitle);
+    }
+  });
+
   test('历史保留完成项和短时观看，跨设备进度按来源与作品去重并保留原集', () {
     final preview = watchHistoryPreview(
       limit: 3,

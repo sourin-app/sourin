@@ -226,6 +226,13 @@ ProgressOrigin? mirrorOriginFor(
   return origin;
 }
 
+final _downloadedEpisodeTitle = RegExp(
+  r'^第(?:0[1-9]|[1-9][0-9]+)集 (第[0-9]+集)$',
+);
+
+String normalizeDownloadedEpisodeTitle(String title) =>
+    _downloadedEpisodeTitle.firstMatch(title)?[1] ?? title;
+
 /// 镜像那条记录该写什么标题
 ///
 /// 优先用真正的集标题（`episodeTitle`，如 `第01集`）；
@@ -246,7 +253,7 @@ String? mirrorProgressTitle({
   required String episodeFileName,
 }) {
   final t = episodeTitle.trim();
-  if (t.isNotEmpty) return t;
+  if (t.isNotEmpty) return normalizeDownloadedEpisodeTitle(t);
   // 与 CachedEpisode.displayName（lib/ui/cache_page.dart:149-155）同款算法
   var name = episodeFileName.trim();
   if (name.endsWith('.part')) {
@@ -258,7 +265,7 @@ String? mirrorProgressTitle({
   //   后者会污染播放记录列表（`upsert_progress` 对空标题才是"保留旧值"）。
   if (dot == 0) return null;
   final base = dot > 0 ? name.substring(0, dot) : name;
-  return base.isEmpty ? null : base;
+  return base.isEmpty ? null : normalizeDownloadedEpisodeTitle(base);
 }
 
 /// 续播该用哪一条记录 —— **取位置更靠后的那条（单调合并），updatedAt 只破平局**

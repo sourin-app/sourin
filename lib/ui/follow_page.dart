@@ -1383,18 +1383,9 @@ enum _FollowTab {
 ///   （若直接写"标题未知"，用户会以为那部片就叫这个）
 /// · 中性、不假装、语言一致（本项目 UI 全中文）
 /// ```
-///
-/// ⚠️ **为什么不直接把 `my_shelf.dart::_historyTitle` 提出来共用**：
-///    `test/t61_progress_title_test.dart` 对 `_historyTitle` 的**函数体文本**
-///    有断言（必须含 `p.title` / `p.episodeTitle` / `（标题未知）`，
-///    且不得含 `?`）⇒ 把它改成一行转发会让那条测试**变红**。
-///    那条测试归 task-63，不在我的写权范围内。
-///    ⇒ 这里的取舍：**两处各写一份，但加一条"两份口径必须一致"的测试**
-///      （见 `t65_follow_cards_test.dart` 的 ⑤ 组）——
-///      漂了就会红，比"看起来共用"更可靠。
 String progressDisplayTitle(Progress p) {
   if (p.title.trim().isNotEmpty) return p.title;
-  final et = p.episodeTitle;
+  final et = historyEpisodeTitle(p);
   if (et != null && et.trim().isNotEmpty) return et;
   return '（标题未知）';
 }
@@ -1423,7 +1414,7 @@ String progressDisplayTitle(Progress p) {
 /// ⚠️ 用**同一个判据函数**（[progressDisplayTitle]）判断"标题用掉了什么"，
 ///    而不是在这里重写一遍"title 是否为空"—— 否则两处判据会漂。
 String progressDisplayEpisode(Progress p) {
-  final et = p.episodeTitle;
+  final et = historyEpisodeTitle(p);
   final hasEp = et != null && et.trim().isNotEmpty;
   if (!hasEp) return '单集';
   // ① 标题就是这一集的名字 ⇒ 别再说一遍

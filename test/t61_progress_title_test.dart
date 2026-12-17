@@ -40,6 +40,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:sourin_spike/core/models.dart' show Progress;
+import 'package:sourin_spike/core/sourin_api.dart' show WorkCoverCache;
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/widgets/my_shelf.dart';
 import 'package:sourin_spike/ui/widgets/poster_card.dart';
@@ -166,10 +167,10 @@ void main() {
             '⇒ 写进库就是空标题 ⇒ 播放记录显示「？」',
       );
       expect(
-        body.contains('cover: _cover'),
+        body.contains('cover: _effectiveCover'),
         isTrue,
         reason:
-            '★★★ cover 必须读 `_cover` —— '
+            '进度应保存当前有效封面。'
             '`widget.cover` 在合并页里**恒为 null**（入口根本没传 cover）',
       );
 
@@ -194,11 +195,16 @@ void main() {
             '★ 必须保留 `widget.*` 兜底 —— 直播/遥控可能直接构造 '
             '`PlayerPage(title:, cover:)` 而从不走 updateDisplayTitle',
       );
-      expect(
-        src.contains('_cover ?? widget.cover'),
-        isTrue,
-        reason: '★ cover 的兜底形态',
+      final cover = src.substring(
+        src.indexOf('String? get _effectiveCover'),
+        src.indexOf('void _rememberCover('),
       );
+      expect(cover, stringContainsInOrder([
+        '_nonEmptyCover(_cover)',
+        '_nonEmptyCover(widget.cover)',
+        '_nonEmptyCover(widget.fallbackCover)',
+        'WorkCoverCache.lookup(',
+      ]));
     });
   });
 
@@ -220,13 +226,18 @@ void main() {
 
     test('★★★ `_onDetailLoaded` 必须把 cover 一起转发', () {
       final src = _src('lib/ui/media_page.dart');
-      expect(
-        src.contains('updateDisplayTitle(d.title, cover: d.cover)'),
-        isTrue,
-        reason:
-            '★★★ 详情页手里有 `d.cover` —— 不转发它就永远进不了库。'
-            '这正是「没有封面」那一半的根因。',
-      );
+      final body = src.substring(src.indexOf('_onDetailLoaded(MediaDetail d)'));
+      expect(body, stringContainsInOrder([
+        'previousCover = _effectiveCover',
+        'detailCover = WorkCoverCache.firstNonEmpty([d.cover])',
+        'resolvedCover = WorkCoverCache.firstNonEmpty([',
+        'previousCover,',
+        'detailCover,',
+        'updateDisplayTitle(d.title, cover: resolvedCover)',
+      ]));
+      expect(WorkCoverCache.firstNonEmpty(['已有', '详情']), '已有');
+      expect(WorkCoverCache.firstNonEmpty([' ', ' 详情 ']), '详情');
+      expect(WorkCoverCache.firstNonEmpty([null, ' ']), isNull);
     });
 
     test('★★★ 两字段各自独立判断（不能互相清掉）', () {
@@ -304,71 +315,40 @@ void main() {
   });
 
   // ═══════════════════════════════════════════════════════════════════
-  //  ④ 第 2 层 + 纯函数：兜底逻辑本身
+  //  ④ 历史卡片的标题与副标题
   // ═══════════════════════════════════════════════════════════════════
 
   group('④ 第 2 层（传参）：逐级兜底 + 副标题不重复', () {
-    test('★ my_shelf history 分支不得把空 title 原样传下去', () {
-      final src = _src('lib/ui/widgets/my_shelf.dart');
-      expect(
-        src.contains('title: _historyTitle(p)'),
-        isTrue,
-        reason:
-            '★★ 必须走兜底函数 —— 原来的 `title: p.title` 会把空串'
-            '一路传到 PosterCard（第 2 层的缺口）',
-      );
-      expect(src.contains('title: p.title,'), isFalse, reason: '★ 旧写法必须已消失');
+    testWidgets('历史卡片优先显示片名，副标题保留集名和剩余时间', (t) async {
+      await _mountShelf(t, [_p(title: '花园', episodeTitle: '第2集')]);
+      final card = t.widget<PosterCard>(find.byType(PosterCard));
+      expect(card.title, '花园');
+      expect(card.subtitle, '第2集 · 剩 22 分钟');
     });
 
-    test('★★★ 兜底链：title → episodeTitle → 中性占位（永不返回空串）', () {
-      final src = _src('lib/ui/widgets/my_shelf.dart');
-      final i = src.indexOf('static String _historyTitle(');
-      expect(i, greaterThan(0), reason: '找不到 _historyTitle 实现');
-      final body = src.substring(i, (i + 600).clamp(0, src.length));
-
-      expect(body.contains('p.title'), isTrue, reason: '① 优先用正式标题');
-      expect(
-        body.contains('p.episodeTitle'),
-        isTrue,
-        reason: '② 退而求其次用集名（至少告诉用户"看到哪一集"）',
-      );
-      expect(
-        body.contains('（标题未知）'),
-        isTrue,
-        reason:
-            '★★★ ③ **必须**有最终中性占位 —— '
-            '实测那 3 条坏记录 `episode_title` **也是 NULL** ⇒ '
-            '只做 ② 的话它们仍然是空，等于没修',
-      );
-      expect(body.contains('?'), isFalse, reason: '★ 兜底里不得出现 "?" 字符');
+    testWidgets('片名和集名均为空白时，卡片使用中性标题', (t) async {
+      await _mountShelf(t, [_p(title: ' ', episodeTitle: ' ')]);
+      final card = t.widget<PosterCard>(find.byType(PosterCard));
+      expect(card.title, '（标题未知）');
+      expect(card.subtitle, '剩 22 分钟');
     });
 
-    test('★★★ 副标题不得与标题重复（加兜底时新引入的边角情况）', () {
-      /*
-       * 当 title 为空、episodeTitle 非空时：
-       * ```text
-       * 标题   = p.episodeTitle   ← 兜底来的
-       * 副标题 = p.episodeTitle   ← 若照旧写法，同一句
-       * ⇒ 卡片上出现**两遍同样的字**（"第01集" / "第01集"）
-       * ```
-       * ★ 这是"加兜底"这个动作**自己引入**的新情况 —— 必须一起处理。
-       */
-      final src = _src('lib/ui/widgets/my_shelf.dart');
-      expect(
-        src.contains('_historySubtitle(p)'),
-        isTrue,
-        reason: '★★★ 副标题必须走配对函数 —— 它要知道"标题用掉了什么"',
-      );
-      final i = src.indexOf('static String _historySubtitle(');
-      expect(i, greaterThan(0), reason: '找不到 _historySubtitle 实现');
-      final body = src.substring(i, (i + 700).clamp(0, src.length));
-      expect(
-        body.contains('_historyTitle(p) == et'),
-        isTrue,
-        reason:
-            '★ 判据必须复用 `_historyTitle`（同一个判据函数）—— '
-            '若在这里重写一遍"title 是否为空"，两处判据会漂',
-      );
+    testWidgets('用旧下载的站点集号补全标题后，副标题不再重复集名', (t) async {
+      await _mountShelf(t, const [
+        Progress(
+          key: 'local-history',
+          provider: 'local',
+          nativeId: '/downloads/花园/第05集 第2集.mp4',
+          title: '',
+          episodeId: '第05集 第2集.mp4',
+          episodeTitle: '第05集 第2集',
+          duration: 96,
+          position: 15,
+        ),
+      ]);
+      final card = t.widget<PosterCard>(find.byType(PosterCard));
+      expect(card.title, '第2集');
+      expect(card.subtitle, '剩 1 分钟');
     });
   });
 
@@ -378,7 +358,7 @@ void main() {
   //
   // ★ 为什么静态断言不够（本组的价值）
   // ```text
-  // ④ 组断言的是源码里**没有** `? '?'` 这个字符串。
+  // ③ 组断言的是源码里**没有** `? '?'` 这个字符串。
   // ★ 但 `? '？'`（全角）能绕过它，而用户看到的仍然是「？」。
   // ⇒ 只有**真的渲染再读文字**才能证明"用户看到的是什么"。
   // ```

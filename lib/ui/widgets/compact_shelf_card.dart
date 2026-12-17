@@ -15,6 +15,7 @@ class CompactShelfCard extends StatelessWidget {
     this.subtitle,
     this.reserveSubtitleSpace = true,
     this.releaseStatus,
+    this.badge,
     this.percent,
     this.unread = 0,
     required this.onTap,
@@ -26,6 +27,7 @@ class CompactShelfCard extends StatelessWidget {
   final String? subtitle;
   final bool reserveSubtitleSpace;
   final String? releaseStatus;
+  final String? badge;
   final int? percent;
   final int unread;
   final VoidCallback onTap;
@@ -81,6 +83,7 @@ class CompactShelfCard extends StatelessWidget {
                   children: [
                     Semantics(
                       label: [
+                        if (badge?.isNotEmpty ?? false) badge!,
                         if (unread > 0) '$unread 集待看',
                         if (releaseStatus?.isNotEmpty ?? false) releaseStatus!,
                       ].join('，'),
@@ -93,6 +96,7 @@ class CompactShelfCard extends StatelessWidget {
                               fallbackCovers: fallbackCovers,
                               width: _posterWidth,
                               unread: unread,
+                              badge: badge,
                               releaseStatus: releaseStatus,
                               showCaption: false,
                             ),

@@ -52,6 +52,7 @@ import 'widgets/watch_history.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/progress_backfill.dart';
+import '../core/progress_origin.dart' show kProgressLocalProvider;
 import '../core/sourin_api.dart';
 import '../design/icons/app_icons.dart';
 import '../design/theme/app_theme.dart';
@@ -1659,6 +1660,7 @@ class _ContinueCard extends StatelessWidget {
             cover: p.cover,
             width: coverWidth,
             subtitle: '${progressDisplayEpisode(p)} · $remaining',
+            badge: p.provider == kProgressLocalProvider ? '本地' : null,
             releaseStatus: releaseStatus,
             onTap: onTap,
           ),

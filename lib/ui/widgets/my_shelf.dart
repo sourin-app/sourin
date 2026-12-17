@@ -67,6 +67,7 @@ import 'miuix_controls.dart' as ui;
 
 import '../../core/disk_cache.dart';
 import '../../core/json_utils.dart' show jmapOrNull;
+import '../../core/progress_origin.dart' show kProgressLocalProvider;
 import '../../core/snapshot_cover_codec.dart';
 import '../../core/sourin_api.dart';
 import '../tokens.dart';
@@ -1526,6 +1527,7 @@ class MyShelfState extends State<MyShelf> {
                    *    ★ 这是我加兜底时**新引入**的边角情况，必须一起处理。
                    */
                 subtitle: _historySubtitle(p),
+                badge: p.provider == kProgressLocalProvider ? '本地' : null,
                 releaseStatus: _historyReleaseStatus(p, _favorites, _following),
                 pct: p.percent,
                 provider: p.provider,
@@ -1957,6 +1959,7 @@ class MyShelfState extends State<MyShelf> {
                       cover: c.cover,
                       fallbackCovers: c.fallbackCovers,
                       subtitle: compactSubtitle(c),
+                      badge: c.badge,
                       reserveSubtitleSpace: reserveSubtitleSpace,
                       releaseStatus: c.releaseStatus,
                       percent: c.pct,
@@ -2008,6 +2011,7 @@ class MyShelfState extends State<MyShelf> {
                               ? null
                               : c.subtitle,
                           releaseStatus: c.releaseStatus,
+                          badge: c.badge,
                           unread: c.unread ?? 0,
                           onTap: () {
                             /*
@@ -2147,6 +2151,7 @@ class _Card {
     this.fallbackCovers = const <String>[],
     this.subtitle,
     this.releaseStatus,
+    this.badge,
     this.pct,
     this.unread,
     this.episodeId,
@@ -2157,6 +2162,7 @@ class _Card {
   final List<String> fallbackCovers;
   final String? subtitle;
   final String? releaseStatus;
+  final String? badge;
 
   /// 进度百分比（仅历史有）
   final int? pct;

@@ -4,12 +4,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/disk_cache.dart';
 import 'package:sourin_spike/core/ffi.dart';
+import 'package:sourin_spike/core/progress_origin.dart' show kProgressLocalProvider;
 import 'package:sourin_spike/core/sourin_api.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/follow_page.dart';
 import 'package:sourin_spike/ui/widgets/my_shelf.dart';
+import 'package:sourin_spike/ui/widgets/poster_card.dart';
 import 'package:sourin_spike/ui/widgets/shelf_tabs.dart';
 import 'package:sourin_spike/ui/widgets/watch_history.dart';
 
@@ -56,8 +58,10 @@ class _HistoryFixture {
 Future<void> _mount(
   WidgetTester tester,
   GlobalKey<MyShelfState> shelfKey,
-  GlobalKey<FollowPageState> followKey,
-) async {
+  GlobalKey<FollowPageState> followKey, {
+  bool compact = true,
+  void Function(String, String, String)? onOpenProgressDetail,
+}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(1280, 900);
   addTearDown(tester.view.reset);
@@ -71,10 +75,17 @@ Future<void> _mount(
           children: [
             Expanded(
               child: SingleChildScrollView(
-                child: MyShelf(key: shelfKey, compact: true),
+                child: MyShelf(
+                  key: shelfKey,
+                  compact: compact,
+                  onOpenProgressDetail: onOpenProgressDetail,
+                ),
               ),
             ),
-            Expanded(child: FollowPage(key: followKey)),
+            Expanded(child: FollowPage(
+              key: followKey,
+              onOpenProgressDetail: onOpenProgressDetail,
+            )),
           ],
         ),
       ),
@@ -175,6 +186,48 @@ void main() {
       UiPrefs.debugResetForTest();
     });
   });
+
+  for (final compact in [true, false]) {
+    testWidgets('首页和追更页只标识本地历史，点击保留原分集身份 compact=$compact', (tester) async {
+      const path = '/downloads/花园/第05集 第2集.mp4';
+      const file = '第05集 第2集.mp4';
+      const rows = [
+        Progress(
+          key: 'local-history', provider: kProgressLocalProvider, nativeId: path,
+          title: '花园', episodeId: file, episodeTitle: '第05集 第2集',
+          position: 15, duration: 96,
+        ),
+        Progress(
+          key: 'cms-history', provider: 'cms', nativeId: '201',
+          title: '花园', episodeId: 'e2', episodeTitle: '第2集',
+          position: 15, duration: 96,
+        ),
+      ];
+      final opened = <(String, String, String)>[];
+      final shelf = GlobalKey<MyShelfState>();
+      final follow = GlobalKey<FollowPageState>();
+      await _mount(tester, shelf, follow, compact: compact,
+          onOpenProgressDetail: (provider, id, ep) => opened.add((provider, id, ep)));
+      shelf.currentState!.debugSetData(history: rows, tab: ShelfTab.history);
+      follow.currentState!.debugSetContinueList(rows);
+      follow.currentState!.showTab('continue');
+      await tester.pump();
+      for (final page in [find.byType(MyShelf), find.byType(FollowPage)]) {
+        final posters = find.descendant(of: page, matching: find.byType(PosterCard));
+        expect(tester.widgetList<PosterCard>(posters).map((p) => p.badge), ['本地', null]);
+        expect(find.descendant(of: page, matching: find.text('本地')), findsOneWidget);
+        final titles = find.descendant(of: page, matching: find.text('花园'));
+        await tester.tap(titles.first);
+        await tester.pump();
+        expect(opened.last, (kProgressLocalProvider, path, file));
+        await tester.tap(titles.last);
+        await tester.pump();
+        expect(opened.last, ('cms', '201', 'e2'));
+      }
+      expect(opened, hasLength(4));
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('both history badges use total while previews stay bounded', (
     tester,

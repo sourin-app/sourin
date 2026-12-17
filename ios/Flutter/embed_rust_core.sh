@@ -16,6 +16,15 @@ for arch in ${ARCHS:?Missing Xcode architectures}; do
     exit 1
   fi
   lipo "$core" -verify_arch "$arch"
+  case "$PLATFORM_NAME" in
+    iphoneos) expected_platform=IOS ;;
+    iphonesimulator) expected_platform=IOSSIMULATOR ;;
+  esac
+  platform=$(xcrun vtool -arch "$arch" -show-build "$core" | awk '$1 == "platform" { print $2 }')
+  if [ "$platform" != "$expected_platform" ]; then
+    echo "error: $core ($arch) targets ${platform:-unknown}, expected $expected_platform for $PLATFORM_NAME" >&2
+    exit 1
+  fi
   if [ -z "${SOURIN_IOS_CORE_DIR:-}" ] || [ "$#" -eq 0 ]; then
     set -- "$@" "$core"
   fi

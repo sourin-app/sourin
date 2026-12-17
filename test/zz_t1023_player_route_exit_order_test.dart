@@ -10,13 +10,70 @@ import 'package:sourin_spike/ui/remote_bridge.dart';
 
 void main() {
   setUpAll(() {
-    final dll = File('build/windows/x64/libmpv/libmpv-2.dll');
+    final dll = File(Platform.environment['SOURIN_TEST_LIBMPV'] ??
+        'build/windows/x64/libmpv/libmpv-2.dll');
     if (dll.existsSync()) {
       MediaKit.ensureInitialized(libmpv: dll.absolute.path);
     }
   });
   setUp(() => RemoteBridge.instance.stop());
   tearDown(() => RemoteBridge.instance.stop());
+
+  for (final (platform, tv) in [
+    (TargetPlatform.android, false),
+    (TargetPlatform.android, true),
+    (TargetPlatform.iOS, false),
+  ]) {
+    testWidgets('failed line system back: $platform tv=$tv', (t) async {
+      final navigator = GlobalKey<NavigatorState>();
+      await t.pumpWidget(MaterialApp(
+        navigatorKey: navigator,
+        home: const SizedBox.shrink(),
+      ));
+      final route = MaterialPageRoute<bool>(
+        builder: (_) => PlayerPage(
+          provider: 'fixture',
+          id: 'film',
+          title: '故障线路返回',
+          sourceCode: 'original',
+          episodeId: 'ep1',
+          isTv: tv,
+          isTouchOnly: !tv,
+        ),
+      );
+      navigator.currentState!.push<bool>(route);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(debugPlayerMarkFirstFrameForProbe(), isTrue);
+      await t.pump();
+      expect(route.popDisposition, RoutePopDisposition.pop);
+      await debugPlayerResolveAndPlayForProbe(
+        provider: 'fixture',
+        id: 'film',
+        episodeId: 'ep1',
+        sourceCode: 'broken',
+      );
+      await t.pump();
+      expect(debugPlayerErrorForProbe(), isNotNull);
+      if (platform == TargetPlatform.android && !tv) {
+        expect(route.popDisposition, RoutePopDisposition.doNotPop);
+        final failedAttempt = debugPlayerAttemptSnapshotForProbe()!.token;
+        await t.binding.handlePopRoute();
+        final recovery = debugPlayerAttemptSnapshotForProbe()!.token;
+        expect(recovery, greaterThan(failedAttempt));
+        await t.binding.handlePopRoute();
+        await t.pump();
+        expect(debugPlayerAttemptSnapshotForProbe()!.token, recovery);
+        expect(route.isCurrent, isTrue);
+        expect(debugPlayerErrorForProbe(), isNotNull);
+        expect(route.popDisposition, RoutePopDisposition.pop);
+      }
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(find.byType(PlayerPage), findsNothing);
+      await t.pump(const Duration(seconds: 10));
+    }, variant: TargetPlatformVariant.only(platform));
+  }
 
   testWidgets('direct disposal reports snapshot exactly once without pop', (t) async {
     final events = <String>[];

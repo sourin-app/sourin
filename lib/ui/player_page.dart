@@ -20304,9 +20304,8 @@ class _PlayerPageState extends State<PlayerPage>
      * 主动退出使用 `pop(result)`，把暂停意图作为路由结果带回。
      * ```
      *
-     * 根部 PopScope 不拦截返回，只在成功 pop 后回传直播快照。
+     * 根部 PopScope 仅拦截 Android 手机可恢复的点播错误，成功 pop 后回传直播快照。
      * 主动退出已提前回传；成功 pop 通知与 dispose 兜底复用同一去重保护。
-     * 若将来引入 canPop=false 的返回拦截，需要重新核对主动退出契约。
      */
     if (mounted) Navigator.of(context).pop<bool>(_userWantsPause);
   }
@@ -20422,12 +20421,29 @@ class _PlayerPageState extends State<PlayerPage>
     );
   }
 
+  bool get _androidPhone =>
+      defaultTargetPlatform == TargetPlatform.android &&
+      widget.isTouchOnly &&
+      !widget.isTv;
+
+  bool get _recoverOnSystemBack =>
+      _androidPhone && _error != null && _canRevertToLastPlayableSource;
+
+  void _onErrorBack() {
+    if (_exiting || _playClosed || _error == null) return;
+    unawaited(_canRevertToLastPlayableSource
+        ? _revertToLastPlayableSource()
+        : _exitPlayer());
+  }
+
   Future<void> _revertToLastPlayableSource() async {
     final prev = _lastPlayableSource;
     if (prev == null) {
       await _exitPlayer();
       return;
     }
+    // A cross-source lookup may pick another line. Only a new frame can rearm recovery.
+    if (_androidPhone) _lastPlayableSource = null;
     if (prev.provider == _provider && prev.contentId == _contentId) {
       setState(() {
         if (prev.episodes.isNotEmpty) {
@@ -21411,11 +21427,7 @@ class _PlayerPageState extends State<PlayerPage>
                         onSource: _openSwitchSource,
                         onCopyDiagnostics: () => unawaited(_copyDiagnosticLog()),
                         onRetry: _retryCurrentAttempt,
-                        onBack: () => unawaited(
-                          _canRevertToLastPlayableSource
-                              ? _revertToLastPlayableSource()
-                              : _exitPlayer(),
-                        ),
+                        onBack: _onErrorBack,
                         onLines: _flagsOf(_episodes).length > 1
                             ? () {
                                 _collapseControlsForSheet();
@@ -23151,8 +23163,13 @@ class _PlayerPageState extends State<PlayerPage>
       ),
     );
     return PopScope<bool>(
+      canPop: !_recoverOnSystemBack,
       onPopInvokedWithResult: (didPop, result) {
-        if (didPop) _reportLivePlaybackExit();
+        if (didPop) {
+          _reportLivePlaybackExit();
+        } else if (_recoverOnSystemBack) {
+          _onErrorBack();
+        }
       },
       child: page,
     );

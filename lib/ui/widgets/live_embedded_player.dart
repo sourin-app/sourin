@@ -47,6 +47,7 @@
 import 'miuix_controls.dart' as ui;
 
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -1449,7 +1450,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
        *    ⇒ 不用收满 5MB 才认轨，几百 KB 就够（直播流轨信息在头部）
        * ② demuxer-lavf-analyzeduration = 短
        *    ⇒ 别花几秒"分析"流；直播不需要精确 seek 索引
-       * ③ hwdec = auto-safe
+       * ③ Android 沿用视频控制器选择的解码方式
        *    ⇒ 与播放页一致（`player_page.dart:2784`），硬解起首帧更快
        * ```
        * ⚠️ 三个都是**直播专用**：点播（`player_page`）不设 probesize/analyzeduration
@@ -2065,9 +2066,9 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
   Future<void> _applyLiveFastStart(Player p) async {
     final native = p.platform;
     if (native is! NativePlayer) return;
-    const props = <String, String>{
+    final props = <String, String>{
       ...liveFastStartProperties,
-      'hwdec': 'auto-safe',
+      if (!Platform.isAndroid) 'hwdec': 'auto-safe',
     };
     for (final e in props.entries) {
       try {

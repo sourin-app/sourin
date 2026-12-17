@@ -54,7 +54,7 @@ void main() {
     });
 
     test('解析不了的输入返回 null（不抛）', () {
-      for (final bad in ['', '  ', 'abc', 'latest', null, '1.2.3.4.5']) {
+      for (final bad in ['', '  ', 'abc', 'latest', null, '1.2.3.4.5', '1.2.999999999999999999999']) {
         expect(SemVer.tryParse(bad), isNull, reason: '输入="$bad"');
       }
     });
@@ -76,6 +76,19 @@ void main() {
           reason: 'alpha 排在 beta 前面（按标识符字母序）');
       expect(SemVer.greater('1.0.0-beta.1', '1.0.0-alpha.2'), isTrue);
       expect(SemVer.greater('1.0.1-beta.1', '1.0.0'), isTrue);
+    });
+
+    test('预发布序号按数值比较，平台标识不改变发布序列', () {
+      expect(SemVer.greater('1.4.0-rc10', '1.4.0-rc9'), isTrue);
+      expect(SemVer.greater('1.4.0-rc9', '1.4.0-rc10'), isFalse);
+      expect(SemVer.greater('1.4.0-android-rc10', '1.4.0-rc9'), isTrue);
+      expect(SemVer.greater('1.4.0-android-rc2', '1.4.0-rc6'), isFalse);
+      expect(SemVer.greater('1.4.0-rc6', '1.4.0-android-rc2'), isTrue);
+      expect(SemVer.greater('1.4.0-rc7', '1.4.0-android-rc7'), isFalse);
+      expect(SemVer.greater('1.4.0-ios-rc.8', '1.4.0-rc7'), isTrue);
+      expect(SemVer.greater('1.4.0-beta10', '1.4.0-beta9'), isTrue);
+      expect(SemVer.greater('1.4.0', '1.4.0-android-rc10'), isTrue);
+      expect(SemVer.tryParse('v1.4.0-android-rc10').toString(), '1.4.0-android-rc10');
     });
 
     test('任一端解析不了就说「不更新」（保守，绝不误报）', () {
@@ -153,6 +166,30 @@ void main() {
       }
     });
 
+    test('macOS 跳过仅提供 Windows ZIP 的较新预发布', () {
+      final windows = parseReleaseJson(
+        entry('v1.4.0-rc7', 'sourin-windows-v1.4.0-rc7.zip'),
+      );
+      const mac = (UpdatePlatform.macos, null);
+      expect(selectAsset(windows, mac.$1), isNull);
+      expect(selectNewerRelease([windows], current: '1.4.0-rc6', target: mac), isNull);
+      expect(selectNewerRelease([windows, ...mixed], current: '1.3.0', target: mac)?.tag,
+          'v1.4.0-rc6');
+    });
+
+    test('预发布列表在同一 ABI 中选择新序号并防止回退', () {
+      final releases = parseReleaseListJson([
+        for (final tag in ['rc9', 'android-rc10', 'android-rc2', 'rc6'])
+          entry('v1.4.0-$tag', 'sourin-android-arm64-v1.4.0-$tag.apk'),
+      ]);
+      expect(releases.map((r) => r.tag), [
+        'v1.4.0-android-rc10', 'v1.4.0-rc9', 'v1.4.0-rc6', 'v1.4.0-android-rc2',
+      ]);
+      expect(selectNewerRelease(releases, current: '1.4.0-rc9', target: arm64),
+          same(releases.first));
+      expect(selectNewerRelease(releases, current: '1.4.0-rc10', target: arm64), isNull);
+    });
+
     test('包含预发布时仍可选中兼容的稳定版通用包', () {
       expect(selectNewerRelease(mixed, current: '1.2.0',
           target: (UpdatePlatform.androidTv, 'x86_64'))?.tag, 'v1.3.0');
@@ -211,6 +248,34 @@ void main() {
       final (platform, _) = UpdateHttp.targetFor('macos');
       expect(platform, UpdatePlatform.macos);
       expect(selectAsset(r, platform)!.name, 'sourin-macos-v1.1.0.dmg');
+    });
+
+    test('macOS 仅接收明确的平台 ZIP，优先选取 DMG', () {
+      ReleaseInfo withAssets(List<String> names) => parseReleaseJson({
+        'tag_name': 'v1.4.0-rc8',
+        'assets': [
+          for (final name in names)
+            {'name': name, 'browser_download_url': 'https://example.org/$name'},
+        ],
+      });
+      const rejected = ['sourin-windows-v1.zip', 'app-notmacos.zip', 'app.zip'];
+      expect(selectAsset(withAssets(rejected), UpdatePlatform.macos), isNull);
+      for (final file in ['app-macos-v1.zip', 'Darwin_arm64.ZIP', 'app.osx.zip']) {
+        final release = withAssets([...rejected, file]);
+        expect(selectAsset(release, UpdatePlatform.macos)?.name, file);
+        expect(selectAsset(withAssets([file, 'app.dmg']), UpdatePlatform.macos)?.name,
+            'app.dmg');
+      }
+    });
+
+    test('Linux 与其他未支持平台不下载 Windows 安装包', () {
+      expect(UpdateHttp.targetFor('windows'), (UpdatePlatform.windows, null));
+      for (final os in ['linux', 'fuchsia', '']) {
+        final target = UpdateHttp.targetFor(os);
+        expect(target, (UpdatePlatform.unsupported, null));
+        expect(selectAsset(r, target.$1), isNull);
+        expect(selectNewerRelease([r], current: '1.0.0', target: target), isNull);
+      }
     });
 
     test('iOS 更新交给原安装渠道，不选择桌面或安卓安装包', () {

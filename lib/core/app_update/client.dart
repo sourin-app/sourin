@@ -35,7 +35,8 @@ class UpdateHttp {
     'ios' => (UpdatePlatform.ios, null),
     'macos' => (UpdatePlatform.macos, null),
     'android' => (UpdatePlatform.android, _androidAbi(abi ?? Abi.current())),
-    _ => (UpdatePlatform.windows, null),
+    'windows' => (UpdatePlatform.windows, null),
+    _ => (UpdatePlatform.unsupported, null),
   };
 
   static String _androidAbi(Abi abi) => switch (abi) {

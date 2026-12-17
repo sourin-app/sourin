@@ -48,6 +48,10 @@ class SemVer implements Comparable<SemVer> {
     if (s.isEmpty) return null;
     final m = _re.firstMatch(s);
     if (m == null) return null;
+    final major = int.tryParse(m.group(1)!);
+    final minor = int.tryParse(m.group(2) ?? '0');
+    final patch = int.tryParse(m.group(3) ?? '0');
+    if (major == null || minor == null || patch == null) return null;
     final pre = <Object>[];
     if (m.group(4) != null && m.group(4)!.isNotEmpty) {
       for (final seg in m.group(4)!.split('.')) {
@@ -56,11 +60,26 @@ class SemVer implements Comparable<SemVer> {
       }
     }
     return SemVer(
-      int.parse(m.group(1)!),
-      int.parse(m.group(2) ?? '0'),
-      int.parse(m.group(3) ?? '0'),
+      major,
+      minor,
+      patch,
       preRelease: pre,
     );
+  }
+
+  static final _platformPrefix = RegExp(
+    r'^(?:android|ios|windows|macos|linux)-(?=rc|alpha|beta)',
+    caseSensitive: false,
+  );
+  static final _versionPart = RegExp(r'[0-9]+|[^0-9.]+');
+
+  // 平台只决定能否安装，同一发布序列按序号比较，展示仍保留原标签。
+  List<Object> get _ordering {
+    final label = preRelease.join('.').replaceFirst(_platformPrefix, '');
+    return [
+      for (final match in _versionPart.allMatches(label))
+        int.tryParse(match[0]!) ?? match[0]!,
+    ];
   }
 
   @override
@@ -73,12 +92,12 @@ class SemVer implements Comparable<SemVer> {
     // 正式版 > 任何预发布版（1.0.0-beta < 1.0.0）
     if (preRelease.isEmpty) return 1;
     if (other.preRelease.isEmpty) return -1;
-    final n = preRelease.length < other.preRelease.length
-        ? preRelease.length
-        : other.preRelease.length;
+    final left = _ordering;
+    final right = other._ordering;
+    final n = left.length < right.length ? left.length : right.length;
     for (var i = 0; i < n; i++) {
-      final a = preRelease[i];
-      final b = other.preRelease[i];
+      final a = left[i];
+      final b = right[i];
       if (a is int && b is int) {
         if (a != b) return a.compareTo(b);
       } else if (a is int) {
@@ -90,7 +109,7 @@ class SemVer implements Comparable<SemVer> {
         if (c != 0) return c;
       }
     }
-    return preRelease.length.compareTo(other.preRelease.length);
+    return left.length.compareTo(right.length);
   }
 
   /// `a > b` 吗

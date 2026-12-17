@@ -155,7 +155,7 @@ int _asInt(Object? v) {
 }
 
 /// 下载哪个平台
-enum UpdatePlatform { windows, android, androidTv, macos, ios }
+enum UpdatePlatform { windows, android, androidTv, macos, ios, unsupported }
 
 ReleaseInfo? selectNewerRelease(
   Iterable<ReleaseInfo> releases, {
@@ -206,6 +206,7 @@ ReleaseAsset? selectAsset(
   if (byName.isEmpty) return null;
 
   switch (platform) {
+    case UpdatePlatform.unsupported:
     case UpdatePlatform.ios:
       return null;
 
@@ -221,13 +222,18 @@ ReleaseAsset? selectAsset(
     case UpdatePlatform.macos:
       final dmg = _firstWhere(byName, (a) => a.name.toLowerCase().endsWith('.dmg'));
       if (dmg != null) return dmg;
-      return _firstWhere(byName, (a) => a.name.toLowerCase().endsWith('.zip'));
+      return _firstWhere(byName, (a) {
+        final name = a.name.toLowerCase();
+        return name.endsWith('.zip') && _macPlatform.hasMatch(name);
+      });
 
     case UpdatePlatform.android:
     case UpdatePlatform.androidTv:
       return selectForAbi(byName, abi);
   }
 }
+
+final _macPlatform = RegExp(r'(?:^|[._-])(?:macos|darwin|osx)[._-]');
 
 ReleaseAsset? selectForAbi(List<ReleaseAsset> assets, String? abi) {
   final target = abi?.trim().toLowerCase() ?? '';

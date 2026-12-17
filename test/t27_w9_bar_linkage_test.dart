@@ -243,7 +243,8 @@ bool _libmpvLoaded = false;
 /// setUpAll 用：**只探测路径，绝不加载**（探不到时什么都不做，
 /// 与旧 setUpAll 的缺夹具行为一致）。
 void _probeLibmpvFixture() {
-  final dll = File('build/windows/x64/libmpv/libmpv-2.dll');
+  final dll = File(Platform.environment['SOURIN_LIBMPV_PATH'] ??
+      'build/windows/x64/libmpv/libmpv-2.dll');
   if (dll.existsSync()) _libmpv = dll.absolute.path;
 }
 
@@ -266,19 +267,20 @@ void main() {
   //  静态组：open 点收口 + 复活护栏 + 底栏真源字面
   // ═══════════════════════════════════════════════════════════════════
 
-  test('S1 收口助手恰好定义 1 处，且全文件恰好 15 个调用点', () {
+  test('S1 收起控制栏的助手定义 1 处，生产入口 11 处，测试入口 6 处', () {
     final page = stripComments(File(_pagePath).readAsStringSync());
     indexOfExactly(page, 'void _collapseControlsForSheet() {', want: 1,
         why: 'T27-09 收口助手必须恰好定义一次');
-    // 15 = 生产 7（danmaku/bili/subtitle/settings/debugSettings/debugEpisodes
-    //      /toggleLive 开分支）+ 底栏内联 2（onEpisodes/onStreams）+ 顶层探针 6
-    indexOfExactly(page, '_collapseControlsForSheet();', want: 15,
-        why: 'T27-09：15 个浮层 open 点必须全部收口（剥注释后计数，防注释假绿）');
+    indexOfExactly(page, '_collapseControlsForSheet();', want: 17,
+        why: '包括选集、切线、触控收起，以及顶层测试入口');
   });
 
   test('S2 每个浮层 open 函数体都必须调用收口助手', () {
     final page = stripComments(File(_pagePath).readAsStringSync());
     const signatures = <String>[
+      'void _openEpisodeSelection() {',
+      'void _openStreamSheet() {',
+      'void _toggleControls() {',
       'void _openDanmakuSettings() {',
       'void _openBiliSheet() {',
       'void _openSubtitlePanel() {',
@@ -386,8 +388,8 @@ void main() {
      *   保留意图（底栏不许再自己算第二套布尔真源）：底栏唯一允许的"卸下"是
      *   **占据态**那一条；显隐一律由 fade 驱动。
      */
-    expect(src.contains('if (_bottomOccupied) {'), isTrue,
-        reason: '★ 底栏只允许在**占据态**整条卸下（N11 之后的形态）——'
+    expect(src.contains('if (_bottomOccupied || _waitingForTouchControls) {'), isTrue,
+        reason: '仅在占据态或触屏等待时卸下底栏，'
             '否则恒挂、显隐只翻 fade，不再有第二套布尔真源');
     // 顶栏 visible 公式字面（t118⑧ 同款，本文件自证模型）
     // ★ 2026-10-11 缺陷④ → T27-13：顶栏正常支**不再内联**那串判据，

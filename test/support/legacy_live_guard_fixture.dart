@@ -156,6 +156,9 @@ class _Scene {
   }
 
   Future<dynamic> _core(String command, Map<String, dynamic>? args) async {
+    if (command == 'source_catalog_get') {
+      return {'origins': [], 'groups': []};
+    }
     if (command == 'get_live_channels') {
       if (groupRowsOverride != null) return groupRowsOverride!;
       return [

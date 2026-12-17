@@ -2066,18 +2066,7 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
     final native = p.platform;
     if (native is! NativePlayer) return;
     const props = <String, String>{
-      // ④ 流探测别那么保守（轨信息在 HLS 头部，不必收满 5MB）
-      'demuxer-lavf-probesize': '512000',
-      'demuxer-lavf-analyzeduration': '0.5',
-      // ③ 直播分片**不落盘** —— 省一次写盘 + 一次回读
-      'cache-on-disk': 'no',
-      // ① 握手/读取失败时别干等 5 秒（media_kit 默认 network-timeout=5）
-      'network-timeout': '3',
-      // ② 分片失败别重试 5 次（每次重试都要重新握手 1~2 秒）
-      'demuxer-lavf-o':
-          'seg_max_retry=2,strict=experimental,'
-          'allowed_extensions=ALL,protocol_whitelist=[file,http,https,tcp,tls,crypto]',
-      // 与播放页一致（`player_page.dart:2784`），硬解起首帧更快
+      ...liveFastStartProperties,
       'hwdec': 'auto-safe',
     };
     for (final e in props.entries) {

@@ -20,6 +20,7 @@
 // `detail_page.dart` 改为 `export` 本文件，保持它自己的 import 者不受影响。
 
 import '../core/models.dart';
+import 'live_availability.dart' show isAudioOnlyLine;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -90,11 +91,40 @@ class LivePlaybackSnapshot {
     required this.playing,
     required this.muted,
     required double volume,
-  }) : volume = volume.isFinite ? volume.clamp(0.0, 100.0).toDouble() : 100.0;
+    this.streamUrl,
+    this.streamLabel,
+    Set<String> failedUrls = const {},
+  }) : failedUrls = Set.unmodifiable(failedUrls),
+       volume = volume.isFinite ? volume.clamp(0.0, 100.0).toDouble() : 100.0;
 
   final bool playing;
   final bool muted;
   final double volume;
+  final String? streamUrl;
+  final String? streamLabel;
+  final Set<String> failedUrls;
+}
+
+StreamCandidate? pickLiveStartupLine(
+  Iterable<StreamCandidate> lines, {
+  required Set<String> failedUrls,
+  LivePlaybackSnapshot? preferred,
+}) {
+  final available = lines.where(
+    (line) => line.isPlayable && !failedUrls.contains(line.url),
+  );
+  final url = preferred?.streamUrl;
+  if (url != null && !failedUrls.contains(url)) {
+    final exact = available.where((line) => line.url == url).firstOrNull;
+    if (exact != null) return exact;
+    final label = preferred?.streamLabel;
+    if (label != null && label.trim().isNotEmpty) {
+      final match = available.where((line) => line.label == label).singleOrNull;
+      if (match != null) return match;
+    }
+  }
+  return available.where((line) => !isAudioOnlyLine(line)).firstOrNull ??
+      available.firstOrNull;
 }
 
 class PlayRequestData {

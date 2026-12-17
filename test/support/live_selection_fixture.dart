@@ -99,6 +99,9 @@ class LiveSelectionScene {
   }
 
   Future<dynamic> _core(String command, Map<String, dynamic>? args) async {
+    if (command == 'source_catalog_get') {
+      return {'origins': [], 'groups': []};
+    }
     if (command == 'get_live_channels') {
       groupReads++;
       final reply = _nextGroups;

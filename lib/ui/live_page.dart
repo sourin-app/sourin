@@ -939,6 +939,7 @@ class LivePageState extends State<LivePage> {
   ///    而本字段是"**内嵌播放器还没跟上**的那个待办"。
   ///    处理完必须清空（否则每次可见性变化都会重新取流）。
   LiveChannel? _pendingFullscreenChannel;
+  LivePlaybackSnapshot? _pendingFullscreenLine;
 
   /// ★ 2026-09-26【A】节目单删除后：`_now` / `_clock` 与那个每 30 秒的
   ///   `setState` 定时器**一并移除** —— 它们只服务"当前节目高亮"，
@@ -1119,7 +1120,8 @@ class LivePageState extends State<LivePage> {
       _pendingFullscreenChannel = null;
       _pausedForFullscreen = false;
       _pausedByHide = false;
-      unawaited(_select(pending, preservePlaybackIntent: true));
+      unawaited(_select(pending, preservePlaybackIntent: true,
+          preferredLine: _pendingFullscreenLine));
     } else if (_pausedByHide && !_fullscreenHandoffInFlight) {
       // The pending request owns the decision until native success/failure.
       // Retain the hide flag so settlement can revisit the accepted intent.
@@ -2887,6 +2889,7 @@ class LivePageState extends State<LivePage> {
     String? provider,
     bool restoring = false,
     bool preservePlaybackIntent = false,
+    LivePlaybackSnapshot? preferredLine,
     bool reload = false,
     String? preferredRtmpLabel,
   }) async {
@@ -2974,6 +2977,7 @@ class LivePageState extends State<LivePage> {
 
     // A newer explicit selection retires a deferred fullscreen channel.
     _pendingFullscreenChannel = null;
+    _pendingFullscreenLine = null;
     _embedKey.currentState?.retireUserRequestsForSourceChange();
     _pendingUserPaused = null;
     setState(() {
@@ -2982,6 +2986,7 @@ class LivePageState extends State<LivePage> {
       // ★ 换台 ⇒ 清掉上一条流（避免播放器还挂着上一个台的声音）
       _streams = [];
       _stream = null;
+      _failedStartupUrls.clear();
       _lineSwitchNotice = null;
       _streamLoading = true;
       _streamError = null;
@@ -3004,6 +3009,7 @@ class LivePageState extends State<LivePage> {
       ch.id,
       reload: reload,
       preferredRtmpLabel: preferredRtmpLabel,
+      handoff: preferredLine,
     ));
   }
 
@@ -3022,6 +3028,7 @@ class LivePageState extends State<LivePage> {
     required bool reload,
     String? preferredRtmpLabel,
     bool keepCurrentOnFailure = false,
+    LivePlaybackSnapshot? handoff,
   }) async {
     final generation = ++_streamRequestGeneration;
     try {
@@ -3049,21 +3056,24 @@ class LivePageState extends State<LivePage> {
         if (reload) _streamReload++;
         _lineSwitchNotice = null;
         _streams = list;
-        _failedStartupUrls.clear();
+        _failedStartupUrls
+          ..clear()
+          ..addAll(handoff?.failedUrls ?? const <String>{});
         _manualLineSelection = preferredLine != null;
         // ★ 优先带视频的线路；都没有才退回音频线（至少能听）
-        _stream = preferredLine ??
-            playable.where((s) => !isAudioOnlyLine(s)).firstOrNull ??
-            playable.firstOrNull;
+        _stream = preferredLine ?? pickLiveStartupLine(
+          playable,
+          failedUrls: _failedStartupUrls,
+          preferred: handoff,
+        );
         _streamLoading = false;
         _streamError = _stream == null ? '当前直播没有可用线路' : null;
       });
       debugPrint(
-        '[LIVE] $channelId 取到 ${list.length} 条线路，'
-        '可播 ${playable.length}，选用 ${_stream?.displayName ?? "无"}',
+        '[LIVE] 取到 ${list.length} 条线路，可播 ${playable.length}',
       );
     } catch (e) {
-      debugPrint('[LIVE] 取流失败 $channelId: $e');
+      debugPrint('[LIVE] 取流失败：${e.runtimeType}');
       if (!mounted ||
           generation != _streamRequestGeneration ||
           _selected?.id != channelId ||
@@ -3094,14 +3104,9 @@ class LivePageState extends State<LivePage> {
       return false;
     }
     _failedStartupUrls.add(failedUrl);
-    final candidates = _streams.where(
-      (line) => line.isPlayable && !_failedStartupUrls.contains(line.url),
-    );
-    final next =
-        candidates.where((line) => !isAudioOnlyLine(line)).firstOrNull ??
-        candidates.firstOrNull;
+    final next = pickLiveStartupLine(_streams, failedUrls: _failedStartupUrls);
     if (next == null) return false;
-    debugPrint('[LIVE] 当前线路打开失败，尝试 ${next.displayName}');
+    debugPrint('[LIVE] 当前线路打开失败，尝试下一条线路');
     setState(() => _stream = next);
     return true;
   }
@@ -3139,6 +3144,7 @@ class LivePageState extends State<LivePage> {
     setState(() {
       _lineSwitchNotice = null;
       _manualLineSelection = true;
+      _failedStartupUrls.remove(line.url);
       _stream = line;
     });
   }
@@ -3366,6 +3372,7 @@ class LivePageState extends State<LivePage> {
       _userPaused = false;
     });
     _pendingFullscreenChannel = next;
+    _pendingFullscreenLine = null;
     return (provider: prov, channel: next);
   }
 
@@ -3473,14 +3480,17 @@ class LivePageState extends State<LivePage> {
     final legacyCallback = widget.onWatchLive;
     final playbackCallback = widget.onWatchLivePlayback;
     if (legacyCallback == null && playbackCallback == null) return;
+    final provider = _providerOf(s);
 
-    final initialPlayback =
-        embedded?.playbackSnapshot ??
-        LivePlaybackSnapshot(
-          playing: !_userPauseRequested,
-          muted: true,
-          volume: 100,
-        );
+    final preview = embedded?.playbackSnapshot;
+    final initialPlayback = LivePlaybackSnapshot(
+      playing: preview?.playing ?? !_userPauseRequested,
+      muted: preview?.muted ?? true,
+      volume: preview?.volume ?? 100,
+      streamUrl: _stream?.url,
+      streamLabel: _stream?.label,
+      failedUrls: _failedStartupUrls,
+    );
 
     // ① 跳转前暂停内嵌，同时作废仍在等待原生命令的续播。
     final wasPlaying = embedded?.isPlaying ?? false;
@@ -3502,7 +3512,7 @@ class LivePageState extends State<LivePage> {
     // ★ 返回值 = 用户在全屏里最后表达的意图（见 shell.dart 的 onWatchLive 文档）
     final returnedPlayback = playbackCallback == null
         ? null
-        : await playbackCallback(_providerOf(s), s.id, s.name, initialPlayback);
+        : await playbackCallback(provider, s.id, s.name, initialPlayback);
     if (!_ownsFullscreenHandoff(generation, embedded)) return;
     Future<bool?> cb(String provider, String channelId, String name) async {
       if (playbackCallback == null) {
@@ -3511,7 +3521,7 @@ class LivePageState extends State<LivePage> {
       return returnedPlayback == null ? null : !returnedPlayback.playing;
     }
 
-    final pausedInFullscreen = await cb(_providerOf(s), s.id, s.name);
+    final pausedInFullscreen = await cb(provider, s.id, s.name);
     receipt?._markRouteReturned();
 
     // ③ 回来后（可能已 dispose / 已切走 tab / 用户手动暂停过）
@@ -3558,6 +3568,8 @@ class LivePageState extends State<LivePage> {
      * 门禁：test/zz_t66_live_pause_intent_test.dart 第三条。
      * ```
      */
+    if (_pendingFullscreenChannel == null &&
+        (_selected?.id != s.id || _providerOf(_selected!) != provider)) return;
     if (pausedInFullscreen != null) {
       _userPaused = pausedInFullscreen;
       debugPrint(
@@ -3601,6 +3613,7 @@ class LivePageState extends State<LivePage> {
     }
     final pending = _pendingFullscreenChannel;
     if (pending != null) {
+      _pendingFullscreenLine = returnedPlayback;
       final visible0 = widget.visible?.value ?? true;
       if (!visible0) {
         debugPrint(
@@ -3612,12 +3625,17 @@ class LivePageState extends State<LivePage> {
       _pendingFullscreenChannel = null;
       _pausedForFullscreen = false;
       debugPrint('[LIVE] 从全屏返回 ⇒ 接手播放全屏里切到的台：${pending.name}');
-      await _select(pending, preservePlaybackIntent: true);
+      await _select(pending, preservePlaybackIntent: true,
+          preferredLine: returnedPlayback);
       return;
     }
 
     if (!_pausedForFullscreen) return;
     _pausedForFullscreen = false;
+
+    if (returnedPlayback != null && _adoptFullscreenLine(s, returnedPlayback)) {
+      return;
+    }
 
     final visible = widget.visible?.value ?? true;
     if (!visible) {
@@ -3638,6 +3656,29 @@ class LivePageState extends State<LivePage> {
       return;
     }
     debugPrint('[LIVE] 从全屏返回 ⇒ 续播内嵌播放器');
+  }
+
+  bool _adoptFullscreenLine(LiveChannel channel, LivePlaybackSnapshot handoff) {
+    final url = handoff.streamUrl;
+    if (url == null && handoff.failedUrls.isEmpty) return false;
+    if (url != null && !_streams.any((line) => line.url == url)) {
+      unawaited(_select(channel, preservePlaybackIntent: true, preferredLine: handoff));
+      return true;
+    }
+    _failedStartupUrls
+      ..clear()
+      ..addAll(handoff.failedUrls);
+    final line = pickLiveStartupLine(_streams,
+        failedUrls: _failedStartupUrls, preferred: handoff);
+    if (line?.url == _stream?.url) return false;
+    _streamRequestGeneration++;
+    setState(() {
+      _stream = line;
+      _manualLineSelection = false;
+      _streamError = line == null ? '当前直播没有可用线路' : null;
+      _pausedByHide = !(widget.visible?.value ?? true);
+    });
+    return true;
   }
 
   /// ★ 2026-09-26【A】`_watchReplay(EpgEntry)` 已移除 ——

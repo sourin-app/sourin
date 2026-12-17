@@ -2389,11 +2389,20 @@ class _PlayerPageState extends State<PlayerPage>
   bool _playing = false;
   double _volume = 100;
   bool _livePlaybackExitReported = false;
+  final _failedStartupStreamUrls = <String>{};
+  bool _initialLiveLinePending = true;
+  bool get _liveWantsPlay => switch (_userWantsPause) {
+    null => widget.initialLivePlayback?.playing ?? true,
+    final paused => !paused,
+  };
 
   LivePlaybackSnapshot get _livePlaybackSnapshot => LivePlaybackSnapshot(
     playing: _playing,
     muted: _muted,
     volume: _muted ? (_volumeBeforeMute ?? _lastVolume * 100) : _volume,
+    streamUrl: _sawFirstFrame ? _current?.url : null,
+    streamLabel: _sawFirstFrame ? _current?.label : null,
+    failedUrls: _failedStartupStreamUrls,
   );
 
   void _reportLivePlaybackExit() {
@@ -7923,6 +7932,7 @@ class _PlayerPageState extends State<PlayerPage>
     // frames must still be able to clear an earlier recoverable error.
     if (!_attempt.hasFrame) return;
     _stoppedForSwitch = false;
+    if (_isLive) _failedStartupStreamUrls.remove(_current?.url);
     if (_nativeLineMedia != null && _player.state.width == w) {
       _recordDecodedLineQuality(_player.state.height);
     }
@@ -8064,6 +8074,27 @@ class _PlayerPageState extends State<PlayerPage>
   /// ```
   ///
   /// 返回 `true` = 这条错误来自"已有画面之后的抖动"（走非阻断横幅）。
+  bool _advanceLiveStartup() {
+    final current = _current;
+    if (!_isLive || _sawFirstFrame || current == null ||
+        _attemptPaused || !_liveWantsPlay || !mounted || _playClosed ||
+        AppPlayer.lifecycle.isClosing) {
+      return false;
+    }
+    _failedStartupStreamUrls.add(current.url);
+    final next = pickLiveStartupLine(
+      _streams,
+      failedUrls: _failedStartupStreamUrls,
+    );
+    if (next == null) {
+      SourinApi.invalidateLiveStream(_provider, _liveChannelId!);
+      return false;
+    }
+    AppLog.write('PLAY', '直播首帧前打开失败，自动切线，已跳过 ${_failedStartupStreamUrls.length} 条');
+    unawaited(_startPlayback(next));
+    return true;
+  }
+
   bool _handleStreamError(String e) {
     final had = _sawFirstFrame;
     if (_cacheEpisodeUpdated || _attempt.timeout != null ||
@@ -8097,6 +8128,15 @@ class _PlayerPageState extends State<PlayerPage>
       AppLog.write('PLAY', '硬件解码设备初始化失败，继续等待自动解码回退；保留续播位置和原超时');
       return had;
     }
+    if (_isLive && e.trim().startsWith('Failed to open ')) {
+      final uri = _nativeOpenUri;
+      if (_nativeOpenAttempt != _attempt.token || uri == null ||
+          !_attempt.accepts(_attempt.token) ||
+          !_isOpenFailureFor(e.trim(), uri)) {
+        return had;
+      }
+      if (!had && _advanceLiveStartup()) return had;
+    }
     e = _attributeNativeOpenError(e);
     if (!had) _failAttempt();
     /*
@@ -8129,7 +8169,8 @@ class _PlayerPageState extends State<PlayerPage>
      *   出过画面后的中断是"可恢复抖动"（换流/缓冲），地址本身没错，
      *   踢缓存反而把"切台≈0ms"的收益丢掉。
      */
-    if (_isLive && !_sawFirstFrame) {
+    if (_isLive && !_sawFirstFrame &&
+        !_failedStartupStreamUrls.contains(_current?.url)) {
       SourinApi.invalidateLiveStream(_provider, _liveChannelId!);
     }
     /*
@@ -8674,6 +8715,8 @@ class _PlayerPageState extends State<PlayerPage>
      * ⚠️ 只增计数，不改任何流程；起播流程本身逐字节不变。
      */
     _loadCalls++;
+    final handoff = _isLive && _initialLiveLinePending
+        ? widget.initialLivePlayback : null;
     /*
      * ★★★ task-26（2026-10-25）：记下**进入本次加载时**的会话代次。
      *
@@ -8709,7 +8752,7 @@ class _PlayerPageState extends State<PlayerPage>
        *   —— 首播路径与切台路径共用同一条 ①→④ 链路。
        */
       _liveSwitchStartedAt = DateTime.now();
-      _liveSwitchMark('① 进页取地址', '$_provider/$_liveChannelId');
+      _liveSwitchMark('① 进页取地址');
       /*
        * ★★ 重试出口（CodeRabbit 指出的「直播缓存没有生产失效出口」）：
        *   直播取址有 30s TTL，但 TTL 内地址仍可能先坏（代理重启、上游换址、
@@ -8720,9 +8763,15 @@ class _PlayerPageState extends State<PlayerPage>
        *   ⚠️ 只删当前频道那一份（`invalidateLiveStream` 不清空全部），
        *      预取邻居台的缓存成果不受影响。
        */
-      if (_error != null) {
+      if (!_initialLiveLinePending) {
         SourinApi.invalidateLiveStream(_provider, _liveChannelId!);
       }
+      _initialLiveLinePending = false;
+      _failedStartupStreamUrls
+        ..clear()
+        ..addAll(handoff?.failedUrls ?? const <String>{});
+      _current = null;
+      _streams = [];
     }
 
     setState(() {
@@ -8819,13 +8868,16 @@ class _PlayerPageState extends State<PlayerPage>
        */
       _logCandidateShortfall(list);
       final playableCandidates = list.where((s) => s.isPlayable).toList();
-      final first = pickDefaultPlayable(
-        playableCandidates,
-        _cachedLineDuration,
-      );
+      final first = _isLive
+          ? pickLiveStartupLine(playableCandidates,
+              failedUrls: _failedStartupStreamUrls, preferred: handoff)
+          : pickDefaultPlayable(playableCandidates, _cachedLineDuration);
       if (first == null) {
         _failAttempt();
-        final message = list.isEmpty
+        if (_isLive) SourinApi.invalidateLiveStream(_provider, _liveChannelId!);
+        final message = _isLive && playableCandidates.isNotEmpty
+            ? '该频道的可用线路均已尝试，请重试或切换频道'
+            : list.isEmpty
             ? '该内容没有可播放的地址'
             : '所有线路都不可播（可能受 DRM 保护）';
         setState(() {
@@ -9515,7 +9567,7 @@ class _PlayerPageState extends State<PlayerPage>
     }
     _startPlaybackCalls++;
     final addressScheme = Uri.tryParse(st.url)?.scheme;
-    _attemptRetry = cacheOnly != null
+    _attemptRetry = _isLive || cacheOnly != null
         ? _load
         : () {
             // A VOD address can expire before or during playback. Resolve
@@ -9557,7 +9609,8 @@ class _PlayerPageState extends State<PlayerPage>
       // ★ 缺陷⑧：本次起播的失败耗时重新计
       _startFailureElapsed = null;
       _startFailureProxyDiagnostic = null;
-      _networkTimeoutSeconds = kPlaybackNetworkTimeoutSeconds;
+      _networkTimeoutSeconds = _isLive
+          ? liveNetworkTimeoutSeconds : kPlaybackNetworkTimeoutSeconds;
       // ★ T9-P1：分段④的时间锚点跟着新一轮起播重置
       _openDoneAtMs = null;
     });
@@ -9593,6 +9646,7 @@ class _PlayerPageState extends State<PlayerPage>
         return;
       }
       if (precheck.error != null) {
+        if (_advanceLiveStartup()) return;
         _recordFailedLineQuality(errorText: precheck.error);
         final fallbackFlag = _nextAutoFallbackFlagForNonMedia();
         if (fallbackFlag != null) {
@@ -9769,7 +9823,15 @@ class _PlayerPageState extends State<PlayerPage>
       }
       if (!debugPlayerSkipOpenForProbe || _openForProbe != null) {
         final nativeTransport = _player.platform;
-        if (nativeTransport is NativePlayer) {
+        if (_isLive && nativeTransport is NativePlayer) {
+          for (final property in liveFastStartProperties.entries) {
+            await _awaitAttempt(
+              nativeTransport.setProperty(property.key, property.value),
+              attemptToken,
+            );
+            if (!isCurrentOpen()) return;
+          }
+        } else if (nativeTransport is NativePlayer) {
           await _awaitAttempt(
             nativeTransport.setProperty('network-timeout', '$_networkTimeoutSeconds'),
             attemptToken,
@@ -9792,7 +9854,7 @@ class _PlayerPageState extends State<PlayerPage>
               ? st.httpHeaders
               : const <String, String>{},
         );
-        final play = !_isLive || (widget.initialLivePlayback?.playing ?? true);
+        final play = !_isLive || _liveWantsPlay;
         _stoppedForSwitch = false;
         _nativeOpenAttempt = attemptToken;
         _nativeOpenCompleted = false;
@@ -9806,7 +9868,7 @@ class _PlayerPageState extends State<PlayerPage>
                 flag: lineId ?? st.label,
               );
         final scheme = Uri.tryParse(media.uri)?.scheme;
-        _nativeOpenUri = scheme == 'http' || scheme == 'https'
+        _nativeOpenUri = _isLive || scheme == 'http' || scheme == 'https'
             ? media.uri
             : null;
         _nativeDuration = Duration.zero;
@@ -9831,7 +9893,7 @@ class _PlayerPageState extends State<PlayerPage>
        */
       _attemptPhase(PlaybackAttemptPhase.firstFrame);
       _attempt.buffering(attemptToken, _buffering, _attemptNow);
-      if (_isLive && !(widget.initialLivePlayback?.playing ?? true)) {
+      if (_isLive && !_liveWantsPlay) {
         _attemptPaused = true;
         _attempt.pause(attemptToken, true, _attemptNow);
         _syncAttemptWatchdog();
@@ -9851,7 +9913,7 @@ class _PlayerPageState extends State<PlayerPage>
        * ⚠️ 只加日志与时间锚点，零行为变化。
        */
       _openDoneAtMs = _loadClock.elapsedMilliseconds;
-      AppLog.write('PLAY', '起播分段 ④ open 完成 kind=${st.kind} url=$playUrl');
+      AppLog.write('PLAY', '起播分段 ④ open 完成 kind=${st.kind}');
       if (_isLive) _liveSwitchMark('③ open 返回', 'kind=${st.kind}');
       final pendingWidth = _pendingNativeWidth;
       _pendingNativeWidth = null;
@@ -9895,7 +9957,7 @@ class _PlayerPageState extends State<PlayerPage>
        */
       _skipAfterCanplay();
       // Timing diagnostics use the same redaction as saved logs.
-      if (kPlaybackTiming) {
+      if (kPlaybackTiming && !_isLive) {
         debugPrint(AppLog.redact('[TIMING] 起播地址 = $playUrl'));
       }
       debugPrint(
@@ -9908,7 +9970,8 @@ class _PlayerPageState extends State<PlayerPage>
         'PLAY',
         // ★ T4-I：playUrl 可能是预检换出来的直链（解析接口信封/页里刮的 m3u8），
         //   故障取证要的是**真正 open 的地址**，不是候选原地址。
-        '起播 kind=${st.kind} drm=${st.drmProtected} url=$playUrl',
+        _isLive ? '直播起播 kind=${st.kind}'
+            : '起播 kind=${st.kind} drm=${st.drmProtected} url=$playUrl',
       );
 
       /*
@@ -10105,6 +10168,10 @@ class _PlayerPageState extends State<PlayerPage>
       unawaited(_applySubtitleStyle());
     } catch (e, st) {
       if (_nativeOpenAttempt == attemptToken && !_nativeOpenCompleted) {
+        if (e is! PlaybackAttemptCancelled && isCurrentOpen() &&
+            _attempt.accepts(attemptToken) && _advanceLiveStartup()) {
+          return;
+        }
         _nativeOpenAttempt = null;
         _retireNativeOpen();
         _nativeOpenFailure = null;
@@ -10658,8 +10725,14 @@ class _PlayerPageState extends State<PlayerPage>
     return [for (final entry in buildLiveQualityEntries(_streams)) entry.stream];
   }
 
+  void _openStreamSheet() {
+    _collapseControlsForSheet();
+    setState(() => _streamSheetOpen = true);
+  }
+
   void _pickStreamCandidate(StreamCandidate stream) {
     _explicitUserFlagPick = true;
+    if (_isLive) _failedStartupStreamUrls.remove(stream.url);
     // Changing an address keeps this episode's resume intent. Capture it before
     // native open resets position; an in-flight resume takes precedence.
     if (!_isLive) {
@@ -17087,12 +17160,15 @@ class _PlayerPageState extends State<PlayerPage>
      *   否则 setState/取站名的耗时会被算进 ①→②。
      */
     _liveSwitchStartedAt = DateTime.now();
-    _liveSwitchMark('① 切台发起', '${pick.provider}/${next.id} ${next.name}');
+    _liveSwitchMark('① 切台发起');
+    _initialLiveLinePending = false;
+    _failedStartupStreamUrls.clear();
 
     setState(() {
       _provider = pick.provider;
       _contentId = next.id;
       _liveChannelId = next.id;
+      _sawFirstFrame = false;
       _title = next.name;
       /*
        * ★ 换台 ⇒ 线路是**新台**的，旧列表必须清掉。
@@ -17139,7 +17215,7 @@ class _PlayerPageState extends State<PlayerPage>
      * ```
      */
     final generation = _beginPlayResolve();
-    _attemptRetry = () => _adoptLiveChannel(pick);
+    _attemptRetry = _load;
     final attemptToken = _attempt.token;
     unawaited(_loadProviderName());
     // ★ 与站名**同一批**刷新：换源后发送入口的能力必须跟着换
@@ -17173,7 +17249,7 @@ class _PlayerPageState extends State<PlayerPage>
       // ★★★ T1b 接线①：换台后同样预检（直播列表通常零网盘链接 ⇒ 内部直接早退）
       _armPanPrecheck(list);
 
-      final first = list.where((s) => s.isPlayable).firstOrNull;
+      final first = pickLiveStartupLine(list, failedUrls: _failedStartupStreamUrls);
       if (first == null) {
         _failAttempt();
         setState(() {
@@ -17214,7 +17290,7 @@ class _PlayerPageState extends State<PlayerPage>
     } catch (e) {
       if (!_isCurrentPlayResolve(generation)) return;
       if (_liveChannelId != next.id) return;
-      debugPrint('[PLAYER] 直播切台失败 ${next.name}: $e');
+      debugPrint('[PLAYER] 直播切台失败：${e.runtimeType}');
       /*
        * ★ 切台失败 ⇒ 踢掉这个台的取址缓存：否则用户再点一次同一个台
        *   仍会命中同一份坏地址（30s TTL 内），"重试"等于白按。
@@ -21918,13 +21994,18 @@ class _PlayerPageState extends State<PlayerPage>
                         message: _error!,
                         phaseHeadline: _attempt.timeout?.headline,
                         contextLabel: _attempt.contextLabel,
-                        onSource: _openSwitchSource,
+                        onSource: _isLive || _isLocalSession
+                            ? null : _openSwitchSource,
+                        onLiveChannels: _isLive && widget.onLiveChannels != null
+                            ? _toggleLiveChannels : null,
                         onCopyDiagnostics: () => unawaited(_copyDiagnosticLog()),
                         onRetry: _retryCurrentAttempt,
                         onBack: _onErrorBack,
-                        onLines: !_needsEpisodeSelection && _flagsOf(_episodes).length > 1
-                            ? _openEpisodeSelection
-                            : null,
+                        onLines: _needsEpisodeSelection ? null
+                            : _streams.where((s) => s.isPlayable).length > 1
+                            ? _openStreamSheet
+                            : _flagsOf(_episodes).length > 1
+                                ? _openEpisodeSelection : null,
                         /*
                      * ★ 只有**确实是登录问题**时才给登录按钮（用户要求）
                      *
@@ -22564,11 +22645,7 @@ class _PlayerPageState extends State<PlayerPage>
                         onLiveChannels: _toggleLiveChannels,
                         liveChannelsOpen: _liveChannelsOpen,
                         hasStreams: _streams.length > 1,
-                        onStreams: () {
-                          // ★★★ T27-09：浮层打开 ⇒ 顶/底栏一起收（显隐统一真源）
-                          _collapseControlsForSheet();
-                          setState(() => _streamSheetOpen = true);
-                        },
+                        onStreams: _openStreamSheet,
                         /*
                      * ★★ 上一集 / 下一集（本次补的缺口）
                      *
@@ -23909,6 +23986,7 @@ class _ErrorOverlay extends StatelessWidget {
     this.onLogin,
     this.onLines,
     this.onSource,
+    this.onLiveChannels,
     this.onCopyDiagnostics,
     String? phaseHeadline,
     this.contextLabel,
@@ -23924,6 +24002,7 @@ class _ErrorOverlay extends StatelessWidget {
   final VoidCallback onBack;
   final VoidCallback? onLines;
   final VoidCallback? onSource;
+  final VoidCallback? onLiveChannels;
   final VoidCallback? onCopyDiagnostics;
   final String? phaseHeadline;
   final String? contextLabel;
@@ -24095,6 +24174,12 @@ class _ErrorOverlay extends StatelessWidget {
           onPressed: onSource,
           icon: const Icon(AppIcons.swap_horiz, size: 18),
           label: const Text('换源'),
+        ),
+      if (onLiveChannels != null)
+        ui.OutlinedButton.icon(
+          onPressed: onLiveChannels,
+          icon: const Icon(AppIcons.live_tv, size: 18),
+          label: const Text('所有直播'),
         ),
       if (onLines != null)
         Focus(

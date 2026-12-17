@@ -1,5 +1,16 @@
 import 'package:media_kit/media_kit.dart';
 
+const liveNetworkTimeoutSeconds = 3;
+const liveFastStartProperties = <String, String>{
+  'demuxer-lavf-probesize': '512000',
+  'demuxer-lavf-analyzeduration': '0.5',
+  'cache-on-disk': 'no',
+  'network-timeout': '$liveNetworkTimeoutSeconds',
+  'demuxer-lavf-o':
+      'seg_max_retry=2,strict=experimental,'
+      'allowed_extensions=ALL,protocol_whitelist=[file,http,https,tcp,tls,crypto]',
+};
+
 /// A native transport policy could not be confirmed before opening media.
 class NativeMediaTransportException implements Exception {
   const NativeMediaTransportException();

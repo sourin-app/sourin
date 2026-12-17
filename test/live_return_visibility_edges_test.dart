@@ -207,6 +207,9 @@ class _Scene {
 
   Future<dynamic> core(String command, Map<String, dynamic>? args) async {
     commands.add(command);
+    if (command == 'source_catalog_get') {
+      return {'origins': [], 'groups': []};
+    }
     if (command == 'get_live_channels') {
       return [{'provider':'return-fixture','providerName':'Return fixture',
         'channels':[{'id':'one','name':'Fixture channel'}]}];
@@ -291,7 +294,10 @@ class _Scene {
     observer.occluders.dispose();
     visible.dispose();
     sceneChanged.dispose();
-    expect(commands.toSet().difference({'get_live_channels','get_live_stream'}), isEmpty);
+    expect(commands, containsAll(['get_live_channels', 'get_live_stream']));
+    expect(commands.toSet().difference({
+      'get_live_channels', 'get_live_stream', 'source_catalog_get',
+    }), isEmpty);
     expect(tester.takeException(), isNull);
   }
 }

@@ -80,6 +80,18 @@ import 'package:flutter/services.dart';
 
 import 'ui_prefs.dart' as prefs;
 
+enum TouchPauseGesture {
+  doubleTap('doubleTap', '双击暂停'),
+  singleTap('singleTap', '单击暂停');
+
+  const TouchPauseGesture(this.wire, this.label);
+  final String wire;
+  final String label;
+
+  static TouchPauseGesture fromWire(String? value) =>
+      value == singleTap.wire ? singleTap : doubleTap;
+}
+
 /// 播放手势配置
 ///
 /// 只对**触摸端**生效（手机/TV 触摸）。PC 上这些手势一律关闭 ——
@@ -87,6 +99,7 @@ import 'ui_prefs.dart' as prefs;
 class PlayerGestures {
   // ── 存储键（带前缀，避免和别的偏好撞）──
   static const _kDoubleTapEnabled = 'player.gesture.doubleTap.enabled';
+  static const _kTouchPauseGesture = 'player.gesture.pauseMode';
   static const _kDoubleTapSeconds = 'player.gesture.doubleTap.seconds';
   static const _kLongPressEnabled = 'player.gesture.longPress.enabled';
   static const _kLongPressRate = 'player.gesture.longPress.rate';
@@ -204,6 +217,9 @@ class PlayerGestures {
   /// 双击左右侧快进快退是否启用（**触摸端**）
   static bool get doubleTapEnabled => _b(_kDoubleTapEnabled, true);
 
+  static TouchPauseGesture get touchPauseGesture =>
+      TouchPauseGesture.fromWire(prefs.UiPrefs.get(_kTouchPauseGesture));
+
   /// 双击步长（秒）
   static int get doubleTapSeconds =>
       _i(_kDoubleTapSeconds, defaultDoubleTapSeconds);
@@ -257,6 +273,9 @@ class PlayerGestures {
 
   static void setDoubleTapEnabled(bool v) =>
       prefs.UiPrefs.set(_kDoubleTapEnabled, v ? '1' : '0');
+
+  static void setTouchPauseGesture(TouchPauseGesture v) =>
+      prefs.UiPrefs.set(_kTouchPauseGesture, v.wire);
 
   static void setDoubleTapSeconds(int v) =>
       prefs.UiPrefs.set(_kDoubleTapSeconds, '$v');
@@ -313,6 +332,9 @@ class PlayerGestures {
   ///    这是**能力**，应该用上。
   static bool doubleTapEnabledFor({required bool isTouch}) =>
       isTouch && doubleTapEnabled;
+
+  static bool doubleTapPauseEnabledFor({required bool isTouch}) =>
+      isTouch && touchPauseGesture == TouchPauseGesture.doubleTap;
 
   /// 该平台上「长按倍速播放」是否生效
   ///

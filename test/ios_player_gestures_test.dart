@@ -1,9 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sourin_spike/core/device.dart';
 import 'package:sourin_spike/core/player_gestures.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/ui/player_page.dart'
     show TouchPlayerDoubleTap, TouchVideoGestures;
+import 'package:sourin_spike/ui/settings/touch_gestures_page.dart';
 
 void main() {
   const phones = TargetPlatformVariant({
@@ -12,6 +14,21 @@ void main() {
   });
   setUp(UiPrefs.debugResetForTest);
   tearDown(UiPrefs.debugResetForTest);
+
+  testWidgets('触摸手势页可独立设置单击暂停与双击快进', (t) async {
+    Device.overrideKind(DeviceKind.touchOnly);
+    addTearDown(() => Device.overrideKind(null));
+    await t.pumpWidget(const MaterialApp(home: TouchGesturesSettingsPage()));
+    expect(find.textContaining('双击画面中央'), findsOneWidget);
+    await t.tap(find.text('单击暂停'));
+    await t.pump();
+    expect(PlayerGestures.touchPauseGesture, TouchPauseGesture.singleTap);
+    expect(PlayerGestures.doubleTapEnabled, isTrue);
+    expect(find.textContaining('单击画面播放或暂停'), findsOneWidget);
+    await t.tap(find.text('双击暂停'));
+    await t.pump();
+    expect(PlayerGestures.touchPauseGesture, TouchPauseGesture.doubleTap);
+  }, variant: phones);
 
   testWidgets(
     '第二指在长按开始后加入时取消长按并继续缩放',
@@ -119,6 +136,7 @@ void main() {
       var doubleTaps = 0;
       var holds = 0;
       var endedHolds = 0;
+      var endedByDisabledWidget = 0;
       PlayerGestures.setDoubleTapSeconds(15);
       Future<void> mount({
         bool enabled = true,
@@ -143,7 +161,10 @@ void main() {
                     onVolume: volumes.add,
                     onZoom: (value, {required save}) => zooms.add((value, save)),
                     onLongPressStart: (_) => holds++,
-                    onLongPressEnd: () => endedHolds++,
+                    onLongPressEnd: () {
+                      if (!enabled || !longPressEnabled) endedByDisabledWidget++;
+                      endedHolds++;
+                    },
                     onMultiTouchStart: () => holds = 0,
                     child: const SizedBox.expand(),
                   ),
@@ -214,6 +235,7 @@ void main() {
         await hold.up();
         expect(endedHolds, active);
       }
+      expect(endedByDisabledWidget, 2);
       await mount();
       final interrupted = await t.startGesture(right);
       await t.pump(const Duration(milliseconds: 600));
@@ -325,8 +347,19 @@ void main() {
       PlayerGestures.setDoubleTapEnabled(false);
       await twice(201);
       await twice(340);
-      expect(toggles, 3);
+      expect(toggles, 5);
       expect(seeks, [-15, 15, 75]);
+      PlayerGestures.setTouchPauseGesture(TouchPauseGesture.singleTap);
+      await twice(50);
+      await twice(201);
+      expect(toggles, 5);
+      expect(seeks, [-15, 15, 75]);
+      PlayerGestures.setDoubleTapEnabled(true);
+      await twice(50);
+      await twice(201);
+      await twice(340);
+      expect(toggles, 5);
+      expect(seeks, [-15, 15, 75, -15, 15]);
     },
     variant: phones,
   );

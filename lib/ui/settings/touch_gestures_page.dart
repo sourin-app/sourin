@@ -54,6 +54,40 @@ import '../tokens.dart';
 import '../widgets/settings_kit.dart';
 import '../widgets/settings_sub_page.dart';
 
+class TouchPauseChoice extends StatelessWidget {
+  const TouchPauseChoice({super.key, required this.onChanged});
+
+  final ValueChanged<TouchPauseGesture> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final mode = PlayerGestures.touchPauseGesture;
+    final hint = switch (mode) {
+      TouchPauseGesture.singleTap => '单击画面播放或暂停，同时显示控制栏。',
+      TouchPauseGesture.doubleTap => PlayerGestures.doubleTapEnabled
+          ? '单击显隐控制栏，双击画面中央播放或暂停。'
+          : '单击显隐控制栏，双击画面任意位置播放或暂停。',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SettingsGestureChoice<TouchPauseGesture>(
+          label: '播放 / 暂停手势',
+          options: TouchPauseGesture.values,
+          value: mode,
+          labelOf: (mode) => mode.label,
+          onChanged: onChanged,
+        ),
+        const SizedBox(height: Sp.x2),
+        Text(hint, style: TextStyle(
+          fontSize: FontSizes.cap,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        )),
+      ],
+    );
+  }
+}
+
 class TouchGesturesSettingsPage extends StatefulWidget {
   const TouchGesturesSettingsPage({super.key});
 
@@ -95,7 +129,7 @@ class _TouchGesturesSettingsPageState extends State<TouchGesturesSettingsPage> {
 
     return SettingsSubPage(
       title: '播放手势',
-      subtitle: '双击左右侧 · 长按左右侧',
+      subtitle: '播放与暂停 · 双击快进快退 · 长按倍速',
       children: [
         SettingsBlock(
           title: '播放手势',
@@ -107,6 +141,10 @@ class _TouchGesturesSettingsPageState extends State<TouchGesturesSettingsPage> {
             ),
           ),
           children: [
+            TouchPauseChoice(
+              onChanged: (v) => setState(() => PlayerGestures.setTouchPauseGesture(v)),
+            ),
+            const SizedBox(height: Sp.x5),
             // ────────────────────────────────────────────────────────
             //  ① 双击左右侧快进快退
             // ────────────────────────────────────────────────────────

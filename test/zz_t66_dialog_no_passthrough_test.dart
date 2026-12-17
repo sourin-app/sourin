@@ -280,16 +280,16 @@ void main() {
        *   ⇒ 若将来有人把 `player_page.dart` 的守卫**改回去/改错**，
        *     上面 4 条**仍然是绿的**（它们测的是复制品）⇒ 假绿。
        *   ⇒ 这条源码级断言补上那处缺口：
-       *     直接读产品文件，确认口径就是 `_anySheetOpen ? null : _togglePlay`。
+       *     直接读产品文件，确认口径就是 `(_anySheetOpen || _sheetGuardHold) ? null : _onSurfaceTap`。
        */
       final src = File('lib/ui/player_page.dart').readAsStringSync();
       expect(
         RegExp(r'onTap:\s*\(_anySheetOpen\s*\|\|\s*_sheetGuardHold\)'
-                r'\s*\?\s*null\s*:\s*_togglePlay')
+                r'\s*\?\s*null\s*:\s*_onSurfaceTap')
             .hasMatch(src),
         isTrue,
         reason: '★★★ 播放区的 onTap 必须写成 '
-            '`(_anySheetOpen || _sheetGuardHold) ? null : _togglePlay` —— '
+            '`(_anySheetOpen || _sheetGuardHold) ? null : _onSurfaceTap` —— '
             '只写 _anySheetOpen **不够**（第 1 击就把面板关掉了，'
             '第 2 击到达时守卫已撤），必须靠 _sheetGuardHold 多站 350ms。',
       );
@@ -302,7 +302,7 @@ void main() {
       );
       // 反向：不许再出现无守卫的裸 `onTap: _togglePlay,`
       expect(
-        RegExp(r'onTap:\s*_togglePlay\s*,').hasMatch(src),
+        RegExp(r'onTap:\s*(?:_togglePlay|_onSurfaceTap)\s*,').hasMatch(src),
         isFalse,
         reason: '★★★ 不许再有裸的 `onTap: _togglePlay,`（无守卫版）',
       );

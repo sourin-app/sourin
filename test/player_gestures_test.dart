@@ -25,8 +25,32 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sourin_spike/core/player_gestures.dart';
+import 'package:sourin_spike/core/ui_prefs.dart';
 
 void main() {
+  test('暂停手势跨重启保留，非法选项回退双击且不影响桌面', () async {
+    final data = await Directory.systemTemp.createTemp('touch-pause-');
+    UiPrefs.debugResetForTest();
+    addTearDown(() async {
+      await UiPrefs.flush();
+      UiPrefs.debugResetForTest();
+      await data.delete(recursive: true);
+    });
+    await UiPrefs.load(data.path);
+    expect(PlayerGestures.touchPauseGesture, TouchPauseGesture.doubleTap);
+    expect(PlayerGestures.doubleTapPauseEnabledFor(isTouch: false), isFalse);
+    PlayerGestures.setTouchPauseGesture(TouchPauseGesture.singleTap);
+    await UiPrefs.flush();
+    UiPrefs.debugResetForTest();
+    await UiPrefs.load(data.path);
+    expect(PlayerGestures.touchPauseGesture, TouchPauseGesture.singleTap);
+    expect(PlayerGestures.doubleTapPauseEnabledFor(isTouch: true), isFalse);
+    expect(PlayerGestures.doubleTapEnabledFor(isTouch: true), isTrue);
+    UiPrefs.set('player.gesture.pauseMode', 'unknown');
+    expect(PlayerGestures.doubleTapPauseEnabledFor(isTouch: true), isTrue);
+  });
+
   group('播放手势平台门控', () {
     late String page;
     late String gestures;
@@ -252,19 +276,12 @@ void main() {
         reason: '★ 正中窄带（±8%）只服务"左右分流 + 中间暂停"，'
             '分流删掉后窄带也没有存在理由 —— 整屏都是播放/暂停。',
       );
-      // 单击改走 onTap（唯一语义 = 播放/暂停）
-      /*
-       * ★★ 2026-10-19（R3-④）：断言从字面量改成意图判据。
-       * R3-④ 把它改成 `onTap: (_anySheetOpen || _sheetGuardHold) ? null : _togglePlay`
-       * ⇒ 字面量 `onTap: _togglePlay` 没了，但**意图仍为真**。
-       * 判据：那行 onTap 必须以 `_togglePlay` 结尾（允许守卫前缀）。
-       */
       expect(
-        RegExp(r'onTap:\s*[^,\n]*_togglePlay\s*,').hasMatch(noComments),
+        RegExp(r'onTap:\s*\(_anySheetOpen\s*\|\|\s*_sheetGuardHold\)'
+                r'\s*\?\s*null\s*:\s*_onSurfaceTap\s*,')
+            .hasMatch(noComments),
         isTrue,
-        reason: '★ 单击必须落到 `_togglePlay` —— '
-            '单击现在**只有**播放/暂停一种语义（用户没说要动它）。\n'
-            '  允许守卫前缀，但落点必须仍是 _togglePlay。',
+        reason: '单击必须经过浮层与关闭过渡守卫后再按平台分流',
       );
     });
 
@@ -368,31 +385,14 @@ void main() {
       );
     });
 
-    test('★★ 单击画面 = 播放/暂停（保留通行习惯，整屏统一）', () {
-      /*
-       * ⚠️ 这条**取代**了原来的「正中窄带保留播放/暂停」。
-       *
-       * 原来为了不跟"左右分流"打架，只在正中留了一条 ±8% 的窄带做暂停，
-       * 断言的是 `_centerBandRatio` 存在。
-       *
-       * 现在分流整个删掉，**整屏**都是播放/暂停 —— 窄带概念消失，
-       * 所以断言从"窄带有播放/暂停"升级成"整屏单击都是播放/暂停"。
-       *
-       * 用户没有要求去掉"点画面暂停"（那是所有播放器含原版的通行习惯），
-       * 所以这条必须**继续为真**。
-       */
+    test('单击按暂停方式分流且不跳转进度', () {
       final noComments = _stripComments(page);
-      /*
-       * ★★ 2026-10-19（R3-④）：同上，字面量 → 意图判据。
-       * R3-④ 加了守卫前缀 `(_anySheetOpen || _sheetGuardHold) ? null : `。
-       * 意图（单击触发播放/暂停）仍为真 ⇒ 判据改为「以 _togglePlay 结尾」。
-       */
       expect(
-        RegExp(r'onTap:\s*[^,\n]*_togglePlay\s*,').hasMatch(noComments),
+        RegExp(r'void _onSurfaceTap\(\)\s*\{\s*if \(_touchDoubleTapPauseEnabled\)'
+                r'\s*\{\s*_toggleControls\(\);\s*\}\s*else\s*\{\s*_togglePlay\(\);')
+            .hasMatch(noComments),
         isTrue,
-        reason: '★ 单击必须触发播放/暂停 —— 用户只说去掉"单击快进快退"，'
-            '**没有**说去掉"点画面暂停"。\n'
-            '  允许 R3-④ 的守卫前缀，但落点必须仍是 _togglePlay。',
+        reason: '双击暂停模式单击只切换控制栏，其他模式单击播放或暂停',
       );
       expect(
         noComments.contains('_centerBandRatio'),

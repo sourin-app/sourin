@@ -1572,7 +1572,7 @@ class _TouchVideoGesturesState extends State<TouchVideoGestures> {
         _longPressStarted = false;
         // The parent restores the rate and refreshes its overlay.
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) oldWidget.onLongPressEnd();
+          if (mounted) widget.onLongPressEnd();
         });
       }
     }
@@ -1741,9 +1741,12 @@ class TouchPlayerDoubleTap {
   }) {
     final fraction = _fraction;
     cancel();
-    if (fraction == null || !PlayerGestures.doubleTapEnabled) return;
-    if (fraction >= 1 / 3 && fraction < 2 / 3) {
-      toggle();
+    if (fraction == null) return;
+    if (!PlayerGestures.doubleTapEnabled ||
+        (fraction >= 1 / 3 && fraction < 2 / 3)) {
+      if (PlayerGestures.touchPauseGesture == TouchPauseGesture.doubleTap) {
+        toggle();
+      }
       return;
     }
     seek(
@@ -17614,11 +17617,34 @@ class _PlayerPageState extends State<PlayerPage>
   /// ```
   bool get _isPcKeyboardTarget => !widget.isTv && !widget.isTouchOnly;
 
-  /// 双击手势是否启用（PC/TV 恒 false）
+  bool get _touchDoubleTapPauseEnabled =>
+      PlayerGestures.doubleTapPauseEnabledFor(isTouch: _isTouchGestureTarget);
+
+  bool get _touchDoubleTapSeekEnabled =>
+      PlayerGestures.doubleTapEnabledFor(isTouch: _isTouchGestureTarget);
+
   bool get _doubleTapEnabled =>
       !_anySheetOpen &&
       !_sheetGuardHold &&
-      PlayerGestures.doubleTapEnabledFor(isTouch: _isTouchGestureTarget);
+      (_touchDoubleTapSeekEnabled || _touchDoubleTapPauseEnabled);
+
+  void _onSurfaceTap() {
+    if (_touchDoubleTapPauseEnabled) {
+      _toggleControls();
+    } else {
+      _togglePlay();
+    }
+  }
+
+  void _toggleControls() {
+    if (!_controlsVisible) {
+      _showControls();
+      return;
+    }
+    _popover.close();
+    _hideTimer?.cancel();
+    _collapseControlsForSheet();
+  }
 
   final _touchDoubleTap = TouchPlayerDoubleTap();
 
@@ -21318,7 +21344,7 @@ class _PlayerPageState extends State<PlayerPage>
               key: _gestureKey, // ★ 探针靠它精确定位到播放页自己这个 detector
               /*
              * ══════════════════════════════════════════════════════════
-             * ★★★ 单击 = 播放/暂停（**唯一**语义）—— 2026-09-25 用户要求
+             * 单击不按坐标跳转
              * ══════════════════════════════════════════════════════════
              *
              * 用户原话：
@@ -21332,8 +21358,6 @@ class _PlayerPageState extends State<PlayerPage>
              * 右半屏        → 快进 N 秒
              * 正中窄带(±8%) → 播放/暂停
              * ```
-             * 现在**左右分流整个删掉**，单击画面一律播放/暂停。
-             * 播放/暂停是所有播放器（含原版）的通行习惯，用户没说要动它。
              *
              * ⚠️ 左右**区域**的概念没有消失 —— 它现在只服务**长按**
              *    （左半屏长按=连续快退，右半屏长按=倍速快进），
@@ -21434,12 +21458,8 @@ class _PlayerPageState extends State<PlayerPage>
              * 唯独播放/暂停这一条没防。现在补齐。
              * ```
              *
-             * ⚠️ 已核实：本 onTap **不承担**控制条显隐 ——
-             *    控制条由 `_showControls()` 驱动（起播 / 悬停 / 定时器，
-             *    见 :5355 与 `_armHideTimer`），与本行无关。
-             *    所以置 null 不影响任何其它交互。
              */
-              onTap: (_anySheetOpen || _sheetGuardHold) ? null : _togglePlay,
+              onTap: (_anySheetOpen || _sheetGuardHold) ? null : _onSurfaceTap,
               /*
              * ══════════════════════════════════════════════════════════
              * ★★★ 双击左右侧快进快退 —— **PC 上不做**（2026-09-24 用户要求）

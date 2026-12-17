@@ -2984,8 +2984,11 @@ class SettingsPageState extends State<SettingsPage> {
             SettingsEntryRow(
               icon: AppIcons.touch_app_outlined,
               title: '触摸手势',
-              subtitle: '双击左右侧 · 长按左右侧（触摸端生效）',
-              onTap: () => _openSubPage(const TouchGesturesSettingsPage()),
+              subtitle: '播放与暂停 · 双击快进快退 · 长按倍速',
+              onTap: () async {
+                await _openSubPage(const TouchGesturesSettingsPage());
+                if (mounted && Device.isTouchOnly) setState(() {});
+              },
             ),
 
             if (Device.isTouchOnly)
@@ -2999,6 +3002,10 @@ class SettingsPageState extends State<SettingsPage> {
                   ),
                 ),
                 children: [
+                  TouchPauseChoice(
+                    onChanged: (v) => setState(() => PlayerGestures.setTouchPauseGesture(v)),
+                  ),
+                  const SizedBox(height: Sp.x5),
                   /*
                    * ── ① 双击左右侧快进快退 ──
                    */
@@ -7107,6 +7114,7 @@ class _SourceManagerToolbarState extends State<SourceManagerToolbar> {
             decoration: InputDecoration(
               isDense: true,
               hintText: '搜索源名称或标识',
+              border: InputBorder.none,
               prefixIcon: const Icon(Icons.search),
               suffixIcon: widget.query.isEmpty
                   ? null

@@ -53,8 +53,10 @@ void main() {
        * 这条对应 bug ②。`initState` 里若出现 `titleBarVisible.value = false`
        * 就是把用户的拖动区拿掉了。
        */
-      final initStateIdx = player.indexOf('void initState()');
-      final disposeIdx = player.indexOf('void dispose()');
+      final stateIdx = player.indexOf('class _PlayerPageState extends State<PlayerPage>');
+      expect(stateIdx, greaterThan(0));
+      final initStateIdx = player.indexOf('void initState()', stateIdx);
+      final disposeIdx = player.indexOf('void dispose()', stateIdx);
       expect(initStateIdx, greaterThan(0));
       expect(disposeIdx, greaterThan(initStateIdx));
 
@@ -333,7 +335,9 @@ void main() {
        *   —— 而不是静默退回一个错误窗口（那会变成上面那种假红）
        *   ```
        */
-      final disposeIdx = player.indexOf('void dispose()');
+      final stateIdx = player.indexOf('class _PlayerPageState extends State<PlayerPage>');
+      expect(stateIdx, greaterThan(0));
+      final disposeIdx = player.indexOf('void dispose()', stateIdx);
       expect(disposeIdx, greaterThan(0), reason: '找不到 `void dispose()`');
 
       // ★ 结束标记：`dispose` 之后的下一个成员 `build`

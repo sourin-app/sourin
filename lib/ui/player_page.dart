@@ -15823,7 +15823,11 @@ class _PlayerPageState extends State<PlayerPage>
     _onEpisodeChanged = cb;
     // 注册时**立刻补报一次当前值** —— 否则"注册之前就已经在某集"
     // 这个初始状态永远传不出去（详情页会一直停在第 1 集的高亮上）。
-    if (cb != null) cb(currentEpisodeId);
+    if (cb != null) {
+      final id = currentEpisodeId;
+      _lastReportedEpisodeId = id;
+      cb(id);
+    }
   }
 
   void Function(String? episodeId)? _onEpisodeChanged;

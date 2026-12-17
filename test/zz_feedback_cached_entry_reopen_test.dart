@@ -44,9 +44,7 @@ import 'package:sourin_spike/ui/widgets/my_shelf.dart';
 // not suppress mpv-cache mkdir; no default APPDATA/HOME dataDir is resolved.
 // The real MediaPage download scan also receives a distinct empty batch root
 // through CachePage.debugScanRootOverride, before DownloadDir.root can run.
-const _artifactRoot =
-    'D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/'
-    'resume-current/cached-entry-host-tests';
+const _artifactRoot = String.fromEnvironment('SOURIN_TEST_OUTPUT_ROOT');
 const _provider = 'cached-entry-host';
 const _content = 'work-for-entry';
 const _episode = 'episode-fourteen';
@@ -169,6 +167,19 @@ Future<void> _waitFor(
 Future<dynamic> _coreTransport(String command, Map<String, dynamic>? args) async {
   _coreCalls.add(command);
   switch (command) {
+    case 'source_catalog_get':
+      expect(args, isEmpty);
+      return {'version': 1, 'origins': [], 'groups': []};
+    case 'covers_to_durable':
+    case 'covers_to_display':
+      final items = args!['items'] as List;
+      expect(items, isNotEmpty);
+      for (final item in items) {
+        expect(item, containsPair('provider', _provider));
+        expect(item, containsPair('id', _content));
+        expect(item['cover'], anyOf(isNull, isEmpty));
+      }
+      return {'items': items};
     case 'list_all_progress':
       _events.add('local-progress');
       return [_progress.toJson(),
@@ -346,7 +357,8 @@ Future<void> _disposeNativeHost(WidgetTester tester, NativePlayer? native) async
 void main() {
   setUpAll(() {
     expect(Platform.environment['RUN_NATIVE_PLAYER_TESTS'], '1');
-    final dll = File('build/windows/x64/libmpv/libmpv-2.dll');
+    final dll = File(Platform.environment['SOURIN_TEST_LIBMPV'] ??
+        'build/windows/x64/libmpv/libmpv-2.dll');
     expect(dll.existsSync(), isTrue, reason: 'Real libmpv prerequisite');
     MediaKit.ensureInitialized(libmpv: dll.absolute.path);
   });
@@ -403,7 +415,7 @@ void main() {
       try {
         print('HOST_DIAGNOSTIC stage=before_roots');
         await tester.runAsync(() async {
-          final root = Directory(_artifactRoot);
+          final root = _artifactRoot.isEmpty ? Directory.systemTemp : Directory(_artifactRoot);
           await root.create(recursive: true);
           artifacts = await root.createTemp('shell-red-');
           final emptyDownloads = Directory('${artifacts!.path}/downloads-empty');
@@ -545,10 +557,11 @@ void main() {
         native = video.controller.player.platform as NativePlayer;
         if (replaceDetail || sameTuple) {
           // These results traverse the real DetailPage.onLoaded -> MediaSession.
-          final expectedEpisode = sameTuple ? _episode : _replacementEpisode;
+          final expectedEpisode = sameTuple ? _episode : null;
           await _waitFor(tester, () => find.byType(DetailPage).evaluate().isNotEmpty &&
               tester.widget<DetailPage>(find.byType(DetailPage)).currentEpisodeId == expectedEpisode &&
-              (!sameTuple || find.text(_sameTupleTitle).evaluate().isNotEmpty),
+              (sameTuple ? find.text(_sameTupleTitle).evaluate().isNotEmpty :
+                  debugPlayerErrorForProbe() == '无法确认原线路上的剧集，请重新选集。'),
               'actual detail Future is rendered and current tuple is confirmed before cache release');
           expect(_events, contains('real-detail-future-await'));
           expect(_reopens, hasLength(1));
@@ -574,8 +587,9 @@ void main() {
           _events.add('texture-held-before-details');
           _detailReply!.complete(_replacementDetail());
           await _waitFor(tester, () => find.byType(DetailPage).evaluate().isNotEmpty &&
-              tester.widget<DetailPage>(find.byType(DetailPage)).currentEpisodeId == _replacementEpisode,
-              'real detail changes to B while actual native texture is pending');
+              tester.widget<DetailPage>(find.byType(DetailPage)).currentEpisodeId == null &&
+              debugPlayerErrorForProbe() == '无法确认原线路上的剧集，请重新选集。',
+              'unrelated line cannot replace A while native texture is pending');
           expect(native!.videoControllerCompleter.isCompleted, isFalse);
           expect(_opens, isEmpty);
           _events.add('actual-tuple-b-observed');
@@ -621,15 +635,14 @@ void main() {
                   (observed?.phase == PlaybackAttemptPhase.cancelled &&
                     observed?.loading == false));
           }, 'released original request reaches observed old open or cancellation terminal');
-          // The other readiness branch exposes the defect; it is not GREEN.
-          // The selected behavior is cancellation with the actual B tuple intact.
           expect(_opens, isEmpty, reason:
               'BUSINESS_RED_TUPLE: old cache A must never open after actual tuple B');
           final terminal = debugPlayerAttemptSnapshotForProbe();
           expect(terminal?.phase, PlaybackAttemptPhase.cancelled);
           expect(terminal?.loading, isFalse, reason: 'Cancelled A must not leave a permanent spinner');
           expect(tester.widget<DetailPage>(find.byType(DetailPage)).currentEpisodeId,
-              _replacementEpisode, reason: 'Keep the actual detail-updated tuple B');
+              isNull, reason: 'A different line requires an explicit selection');
+          expect(debugPlayerErrorForProbe(), '无法确认原线路上的剧集，请重新选集。');
           expect(_resolveCalls, 0, reason: 'Do not fallback-resolve the cancelled old A');
           expect(_progressWrites.where((p) => p['episode_id'] == _replacementEpisode), isEmpty,
               reason: 'An A completion must not create progress labelled as B');
@@ -665,7 +678,7 @@ void main() {
               'real submitted metadata IO settles before widget/root teardown');
           expect(metadataDrainError, isNull, reason: 'Do not swallow metadata drain errors');
           await _disposeNativeHost(tester, native);
-          if (artifacts != null) {
+          if (artifacts != null && _artifactRoot.isNotEmpty) {
             await tester.runAsync(() => File('${artifacts!.path}/trace.json').writeAsString(
                 const JsonEncoder.withIndent('  ').convert({
                   'classification': 'production-host-component-not-decoded',
@@ -703,6 +716,9 @@ void main() {
           _holdTextures = false;
           _selectedHistoryScenario = false;
           _selectedFailureScenario = null;
+          if (artifacts != null && _artifactRoot.isEmpty) {
+            await tester.runAsync(() => artifacts!.delete(recursive: true));
+          }
         }
       }
     },

@@ -10,16 +10,7 @@ import 'package:sourin_spike/core/playback_disk_cache.dart';
 import 'package:sourin_spike/core/playback_resume.dart';
 import 'package:sourin_spike/core/models.dart';
 
-// Root runs this baseline-compatible RED before any resume service API exists.
-// The transport returns only the existing native registration protocol. It never
-// writes or seeds the target descriptor; every descriptor byte must come from
-// PlaybackDiskCache.wrap's production advisory writer.
-const _outputRoot = String.fromEnvironment(
-  'SOURIN_TEST_OUTPUT_ROOT',
-  defaultValue:
-      'D:/WishProject/daidai_scripts/sourin-feedback-20261121-batch1/'
-      'resume-current/resume-metadata-test-runs',
-);
+const _outputRoot = String.fromEnvironment('SOURIN_TEST_OUTPUT_ROOT');
 
 Future<bool> _waitForActualFile(File file) async {
   final elapsed = Stopwatch()..start();
@@ -34,7 +25,7 @@ void main() {
   late Directory dataRoot;
 
   setUp(() async {
-    final outputs = Directory(_outputRoot);
+    final outputs = _outputRoot.isEmpty ? Directory.systemTemp : Directory(_outputRoot);
     await outputs.create(recursive: true);
     dataRoot = await outputs.createTemp('registered-writer-');
     DiskCache.debugResetForTest(dataRoot.path);
@@ -50,7 +41,7 @@ void main() {
     DiskCache.debugResetForTest();
     AppLog.debugClear();
     AppLog.debugSetEnabled(true);
-    // Retain task-owned raw outputs, including failed RED artifacts, for root.
+    if (_outputRoot.isEmpty) await dataRoot.delete(recursive: true);
   });
 
   test(
@@ -352,7 +343,7 @@ void _metadataBoundaryTests(Directory Function() root) {
   });
 
   test('dispatch ticket rejects root ABA without observing B while keeping native proxy', () async {
-    final other = await Directory(_outputRoot).createTemp('aba-root-');
+    final other = await root().createTemp('aba-root-');
     final reply = Completer<dynamic>();
     PlaybackDiskCache.debugTransport = (_, _) => reply.future;
     final pending = _accepted();
@@ -366,7 +357,7 @@ void _metadataBoundaryTests(Directory Function() root) {
   });
 
   test('strict reopen root ABA is a miss and cannot record a stale decoded hit', () async {
-    final other = await Directory(_outputRoot).createTemp('reopen-aba-');
+    final other = await root().createTemp('reopen-aba-');
     final reply = Completer<dynamic>();
     PlaybackDiskCache.debugTransport = (_, _) => reply.future;
     final pending = PlaybackDiskCache.reopen(sourceId: _source, contentId: _content,
@@ -550,7 +541,7 @@ void _metadataBoundaryTests(Directory Function() root) {
   });
 
   test('already-flushed writer cannot republish after unobserved root ABA before rename', () async {
-    final other = await Directory(_outputRoot).createTemp('writer-aba-');
+    final other = await root().createTemp('writer-aba-');
     final io = _PausedRenameIO(_metadataFile(root().path).path);
     await io.run(() async {
       expect(await _accepted(), _proxy);

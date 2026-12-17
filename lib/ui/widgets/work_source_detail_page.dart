@@ -222,6 +222,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       <String, _DetailSourceCandidate>{};
   final Map<String, MediaDetail> _detailCache = <String, MediaDetail>{};
   final _pendingDetails = <String, Future<MediaDetail>>{};
+  final _pendingEpisodes = <(String, String), Future<List<Episode>>>{};
   final Map<String, List<Episode>> _episodesCache = <String, List<Episode>>{};
   final Map<String, String> _resolvedProviderNames = <String, String>{};
   final ScrollController _sourcesScrollController = ScrollController();
@@ -1124,6 +1125,33 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     });
   }
 
+  Future<List<Episode>> _fetchLineEpisodes(
+    _DetailSourceCandidate candidate,
+    String code,
+  ) {
+    final key = (candidate.key, code);
+    return _pendingEpisodes.putIfAbsent(key, () async {
+      try {
+        final fetched = await Future.sync(
+          () => widget.resolver.fetchEpisodes(
+            candidate.provider,
+            candidate.mediaId,
+            code,
+          ),
+        );
+        final episodes = fetched
+            .where((e) => e.id.trim().isNotEmpty)
+            .toList(growable: false);
+        if (episodes.isNotEmpty && !_disposed) {
+          _episodesCache['${candidate.key}|$code'] = episodes;
+        }
+        return episodes;
+      } finally {
+        _pendingEpisodes.remove(key);
+      }
+    });
+  }
+
   Future<void> _preprobeSingleCandidate(
     _DetailSourceCandidate candidate,
     int epoch,
@@ -1160,19 +1188,11 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
               final code = line.sourceCode?.trim() ?? '';
               if (code.isEmpty) return (line, null);
               try {
-                final fetched = await widget.resolver.fetchEpisodes(
-                  candidate.provider,
-                  candidate.mediaId,
-                  code,
-                );
+                final nonEmpty = await _fetchLineEpisodes(candidate, code);
                 if (_disposed || !mounted || epoch != _preprobeEpoch) {
                   return (line, null);
                 }
-                final nonEmpty = fetched
-                    .where((e) => e.id.trim().isNotEmpty)
-                    .toList(growable: false);
                 if (nonEmpty.isNotEmpty) {
-                  _episodesCache['${candidate.key}|$code'] = nonEmpty;
                   return (line, nonEmpty);
                 }
               } catch (_) {
@@ -1316,6 +1336,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     final candidateEpoch = ++_candidateEpoch;
     setState(() {
       _selectedKey = candidate.key;
+      _selectedDetail = null;
       _loadingDetail = true;
       _detailError = null;
       _lines = const <_LineOption>[];
@@ -1566,19 +1587,8 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         for (final line in toFetch)
           () async {
             final code = line.sourceCode!.trim();
-            final cacheKey = '${candidate.key}|$code';
             try {
-              final fetched = await widget.resolver.fetchEpisodes(
-                candidate.provider,
-                candidate.mediaId,
-                code,
-              );
-              final nonEmpty = fetched
-                  .where((e) => e.id.trim().isNotEmpty)
-                  .toList(growable: false);
-              if (nonEmpty.isNotEmpty) {
-                _episodesCache[cacheKey] = nonEmpty;
-              }
+              await _fetchLineEpisodes(candidate, code);
             } catch (_) {
               // Ignore individual background prefetch failure.
             }
@@ -1697,17 +1707,8 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       resolvedEpisodes = syncResolved;
     } else if (line?.sourceCode != null) {
       final code = line!.sourceCode!.trim();
-      final cacheKey = '${candidate.key}|$code';
       try {
-        final fetched = await widget.resolver.fetchEpisodes(
-          candidate.provider,
-          candidate.mediaId,
-          code,
-        );
-        resolvedEpisodes = fetched
-            .where((e) => e.id.trim().isNotEmpty)
-            .toList(growable: false);
-        _episodesCache[cacheKey] = resolvedEpisodes;
+        resolvedEpisodes = await _fetchLineEpisodes(candidate, code);
       } catch (_) {
         resolvedEpisodes = const <Episode>[];
       }

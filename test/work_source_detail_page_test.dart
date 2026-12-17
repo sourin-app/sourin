@@ -693,6 +693,7 @@ void main() {
         return MediaDetail(
           id: '$provider:$id',
           title: '三体',
+          description: provider == 'src-first' ? '原来源专属简介' : '新来源专属简介',
           episodes: [Episode(id: 'ep-$provider', title: provider == 'src-first' ? '原集' : '重试集')],
         );
       }),
@@ -703,6 +704,7 @@ void main() {
     )));
     await tester.pump();
     expect(find.text('原集'), findsOneWidget);
+    expect(find.textContaining('原来源专属简介'), findsOneWidget);
     expect(attempts, 1);
     final second = find.byKey(const ValueKey<String>('work-detail-source-src-second'));
     await tester.ensureVisible(second);
@@ -712,10 +714,61 @@ void main() {
     pending.completeError(StateError('详情加载失败'));
     await tester.pumpAndSettle();
     expect(find.text('该播放源详情加载失败，请切换其他可用源'), findsOneWidget);
+    expect(find.textContaining('原来源专属简介'), findsNothing);
+    expect(find.text('原集'), findsNothing);
     await tester.tap(second);
     await tester.pumpAndSettle();
     expect(attempts, 2);
     expect(find.text('重试集'), findsOneWidget);
+  });
+
+  testWidgets('预探测和选源共用进行中的同一线路剧集请求', (tester) async {
+    LineQualityBuilder.debugProbeRunner = (_, __, ___) async => const {};
+    final pending = Completer<List<Episode>>();
+    var attempts = 0;
+    const item = MediaItem(id: 'src-first:1', provider: 'src-first', title: '测试作品');
+    await tester.pumpWidget(_host(WorkSourceDetailPage(
+      item: item,
+      preferProvider: 'src-first',
+      initialHits: const [
+        (provider: 'src-first', providerName: '一号源', item: item),
+        (
+          provider: 'src-second',
+          providerName: '二号源',
+          item: MediaItem(id: 'src-second:2', title: '测试作品'),
+        ),
+      ],
+      resolver: DoubanAutoPlayResolver(
+        detailRunner: (provider, id) async => MediaDetail(
+          id: '$provider:$id',
+          title: '测试作品',
+          sources: const [PlaySource(code: 'line', title: '主线')],
+          episodes: provider == 'src-first'
+              ? const [Episode(id: 'first', title: '原集', flag: 'line')]
+              : const [],
+        ),
+        episodesRunner: (provider, id, code) async {
+          expect((provider, id, code), ('src-second', '2', 'line'));
+          attempts++;
+          return pending.future;
+        },
+      ),
+      historyRunner: ({limit = 100}) async => const [],
+      favoritesRunner: () async => const [],
+      providerNameRunner: (id) async => id,
+      onPlayEpisode: (_) {},
+    )));
+    await tester.pump();
+    expect(attempts, 1);
+    final second = find.byKey(const ValueKey<String>('work-detail-source-src-second'));
+    await tester.ensureVisible(second);
+    await tester.tap(second);
+    await tester.pump();
+    expect(attempts, 1);
+    pending.complete(const [Episode(id: 'second', title: '新集')]);
+    await tester.pumpAndSettle();
+    expect(find.text('新集'), findsOneWidget);
+    expect(attempts, 1);
   });
 
   testWidgets('5. 详情页流式检索过滤非正片删减片段与无关泛词噪声，仅保留相关正片候选', (

@@ -1716,6 +1716,8 @@ class MyShelfState extends State<MyShelf> {
             ),
             label: Text(
               _clearingConfirm ? '再点一次确认清空' : '清空历史',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: FontSizes.cap,
                 color: _clearingConfirm ? colors.error : null,

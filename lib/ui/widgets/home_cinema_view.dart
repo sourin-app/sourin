@@ -1829,6 +1829,7 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                         child: IgnorePointer(
                           child: SystemBarRegion(
                             brightness: Brightness.dark,
+                            navigationBrightness: colors.brightness,
                             child: Align(
                               alignment: Alignment.topCenter,
                               child: SizedBox(

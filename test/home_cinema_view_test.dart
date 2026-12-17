@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sourin_spike/core/device.dart';
 import 'package:sourin_spike/core/models.dart';
 import 'package:sourin_spike/core/sourin_api.dart' show WorkCoverCache;
 import 'package:sourin_spike/design/icons/app_icons.dart';
@@ -15,6 +16,7 @@ import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/shell_layouts/bottom_bar_layout.dart';
 import 'package:sourin_spike/ui/shell_layouts/miuix_shell_navigation.dart';
+import 'package:sourin_spike/ui/system_ui.dart';
 import 'package:sourin_spike/ui/widgets/home_cinema_view.dart';
 
 class _TestRealHttp extends HttpOverrides {}
@@ -181,6 +183,36 @@ MediaItem _currentHero(WidgetTester t, List<MediaItem> items) {
 }
 
 void main() {
+  testWidgets('浅色主题影院大图状态栏与导航栏分别保持对比度', (t) async {
+    Device.overrideKind(DeviceKind.touchOnly);
+    addTearDown(() => Device.overrideKind(null));
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(402, 874);
+    t.view.padding = const FakeViewPadding(top: 62, bottom: 34);
+    t.view.viewPadding = t.view.padding;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(_buildHost(
+      brightness: Brightness.light,
+      child: HomeCinemaView(
+        enabledSources: _sources,
+        currentSource: 'douban',
+        groups: _groups,
+        itemsOf: _defaultItemsOf,
+        isSectionLoading: (_, __) => false,
+        onRefresh: () async {},
+        onPickSourceAndPlay: (_) {},
+        autoRotateInterval: Duration.zero,
+      ),
+    ));
+    await t.pumpAndSettle();
+    final region = t.widget<SystemBarRegion>(find.descendant(
+      of: find.byType(HomeCinemaView),
+      matching: find.byType(SystemBarRegion),
+    ));
+    expect(region.brightness, Brightness.dark);
+    expect(region.navigationBrightness, Brightness.light);
+  });
+
   testWidgets(
     'iPhone 18 Pro 影院首页避让安全区，轮播与海报可独立滑动',
     (t) async {

@@ -51,6 +51,44 @@ void main() {
     UiPrefs.debugResetForTest();
   });
 
+  testWidgets('360dp 大字号下清空历史确认保持单行可点击', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.reset);
+    final key = GlobalKey<MyShelfState>();
+    final theme = AppTheme.themeFor(Brightness.light);
+    await tester.pumpWidget(MaterialApp(
+      theme: theme,
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          textScaler: const TextScaler.linear(1.5),
+        ),
+        child: AppThemeHost(data: theme, child: child!),
+      ),
+      home: AppScaffold(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: MyShelf(key: key, onSeeAll: (_) {}),
+        ),
+      ),
+    ));
+    await tester.pump();
+    key.currentState!.debugSetData(history: _history, tab: ShelfTab.history);
+    await tester.pumpAndSettle();
+    await tester.tap(miuixTooltip('清空历史'));
+    await tester.pump();
+    final confirmation = find.text('再点一次确认清空');
+    expect(confirmation.hitTestable(), findsOneWidget);
+    expect(tester.widget<Text>(confirmation).maxLines, 1);
+    expect(tester.widget<Text>(confirmation).overflow, TextOverflow.ellipsis);
+    expect(tester.getRect(confirmation).right, lessThanOrEqualTo(344));
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 3));
+    expect(confirmation, findsNothing);
+    expect(miuixTooltip('清空历史'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final brightness in Brightness.values) {
     for (final width in [360.0, 402.0, 1280.0]) {
       testWidgets(
@@ -159,6 +197,9 @@ void main() {
           );
           await tester.pump();
           expect(find.text('再点一次确认清空'), findsOneWidget);
+          final confirmation = tester.widget<Text>(find.text('再点一次确认清空'));
+          expect(confirmation.maxLines, 1);
+          expect(confirmation.overflow, TextOverflow.ellipsis);
           expect(find.text('历史示例'), findsOneWidget);
 
           Focus.of(tester.element(find.text('历史 1'))).requestFocus();

@@ -2260,7 +2260,16 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
         ? SystemBarRegion(
             brightness: Brightness.dark,
             navigationBrightness: fullscreen ? Brightness.dark : Theme.of(context).brightness,
-            child: page,
+            child: ColoredBox(
+              color: surface,
+              child: SafeArea(
+                left: wide && !fullscreen,
+                right: wide && !fullscreen,
+                top: false,
+                bottom: false,
+                child: page,
+              ),
+            ),
           )
         : page;
   }

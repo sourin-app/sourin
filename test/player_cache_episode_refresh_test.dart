@@ -1,7 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sourin_spike/core/disk_cache.dart';
 import 'package:sourin_spike/core/models.dart';
+import 'package:sourin_spike/core/playback_resume.dart';
 import 'package:sourin_spike/ui/player_page.dart';
+import 'package:sourin_spike/ui/widgets/line_quality_builder.dart';
 
 void main() {
   const first = Episode(id: 'one', title: '第1集', flag: 'A');
@@ -20,6 +25,90 @@ void main() {
     expect(resolve([first, second, other]), same(second));
     expect(resolve([other, second, first], title: 'EP02'), same(second));
     expect(resolve([second, other, first], title: '02'), same(second));
+  });
+
+  test('历史入口换址，画质排序前后均自动续播高清第2集并恢复旧进度', () async {
+    final root = await Directory.systemTemp.createTemp('sourin-refresh-');
+    DiskCache.debugResetForTest(root.path);
+    addTearDown(() async {
+      DiskCache.debugResetForTest();
+      await root.delete(recursive: true);
+    });
+    const hd = '高清 540P';
+    const sd = '标清 360P';
+    const failed = '故障 503';
+    const oldId = 'tvbox-line:1:http://127.0.0.1/old/2/540.mp4';
+    const next = Episode(
+      id: 'tvbox-line:1:http://127.0.0.1/1/2/540.mp4',
+      title: '第2集',
+      flag: hd,
+    );
+    const saved = Progress(
+      key: 'history',
+      provider: 'flower-b',
+      nativeId: '201',
+      title: '花园',
+      episodeTitle: '第2集',
+      episodeId: oldId,
+      position: 10,
+      duration: 96,
+    );
+    final recorded = await PlaybackResumeMetadata.recordIdentity(
+      sourceId: saved.provider,
+      contentId: saved.nativeId,
+      episodeId: oldId,
+      lineId: hd,
+      episodeOrder: 2,
+    );
+    expect(recorded, isTrue);
+    final identity = (await PlaybackResumeMetadata.lookup(
+      sourceId: saved.provider,
+      contentId: saved.nativeId,
+      selectedEpisodeId: oldId,
+      progress: [saved],
+    ))!;
+    const readings = LineQualitySnapshot({
+      sd: (height: 360, declared: false, latencyMs: 8, failed: false),
+      hd: (height: 540, declared: false, latencyMs: 12, failed: false),
+      failed: (height: 0, declared: false, latencyMs: 1, failed: true),
+    });
+    const lines = {
+      sd: [Episode(id: 'http://127.0.0.1/1/2/360.mp4', title: '第2集', flag: sd)],
+      hd: [
+        Episode(id: 'tvbox-line:1:http://127.0.0.1/1/1/540.mp4', title: '第1集', flag: hd),
+        next,
+      ],
+      failed: [Episode(id: 'tvbox-line:2:http://127.0.0.1/503', title: '第2集', flag: failed)],
+    };
+    final sorted = readings.sorted(lines.keys, (flag) => flag);
+    expect(sorted, [hd, sd, failed]);
+    Episode? automaticTarget(List<Episode> episodes) => automaticHistoryReplacement(
+      identity: identity,
+      replacement: refreshedCacheEpisode(
+        episodeId: identity.episodeId,
+        requireUniqueNumber: false,
+        title: identity.episodeTitle,
+        lineId: identity.lineId,
+        episodes: episodes,
+      ),
+    );
+    for (final flags in [lines.keys, sorted]) {
+      final catalogue = [for (final flag in flags) ...lines[flag]!];
+      final target = automaticTarget(catalogue);
+      expect(target, same(next));
+      expect(refreshedCachePosition(
+        progress: saved,
+        provider: identity.sourceId,
+        contentId: identity.contentId,
+        episodeId: identity.episodeId,
+        target: target!,
+      ), const Duration(seconds: 10));
+      expect(automaticTarget([...catalogue, next]), isNull);
+    }
+    expect(automaticTarget(lines[sd]!), isNull);
+    expect(automaticHistoryReplacement(identity: null, replacement: next), isNull);
+    DiskCache.debugResetForTest();
+    expect(automaticTarget([next]), isNull);
   });
 
   test('同一地址仅在原线路保留，拒绝重复或被重新分配给其他集的地址', () {

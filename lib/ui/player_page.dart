@@ -859,6 +859,21 @@ Episode? refreshedCacheEpisode({
 }
 
 @visibleForTesting
+Episode? automaticHistoryReplacement({
+  required CachedPlaybackIdentity? identity,
+  required Episode? replacement,
+}) {
+  if (identity == null || !identity.isCurrent || replacement == null ||
+      identity.lineId != replacement.flag || identity.episodeId == replacement.id) {
+    return null;
+  }
+  final number = _resumeEpisodeNumber(identity.episodeTitle);
+  return number != null && number == _resumeEpisodeNumber(replacement.title)
+      ? replacement
+      : null;
+}
+
+@visibleForTesting
 Duration? refreshedCachePosition({
   required Progress? progress,
   required String provider,
@@ -8329,24 +8344,33 @@ class _PlayerPageState extends State<PlayerPage>
     _cacheTupleCancelled = true;
     _cancelAttempt();
     _clearInitialCachedIdentity();
-    _attemptRetry = replacement != null
+    final resumeTarget = automaticHistoryReplacement(
+      identity: owner.initialIdentity,
+      replacement: replacement,
+    );
+    _attemptRetry = replacement != null && resumeTarget == null
         ? () => _retryUpdatedEpisode(owner, replacement)
         : null;
     _progressTimer?.cancel();
     _progressTimer = null;
     _attemptView.value++;
     setState(() {
-      _loading = false;
+      _loading = resumeTarget != null;
       _current = null;
       _streams = [];
-      _error = replacement == null
-          ? '无法确认原线路上的剧集，请重新选集。'
-          : '剧集信息已更新，已取消旧缓存请求。请重新选择剧集或重试。';
+      _error = switch ((replacement, resumeTarget)) {
+        (null, _) => _episodeSelectionMessage,
+        (_, null) => '剧集信息已更新，已取消旧缓存请求。请重新选择剧集或重试。',
+        _ => null,
+      };
       _errorKind = replacement == null ? 'episode_selection_required' : null;
       if (replacement == null || owner.initialIdentity != null) _pendingSeek = null;
       _errorLoginKind = null;
     });
+    if (resumeTarget != null) unawaited(_retryUpdatedEpisode(owner, resumeTarget));
   }
+
+  static const _episodeSelectionMessage = '无法确认原线路上的剧集，请重新选集。';
 
   Future<void> _retryUpdatedEpisode(_CachePlaybackOwner owner, Episode target) async {
     final session = _playSessionGen;
@@ -15721,6 +15745,8 @@ class _PlayerPageState extends State<PlayerPage>
         _syncSelectedFlag();
         if (!retained) _sourceCode = _selectedFlag;
         if (!pendingCacheNeedsCatalogue && !retained) {
+          _loading = false;
+          _error = _episodeSelectionMessage;
           _errorKind = 'episode_selection_required';
           _attemptRetry = null;
           _pendingSeek = null;

@@ -9,6 +9,7 @@ import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/widgets/my_shelf.dart';
+import 'package:sourin_spike/ui/widgets/shelf_tabs.dart';
 
 const _following = <Favorite>[
   Favorite(
@@ -51,12 +52,12 @@ void main() {
   });
 
   for (final brightness in Brightness.values) {
-    for (final width in [360.0, 1280.0]) {
+    for (final width in [360.0, 402.0, 1280.0]) {
       testWidgets(
         'Miuix shelf tabs keep counts, callbacks and bounds at $brightness / $width',
         (tester) async {
           tester.view.devicePixelRatio = 1;
-          tester.view.physicalSize = Size(width, 800);
+          tester.view.physicalSize = Size(width, width == 402 ? 874 : 800);
           addTearDown(tester.view.reset);
           final details = <String>[];
           final allPages = <String>[];
@@ -68,6 +69,7 @@ void main() {
               builder: (_, child) => AppThemeHost(data: theme, child: child!),
               home: AppScaffold(
                 child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: MyShelf(
                     key: key,
                     onOpenDetail: (provider, id) =>
@@ -131,7 +133,14 @@ void main() {
             await tester.tap(find.text(title));
             await tester.pump();
             expect(details.last, 'fixture:$id');
-            await tester.tap(miuixTooltip('查看更多'));
+            final arrow = miuixTooltip('查看更多');
+            final shelf = tester.getRect(find.byType(ShelfTabs));
+            expect(tester.getCenter(arrow).dy, closeTo(shelf.center.dy, 7.99));
+            expect(tester.getSize(arrow).shortestSide, greaterThanOrEqualTo(40));
+            if (index == 0) {
+              expect(tester.getRect(tabs).right, lessThanOrEqualTo(shelf.right));
+            }
+            await tester.tap(arrow);
             await tester.pump();
             expect(allPages.last, page);
           }
@@ -145,7 +154,9 @@ void main() {
             .4,
           );
 
-          await tester.tap(find.text('清空历史'));
+          await tester.tap(
+            width < 500 ? miuixTooltip('清空历史') : find.text('清空历史'),
+          );
           await tester.pump();
           expect(find.text('再点一次确认清空'), findsOneWidget);
           expect(find.text('历史示例'), findsOneWidget);

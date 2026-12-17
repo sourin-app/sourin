@@ -57,7 +57,6 @@ import 'compact_shelf_card.dart';
 import '../../core/library_cover_recovery.dart';
 
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'shelf_tabs.dart';
 import 'watch_history.dart';
@@ -1763,17 +1762,6 @@ class MyShelfState extends State<MyShelf> {
      * `PressFeedback` 用 `Listener`，**不消费手势** ⇒ 外层 `onPressed`
      * 一个字节都没改（`press_feedback.dart:36-59` 的实测结论）。
      *
-     * # 为什么「清空历史」**不**跟着改
-     * 两者只在窄屏第二行同排（且只在「播放历史」tab 下）。
-     * 「清空历史」是**破坏性**次要操作（Material 的取向是让它安静），
-     * 而它是**文字**按钮 —— 破坏性操作必须把后果写在脸上。
-     * ⇒ 两者**有意**不同形：一个箭头（导航），一行字（危险）。
-     *
-     * # 位置（2026-10-02 手机实测后修正）
-     *
-     * 宽屏：标题行最右侧。
-     * 窄屏：**换到第二行**右对齐 —— 见下面 `narrow` 分支的注释。
-     *
      * ⚠️ `onSeeAll == null` 时**不渲染**（而不是渲染一个点了没反应的
      *    按钮）—— 与 `PosterCard.onTap` 可空是同一原则。
      */
@@ -1852,58 +1840,46 @@ class MyShelfState extends State<MyShelf> {
       children: [
         LayoutBuilder(
           builder: (context, constraints) {
-            final tabsWidth = ShelfTabs.widthOf(context);
-            final seeAllWidth = seeAllButton == null ? 0.0 : 44.0 + Sp.x2;
-            final clearWidth = clearHistoryButton == null
-                ? 0.0
-                : MediaQuery.textScalerOf(context).scale(FontSizes.cap) * 9 +
-                      Sp.x12;
-            final wrapSeeAll = constraints.maxWidth < tabsWidth + seeAllWidth;
-            final wrapClear =
-                constraints.maxWidth < tabsWidth + seeAllWidth + clearWidth;
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            final counts = [for (final tab in ShelfTab.values) _countOf(tab)];
+            final tabsWidth = ShelfTabs.widthOf(context, counts: counts);
+            final seeAllWidth = seeAllButton == null ? 0.0 : 44.0 + Sp.x1;
+            final compactClear = clearHistoryButton != null &&
+                !_clearingConfirm &&
+                constraints.maxWidth - tabsWidth - seeAllWidth <
+                    MediaQuery.textScalerOf(context).scale(FontSizes.cap) * 4 +
+                        Sp.x12;
+            return Row(
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: SizedBox(
-                          width: math.min(tabsWidth, constraints.maxWidth),
-                          child: ShelfTabs(
-                            selected: _tab.index,
-                            counts: [
-                              for (final tab in ShelfTab.values) _countOf(tab),
-                            ],
-                            onSelected: (index) =>
-                                _selectTab(ShelfTab.values[index]),
-                          ),
-                        ),
+                Expanded(
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: SizedBox(
+                      width: tabsWidth,
+                      child: ShelfTabs(
+                        selected: _tab.index,
+                        counts: counts,
+                        onSelected: (index) => _selectTab(ShelfTab.values[index]),
                       ),
                     ),
-                    if (!wrapClear && clearHistoryButton != null)
-                      clearHistoryButton,
-                    if (!wrapSeeAll && seeAllButton != null) ...[
-                      const SizedBox(width: Sp.x2),
-                      seeAllButton,
-                    ],
-                  ],
-                ),
-                if ((wrapClear && clearHistoryButton != null) ||
-                    (wrapSeeAll && seeAllButton != null))
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: Wrap(
-                      alignment: WrapAlignment.end,
-                      spacing: Sp.x1,
-                      children: [
-                        if (wrapClear && clearHistoryButton != null)
-                          clearHistoryButton,
-                        if (wrapSeeAll && seeAllButton != null) seeAllButton,
-                      ],
-                    ),
                   ),
+                ),
+                if (compactClear)
+                  ui.IconButton(
+                    onPressed: _clearHistory,
+                    tooltip: '清空历史',
+                    icon: const Icon(AppIcons.delete_outline, size: 18),
+                    constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+                    padding: EdgeInsets.zero,
+                  )
+                else if (clearHistoryButton != null)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: constraints.maxWidth * .5),
+                    child: clearHistoryButton,
+                  ),
+                if (seeAllButton != null) ...[
+                  const SizedBox(width: Sp.x1),
+                  seeAllButton,
+                ],
               ],
             );
           },

@@ -22,17 +22,24 @@ class ShelfTabs extends StatelessWidget {
 
   static String displayCount(int count) => count > 999 ? '999+' : '$count';
 
-  static double widthOf(BuildContext context) => MiuixSegmentedTabs.widthOf(
-    context,
-    [for (final label in labels) '$label 999+'],
-  );
+  static List<String> _tabs(List<int> counts) => [
+    for (var i = 0; i < labels.length; i++)
+      '${labels[i]} ${displayCount(counts[i])}',
+  ];
+
+  static double widthOf(BuildContext context, {List<int>? counts}) =>
+      MiuixSegmentedTabs.widthOf(
+        context,
+        counts == null
+            ? [for (final label in labels) '$label 999+']
+            : _tabs(counts),
+        fontSize: FontSizes.cap,
+      );
 
   @override
   Widget build(BuildContext context) => MiuixSegmentedTabs(
-    tabs: [
-      for (var i = 0; i < labels.length; i++)
-        '${labels[i]} ${displayCount(counts[i])}',
-    ],
+    tabs: _tabs(counts),
+    fontSize: FontSizes.cap,
     selected: selected,
     onSelected: onSelected,
   );
@@ -42,6 +49,7 @@ class ShelfTabs extends StatelessWidget {
 class MiuixSegmentedTabs extends StatefulWidget {
   const MiuixSegmentedTabs({
     super.key,
+    this.fontSize = FontSizes.sm,
     required this.tabs,
     required this.selected,
     required this.onSelected,
@@ -49,22 +57,23 @@ class MiuixSegmentedTabs extends StatefulWidget {
        assert(selected >= 0 && selected < tabs.length);
 
   final List<String> tabs;
+  final double fontSize;
   final int selected;
   final ValueChanged<int> onSelected;
 
-  static miuix.MiuixTextStyles _textStyles(BuildContext context) {
+  static miuix.MiuixTextStyles _textStyles(BuildContext context, double size) {
     final styles = miuix.MiuixTheme.of(context).textStyles;
     return styles.copy(
-      body2: styles.body2.copyWith(fontSize: FontSizes.sm),
+      body2: styles.body2.copyWith(fontSize: size),
       subtitle: styles.subtitle.copyWith(
-        fontSize: FontSizes.sm,
+        fontSize: size,
         fontWeight: FontWeight.w600,
       ),
     );
   }
 
-  static double _textWidth(BuildContext context, String text) {
-    final styles = _textStyles(context);
+  static double _textWidth(BuildContext context, String text, double size) {
+    final styles = _textStyles(context, size);
     final theme = miuix.MiuixTheme.of(context);
     var width = 0.0;
     for (final style in [styles.body2, styles.subtitle]) {
@@ -87,9 +96,13 @@ class MiuixSegmentedTabs extends StatefulWidget {
     return width.ceilToDouble();
   }
 
-  static double widthOf(BuildContext context, List<String> tabs) {
+  static double widthOf(
+    BuildContext context,
+    List<String> tabs, {
+    double fontSize = FontSizes.sm,
+  }) {
     final widest = tabs.fold<double>(0, (width, tab) {
-      final textWidth = _textWidth(context, tab);
+      final textWidth = _textWidth(context, tab, fontSize);
       return width > textWidth ? width : textWidth;
     });
     // MiuixGlassSegmentedTabRow uses 16px horizontal padding per item,
@@ -195,11 +208,15 @@ class _MiuixSegmentedTabsState extends State<MiuixSegmentedTabs> {
     final colors = Theme.of(context).colorScheme;
     final tabs = widget.tabs;
     final height =
-        (MediaQuery.textScalerOf(context).scale(FontSizes.sm) * 1.4 + Sp.x4)
+        (MediaQuery.textScalerOf(context).scale(widget.fontSize) * 1.4 + Sp.x4)
             .clamp(40.0, double.infinity);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final ideal = MiuixSegmentedTabs.widthOf(context, tabs);
+        final ideal = MiuixSegmentedTabs.widthOf(
+          context,
+          tabs,
+          fontSize: widget.fontSize,
+        );
         final viewport = constraints.hasBoundedWidth
             ? constraints.maxWidth
             : ideal;
@@ -228,7 +245,7 @@ class _MiuixSegmentedTabsState extends State<MiuixSegmentedTabs> {
                   onKeyEvent: (node, event) => _onKey(context, node, event),
                   child: miuix.MiuixTheme(
                     data: theme.copyWith(
-                      textStyles: MiuixSegmentedTabs._textStyles(context),
+                      textStyles: MiuixSegmentedTabs._textStyles(context, widget.fontSize),
                     ),
                     child: miuix.MiuixGlassSegmentedTabRow(
                       tabs: tabs,

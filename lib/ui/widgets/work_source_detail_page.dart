@@ -13,6 +13,7 @@ import '../../core/source_origin_display.dart';
 import '../../core/sourin_api.dart';
 import '../../core/title_match.dart';
 import '../../design/icons/app_icons.dart';
+import '../detail_page.dart' show episodeGridColumns;
 import '../tokens.dart';
 import 'cover_image.dart';
 import 'line_quality_builder.dart';
@@ -1602,6 +1603,28 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     return detail.episodes.any((e) => e.id.trim() == wantId);
   }
 
+  LineQualitySnapshot _lineQuality(
+    _DetailSourceCandidate candidate,
+    MediaDetail detail,
+    LineQualitySnapshot snapshot,
+  ) {
+    if (!snapshot.readings.values.any((reading) => reading.failed)) {
+      return snapshot;
+    }
+    final readings = Map.of(snapshot.readings);
+    for (final line in _lines) {
+      final flag = _probeFlagForLine(candidate, detail, line);
+      if (!snapshot.isFailed(flag)) continue;
+      if (line.count > 1 ||
+          (line.key == _selectedLineKey && _episodes.length > 1) ||
+          (_extraLineEpisodes[flag]?.length ?? 0) > 1 ||
+          (_resolveInlineOrCachedEpisodes(candidate, detail, line)?.length ?? 0) > 1) {
+        readings.remove(flag);
+      }
+    }
+    return LineQualitySnapshot(readings);
+  }
+
   void _handleLineQualitySnapshot(LineQualitySnapshot snapshot) {
     if (_disposed || !mounted || _loadingDetail) return;
     final candidate = _selectedCandidate;
@@ -1622,10 +1645,10 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
 
     if (_manualLinePickedKey != null) return;
     if (_lines.length < 2) return;
-    if (!snapshot.hasMeasuredHeight) return;
     if (_isHistoryLockedOnCandidate(candidate, detail)) return;
 
-    final sorted = snapshot.sorted(
+    final quality = _lineQuality(candidate, detail, snapshot);
+    final sorted = quality.sorted(
       _lines,
       (line) => _probeFlagForLine(candidate, detail, line),
     );
@@ -1633,30 +1656,21 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     final bestLine = sorted.first;
     if (bestLine.key == _selectedLineKey) return;
 
-    final bestReading = snapshot.readingOf(
+    final bestReading = quality.readingOf(
       _probeFlagForLine(candidate, detail, bestLine),
     );
-    if (bestReading == null || bestReading.failed || bestReading.height <= 0) {
-      return;
-    }
+    if (bestReading?.failed == true) return;
 
     final currentLine = _selectedLine;
-    if (currentLine != null) {
-      final currentReading = snapshot.readingOf(
-        _probeFlagForLine(candidate, detail, currentLine),
-      );
-      if (currentReading != null && !currentReading.failed) {
-        final betterTier =
-            qualityTierForHeight(bestReading.height) >
-            qualityTierForHeight(currentReading.height);
-        final sameTierBetterHeight =
-            qualityTierForHeight(bestReading.height) ==
-                qualityTierForHeight(currentReading.height) &&
-            bestReading.height > currentReading.height;
-        final sameHeightFaster =
-            bestReading.height == currentReading.height &&
-            bestReading.latencyMs < currentReading.latencyMs;
-        if (!betterTier && !sameTierBetterHeight && !sameHeightFaster) return;
+    final currentReading = currentLine == null
+        ? null
+        : quality.readingOf(_probeFlagForLine(candidate, detail, currentLine));
+    if (currentReading?.failed != true) {
+      if (bestReading == null || bestReading.height <= 0) return;
+      if (currentReading != null &&
+          bestReading.height == currentReading.height &&
+          bestReading.latencyMs >= currentReading.latencyMs) {
+        return;
       }
     }
 
@@ -2105,7 +2119,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                         horizontalPad,
                         Sp.x5,
                         horizontalPad,
-                        Sp.x8,
+                        Sp.x8 + MediaQuery.paddingOf(context).bottom,
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2140,7 +2154,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   }) {
     final coverCandidates = _coverCandidates;
     final cover = _effectiveCover ?? '';
-    final posterWidth = isWide ? 168.0 : 112.0;
+    final posterWidth = isWide ? 168.0 : 104.0;
     final posterHeight = posterWidth * 1.5;
 
     return Stack(
@@ -2281,7 +2295,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                           height: posterHeight,
                           colors: colors,
                         ),
-                        SizedBox(width: isWide ? Sp.x6 : Sp.x4),
+                        SizedBox(width: isWide ? Sp.x6 : Sp.x3),
                         Expanded(
                           child: _buildHeaderInfo(
                             context,
@@ -2291,6 +2305,10 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                         ),
                       ],
                     ),
+                    if (!isWide) ...[
+                      const SizedBox(height: Sp.x3),
+                      _buildActionButtons(isWide: false),
+                    ],
                   ],
                 ),
               ),
@@ -2514,60 +2532,67 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
             },
           ),
         ],
-        const SizedBox(height: Sp.x4),
-        Wrap(
-          spacing: Sp.x2,
-          runSpacing: Sp.x2,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            ui.FilledButton(
-              key: const ValueKey<String>('work-detail-primary-play'),
-              onPressed: _episodes.isEmpty ? null : _onPrimaryPlayTap,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(AppIcons.play_arrow_rounded, size: 18),
-                  const SizedBox(width: 4),
-                  Text(_primaryPlayLabel),
-                ],
-              ),
-            ),
-            ui.OutlinedButton(
-              key: const ValueKey<String>('work-detail-favorite'),
-              onPressed: _busyFavorite ? null : _toggleFavorite,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    _favorited
-                        ? AppIcons.star_rounded
-                        : AppIcons.star_border_rounded,
-                    size: 17,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(_favorited ? '已收藏' : '收藏'),
-                ],
-              ),
-            ),
-            ui.OutlinedButton(
-              key: const ValueKey<String>('work-detail-following'),
-              onPressed: _busyFollowing ? null : _toggleFollowing,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    _following
-                        ? AppIcons.notifications_active
-                        : AppIcons.notifications_none,
-                    size: 17,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(_following ? '已追更' : '追更'),
-                ],
-              ),
-            ),
-          ],
-        ),
+        if (isWide) ...[
+          const SizedBox(height: Sp.x4),
+          _buildActionButtons(isWide: true),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildActionButtons({required bool isWide}) {
+    final compactStyle = isWide
+        ? null
+        : ui.OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: Sp.x3, vertical: Sp.x2),
+          );
+    Widget label(IconData icon, String title, {double size = 17}) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: size),
+        const SizedBox(width: Sp.x1),
+        Flexible(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis)),
+      ],
+    );
+    final play = ui.FilledButton(
+      key: const ValueKey<String>('work-detail-primary-play'),
+      onPressed: _episodes.isEmpty ? null : _onPrimaryPlayTap,
+      style: compactStyle,
+      child: label(AppIcons.play_arrow_rounded, _primaryPlayLabel, size: 18),
+    );
+    final favorite = ui.OutlinedButton(
+      key: const ValueKey<String>('work-detail-favorite'),
+      onPressed: _busyFavorite ? null : _toggleFavorite,
+      style: compactStyle,
+      child: label(
+        _favorited ? AppIcons.star_rounded : AppIcons.star_border_rounded,
+        _favorited ? '已收藏' : '收藏',
+      ),
+    );
+    final following = ui.OutlinedButton(
+      key: const ValueKey<String>('work-detail-following'),
+      onPressed: _busyFollowing ? null : _toggleFollowing,
+      style: compactStyle,
+      child: label(
+        _following ? AppIcons.notifications_active : AppIcons.notifications_none,
+        _following ? '已追更' : '追更',
+      ),
+    );
+    if (isWide) {
+      return Wrap(
+        spacing: Sp.x2,
+        runSpacing: Sp.x2,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [play, favorite, following],
+      );
+    }
+    return Row(
+      children: [
+        Expanded(flex: 3, child: play),
+        const SizedBox(width: Sp.x2),
+        Flexible(flex: 2, child: favorite),
+        const SizedBox(width: Sp.x2),
+        Flexible(flex: 2, child: following),
       ],
     );
   }
@@ -3028,7 +3053,9 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     final candidate = _selectedCandidate;
     final detail = _selectedDetail;
     final watchedIdx = _watchedEpisodeIndex;
-    final cols = math.max(2, math.min(8, (availableWidth / 128).floor()));
+    final cols = availableWidth < 600
+        ? math.min(4, episodeGridColumns(availableWidth, _episodes))
+        : math.min(8, (availableWidth / 128).floor());
     final singlePanLabel = _singleLinePanLabel(candidate, detail);
 
     Widget buildHeaderRow({
@@ -3090,22 +3117,17 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                 ? null
                 : _episodes[watchedIdx ?? 0],
             onSnapshot: _handleLineQualitySnapshot,
-            builder: (context, quality) {
+            builder: (context, snapshot) {
+              final quality = _lineQuality(candidate, detail, snapshot);
               if (_lines.length == 1) {
                 final singleFlag = _probeFlagForLine(
                   candidate,
                   detail,
                   _lines.single,
                 );
-                final isMultiEpisodeLine =
-                    _episodes.length > 1 || _lines.single.count > 1;
-                final failed = quality.isFailed(singleFlag);
-                final rawLabel = quality.label(singleFlag);
-                final suppressInvalid =
-                    isMultiEpisodeLine && (failed || rawLabel == '无效');
                 return buildHeaderRow(
-                  singleQuality: suppressInvalid ? null : rawLabel,
-                  singleFailed: suppressInvalid ? false : failed,
+                  singleQuality: quality.label(singleFlag),
+                  singleFailed: quality.isFailed(singleFlag),
                   panLabel: singlePanLabel,
                 );
               }
@@ -3218,6 +3240,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         else
           GridView.builder(
             key: const ValueKey<String>('work-detail-episodes-grid'),
+            padding: EdgeInsets.zero,
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: _episodes.length,
@@ -3342,7 +3365,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         fontWeight: selected ? FontWeights.semibold : FontWeights.regular,
         letterSpacing: 0,
         color: selected
-            ? colors.onPrimary
+            ? (isInvalid ? colors.onErrorContainer : colors.onPrimary)
             : colors.onSurfaceVariant.withValues(
                 alpha: isInvalid ? 0.55 : 1.0,
               ),
@@ -3361,7 +3384,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
           ),
           decoration: BoxDecoration(
             color: selected
-                ? colors.primary
+                ? (isInvalid ? colors.errorContainer : colors.primary)
                 : colors.surfaceContainerHighest.withValues(
                     alpha: isInvalid ? 0.35 : 0.65,
                   ),

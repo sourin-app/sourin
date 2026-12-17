@@ -893,6 +893,9 @@ void main() {
   });
 
   testWidgets('8. 用户手动切换线路后不被后续探测结果覆盖', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.reset);
     final probeCompleter = Completer<Map<String, LineQualityReading>>();
     LineQualityBuilder.debugProbeRunner = (_, _, _) => probeCompleter.future;
 
@@ -903,6 +906,7 @@ void main() {
         title: '流浪地球',
         episodes: const [
           Episode(id: 'ep-a-1', title: '正片', index: 1, flag: 'lineA'),
+          Episode(id: 'ep-a-2', title: '国语', index: 2, flag: 'lineA'),
           Episode(id: 'ep-b-1', title: '正片', index: 1, flag: 'lineB'),
           Episode(id: 'ep-c-1', title: '正片', index: 1, flag: 'lineC'),
         ],
@@ -931,6 +935,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    Finder control(String id) => find.byKey(ValueKey('work-detail-$id'));
+    final top = tester.getTopLeft(control('primary-play')).dy;
+    expect(tester.getTopLeft(control('favorite')).dy, top);
+    expect(tester.getTopLeft(control('following')).dy, top);
+    final grid = tester.widget<GridView>(control('episodes-grid'));
+    final layout = grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+    expect(layout.crossAxisCount, inInclusiveRange(3, 4));
+
     // 用户在探测返回前手动点击 lineB
     await tester.tap(
       find.byKey(const ValueKey<String>('work-detail-line-flag:lineB')),
@@ -939,13 +951,21 @@ void main() {
 
     // 探测结果返回 lineC 为 4K，不应抢走用户手动选中的 lineB
     probeCompleter.complete(const {
-      'lineA': (height: 720, declared: false, latencyMs: 80, failed: false),
-      'lineB': (height: 1080, declared: false, latencyMs: 100, failed: false),
+      'lineA': (height: 0, declared: false, latencyMs: 80, failed: true),
+      'lineB': (height: 0, declared: false, latencyMs: 100, failed: true),
       'lineC': (height: 2160, declared: false, latencyMs: 60, failed: false),
     });
     await tester.pumpAndSettle();
 
     expect(find.text('lineC (1) · 4K'), findsOneWidget);
+    expect(find.text('lineA (2)'), findsOneWidget);
+    expect(find.text('lineB (1) · 无效'), findsOneWidget);
+    final line = control('line-flag:lineB');
+    final pill = tester.widget<Container>(
+      find.descendant(of: line, matching: find.byType(Container)).first,
+    );
+    final colors = Theme.of(tester.element(line)).colorScheme;
+    expect((pill.decoration as BoxDecoration).color, colors.errorContainer);
     await tester.tap(
       find.byKey(const ValueKey<String>('work-detail-primary-play')),
     );

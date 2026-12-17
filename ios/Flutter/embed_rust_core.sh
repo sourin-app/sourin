@@ -1,7 +1,10 @@
 #!/bin/sh
-set -eu
+set -euo pipefail
 
 target_dir="${CARGO_TARGET_DIR:-$SRCROOT/../rust/sourin_core/target}"
+destination="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/libsourin_core.dylib"
+mkdir -p "$(dirname "$destination")"
+slices=''
 set --
 for arch in ${ARCHS:?Missing Xcode architectures}; do
   case "$PLATFORM_NAME:$arch" in
@@ -20,18 +23,24 @@ for arch in ${ARCHS:?Missing Xcode architectures}; do
     iphoneos) expected_platform=IOS ;;
     iphonesimulator) expected_platform=IOSSIMULATOR ;;
   esac
-  platform=$(xcrun vtool -arch "$arch" -show-build "$core" | awk '$1 == "platform" { print $2 }')
+  build_info=$(xcrun vtool -arch "$arch" -show-build "$core")
+  platform=$(printf '%s\n' "$build_info" | awk '$1 == "platform" { print $2; exit }')
   if [ "$platform" != "$expected_platform" ]; then
     echo "error: $core ($arch) targets ${platform:-unknown}, expected $expected_platform for $PLATFORM_NAME" >&2
     exit 1
   fi
-  if [ -z "${SOURIN_IOS_CORE_DIR:-}" ] || [ "$#" -eq 0 ]; then
-    set -- "$@" "$core"
+  architectures=$(lipo -archs "$core")
+  if [ "$architectures" != "$arch" ]; then
+    if [ -z "$slices" ]; then
+      slices=$(mktemp -d "${TARGET_TEMP_DIR:-$TARGET_BUILD_DIR}/sourin-core.XXXXXX")
+      trap 'rm -rf "$slices"' EXIT
+    fi
+    lipo "$core" -thin "$arch" -output "$slices/$arch.dylib"
+    core="$slices/$arch.dylib"
   fi
+  set -- "$@" "$core"
 done
 
-destination="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/libsourin_core.dylib"
-mkdir -p "$(dirname "$destination")"
 if [ "$#" -eq 1 ]; then
   cp "$1" "$destination"
 else

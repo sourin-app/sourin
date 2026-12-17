@@ -78,12 +78,11 @@ pub mod webdav_credential {
 
     /// 写入并回传（便于调用方立即使用，避免再读一次）
     pub fn set(key: &str, password: &str) -> Result<String, String> {
-        let e = entry(key)?;
         if password.is_empty() {
-            let _ = e.delete_credential();
+            clear(key)?;
             return Ok(String::new());
         }
-        e.set_password(password)
+        entry(key)?.set_password(password)
             .map_err(|err| format!("写入钥匙串失败: {err}"))?;
         Ok(password.to_string())
     }
@@ -93,9 +92,7 @@ pub mod webdav_credential {
     }
 
     pub fn clear(key: &str) -> Result<(), String> {
-        let e = entry(key)?;
-        let _ = e.delete_credential();
-        Ok(())
+        crate::credential_namespace::deletion_result(entry(key)?.delete_credential())
     }
 }
 
@@ -141,12 +138,10 @@ pub mod credentials_passphrase {
 
     /// 写入口令；空口令 = 删除（不是存空串）
     pub fn set(passphrase: &str) -> Result<(), String> {
-        let e = entry()?;
         if passphrase.is_empty() {
-            let _ = e.delete_credential();
-            return Ok(());
+            return clear();
         }
-        e.set_password(passphrase)
+        entry()?.set_password(passphrase)
             .map_err(|err| format!("写入钥匙串失败: {err}"))
     }
 
@@ -166,9 +161,7 @@ pub mod credentials_passphrase {
     }
 
     pub fn clear() -> Result<(), String> {
-        let e = entry()?;
-        let _ = e.delete_credential();
-        Ok(())
+        crate::credential_namespace::deletion_result(entry()?.delete_credential())
     }
 }
 

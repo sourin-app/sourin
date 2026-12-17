@@ -114,21 +114,27 @@ struct StoredPanCred {
 }
 
 trait KeyringBackend {
-    fn get(&self, service: &str, user: &str) -> Result<Option<String>, String>;
+    fn get(&self, service: &str, user: &str) -> keyring::Result<Option<String>>;
     fn set(&self, service: &str, user: &str, value: &str) -> Result<(), String>;
+    fn delete(&self, service: &str, user: &str) -> Result<(), String>;
 }
 
 struct OsKeyring;
 
 impl KeyringBackend for OsKeyring {
-    fn get(&self, service: &str, user: &str) -> Result<Option<String>, String> {
-        let entry = keyring::Entry::new(service, user)
-            .map_err(|e| format!("系统钥匙串不可用：{e}"))?;
+    fn get(&self, service: &str, user: &str) -> keyring::Result<Option<String>> {
+        let entry = keyring::Entry::new(service, user)?;
         match entry.get_password() {
             Ok(val) => Ok(Some(val)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(format!("读取钥匙串失败：{e}")),
+            Err(e) => Err(e),
         }
+    }
+
+    fn delete(&self, service: &str, user: &str) -> Result<(), String> {
+        let entry = keyring::Entry::new(service, user)
+            .map_err(|_| "系统钥匙串不可用")?;
+        crate::credential_namespace::deletion_result(entry.delete_credential())
     }
 
     fn set(&self, service: &str, user: &str, value: &str) -> Result<(), String> {
@@ -220,6 +226,10 @@ fn encode_bundle(map: &ServiceCredMap) -> Result<String, String> {
 
 fn decode_bundle(raw: &str) -> Option<ServiceCredMap> {
     let stored: BTreeMap<String, StoredPanCred> = serde_json::from_str(raw).ok()?;
+    Some(credentials_from_records(stored))
+}
+
+fn credentials_from_records(stored: BTreeMap<String, StoredPanCred>) -> ServiceCredMap {
     let mut map = HashMap::new();
     for (code, item) in stored {
         let Some(kind) = kind_from_code(&code) else {
@@ -239,14 +249,40 @@ fn decode_bundle(raw: &str) -> Option<ServiceCredMap> {
             },
         );
     }
-    Some(map)
+    map
 }
 
-fn android_bundle(raw: Result<Option<String>, String>) -> Result<ServiceCredMap, String> {
+#[derive(Debug, PartialEq, Eq)]
+enum BundleReadError {
+    Corrupt,
+    Unavailable,
+}
+
+fn android_bundle(raw: keyring::Result<Option<String>>) -> Result<ServiceCredMap, BundleReadError> {
     match raw {
         Ok(None) => Ok(ServiceCredMap::new()),
-        Ok(Some(value)) => decode_bundle(&value).ok_or_else(|| "网盘凭据格式异常，已保留原记录".into()),
-        Err(_) => Err("无法读取网盘凭据，请稍后重试".into()),
+        Ok(Some(value)) => {
+            if let Some(map) = decode_bundle(&value) {
+                return Ok(map);
+            }
+            // 单个网盘字段损坏时，其它仍可解码的账号要保留。
+            let records: BTreeMap<String, serde_json::Value> =
+                serde_json::from_str(&value).map_err(|_| BundleReadError::Corrupt)?;
+            if records.keys().any(|code| kind_from_code(code).is_none()) {
+                return Err(BundleReadError::Unavailable);
+            }
+            let valid = records.into_iter().filter_map(|(code, item)| {
+                serde_json::from_value(item).ok().map(|entry| (code, entry))
+            }).collect::<BTreeMap<_, _>>();
+            if valid.is_empty() {
+                return Err(BundleReadError::Corrupt);
+            }
+            Ok(credentials_from_records(valid))
+        }
+        Err(keyring::Error::BadEncoding(_)) => Err(BundleReadError::Corrupt),
+        #[cfg(target_os = "android")]
+        Err(keyring::Error::BadDataFormat(_, _)) => Err(BundleReadError::Corrupt),
+        Err(_) => Err(BundleReadError::Unavailable),
     }
 }
 
@@ -254,7 +290,7 @@ fn service_cache<'a>(
     cache: &'a mut HashMap<String, ServiceCredMap>,
     service: &str,
     backend: &dyn KeyringBackend,
-) -> Result<&'a mut ServiceCredMap, String> {
+) -> Result<&'a mut ServiceCredMap, BundleReadError> {
     use std::collections::hash_map::Entry;
     match cache.entry(service.to_owned()) {
         Entry::Occupied(entry) => Ok(entry.into_mut()),
@@ -304,20 +340,52 @@ fn save_with_backend(
     cred: &PanCredential,
     backend: &dyn KeyringBackend,
 ) -> Result<(), String> {
-    let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
-    let current = service_cache(&mut guard, service, backend)?;
+    let replacement = (!cred.cookie.trim().is_empty()).then_some(cred);
+    update_bundle(service, cred.kind, replacement, backend)
+}
 
-    let mut next = current.clone();
-    if cred.cookie.trim().is_empty() {
-        next.remove(cred.kind.code());
-    } else if cred.kind != PanKind::Unknown {
-        next.insert(cred.kind.code(), cred.clone());
+fn update_bundle(
+    service: &str,
+    kind: PanKind,
+    replacement: Option<&PanCredential>,
+    backend: &dyn KeyringBackend,
+) -> Result<(), String> {
+    if kind == PanKind::Unknown {
+        return Err("无法识别网盘类型".into());
     }
-
+    let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+    let current = service_cache(&mut guard, service, backend).map(|map| map.clone());
+    let Some(next) = edited_bundle(current, kind, replacement)? else {
+        backend.delete(service, BUNDLE_ENTRY)?;
+        guard.remove(service);
+        return Ok(());
+    };
     let payload = encode_bundle(&next)?;
     backend.set(service, BUNDLE_ENTRY, &payload)?;
-    *current = next;
+    guard.insert(service.to_owned(), next);
     Ok(())
+}
+
+fn edited_bundle(
+    current: Result<ServiceCredMap, BundleReadError>,
+    kind: PanKind,
+    replacement: Option<&PanCredential>,
+) -> Result<Option<ServiceCredMap>, String> {
+    let mut next = match current {
+        Ok(current) => current,
+        Err(BundleReadError::Unavailable) => return Err("无法读取网盘凭据，请稍后重试".into()),
+        Err(BundleReadError::Corrupt) if replacement.is_none() => return Ok(None),
+        Err(BundleReadError::Corrupt) => {
+            log::warn!("网盘凭据已损坏，使用本次登录重新保存");
+            ServiceCredMap::new()
+        }
+    };
+    if let Some(cred) = replacement {
+        next.insert(kind.code(), cred.clone());
+    } else {
+        next.remove(kind.code());
+    }
+    Ok(Some(next))
 }
 
 fn load_with_backend(
@@ -338,15 +406,7 @@ fn clear_with_backend(
     kind: PanKind,
     backend: &dyn KeyringBackend,
 ) -> Result<(), String> {
-    let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
-    let current = service_cache(&mut guard, service, backend)?;
-
-    let mut next = current.clone();
-    next.remove(kind.code());
-    let payload = encode_bundle(&next)?;
-    backend.set(service, BUNDLE_ENTRY, &payload)?;
-    *current = next;
-    Ok(())
+    update_bundle(service, kind, None, backend)
 }
 
 /// 保存凭据（覆盖同盘旧值）
@@ -718,7 +778,7 @@ mod tests {
     }
 
     impl KeyringBackend for InMemoryKeyring {
-        fn get(&self, service: &str, user: &str) -> Result<Option<String>, String> {
+        fn get(&self, service: &str, user: &str) -> keyring::Result<Option<String>> {
             self.get_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(self
                 .entries
@@ -726,6 +786,11 @@ mod tests {
                 .unwrap()
                 .get(&(service.to_string(), user.to_string()))
                 .cloned())
+        }
+
+        fn delete(&self, service: &str, user: &str) -> Result<(), String> {
+            self.entries.lock().unwrap().remove(&(service.into(), user.into()));
+            Ok(())
         }
 
         fn set(&self, service: &str, user: &str, value: &str) -> Result<(), String> {
@@ -746,13 +811,51 @@ mod tests {
     fn android_bundle_only_initializes_empty_for_missing_entry() {
         assert!(android_bundle(Ok(None)).unwrap().is_empty());
         assert!(android_bundle(Ok(Some("{}".into()))).unwrap().is_empty());
-        for invalid in [Err("private-marker".into()), Ok(Some("private-marker".into()))] {
-            assert!(!android_bundle(invalid).unwrap_err().contains("private-marker"));
-        }
+        let denied = keyring::Error::NoStorageAccess("private-marker".into());
+        assert_eq!(android_bundle(Err(denied)), Err(BundleReadError::Unavailable));
+        assert_eq!(android_bundle(Ok(Some("private-marker".into()))), Err(BundleReadError::Corrupt));
         let mut initial = ServiceCredMap::new();
         initial.insert("quark", cred(PanKind::Quark, "synthetic-value", None));
         let bundle = android_bundle(Ok(Some(encode_bundle(&initial).unwrap()))).unwrap();
         assert_eq!(bundle, initial);
+    }
+
+    #[test]
+    fn corrupt_entry_can_be_cleared_or_replaced_without_a_read_side_write() {
+        let fresh = cred(PanKind::Uc, "synthetic", None);
+        for damaged in [
+            android_bundle(Err(keyring::Error::BadEncoding(vec![0xff]))),
+            android_bundle(Ok(Some("{".into()))),
+        ] {
+            assert_eq!(damaged, Err(BundleReadError::Corrupt));
+            let next = edited_bundle(damaged, fresh.kind, Some(&fresh)).unwrap().unwrap();
+            assert_eq!(decode_bundle(&encode_bundle(&next).unwrap()).unwrap()["uc"], fresh);
+        }
+        let invalid = android_bundle(Ok(Some("{".into())));
+        assert!(edited_bundle(invalid, fresh.kind, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn unavailable_store_blocks_both_clear_and_save() {
+        let fresh = cred(PanKind::Uc, "synthetic", None);
+        for replacement in [None, Some(&fresh)] {
+            let denied = keyring::Error::NoStorageAccess("private-marker".into());
+            let current = android_bundle(Err(denied));
+            let error = edited_bundle(current, fresh.kind, replacement).unwrap_err();
+            assert!(!error.contains("private-marker"));
+        }
+    }
+
+    #[test]
+    fn malformed_account_does_not_clear_other_accounts() {
+        let other = cred(PanKind::Quark, "synthetic", None);
+        let mut raw = serde_json::from_str::<serde_json::Value>(
+            &encode_bundle(&HashMap::from([("quark", other.clone())])).unwrap(),
+        ).unwrap();
+        raw["uc"] = serde_json::Value::Null;
+        let current = android_bundle(Ok(Some(raw.to_string())));
+        let next = edited_bundle(current, PanKind::Uc, None).unwrap().unwrap();
+        assert_eq!(next["quark"], other);
     }
 
     #[test]

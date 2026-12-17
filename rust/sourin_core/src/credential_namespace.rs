@@ -34,3 +34,23 @@ pub(crate) fn service_name(legacy: &str, role: CredentialRole) -> Result<String,
         _ => Err("凭据服务名无效".into()),
     }
 }
+
+pub(crate) fn deletion_result(result: keyring::Result<()>) -> Result<(), String> {
+    match result {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err("删除系统凭据失败，请稍后重试".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_accepts_only_success_or_missing_entry() {
+        assert!(deletion_result(Ok(())).is_ok());
+        assert!(deletion_result(Err(keyring::Error::NoEntry)).is_ok());
+        let denied = keyring::Error::NoStorageAccess("private-marker".into());
+        assert!(!deletion_result(Err(denied)).unwrap_err().contains("private-marker"));
+    }
+}

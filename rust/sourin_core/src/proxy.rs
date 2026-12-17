@@ -281,55 +281,54 @@ pub fn set_proxy_password(provider: &str, password: &str) -> Result<(), String> 
     let service = keyring_service_name()?;
     let entry = keyring_entry_for(&service, provider)?;
     let key = (service, provider.to_string());
+    let mut cache = proxy_password_cache().lock().unwrap_or_else(|e| e.into_inner());
     if password.is_empty() {
-        let _ = entry.delete_credential();
-        proxy_password_cache()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key, None);
+        crate::credential_namespace::deletion_result(entry.delete_credential())?;
+        cache.insert(key, None);
         return Ok(());
     }
     entry
         .set_password(password)
         .map_err(|e| format!("写入钥匙串失败: {e}"))?;
-    proxy_password_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(key, Some(password.to_string()));
+    cache.insert(key, Some(password.to_string()));
     Ok(())
 }
 
 /// 读取代理密码
 pub fn get_proxy_password(provider: &str) -> Option<String> {
-    let service = keyring_service_name().ok()?;
+    read_proxy_password(provider).ok().flatten()
+}
+
+fn read_proxy_password(provider: &str) -> Result<Option<String>, String> {
+    let service = keyring_service_name()?;
     let key = (service.clone(), provider.to_string());
-    if let Some(cached) = proxy_password_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&key)
-    {
-        return cached.clone();
+    let mut cache = proxy_password_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = cache.get(&key) {
+        return Ok(cached.clone());
     }
-    let val = keyring_entry_for(&service, provider)
-        .ok()
-        .and_then(|entry| entry.get_password().ok());
-    proxy_password_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(key, val.clone());
-    val
+    let result = keyring_entry_for(&service, provider)?.get_password();
+    let value = proxy_password_result(result)?;
+    cache.insert(key, value.clone());
+    Ok(value)
+}
+
+fn proxy_password_result(result: keyring::Result<String>) -> Result<Option<String>, String> {
+    match result {
+        Ok(password) => Ok(Some(password)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err("无法读取代理密码，请稍后重试".into()),
+    }
+}
+
+fn client_password(provider: &str) -> Result<String, ProviderError> {
+    read_proxy_password(provider)
+        .map(Option::unwrap_or_default)
+        .map_err(|e| ProviderError::new(crate::model::ErrorKind::Other, e))
 }
 
 /// 清除代理密码
 pub fn clear_proxy_password(provider: &str) -> Result<(), String> {
-    let service = keyring_service_name()?;
-    let entry = keyring_entry_for(&service, provider)?;
-    let _ = entry.delete_credential();
-    proxy_password_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert((service, provider.to_string()), None);
-    Ok(())
+    set_proxy_password(provider, "")
 }
 
 // ─────────────────────────── 注册表 ───────────────────────────
@@ -552,8 +551,7 @@ impl ProxyStore {
                         ProviderError::new(crate::model::ErrorKind::Other, "全局代理地址无效")
                     })?;
                 if let Some(user) = cfg.username.as_deref().filter(|s| !s.is_empty()) {
-                    proxy = proxy
-                        .basic_auth(user, &get_proxy_password(GLOBAL_PROXY).unwrap_or_default());
+                    proxy = proxy.basic_auth(user, &client_password(GLOBAL_PROXY)?);
                 }
                 proxy = proxy.no_proxy(reqwest::NoProxy::from_string(&cfg.bypass.join(",")));
                 builder = builder.no_proxy().proxy(proxy);
@@ -729,7 +727,7 @@ impl ProxyStore {
             .as_deref()
             .filter(|s| cfg.mode == ProxyMode::Custom && !s.is_empty())
         {
-            proxy = proxy.basic_auth(user, &get_proxy_password(GLOBAL_PROXY).unwrap_or_default());
+            proxy = proxy.basic_auth(user, &read_proxy_password(GLOBAL_PROXY)?.unwrap_or_default());
         }
         Ok(proxy)
     }
@@ -882,7 +880,7 @@ impl ProxyStore {
 
                     // 带认证的代理：密码从钥匙串取，绝不落库
                     if let Some(user) = cfg.username.as_deref().filter(|s| !s.is_empty()) {
-                        let pass = get_proxy_password(provider).unwrap_or_default();
+                        let pass = client_password(provider)?;
                         proxy = proxy.basic_auth(user, &pass);
                     }
 
@@ -1011,6 +1009,14 @@ mod global_proxy_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_confirmed_absence_yields_cacheable_empty_password() {
+        assert_eq!(proxy_password_result(Err(keyring::Error::NoEntry)), Ok(None));
+        let denied = keyring::Error::NoStorageAccess("private-marker".into());
+        assert!(!proxy_password_result(Err(denied)).unwrap_err().contains("private-marker"));
+        assert_eq!(proxy_password_result(Ok("value".into())), Ok(Some("value".into())));
+    }
 
     #[test]
     fn default_is_direct_and_api_only() {

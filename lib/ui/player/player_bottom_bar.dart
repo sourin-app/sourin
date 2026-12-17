@@ -109,6 +109,9 @@ class PlayerPopoverIds {
   static const danmakuQuick = 'danmakuQuick';
 
   static const more = 'more';
+  static const volume = 'volume';
+  static const send = 'danmaku-send';
+  static const zoom = 'zoom';
 }
 
 /// 底栏一个动作的描述（icon / 文字 / 可点性）
@@ -396,6 +399,7 @@ class PlayerBottomBar extends StatelessWidget {
     required this.volume,
     required this.muted,
     required this.fullscreen,
+    this.touchOnly = false,
     required this.onTogglePlay,
     required this.onSeek,
     required this.onVolume,
@@ -468,6 +472,15 @@ class PlayerBottomBar extends StatelessWidget {
   final double volume;
   final bool muted;
   final bool fullscreen;
+  final bool touchOnly;
+
+  static const compactHeight = 68.0;
+
+  static bool compactPortrait(BuildContext context, bool touchOnly, bool fullscreen) {
+    if (!touchOnly || fullscreen) return false;
+    final size = MediaQuery.sizeOf(context);
+    return size.height >= size.width || size.width < 600;
+  }
 
   final VoidCallback onTogglePlay;
   final ValueChanged<Duration> onSeek;
@@ -617,7 +630,7 @@ class PlayerBottomBar extends StatelessWidget {
           active: liveChannelsOpen,
           onTap: onLiveChannels,
         ),
-      if (hasEpisodes && !isTouch)
+      if (hasEpisodes && (touchOnly || !isTouch))
         _BarAction(
           group: 0,
           icon: AppIcons.list,
@@ -625,7 +638,7 @@ class PlayerBottomBar extends StatelessWidget {
           tooltip: '选集',
           onTap: onEpisodes,
         ),
-      if (streams.length > 1)
+      if (streams.length > 1 || qualityOptions.length > 1)
         _BarAction(
           group: 1,
           icon: AppIcons.high_quality,
@@ -869,7 +882,26 @@ class PlayerBottomBar extends StatelessWidget {
     ], width: 220),
     PlayerPopoverIds.danmakuQuick when danmakuQuick != null =>
       _danmakuQuickPanel(danmakuQuick!),
-    PlayerPopoverIds.more => _morePanel(),
+    PlayerPopoverIds.volume => _panelSurface([
+      _VolumeControl(
+        muted: muted,
+        volume: volume,
+        onToggleMute: onToggleMute,
+        onVolume: onVolume,
+        compact: false,
+      ),
+    ]),
+    PlayerPopoverIds.send when danmakuSend != null =>
+      _panelSurface([_danmakuSendRow(danmakuSend!)], width: 340),
+    PlayerPopoverIds.zoom => _panelSurface([
+      PlayerZoomSliderCard(
+        zoom: videoZoom,
+        onChanged: (v) => onVideoZoom?.call(v),
+        onDone: (v) => onVideoZoom?.call(v),
+        onClose: controller.close,
+      ),
+    ], width: 320),
+    PlayerPopoverIds.more => Builder(builder: _morePanel),
     _ => const SizedBox.shrink(),
   };
 
@@ -1433,17 +1465,51 @@ class PlayerBottomBar extends StatelessWidget {
     },
   );
 
-  Widget _morePanel() =>
-      PlayerMoreMenu(groups: more.groups, onDismiss: controller.close);
+  Widget _morePanel(BuildContext context) {
+    final compact = compactPortrait(context, touchOnly, fullscreen);
+    final existing = {for (final g in more.groups) for (final e in g.entries) e.label};
+    return PlayerMoreMenu(
+      groups: [
+        if (compact)
+          MoreMenuGroup('播放控制', [
+            for (final action in _actions(context, includeFullscreen: false))
+              if (action.popoverId != PlayerPopoverIds.more &&
+                  !existing.contains(action.tooltip) &&
+                  (action.onTap != null || action.popoverId != null))
+                MoreMenuEntry(
+                  label: action.tooltip ?? action.label!,
+                  icon: action.icon,
+                  enabled: action.enabled,
+                  onTap: action.onTap ?? () => controller.toggleOpen(action.popoverId!),
+                ),
+            MoreMenuEntry(
+              label: '音量',
+              icon: muted ? AppIcons.volume_off : AppIcons.volume_up,
+              onTap: () => controller.toggleOpen(PlayerPopoverIds.volume),
+            ),
+          ]),
+        if (touchOnly && danmakuSend != null)
+          MoreMenuGroup('弹幕发送', [
+            MoreMenuEntry(
+              label: '发送弹幕',
+              icon: AppIcons.comment,
+              onTap: () => controller.toggleOpen(PlayerPopoverIds.send),
+            ),
+          ]),
+        ...more.groups,
+      ],
+      onDismiss: controller.close,
+    );
+  }
 
   Widget _body(BuildContext context) {
     final insets = MediaQuery.paddingOf(context);
     return Container(
       padding: EdgeInsets.fromLTRB(
         Sp.x4 + insets.left,
-        Sp.x4,
+        touchOnly ? 0 : Sp.x4,
         Sp.x4 + insets.right,
-        Sp.x3 + insets.bottom,
+        (touchOnly ? Sp.x1 : Sp.x3) + insets.bottom,
       ),
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -1462,7 +1528,8 @@ class PlayerBottomBar extends StatelessWidget {
               onDone: (v) => onVideoZoom?.call(v),
               onClose: () => onZoomToggle?.call(),
             ),
-          if (!isLive) ...[_progressRow(), const SizedBox(height: Sp.x1)],
+          if (!isLive) _progressRow(),
+          if (!isLive && !touchOnly) const SizedBox(height: 2),
           /*
            * ★★★ 2026-10-18（第 66 轮 Owner 第 1 条）：弹幕发送栏**内嵌进底栏**
            *
@@ -1497,7 +1564,7 @@ class PlayerBottomBar extends StatelessWidget {
            *    判据由宿主算好后用 `danmakuSend == null` 表达：
            *    **null ⇒ 整条不渲染**（宿主已经做完 AND 判断）。
            */
-          if (danmakuSend != null) _danmakuSendRow(danmakuSend!),
+          if (!touchOnly && danmakuSend != null) _danmakuSendRow(danmakuSend!),
           _buttonsRow(context),
         ],
       ),
@@ -1513,6 +1580,7 @@ class PlayerBottomBar extends StatelessWidget {
         position: position,
         duration: duration,
         buffered: range,
+        compact: touchOnly,
         onSeek: onSeek,
         barKey: bufferBarKey,
       );
@@ -1578,8 +1646,9 @@ class PlayerBottomBar extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, c) {
         final avail = c.maxWidth;
-        final wide = avail >= _kBarRowWidth;
-        final actions = _actions(context, includeFullscreen: wide);
+        final compact = compactPortrait(context, touchOnly, fullscreen);
+        final wide = avail >= _kBarRowWidth || (touchOnly && avail >= 400);
+        final actions = _actions(context, includeFullscreen: wide && !touchOnly);
 
         // ── 常驻高频组（任何宽度都在第一行，永不折叠）──
         final primary = <Widget>[
@@ -1590,14 +1659,14 @@ class PlayerBottomBar extends StatelessWidget {
             big: true,
           ),
           const SizedBox(width: Sp.x2),
-          _VolumeControl(
+          if (!compact) _VolumeControl(
             muted: muted,
             volume: volume,
             onToggleMute: onToggleMute,
             onVolume: onVolume,
             compact: avail < 400,
           ),
-          const SizedBox(width: Sp.x2),
+          if (!compact) const SizedBox(width: Sp.x2),
           _PopoverButton(
             controller: controller,
             id: PlayerPopoverIds.rate,
@@ -1606,6 +1675,28 @@ class PlayerBottomBar extends StatelessWidget {
             tooltip: '倍速',
           ),
         ];
+
+        final fullscreenButton = _BarIconButton(
+          icon: fullscreen ? AppIcons.fullscreen_exit : AppIcons.fullscreen,
+          tooltip: fullscreen ? '退出全屏' : '全屏',
+          onTap: onToggleFullscreen,
+        );
+        if (compact) {
+          return Row(
+            children: [
+              ...primary,
+              const Spacer(),
+              _PopoverButton(
+                controller: controller,
+                id: PlayerPopoverIds.more,
+                icon: AppIcons.more_horiz,
+                tooltip: '更多',
+              ),
+              const SizedBox(width: Sp.x2),
+              fullscreenButton,
+            ],
+          );
+        }
 
         // ── 条件项（选集 / 清晰度 / 字幕 / 弹幕 / 更多 / 下一集）──
         final secondary = <Widget>[
@@ -1673,6 +1764,7 @@ class PlayerBottomBar extends StatelessWidget {
                   ),
                 ),
               ),
+              if (touchOnly) fullscreenButton,
             ],
           );
         }
@@ -1685,13 +1777,7 @@ class PlayerBottomBar extends StatelessWidget {
               children: [
                 ...primary,
                 const Spacer(),
-                _BarIconButton(
-                  icon: fullscreen
-                      ? AppIcons.fullscreen_exit
-                      : AppIcons.fullscreen,
-                  tooltip: fullscreen ? '退出全屏' : '全屏',
-                  onTap: onToggleFullscreen,
-                ),
+                fullscreenButton,
               ],
             ),
             const SizedBox(height: Sp.x1),
@@ -2451,6 +2537,7 @@ class PlayerProgressSlider extends StatefulWidget {
     required this.onSeek,
     this.buffered,
     this.barKey,
+    this.compact = false,
   });
 
   final Duration position;
@@ -2458,6 +2545,7 @@ class PlayerProgressSlider extends StatefulWidget {
   final ValueChanged<Duration> onSeek;
   final PlayerBufferedRange? buffered;
   final Key? barKey;
+  final bool compact;
 
   @override
   State<PlayerProgressSlider> createState() => _PlayerProgressSliderState();
@@ -2469,6 +2557,7 @@ class _PlayerProgressSliderState extends State<PlayerProgressSlider> {
   @override
   Widget build(BuildContext context) {
     final totalMs = widget.duration.inMilliseconds;
+    final hitHeight = widget.compact ? 28.0 : PlayerProgressSlider.hitHeight;
     final total = totalMs <= 0 ? 1.0 : totalMs.toDouble();
     final shown = (_previewMs ?? widget.position.inMilliseconds.toDouble())
         .clamp(0.0, total);
@@ -2488,7 +2577,7 @@ class _PlayerProgressSliderState extends State<PlayerProgressSlider> {
           total,
         );
         return SizedBox(
-          height: PlayerProgressSlider.hitHeight,
+          height: hitHeight,
           child: Stack(
             // MiuixSlider paints without a child; loose constraints would let
             // its CustomPaint collapse to zero width inside this buffer stack.
@@ -2498,7 +2587,7 @@ class _PlayerProgressSliderState extends State<PlayerProgressSlider> {
                 Positioned(
                   left: radius + start / total * trackWidth,
                   width: (end - start) / total * trackWidth,
-                  top: (PlayerProgressSlider.hitHeight - height) / 2,
+                  top: (hitHeight - height) / 2,
                   height: height,
                   child: IgnorePointer(
                     child: DecoratedBox(
@@ -2512,7 +2601,7 @@ class _PlayerProgressSliderState extends State<PlayerProgressSlider> {
                 ),
               ui.Slider(
                 key: PlayerProgressSlider.sliderKey,
-                height: PlayerProgressSlider.hitHeight,
+                height: hitHeight,
                 trackHeight: height,
                 thumbRadius: PlayerProgressSlider.thumbRadius,
                 value: shown,

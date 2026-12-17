@@ -29,6 +29,7 @@ import 'package:material_ui/material_ui.dart'
 import 'package:material_ui/material_ui.dart' as material;
 import 'package:flutter_miuix/miuix.dart' as miuix;
 
+import '../../core/device.dart';
 import '../tokens.dart';
 import 'motion_prefs.dart';
 import 'miuix_tooltip_host.dart';
@@ -1681,10 +1682,11 @@ class _TooltipState extends State<Tooltip> {
     canRequestFocus: false,
     skipTraversal: true,
     onFocusChange: (focused) {
-      if (focused) {
-        schedule(widget.waitDuration ?? Motion.base);
-      } else {
+      if (!focused) {
         hide();
+      } else if (!Device.isTouchOnly &&
+          FocusManager.instance.highlightMode == FocusHighlightMode.traditional) {
+        schedule(widget.waitDuration ?? Motion.base);
       }
     },
     onKeyEvent: (_, event) {

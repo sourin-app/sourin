@@ -1,7 +1,9 @@
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sourin_spike/core/device.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
@@ -230,6 +232,28 @@ void main() {
     }
   });
 
+  testWidgets('手机返回按钮自动聚焦与触摸保留语义且不会自动弹提示', (tester) async {
+    Device.overrideKind(DeviceKind.touchOnly);
+    addTearDown(() => Device.overrideKind(null));
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    await tester.pumpWidget(_host(ui.IconButton(
+      autofocus: true,
+      focusNode: focus,
+      tooltip: '返回',
+      onPressed: () {},
+      icon: const Icon(Icons.arrow_back),
+    )));
+    await tester.pumpAndSettle();
+    expect(focus.hasFocus, isTrue);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byType(miuix.MiuixPlainTooltip), findsNothing);
+    expect(find.bySemanticsLabel('返回'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.byType(miuix.MiuixPlainTooltip), findsNothing);
+  });
+
   testWidgets('visible tooltip survives focus and parent content rebuilds', (
     tester,
   ) async {
@@ -254,7 +278,7 @@ void main() {
         ),
       ),
     );
-    focus.requestFocus();
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pumpAndSettle();
     expect(find.text('提示 0'), findsOneWidget);
     for (var value = 1; value <= 4; value++) {

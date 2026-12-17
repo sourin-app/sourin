@@ -324,14 +324,21 @@ void main() {
         reason: '★ 设置图标 = 齿轮（与弹幕开关配成一对）');
   });
 
-  test('A4 轻量悬浮窗有「高级设置」一行 ⇒ 回到全屏大卡片', () {
-    final bar = stripComments(File(_barPath).readAsStringSync());
-    expect(bar.contains("label: '高级设置'"), isTrue,
-        reason: '★★ 悬浮窗最后一行必须是「高级设置」（Owner：高级设置入口）');
-    expect(bar.contains('onTap: d.onOpenAdvanced'), isTrue,
-        reason: '★ 那一行的动作 = 打开全屏大卡片（宿主 onDanmakuSettings）');
-    expect(bar.contains('PlayerPopoverIds.danmakuQuick'), isTrue,
-        reason: '★ 悬浮窗的 popover id = danmakuQuick（不再是旧的 danmaku）');
+  testWidgets('A4 点击高级设置关闭快捷面板并打开高级设置一次', (t) async {
+    final spy = _Spy();
+    final controller = PopoverController();
+    addTearDown(controller.dispose);
+    await _pump(t, spy, controller);
+    await t.tap(find.byKey(PlayerBottomBar.danmakuSettingsKey));
+    await t.pumpAndSettle();
+    expect(controller.openId, 'danmakuQuick');
+    expect(spy.settings, 0);
+    await t.tap(find.text('高级设置'));
+    await t.pumpAndSettle();
+    expect(controller.openId, isNull);
+    expect(find.byKey(PlayerBottomBar.danmakuQuickPanelKey), findsNothing);
+    expect(spy.settings, 1);
+    expect(spy.toggles, 0);
   });
 
   test('A5 全屏大卡片「直接操作」：4 根显示滑杆仍在 DanmakuSettingsDialog 里', () {

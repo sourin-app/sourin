@@ -34,11 +34,24 @@ void main() {
         final seeks = <Duration>[];
         var backs = 0;
         var toggles = 0;
+        var reveals = 0;
+        final compact = !landscape && !full;
+        const loading = '正在等待首帧…';
+        const subtitle = 'Iris 花间 · 第2集 · 高清 540P · 持久播放缓存';
         final theme = AppTheme.themeFor(Brightness.light);
+        late final PlayerBottomBar bar;
         final controls = Stack(
           fit: StackFit.expand,
           children: [
+            playerLoadingForTest(
+              fullscreen: full,
+              label: loading,
+              contextLabel: subtitle,
+              onReveal: () => reveals++,
+            ),
             playerTopBarForTest(
+              touchOnly: true,
+              fullscreen: full,
               title: 'Iris 花间',
               episodeTitle: '第2集',
               providerName: '花园甲',
@@ -46,7 +59,8 @@ void main() {
               speedLabel: '7.6 MB/s',
               onBack: () => backs++,
             ),
-            PlayerBottomBar(
+            bar = PlayerBottomBar(
+              touchOnly: true,
               controller: controller,
               playing: true,
               positionListenable: position,
@@ -67,7 +81,25 @@ void main() {
               showEpisodeNav: true,
               onNext: () {},
               hasNext: true,
+              qualityOptions: const [
+                PopoverOption(value: 'a', label: '1080P'),
+                PopoverOption(value: 'b', label: '720P'),
+              ],
+              lineOptions: const [
+                PopoverOption(value: 'a', label: '线路甲'),
+                PopoverOption(value: 'b', label: '线路乙'),
+              ],
+              trackGroups: const {
+                '字幕': [PopoverOption(value: 'zh', label: '中文')],
+              },
               more: const PlayerMoreMenuData(groups: []),
+            ),
+            Positioned.fill(
+              bottom: PlayerBottomBar.compactHeight,
+              child: ListenableBuilder(
+                listenable: controller,
+                builder: (context, _) => bar.buildPopoverLayer(),
+              ),
             ),
           ],
         );
@@ -84,20 +116,38 @@ void main() {
                   ),
           ),
         ));
-        await t.pumpAndSettle();
+        await t.pump(const Duration(milliseconds: 400));
         final slider = find.byType(PlayerProgressSlider);
         final back = find.byIcon(AppIcons.arrow_back);
         final fullscreen = find.byIcon(
           full ? AppIcons.fullscreen_exit : AppIcons.fullscreen,
         );
         final track = t.getRect(slider);
+        final loadingBounds = t.getRect(find.text(loading));
+        expect(loadingBounds.top, greaterThan(t.getRect(back).bottom));
+        expect(loadingBounds.bottom, lessThan(track.top));
+        if (!full) expect(find.text(subtitle), findsNothing);
+        for (final item in [
+          find.byIcon(AppIcons.skip_previous),
+          find.byIcon(AppIcons.skip_next),
+          find.byIcon(AppIcons.closed_caption),
+          find.byIcon(AppIcons.volume_up),
+          find.byKey(PlayerBottomBar.danmakuToggleKey),
+          find.byKey(PlayerBottomBar.danmakuSettingsKey),
+          find.text('清晰度'),
+          find.text('线路'),
+        ]) {
+          expect(item, compact ? findsNothing : findsOneWidget);
+        }
         for (final item in [
           back,
-          find.text('Iris 花间'),
-          find.text('第2集'),
-          find.text('花园甲'),
+          if (compact) find.text('Iris 花间 · 第2集') else ...[
+            find.text('Iris 花间'),
+            find.text('第2集'),
+          ],
+          if (landscape) find.text('花园甲'),
           find.text('480P'),
-          find.text('7.6 MB/s'),
+          if (landscape) find.text('7.6 MB/s'),
         ]) {
           final bounds = t.getRect(item);
           expect(bounds.top, greaterThanOrEqualTo(landscape ? 0 : 62));
@@ -113,10 +163,29 @@ void main() {
         expect(track.left, greaterThanOrEqualTo(landscape ? 62 : 0));
         expect(track.right, lessThanOrEqualTo(landscape ? 812 : 402));
         expect(t.getRect(fullscreen).top, greaterThanOrEqualTo(track.bottom));
+        await t.tap(find.text(loading));
+        expect(reveals, 1);
         await t.tap(back);
         await t.tap(fullscreen);
         await t.dragFrom(track.center, Offset(track.width * .25, 0));
-        await t.pumpAndSettle();
+        await t.pump(const Duration(milliseconds: 400));
+        if (compact) {
+          expect(track.height, 28);
+          expect(t.getSize(find.byType(PlayerBottomBar)).height, lessThanOrEqualTo(68));
+          await t.tap(find.byIcon(AppIcons.more_horiz));
+          await t.pump();
+          await t.pump(const Duration(milliseconds: 400));
+          for (final label in ['选集', '清晰度', '线路', '字幕与音轨', '音量', '开启弹幕', '弹幕设置', '下一集']) {
+            expect(find.text(label), findsOneWidget);
+          }
+          await t.ensureVisible(find.text('线路'));
+          await t.pump();
+          await t.tap(find.text('线路'));
+          await t.pump();
+          await t.pump(const Duration(milliseconds: 400));
+          expect(find.text('线路乙'), findsOneWidget);
+          controller.close();
+        }
         expect(backs, 1);
         expect(toggles, 1);
         expect(seeks.single.inSeconds, closeTo(71, 2));

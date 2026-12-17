@@ -166,7 +166,7 @@ import 'player/player_buffer_poller.dart';
 import 'player/playback_attempt_status.dart';
 import 'player/resume_seek_support.dart';
 import 'player/player_more_menu.dart';
-import 'player/player_popover.dart';
+import 'player/player_popover.dart' hide PlayerPopoverIds;
 import 'player/player_settings_portal.dart';
 import 'subtitle/subtitle_panel.dart';
 import 'tokens.dart';
@@ -1705,6 +1705,14 @@ class _PlayerPageState extends State<PlayerPage>
   Duration get _attemptNow =>
       debugPlayerAttemptNowForProbe?.call() ?? _attemptClock.elapsed;
   final ValueNotifier<int> _attemptView = ValueNotifier<int>(0);
+  int? _revealedControlsAttempt;
+
+  bool get _waitingForTouchControls =>
+      widget.isTouchOnly &&
+      !_attemptPaused &&
+      !_attempt.hasFrame &&
+      (_loading || _attempt.waiting) &&
+      _revealedControlsAttempt != _attempt.token;
   Timer? _attemptTimer;
   Completer<Object>? _attemptAbort;
   int? _attemptTimeoutGeneration;
@@ -1947,6 +1955,15 @@ class _PlayerPageState extends State<PlayerPage>
             return const SizedBox.shrink();
           }
           return _LoadingOverlay(
+            touchOnly: widget.isTouchOnly,
+            fullscreen: _fullscreen,
+            onReveal: _waitingForTouchControls
+                ? () {
+                    _revealedControlsAttempt = _attempt.token;
+                    _attemptView.value++;
+                    _showControls();
+                  }
+                : null,
             label: _attempt.waitingForResume
                 ? '正在恢复播放位置…'
                 : _attempt.phase.label,
@@ -10552,7 +10569,9 @@ class _PlayerPageState extends State<PlayerPage>
           label: '画面缩放',
           icon: AppIcons.zoom_in_map,
           hint: '${_videoZoomPct.round()}%',
-          onTap: () => setState(() => _zoomOpen = !_zoomOpen),
+          onTap: widget.isTouchOnly
+              ? () => _popover.toggleOpen(PlayerPopoverIds.zoom)
+              : () => setState(() => _zoomOpen = !_zoomOpen),
         ),
         if (_pipSupported)
           MoreMenuEntry(
@@ -18618,6 +18637,15 @@ class _PlayerPageState extends State<PlayerPage>
      */
     _titleBarSession.setFullscreen(next);
 
+    if (widget.isTouchOnly) {
+      final change = _applyTouchFullscreen(next);
+      if (awaitOs) {
+        await change;
+      } else {
+        unawaited(change);
+      }
+      return;
+    }
     if (!Device.isDesktop) return; // 移动端没有"窗口全屏"概念
 
     try {
@@ -18634,6 +18662,23 @@ class _PlayerPageState extends State<PlayerPage>
       }
     } catch (_) {
       // 插件不可用（极端情况）—— 不该因此让播放中断
+    }
+  }
+
+  Future<void> _applyTouchFullscreen(bool fullscreen) async {
+    try {
+      await Future.wait([
+        SystemChrome.setPreferredOrientations(
+          fullscreen
+              ? const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]
+              : const [DeviceOrientation.portraitUp],
+        ),
+        SystemChrome.setEnabledSystemUIMode(
+          fullscreen ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+        ),
+      ]);
+    } on PlatformException catch (error) {
+      debugPrint('[PLAYER] 系统拒绝切换全屏状态 ${error.code}');
     }
   }
 
@@ -20871,7 +20916,9 @@ class _PlayerPageState extends State<PlayerPage>
      * ⚠️ 这里是同步上下文，只能 fire-and-forget —— 所以它是兜底，
      *    不是主路径（主路径必须 await，否则会闪）。
      */
-    if (_fullscreen && Device.isDesktop) {
+    if (_fullscreen && widget.isTouchOnly) {
+      unawaited(_applyTouchFullscreen(false));
+    } else if (_fullscreen && Device.isDesktop) {
       unawaited(windowManager.setFullScreen(false));
     }
     /*
@@ -21725,6 +21772,8 @@ class _PlayerPageState extends State<PlayerPage>
                     ListenableBuilder(
                       listenable: _controlsLive,
                       builder: (context, _) => _TopBar(
+                        touchOnly: widget.isTouchOnly,
+                        fullscreen: _fullscreen,
                         episodeTitle: _currentEpisodeTitle,
                         isLive: _isLive,
                         // ★ task-32 接线契约（逐字）：state 必须传进 providerName；
@@ -21757,7 +21806,9 @@ class _PlayerPageState extends State<PlayerPage>
                        *   `_danmakuInfo.bindings`（见上面的 getter）。
                        */
                         onUnbindDanmakuRoute: _unbindDanmakuRoute,
-                        onBack: () => unawaited(_exitPlayer()),
+                        onBack: () => widget.isTouchOnly && _fullscreen
+                            ? unawaited(_toggleFullscreen())
+                            : unawaited(_exitPlayer()),
                         onHints: hints.isEmpty ? null : _toggleHints,
                         /*
                      * ★ 常驻悬浮返回键（用户缺陷②）
@@ -22079,7 +22130,7 @@ class _PlayerPageState extends State<PlayerPage>
                      *      `_controlsFade`）⇒ 与顶栏**同时**淡入淡出。
                      */
                     ListenableBuilder(
-                      listenable: _controlsAnim,
+                      listenable: widget.isTouchOnly ? _attemptView : _controlsAnim,
                       builder: (context, child) {
                         /*
                          * ══════════════════════════════════════════════════
@@ -22134,7 +22185,7 @@ class _PlayerPageState extends State<PlayerPage>
                          *   （且用故障注入证明它真的会红）。
                          * ```
                          */
-                        if (_bottomOccupied) {
+                        if (_bottomOccupied || _waitingForTouchControls) {
                           return const SizedBox.shrink();
                         }
                         /*
@@ -22145,6 +22196,7 @@ class _PlayerPageState extends State<PlayerPage>
                         return child!;
                       },
                       child: _BottomBar(
+                        touchOnly: widget.isTouchOnly,
                         playing: _playing,
                         positionNotifier: _positionNotifier,
                         duration: _duration,
@@ -22603,9 +22655,11 @@ class _PlayerPageState extends State<PlayerPage>
                       child: Align(
                         alignment: Alignment.bottomRight,
                         child: Padding(
-                          padding: const EdgeInsets.only(
+                          padding: EdgeInsets.only(
                             right: Sp.x2,
-                            bottom: _kPlayerBottomBarHeight,
+                            bottom: widget.isTouchOnly
+                                ? PlayerBottomBar.compactHeight + MediaQuery.paddingOf(context).bottom
+                                : _kPlayerBottomBarHeight,
                           ),
                           child: ListenableBuilder(
                             listenable: _popover,
@@ -23328,10 +23382,12 @@ class _PlayerPageState extends State<PlayerPage>
       ),
     );
     return PopScope<bool>(
-      canPop: !_recoverOnSystemBack,
+      canPop: !_recoverOnSystemBack && !(widget.isTouchOnly && _fullscreen),
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) {
           _reportLivePlaybackExit();
+        } else if (widget.isTouchOnly && _fullscreen) {
+          unawaited(_toggleFullscreen());
         } else if (_recoverOnSystemBack) {
           _onErrorBack();
         }
@@ -23430,8 +23486,31 @@ class _CursorRegion extends StatelessWidget {
   }
 }
 
+@visibleForTesting
+Widget playerLoadingForTest({
+  required bool fullscreen,
+  required String label,
+  required String contextLabel,
+  VoidCallback? onReveal,
+}) => _LoadingOverlay(
+  touchOnly: true,
+  fullscreen: fullscreen,
+  label: label,
+  contextLabel: contextLabel,
+  onReveal: onReveal,
+);
+
 class _LoadingOverlay extends StatelessWidget {
-  const _LoadingOverlay({this.label = '正在加载…', this.contextLabel = ''});
+  const _LoadingOverlay({
+    required this.touchOnly,
+    required this.fullscreen,
+    required this.label,
+    required this.contextLabel,
+    this.onReveal,
+  });
+  final bool touchOnly;
+  final bool fullscreen;
+  final VoidCallback? onReveal;
   final String label;
   final String contextLabel;
 
@@ -23441,8 +23520,47 @@ class _LoadingOverlay extends StatelessWidget {
   ///   就是业主说的「太浅 + 太大」。现在整块交给共享组件，尺寸与描边只有一处真源。
   /// ⚠ 文案**保留**（不改成别的字），只是颜色不再用纯白。
   @override
-  Widget build(BuildContext context) => ColoredBox(
-    color: Colors.black54,
+  Widget build(BuildContext context) {
+    if (!touchOnly) return _regular();
+    final insets = MediaQuery.paddingOf(context);
+    final compact = PlayerBottomBar.compactPortrait(context, touchOnly, fullscreen);
+    final bottom = PlayerBottomBar.compactHeight +
+        (!compact && MediaQuery.sizeOf(context).width < 432 ? 36 : 0);
+    return GestureDetector(
+      onTap: onReveal,
+      child: ColoredBox(
+        color: Colors.black54,
+        child: Padding(
+          padding: insets + EdgeInsets.fromLTRB(12, compact ? 50 : 68, 12, bottom),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxHeight >= 148 && !compact) {
+                return _regular(background: Colors.transparent);
+              }
+              return Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const AppLoading(size: 18, ground: Colors.black),
+                      const SizedBox(width: Sp.x2),
+                      Text(label, maxLines: 1, style: const TextStyle(
+                        color: Colors.white, fontSize: FontSizes.sm,
+                      )),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _regular({Color background = Colors.black54}) => ColoredBox(
+    color: background,
     child: Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -23454,6 +23572,8 @@ class _LoadingOverlay extends StatelessWidget {
               child: Text(
                 contextLabel,
                 textAlign: TextAlign.center,
+                maxLines: touchOnly ? 2 : null,
+                overflow: touchOnly ? TextOverflow.ellipsis : null,
                 style: const TextStyle(
                   color: Colors.white70,
                   fontSize: FontSizes.cap,
@@ -27136,6 +27256,8 @@ Future<File> debugUniqueShotFile(Directory dir, {DateTime? now}) =>
 
 @visibleForTesting
 Widget playerTopBarForTest({
+  bool touchOnly = false,
+  bool fullscreen = false,
   required String title,
   required String episodeTitle,
   required String providerName,
@@ -27143,6 +27265,8 @@ Widget playerTopBarForTest({
   required String speedLabel,
   required VoidCallback onBack,
 }) => _TopBar(
+  touchOnly: touchOnly,
+  fullscreen: fullscreen,
   title: title,
   episodeTitle: episodeTitle,
   providerName: providerName,
@@ -27154,6 +27278,8 @@ Widget playerTopBarForTest({
 
 class _TopBar extends StatelessWidget {
   const _TopBar({
+    required this.touchOnly,
+    required this.fullscreen,
     required this.title,
     this.episodeTitle,
     required this.isLive,
@@ -27175,6 +27301,8 @@ class _TopBar extends StatelessWidget {
   /// —— 本类只转发，不自己清存储。
   final void Function(DanmakuBindRoute route)? onUnbindDanmakuRoute;
 
+  final bool touchOnly;
+  final bool fullscreen;
   final String title;
   final String? episodeTitle;
   final bool isLive;
@@ -27265,6 +27393,9 @@ class _TopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final compact = PlayerBottomBar.compactPortrait(context, touchOnly, fullscreen);
+    final tight = compact || (touchOnly && MediaQuery.sizeOf(context).width < 600);
+    final showResolution = resolutionLabel != null && resolutionLabel!.isNotEmpty;
     return Stack(
       children: [
         /*
@@ -27316,10 +27447,10 @@ class _TopBar extends StatelessWidget {
                  * => 只能让顶栏对齐悬浮键，不能反过来。
                  * ```
                  */
-                  top: MediaQuery.of(context).padding.top + Sp.x3,
+                  top: MediaQuery.paddingOf(context).top + (compact ? Sp.x1 : Sp.x3),
                   left: MediaQuery.paddingOf(context).left + Sp.x3,
                   right: MediaQuery.paddingOf(context).right + Sp.x3,
-                  bottom: Sp.x4,
+                  bottom: compact ? 6 : Sp.x4,
                 ),
                 decoration: const BoxDecoration(
                   gradient: LinearGradient(
@@ -27341,7 +27472,20 @@ class _TopBar extends StatelessWidget {
                       tooltip: '返回',
                     ),
                     const SizedBox(width: Sp.x2),
-                    Expanded(
+                    if (compact)
+                      Expanded(
+                        child: Text(
+                          [title, if (episodeTitle?.isNotEmpty ?? false) episodeTitle!].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: FontSizes.sm,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      )
+                    else Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
@@ -27397,7 +27541,7 @@ class _TopBar extends StatelessWidget {
                *    会把 `Expanded` 的标题挤成 "…"（交付要求：
                *    窄窗口下不许挤压/换行/截断 —— 让**站名自己**省略号）。
                */
-                    if (resolutionLabel != null && resolutionLabel!.isNotEmpty) ...[
+                    if (showResolution) ...[
                       const SizedBox(width: Sp.x2),
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -27419,7 +27563,7 @@ class _TopBar extends StatelessWidget {
                         ),
                       ),
                     ],
-                    if (speedLabel != null && speedLabel!.isNotEmpty) ...[
+                    if ((!tight || !showResolution) && speedLabel != null && speedLabel!.isNotEmpty) ...[
                       const SizedBox(width: Sp.x2),
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -27441,7 +27585,7 @@ class _TopBar extends StatelessWidget {
                         ),
                       ),
                     ],
-                    if (providerName != null && providerName!.isNotEmpty) ...[
+                    if (!tight && providerName != null && providerName!.isNotEmpty) ...[
                       const SizedBox(width: Sp.x2),
                       ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: _kNameMaxW),
@@ -27544,7 +27688,7 @@ class _TopBar extends StatelessWidget {
                      * 而顶栏右侧是画面上**唯一**既常驻、又不压内容的角落。
                      * 样式与旁边的站名 / 直播徽章同一套 pill 语言。
                      */
-                    if (dmInfo != null && onToggleDmInfo != null) ...[
+                    if (!tight && dmInfo != null && onToggleDmInfo != null) ...[
                       const SizedBox(width: Sp.x2),
                       _DanmakuInfoChip(data: dmInfo!, onTap: onToggleDmInfo!),
                     ],
@@ -28394,6 +28538,7 @@ const double _kPlayerBottomBarHeight = 106;
 
 class _BottomBar extends StatelessWidget {
   const _BottomBar({
+    required this.touchOnly,
     required this.playing,
     required this.positionNotifier,
     required this.duration,
@@ -28496,6 +28641,7 @@ class _BottomBar extends StatelessWidget {
 
   /// 页面那层 popover 要用同一个底栏实例（见 `buildPopoverLayer` 的说明）
   final void Function(PlayerBottomBar bar)? onBuilt;
+  final bool touchOnly;
 
   /// ★★★ Owner 1011 反馈第 1 条：弹幕齿轮那枚弹出的轻量悬浮窗数据
   /// （null ⇒ 齿轮退回「直达全屏大卡片」的旧行为，见 player_bottom_bar.dart）
@@ -28671,6 +28817,7 @@ class _BottomBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bar = PlayerBottomBar(
+      touchOnly: touchOnly,
       controller: popover,
       playing: playing,
       positionListenable: positionNotifier,

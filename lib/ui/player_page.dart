@@ -15243,10 +15243,21 @@ class _PlayerPageState extends State<PlayerPage>
   //  剧集导航
   // ═══════════════════════════════════════════════════════════════════
 
-  Episode? get _nextEpisode =>
-      _epIndex + 1 < _episodes.length ? _episodes[_epIndex + 1] : null;
+  Episode? _adjacentEpisode(int step) {
+    if (_needsEpisodeSelection || _epIndex < 0 || _epIndex >= _episodes.length) {
+      return null;
+    }
+    final flag = _episodes[_epIndex].flag;
+    if (_selectedFlag != null && _selectedFlag != flag) return null;
+    for (var i = _epIndex + step; i >= 0 && i < _episodes.length; i += step) {
+      if (_episodes[i].flag == flag) return _episodes[i];
+    }
+    return null;
+  }
 
-  Episode? get _prevEpisode => _epIndex > 0 ? _episodes[_epIndex - 1] : null;
+  Episode? get _nextEpisode => _adjacentEpisode(1);
+
+  Episode? get _prevEpisode => _adjacentEpisode(-1);
 
   // ═══════════════════════════════════════════════════════════════════
   //  ★★★ task-58：合并页对当前会话下命令（`MediaSession` 的实现）

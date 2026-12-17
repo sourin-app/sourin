@@ -267,6 +267,89 @@ void _completeNative(NativePlayer native, Duration position) {
 void main() {
   registerPlaybackFixture();
 
+  const otherLine = Episode(id: 'bad-1', title: '第1集', flag: 'line-b');
+  const second = Episode(id: 'episode-2', title: '第2集', flag: 'line-a');
+
+  for (final countdown in ['0', '1']) {
+    testWidgets('线路内导航：末集片尾和播完均不跨线，倒计时 $countdown', (tester) async {
+      UiPrefs.debugResetForTest({
+        'dsh.playprefs.endAction': 'autoNext',
+        'dsh.playprefs.countdownBeforeNext': countdown,
+      });
+      await mountOpenedPlaybackFixture(tester);
+      debugPlayerSetEpisodesForProbe(const [_episode, second, otherLine], index: 1);
+      const duration = Duration(seconds: 64);
+      debugPlayerPushDurationForProbe(duration);
+      debugPlayerSetAutoSkipForProbe(true);
+      debugPlayerSetSkipMarkerForProbe(outroStart: 60, outroEnd: 64);
+      debugPlayerMaybeSkipForProbe(const Duration(seconds: 61));
+      expect(debugPlayerNextCountdownForProbe(), 0);
+      _completeNative(_native(tester), duration);
+      await tester.pump();
+      expect(debugPlayerAttemptSnapshotForProbe()!.phase, PlaybackAttemptPhase.ended);
+      expect(debugPlayerTipForProbe(), '已是最后一集');
+      expect(debugPlayerNextCountdownForProbe(), 0);
+      await tester.pump(const Duration(seconds: 6));
+      expect(debugPlayerGotoEpisodeCalls(), 0);
+      expect(debugPlayerEpisodeIndexForProbe(), 1);
+      await disposePlaybackFixture(tester);
+    });
+  }
+
+  testWidgets('线路内导航：交错线路只连播同线路下一集', (tester) async {
+    await mountOpenedPlaybackFixture(tester);
+    debugPlayerSetEpisodesForProbe(const [_episode, otherLine, second]);
+    debugPlayerSetAutoSkipForProbe(true);
+    debugPlayerSetSkipMarkerForProbe(outroStart: 60, outroEnd: 64);
+    debugPlayerMaybeSkipForProbe(const Duration(seconds: 61));
+    expect(debugPlayerNextCountdownForProbe(), 5);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
+    expect(debugPlayerGotoEpisodeCalls(), 1);
+    expect(debugPlayerEpisodeIndexForProbe(), 2);
+    await disposePlaybackFixture(tester);
+  });
+
+  testWidgets('线路内导航：手动切集不越过首末集或已移除的当前集', (tester) async {
+    await mountOpenedPlaybackFixture(tester);
+    final bar = tester.widget<PlayerBottomBar>(find.byType(PlayerBottomBar));
+    debugPlayerSetEpisodesForProbe(const [otherLine, _episode], index: 1);
+    bar.onPrev();
+    debugPlayerSetEpisodesForProbe(const [_episode, otherLine]);
+    bar.onNext();
+    debugPlayerSetEpisodesForProbe(const [_episode, second], index: 2);
+    bar.onPrev();
+    bar.onNext();
+    expect(debugPlayerBlockedNavCalls(), 4);
+    expect(debugPlayerGotoEpisodeCalls(), 0);
+    await disposePlaybackFixture(tester);
+  });
+
+  testWidgets('线路内导航：手动上一集跳过交错排列的其他线路', (tester) async {
+    await mountOpenedPlaybackFixture(tester);
+    debugPlayerSetEpisodesForProbe(const [_episode, otherLine, second], index: 2);
+    tester.widget<PlayerBottomBar>(find.byType(PlayerBottomBar)).onPrev();
+    await tester.pump();
+    expect(debugPlayerGotoEpisodeCalls(), 1);
+    expect(debugPlayerEpisodeIndexForProbe(), 0);
+    await disposePlaybackFixture(tester);
+  });
+
+  testWidgets('线路内导航：无线路合集依原顺序提供上下集', (tester) async {
+    await _mount(tester, episodes: const [
+      Episode(id: 'episode-1', title: '序章'),
+      Episode(id: 'episode-2', title: '正片'),
+      Episode(id: 'episode-3', title: '花絮'),
+    ]);
+    await _Opening(debugPlayerStartPlaybackForProbe(_url)).finish(tester);
+    debugPlayerPushWidthForProbe(1920);
+    await tester.pump();
+    final bar = tester.widget<PlayerBottomBar>(find.byType(PlayerBottomBar));
+    expect(bar.hasPrev, isFalse);
+    expect(bar.hasNext, isTrue);
+    await disposePlaybackFixture(tester);
+  });
+
   for (final action in ['autoNext', 'singleLoop', 'stop']) {
     testWidgets('premature completion preserves the episode for $action', (tester) async {
       UiPrefs.debugResetForTest({'dsh.playprefs.endAction': action});

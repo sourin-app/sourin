@@ -107,6 +107,7 @@ import 'cache_page.dart'
         scanCacheWorksAtRoot;
 import 'detail_page.dart';
 import 'media_session.dart';
+import 'system_ui.dart';
 import 'player_page.dart';
 import 'tokens.dart';
 import 'widgets/download_panel.dart';
@@ -2148,7 +2149,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
         ? RepaintBoundary(child: detailPanelContent)
         : detailPanelContent;
 
-    return AppScaffold(
+    final page = AppScaffold(
       // ★ 全屏 = 整页都是视频 ⇒ 黑底正确；窗口态 ⇒ 跟随主题
       backgroundColor: fullscreen ? Colors.black : surface,
       /*
@@ -2228,6 +2229,13 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
               touchOnly: widget.isTouchOnly,
             ),
     );
+    return widget.isTouchOnly
+        ? SystemBarRegion(
+            brightness: Brightness.dark,
+            navigationBrightness: fullscreen ? Brightness.dark : Theme.of(context).brightness,
+            child: page,
+          )
+        : page;
   }
 }
 
@@ -2272,6 +2280,13 @@ class MediaVerticalLayout extends StatelessWidget {
         ),
       ],
     );
-    return touchOnly ? SafeArea(bottom: false, child: layout) : layout;
+    if (!touchOnly) return layout;
+    return ColoredBox(
+      color: Colors.black,
+      child: SafeArea(
+        bottom: false,
+        child: ColoredBox(color: Theme.of(context).colorScheme.surface, child: layout),
+      ),
+    );
   }
 }

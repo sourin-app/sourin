@@ -4,12 +4,14 @@ import 'dart:ui' as ui_fx;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/device.dart';
 import '../../core/media_badge_formatter.dart';
 import '../../core/models.dart';
 import '../../core/provider_display.dart';
 import '../../core/source_origin_display.dart';
 import '../../core/sourin_api.dart' show WorkCoverCache;
 import '../../design/icons/app_icons.dart';
+import '../system_ui.dart';
 import '../tokens.dart';
 import 'app_inline_spinner.dart';
 import 'app_loading.dart';
@@ -1115,7 +1117,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
         child: Padding(
           padding: EdgeInsets.fromLTRB(
             bandInset.left,
-            activeHero == null ? Sp.x4 : Sp.x3,
+            activeHero == null ? MediaQuery.paddingOf(context).top + Sp.x4 : Sp.x3,
             bandInset.right,
             Sp.x2,
           ),
@@ -1822,6 +1824,30 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                         ),
                       ),
                     ),
+                    if (topSafeInset > 0 && Device.isTouchOnly)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: SystemBarRegion(
+                            brightness: Brightness.dark,
+                            child: Align(
+                              alignment: Alignment.topCenter,
+                              child: SizedBox(
+                                width: double.infinity,
+                                height: topSafeInset * 2,
+                                child: const DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [Color(0x99000000), Colors.transparent],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     // Subtle hover highlight to reinforce full-stage clickability.
                     AnimatedOpacity(
                       opacity: _hovered ? 1.0 : 0.0,

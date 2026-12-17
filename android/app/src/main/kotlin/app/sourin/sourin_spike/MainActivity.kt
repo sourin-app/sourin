@@ -2,8 +2,12 @@ package app.sourin.sourin_spike
 
 import android.app.PictureInPictureParams
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
+import android.os.Bundle
 import android.util.Rational
+import android.view.WindowManager
+import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -50,6 +54,26 @@ import io.flutter.plugin.common.MethodChannel
  * 是两件事：前者查**设备能力**，后者声明**应用需求**。互不影响。
  */
 class MainActivity : FlutterActivity() {
+
+    @Suppress("DEPRECATION")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) return
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT < 35) {
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+    }
 
     /** 记录 Flutter 侧请求的比例，onUserLeaveHint 时复用 */
     private var lastAspectRatio: Rational = Rational(16, 9)

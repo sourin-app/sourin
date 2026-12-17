@@ -1,8 +1,8 @@
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/device.dart';
 import '../../design/icons/app_icons.dart';
 import '../../shell.dart' show AppTab;
 import '../tokens.dart';
@@ -137,7 +137,7 @@ class MiuixShellNavigation extends StatelessWidget {
         heightFactor: 1,
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final minWidth = defaultTargetPlatform == TargetPlatform.iOS
+            final minWidth = Device.isTouchOnly
                 ? AppTab.values.length * 44.0 + Sp.x2 * 2
                 : 440.0;
             final compact = constraints.maxWidth < minWidth;

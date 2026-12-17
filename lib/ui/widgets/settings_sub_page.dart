@@ -46,12 +46,15 @@ class SettingsSubPage extends StatelessWidget {
         return KeyEventResult.ignored;
       },
       child: AppScaffold(
-        header: Padding(
-          padding: inset,
-          child: AppPageHeader(
-            title: title,
-            subtitle: subtitle,
-            onBack: () => _back(context),
+        header: SafeArea(
+          bottom: false,
+          child: Padding(
+            padding: inset,
+            child: AppPageHeader(
+              title: title,
+              subtitle: subtitle,
+              onBack: () => _back(context),
+            ),
           ),
         ),
         child: Padding(

@@ -4884,15 +4884,13 @@ class _ShellPageState extends State<ShellPage>
       child: ValueListenableBuilder<HomeLayoutMode>(
         valueListenable: HomeModeStore.current,
         builder: (context, homeMode, child) => SafeArea(
-          // On macOS cinema home, let the hero backdrop bleed under the native
-          // transparent title bar; all other tabs and classic mode respect top inset.
-          top: !(usesImmersiveMacOsTitleBarForPlatform() &&
+          top: !((Device.isTouchOnly || usesImmersiveMacOsTitleBarForPlatform()) &&
               widget.coreError == null &&
               _tab == AppTab.home &&
               homeMode == HomeLayoutMode.cinema),
           bottom: false,
-          left: false,
-          right: false,
+          left: Device.isTouchOnly,
+          right: Device.isTouchOnly,
           child: child!,
         ),
         child: widget.coreError != null

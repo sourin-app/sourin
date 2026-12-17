@@ -66,7 +66,9 @@ void main() {
   );
 
   for (final (size, dpr) in const [
+    (Size(300, 700), 1.0),
     (Size(320, 700), 1.0),
+    (Size(360, 800), 3.0),
     (Size(402, 874), 3.0),
     (Size(411.43, 914.29), 2.625),
     (Size(899, 700), 1.0),
@@ -79,6 +81,8 @@ void main() {
     testWidgets(
       'Miuix navigation fits $size at DPR $dpr and reaches all pages',
       (tester) async {
+        Device.overrideKind(DeviceKind.touchOnly);
+        addTearDown(() => Device.overrideKind(null));
         // Keep MediaQuery and layout constraints on the same logical viewport.
         tester.view.devicePixelRatio = dpr;
         tester.view.physicalSize = size * dpr;
@@ -131,8 +135,8 @@ void main() {
         final body = tester.getRect(find.byKey(const ValueKey('page-body')));
         expect(body.left, 0);
         expect(body.width, closeTo(size.width, .01));
-        final compact = !iphone && size.width - 24 < 440;
-        if (iphone) {
+        final compact = size.width < 304;
+        if (!compact) {
           expect(tester.widget<miuix.MiuixGlassNavigationBar>(panel).items,
               hasLength(AppTab.values.length));
         }

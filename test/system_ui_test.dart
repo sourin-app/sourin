@@ -1,38 +1,3 @@
-// ═══════════════════════════════════════════════════════════════════════
-//  task-17：底部黑条回归测试 —— MaterialApp 每帧发 dark，我们每帧最后一刀
-// ═══════════════════════════════════════════════════════════════════════
-//
-// 有两个发送者，位于帧内两个不同阶段：
-//
-//   ① build 阶段 —— material_ui-1.4.0/lib/src/app.dart:1041-1043
-//      MaterialApp._themeBuilder 每次 build 都发：
-//        SystemChrome.setSystemUIOverlayStyle(
-//          theme.brightness == Brightness.dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark);
-//
-//   ② compositeFrame 阶段 —— packages/flutter/lib/src/rendering/view.dart:347-359
-//      RenderView.compositeFrame() 里 `if (automaticSystemUiAdjustment) _updateSystemChrome();`
-//      而 _updateSystemChrome()（:387-489）读的是**层树**里的
-//      AnnotatedRegion<SystemUiOverlayStyle>，那个 region 是 forui 的 FScaffold 挂的
-//      （forui-0.27.0/lib/src/widgets/scaffold.dart:109-110），浅色下值为 dark
-//      （forui-0.27.0/lib/src/theme/colors.dart:146）。
-//
-// compositeFrame 是 **persistent frame callback**（rendering/binding.dart:61）⇒ **每帧都跑**，
-// 与 SystemUiHost 有没有 rebuild 无关；而 addPostFrameCallback 只在它 rebuild 的那帧排得上队。
-// ⇒ 光靠 postFrame 补发，滚动/动画/播放进度这些帧的最后一刀仍然是 forui 的 dark。
-//
-// 两条内置常量都把导航栏写成纯黑（packages/flutter/lib/src/services/system_chrome.dart:316-330）：
-// SystemUiOverlayStyle.dark.systemNavigationBarColor == Color(0xFF000000)；
-// 注意它的 statusBarColor 是 **null** ⇒ PlatformPlugin 跳过 setStatusBarColor，
-// 所以只有底栏变黑、状态栏没事 —— 这正是真机上观测到的现象。
-//
-// ★ 为什么必须记账**平台通道**而不是只看 SystemChrome.latestStyle：
-//   setSystemUIOverlayStyle 是「待发槽位」语义（system_chrome.dart:746-780）：
-//   `if (_pendingStyle != null) { _pendingStyle = style; return; }`。
-//   首帧时我们的 initState 排在 MaterialApp._themeBuilder 之后，
-//   天然就能覆盖槽位 —— 所以**首帧永远是对的**，bug 只在后续 rebuild：
-//   那时 initState 不再跑，只有 dark 写槽位，平台侧就收到 0xFF000000。
-//   因此本文件的决定性用例是「重 build 之后」。
-
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -41,15 +6,15 @@ import 'package:sourin_spike/ui/system_ui.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 
 const int kBlack = 0xFF000000;
-const int kFloorLight = 0xFFEEF0F6;
+const int kTransparent = 0x00000000;
 
 void main() {
   group('systemUiOverlayStyleFor —— 纯函数', () {
-    test('浅色：两条栏都等于 floorColor(light)，都不是黑', () {
+    test('浅色：两条栏都等于 透明色，都不是黑', () {
       final s = systemUiOverlayStyleFor(Brightness.light);
-      final floor = AppTheme.floorColor(Brightness.light);
+      const floor = Colors.transparent;
 
-      expect(floor, const Color(kFloorLight));
+      expect(floor, const Color(kTransparent));
       expect(s.systemNavigationBarColor, floor);
       expect(s.systemNavigationBarColor, isNot(const Color(kBlack)));
       expect(s.systemNavigationBarDividerColor, floor);
@@ -61,9 +26,9 @@ void main() {
       expect(s.systemStatusBarContrastEnforced, isFalse);
     });
 
-    test('深色：两条栏都等于 floorColor(dark)，也不是黑', () {
+    test('深色：两条栏都等于 透明色，也不是黑', () {
       final s = systemUiOverlayStyleFor(Brightness.dark);
-      final floor = AppTheme.floorColor(Brightness.dark);
+      const floor = Colors.transparent;
 
       expect(s.systemNavigationBarColor, floor);
       expect(s.systemNavigationBarColor, isNot(const Color(kBlack)));
@@ -82,12 +47,19 @@ void main() {
 
   group('SystemUiHost —— 平台通道上不许再出现黑色导航栏', () {
     late List<int?> navCalls;
+    late List<String> modeCalls;
 
     void installRecorder(WidgetTester tester) {
       navCalls = <int?>[];
+      modeCalls = <String>[];
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         SystemChannels.platform,
         (MethodCall call) async {
+          if (call.method == 'SystemChrome.setEnabledSystemUIMode') {
+            modeCalls.add(call.arguments as String);
+          } else if (call.method == 'SystemChrome.restoreSystemUIOverlays') {
+            modeCalls.add('restore');
+          }
           if (call.method == 'SystemChrome.setSystemUIOverlayStyle') {
             final m = (call.arguments as Map).cast<Object?, Object?>();
             final v = m['systemNavigationBarColor'];
@@ -101,7 +73,7 @@ void main() {
     }
 
     // SystemChrome 的去重状态是**进程级**的，会跨测试残留：
-    // 若 _latestStyle 已经是 floor，我们的下一次发送会被去重掉、
+    // 若 _latestStyle 已经是透明色，我们的下一次发送会被去重掉、
     // 通道上一条记录都没有。先打脏再清账，用例才确定。
     Future<void> dirty(WidgetTester tester) async {
       SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
@@ -121,7 +93,21 @@ void main() {
           home: SizedBox(key: ValueKey<int>(homeKey)),
         );
 
-    testWidgets('首帧就把 floor 色发下去', (tester) async {
+    testWidgets('全屏播放返回前台时恢复当前模式，不强制退出全屏', (tester) async {
+      installRecorder(tester);
+      await tester.pumpWidget(tree());
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(modeCalls, [
+        SystemUiMode.edgeToEdge.toString(),
+        SystemUiMode.immersiveSticky.toString(),
+        'restore',
+      ]);
+    });
+
+    testWidgets('首帧发送透明导航栏样式', (tester) async {
       installRecorder(tester);
       await dirty(tester);
       await tester.pumpWidget(tree());
@@ -129,30 +115,27 @@ void main() {
 
       expect(navCalls, isNotEmpty, reason: '首帧必须至少发过一次导航栏颜色');
       expect(navCalls, isNot(contains(kBlack)));
-      expect(navCalls.last, kFloorLight);
+      expect(navCalls.last, kTransparent);
     });
 
-    testWidgets('★ 重 build（换 home key）之后，平台侧收到的是 floor 而不是黑', (tester) async {
+    testWidgets('★ 重 build（换 home key）之后，平台侧收到的是 透明色', (tester) async {
       installRecorder(tester);
       await dirty(tester);
       await tester.pumpWidget(tree());
       await tester.pump();
-      expect(navCalls.last, kFloorLight);
+      expect(navCalls.last, kTransparent);
 
-      // 这一步会让 MaterialApp._themeBuilder 再跑一次（它会发 dark），
-      // 但 SystemUiHost 的 didUpdateWidget 不会触发（亮度没变）。
-      // 去掉 build() 里的 postFrame 补发，这里就会收到 0xFF000000。
       navCalls.clear();
       await tester.pumpWidget(tree(homeKey: 2));
       await tester.pump();
 
       expect(navCalls, isNot(contains(kBlack)),
           reason: '平台通道上出现了黑色导航栏 —— 这就是用户看到的底部黑条');
-      expect(SystemChrome.latestStyle!.systemNavigationBarColor, const Color(kFloorLight),
-          reason: 'rebuild 后最终生效的样式必须是 floor；变回 0xFF000000 就是那条黑底栏');
+      expect(SystemChrome.latestStyle!.systemNavigationBarColor, const Color(kTransparent),
+          reason: 'rebuild 后最终生效的样式必须透明；变回 0xFF000000 就是那条黑底栏');
     });
 
-    testWidgets('★ 媒体查询变化（重 build）之后，平台侧收到的是 floor 而不是黑', (tester) async {
+    testWidgets('★ 媒体查询变化（重 build）之后，平台侧收到的是 透明色', (tester) async {
       installRecorder(tester);
       await dirty(tester);
       await tester.pumpWidget(tree());
@@ -166,7 +149,7 @@ void main() {
 
       expect(navCalls, isNot(contains(kBlack)),
           reason: '媒体查询变化会逼 MaterialApp 重发 dark；补发必须赢');
-      expect(SystemChrome.latestStyle!.systemNavigationBarColor, const Color(kFloorLight));
+      expect(SystemChrome.latestStyle!.systemNavigationBarColor, const Color(kTransparent));
     });
 
     testWidgets('深色主题下也不发黑', (tester) async {
@@ -176,7 +159,7 @@ void main() {
       await tester.pump();
 
       expect(navCalls, isNot(contains(kBlack)));
-      expect(navCalls.last, AppTheme.floorColor(Brightness.dark).toARGB32());
+      expect(navCalls.last, kTransparent);
     });
 
     testWidgets('亮度切换会重新发对应颜色', (tester) async {
@@ -184,14 +167,14 @@ void main() {
       await dirty(tester);
       await tester.pumpWidget(tree(brightness: Brightness.light));
       await tester.pump();
-      expect(navCalls.last, kFloorLight);
+      expect(navCalls.last, kTransparent);
 
       navCalls.clear();
       await tester.pumpWidget(tree(brightness: Brightness.dark));
       await tester.pump();
 
       expect(navCalls, isNot(contains(kBlack)));
-      expect(navCalls.last, AppTheme.floorColor(Brightness.dark).toARGB32());
+      expect(navCalls.last, kTransparent);
     });
   });
 
@@ -291,72 +274,65 @@ void main() {
       );
     });
 
-    testWidgets('★ 空闲帧：automaticSystemUiAdjustment 必须是关的（框架文档指定的开关）',
-        (tester) async {
-      await tester.pumpWidget(scaffoldTree());
-      await tester.pump();
-
-      final views = WidgetsBinding.instance.renderViews.toList();
-      expect(views, isNotEmpty);
-      for (final v in views) {
-        expect(
-          v.automaticSystemUiAdjustment,
-          isFalse,
-          reason: 'rendering/view.dart:226-227 —— 「If you want to imperatively set the '
-              'system ui style instead, it is recommended that automaticSystemUiAdjustment '
-              'is set to false.」没关掉它，层通道每帧都会把 forui 的 dark 推上去',
-        );
-      }
-    });
-
-    testWidgets('★ 空闲帧：平台通道上一条消息都不该有（去重生效，零开销）', (tester) async {
+    testWidgets('空闲帧不会重复向平台发送系统栏样式', (tester) async {
       installRecorder(tester);
       await dirty(tester);
       await tester.pumpWidget(scaffoldTree());
       await tester.pump();
-      expect(SystemChrome.latestStyle!.systemNavigationBarColor, const Color(kFloorLight));
-
-      // 关键：强制一帧，且树完全干净（没有任何 widget 需要 rebuild）。
+      expect(navCalls.last, kTransparent);
       navCalls.clear();
       tester.binding.scheduleFrame();
       await tester.pump();
-
-      expect(
-        navCalls,
-        isEmpty,
-        reason: '空闲帧出现了平台流量 —— 层通道（forui 的 dark）没被关掉，'
-            '或者我们的样式与 _latestStyle 不一致。真机底栏黑条就是这个形状',
-      );
-      expect(SystemChrome.latestStyle!.systemNavigationBarColor, const Color(kFloorLight),
-          reason: '空闲帧之后最终生效的必须是 floor，不能是 0xFF000000');
+      expect(navCalls, isEmpty);
+      expect(SystemChrome.latestStyle!.systemNavigationBarColor, Colors.transparent);
     });
 
-    testWidgets('★ 空闲帧：即使强制层通道开着，我们的最后一刀也必须赢', (tester) async {
-      installRecorder(tester);
-      await dirty(tester);
-      await tester.pumpWidget(scaffoldTree());
-      await tester.pump();
-
-      // 故意把通道重新打开，模拟「关不掉」的最坏情况：
-      // compositeFrame 会在本帧先发 forui 的 dark，我们的 persistent 回调随后覆盖槽位。
-      // 若哪天有人删掉每帧补发，这条用例会红。
-      for (final v in WidgetsBinding.instance.renderViews) {
-        v.automaticSystemUiAdjustment = true;
-      }
-      addTearDown(() {
-        for (final v in WidgetsBinding.instance.renderViews) {
-          v.automaticSystemUiAdjustment = false;
-        }
-      });
-
-      navCalls.clear();
-      tester.binding.scheduleFrame();
-      await tester.pump();
-
-      expect(SystemChrome.latestStyle!.systemNavigationBarColor, const Color(kFloorLight),
-          reason: '层通道开着时被 forui 的 dark 抢走了 —— 每帧最后一刀没生效');
-      expect(navCalls, isNot(contains(kBlack)),
-          reason: '平台通道上出现了黑色导航栏 —— 用户看到的底部黑条');
-    });
+    testWidgets('顶图滚出后恢复主题，返回页面时恢复可见区域样式', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(402, 874);
+      tester.view.padding = const FakeViewPadding(top: 62, bottom: 34);
+      tester.view.viewPadding = tester.view.padding;
+      addTearDown(tester.view.reset);
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      final nav = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(MaterialApp(
+        navigatorKey: nav,
+        builder: (_, child) => SystemUiHost(
+          brightness: Brightness.light,
+          child: child!,
+        ),
+        home: SingleChildScrollView(
+          controller: scroll,
+          child: const Column(children: [
+            SystemBarRegion(
+              brightness: Brightness.dark,
+              child: SizedBox(height: 360, width: double.infinity),
+            ),
+            SizedBox(height: 1400),
+          ]),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(SystemChrome.latestStyle!.statusBarIconBrightness, Brightness.light);
+      expect(SystemChrome.latestStyle!.statusBarBrightness, Brightness.dark);
+      expect(SystemChrome.latestStyle!.systemNavigationBarIconBrightness, Brightness.dark);
+      scroll.jumpTo(420);
+      await tester.pumpAndSettle();
+      expect(SystemChrome.latestStyle!.statusBarIconBrightness, Brightness.dark);
+      nav.currentState!.push(MaterialPageRoute<void>(
+        builder: (_) => const SystemBarRegion(
+          brightness: Brightness.dark,
+          navigationBrightness: Brightness.light,
+          child: SizedBox.expand(),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(SystemChrome.latestStyle!.statusBarIconBrightness, Brightness.light);
+      expect(SystemChrome.latestStyle!.systemNavigationBarIconBrightness, Brightness.dark);
+      nav.currentState!.pop();
+      await tester.pumpAndSettle();
+      expect(SystemChrome.latestStyle!.statusBarIconBrightness, Brightness.dark);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   });
 }

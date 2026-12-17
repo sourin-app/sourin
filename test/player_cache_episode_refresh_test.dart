@@ -1,0 +1,113 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sourin_spike/core/models.dart';
+import 'package:sourin_spike/ui/player_page.dart';
+
+void main() {
+  const first = Episode(id: 'one', title: '第1集', flag: 'A');
+  const second = Episode(id: 'new', title: '第02集', flag: 'A');
+  const other = Episode(id: 'other', title: '第2集', flag: 'B');
+  Episode? resolve(List<Episode> episodes, {String? title = '第2集'}) =>
+      refreshedCacheEpisode(
+        episodeId: 'old',
+        requireUniqueNumber: false,
+        title: title,
+        lineId: 'A',
+        episodes: episodes,
+      );
+
+  test('旧第2集地址失效后，仅选择原线路唯一同集，忽略原下标与目录顺序', () {
+    expect(resolve([first, second, other]), same(second));
+    expect(resolve([other, second, first], title: 'EP02'), same(second));
+    expect(resolve([second, other, first], title: '02'), same(second));
+  });
+
+  test('同一地址仅在原线路保留，拒绝重复或被重新分配给其他集的地址', () {
+    const old = Episode(id: 'old', title: '第2集', flag: 'A');
+    const elsewhere = Episode(id: 'old', title: '第2集', flag: 'B');
+    const conflict = Episode(id: 'old', title: '第1集', flag: 'A');
+    expect(resolve([elsewhere, first, old]), same(old));
+    expect(resolve([old, old]), isNull);
+    expect(resolve([conflict, second]), isNull);
+    expect(resolve([elsewhere, first]), isNull);
+  });
+
+  test('缺集、重复集号、空地址、重复地址、跨季和不明确的标题必须手动选集', () {
+    const duplicate = Episode(id: 'duplicate', title: 'EP2', flag: 'A');
+    const shared = Episode(id: 'new', title: '第3集', flag: 'A');
+    const empty = Episode(id: '', title: '第2集', flag: 'A');
+    const season = Episode(id: 's2', title: 'S02E02', flag: 'A');
+    expect(resolve([]), isNull);
+    expect(resolve([first, other]), isNull);
+    expect(resolve([first, second, duplicate]), isNull);
+    expect(refreshedCacheEpisode(
+      episodeId: second.id,
+      requireUniqueNumber: true,
+      title: second.title,
+      lineId: 'A',
+      episodes: [first, second, duplicate],
+    ), isNull);
+    expect(resolve([second, shared]), isNull);
+    expect(resolve([empty]), isNull);
+    expect(resolve([season], title: 'S01E02'), isNull);
+    expect(resolve([season], title: 'S02E02'), same(season));
+    for (final title in [null, '', '预告2', '第2集上', '第2-3集', '2024']) {
+      expect(resolve([first, second], title: title), isNull);
+    }
+  });
+
+  test('只复用同源同作品原地址同集的未完结有效进度', () {
+    Duration? position({
+      String provider = 'cms',
+      String content = 'work',
+      String id = 'old',
+      String? title = '第2集',
+      int seconds = 48,
+      bool finished = false,
+    }) => refreshedCachePosition(
+      provider: 'cms',
+      contentId: 'work',
+      episodeId: 'old',
+      target: second,
+      progress: Progress(
+        key: 'key',
+        provider: provider,
+        nativeId: content,
+        episodeId: id,
+        episodeTitle: title,
+        title: '剧集',
+        position: seconds,
+        duration: 100,
+        finished: finished,
+      ),
+    );
+    expect(position(), const Duration(seconds: 48));
+    expect(position(provider: 'other'), isNull);
+    expect(position(content: 'other'), isNull);
+    expect(position(id: 'new'), isNull);
+    expect(position(title: '第1集'), isNull);
+    expect(position(title: null), isNull);
+    expect(position(seconds: 0), isNull);
+    expect(position(seconds: 90), isNull);
+    expect(position(finished: true), isNull);
+  });
+
+  testWidgets('无法确认同集时仅提示重新选集，无重试或插件故障提示', (tester) async {
+    var selections = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: PlayerErrorCardForProbe(
+          episodeUpdated: true,
+          selectEpisode: true,
+          onRetry: () => selections++,
+          onBack: () {},
+        ),
+      ),
+    ));
+    expect(find.text('无法确认原线路上的剧集，请重新选集。'), findsOneWidget);
+    expect(find.text('插件侧问题'), findsNothing);
+    expect(find.text('重试'), findsNothing);
+    await tester.tap(find.text('重新选集'));
+    expect(selections, 1);
+  });
+}

@@ -106,9 +106,31 @@ void main() {
 
   setUpAll(() {
     src = _stripComments(File('lib/ui/player_page.dart').readAsStringSync());
+    // Count both direct assignments and the callback that also cancels requests.
+    if (src.contains('setState(_closeBiliSheet);')) {
+      final close = src.indexOf('void _closeBiliSheet()');
+      expect(close, isNonNegative);
+      expect(src.substring(close, src.indexOf('}', close)),
+          contains('_biliSheetOpen = false;'));
+      src = src.replaceAll(
+        'setState(_closeBiliSheet);',
+        'setState(() => _biliSheetOpen = false);',
+      );
+    }
   });
 
   group('R3-④ 守卫覆盖', () {
+    test('桌面双击仅在没有浮层且关闭保护期已结束时切换全屏', () {
+      final tap = src.indexOf('onDoubleTap: _isTouchGestureTarget');
+      expect(tap, isNonNegative);
+      final desktop = src.indexOf(': () {', tap);
+      expect(desktop, isNonNegative);
+      final body = src.substring(desktop, src.indexOf('}', desktop));
+      final guard = body.indexOf('if (_anySheetOpen || _sheetGuardHold) return;');
+      expect(guard, isNonNegative);
+      expect(body.indexOf('_toggleFullscreen()'), greaterThan(guard));
+    });
+
     test('S0 ★ 本门禁的边界声明（它证明了什么 / 没证明什么）', () {
       /*
        * ★★★ 2026-10-21 追加（Lead 裁决：措辞修正）。

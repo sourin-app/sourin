@@ -203,10 +203,35 @@ void main() {
       expect(doubleTaps, 1);
       expect(holds, 1);
       expect(endedHolds, 1);
+      for (final disableAll in [true, false]) {
+        await mount();
+        final hold = await t.startGesture(right);
+        await t.pump(const Duration(milliseconds: 600));
+        final active = holds;
+        expect(active, endedHolds + 1);
+        await mount(enabled: !disableAll, longPressEnabled: disableAll);
+        expect(endedHolds, active);
+        await hold.up();
+        expect(endedHolds, active);
+      }
+      await mount();
+      final interrupted = await t.startGesture(right);
+      await t.pump(const Duration(milliseconds: 600));
+      await interrupted.cancel();
+      expect(endedHolds, 4);
+      final listener = t.widget<Listener>(find.descendant(
+        of: find.byType(TouchVideoGestures),
+        matching: find.byType(Listener),
+      ).first);
+      listener.onPointerCancel!(const PointerCancelEvent(pointer: 998));
+      listener.onPointerUp!(const PointerUpEvent(pointer: 999));
+      await t.longPressAt(right);
+      expect(holds, 5);
+      expect(endedHolds, 5);
       await mount(longPressEnabled: false);
       final disabledHold = await t.startGesture(right);
       await t.pump(const Duration(milliseconds: 600));
-      expect(holds, 1);
+      expect(holds, 5);
       await disabledHold.up();
       await mount(canSeek: false);
       await t.dragFrom(left, const Offset(160, 0));

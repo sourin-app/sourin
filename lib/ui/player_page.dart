@@ -817,6 +817,66 @@ String emptyCandidateLogLine({
 bool isLocalSessionProvider(String provider) =>
     provider == kProgressLocalProvider;
 
+// Ignore list order and URLs. Only unambiguous numbered titles can survive an ID change.
+(String?, int)? _resumeEpisodeNumber(String? title) {
+  final text = title?.trim() ?? '';
+  final match = RegExp(
+    r'^(?:第\s*([一二三四五六七八九十百两\d]+)\s*季\s*)?第\s*(\d{1,4})\s*[集话話回]$',
+  ).firstMatch(text) ?? RegExp(
+    r'^(?:S(\d{1,2})[ ._-]*E|EP(?:ISODE)?\s*|E)?(\d{1,3})$',
+    caseSensitive: false,
+  ).firstMatch(text);
+  if (match == null) return null;
+  final number = int.parse(match[2]!);
+  return number == 0 ? null : (match[1], number);
+}
+
+@visibleForTesting
+Episode? refreshedCacheEpisode({
+  required String episodeId,
+  required bool requireUniqueNumber,
+  required String? title,
+  required String lineId,
+  required List<Episode> episodes,
+}) {
+  final number = _resumeEpisodeNumber(title);
+  if (lineId.trim().isEmpty || episodeId.trim().isEmpty) return null;
+  final line = episodes.where((episode) => episode.flag == lineId);
+  final exact = line.where((e) => e.id == episodeId);
+  if (!requireUniqueNumber && exact.isNotEmpty) {
+    final same = exact.singleOrNull;
+    final currentNumber = _resumeEpisodeNumber(same?.title);
+    if (number != null && currentNumber != null && currentNumber != number) {
+      return null;
+    }
+    return same;
+  }
+  if (number == null) return null;
+  final matches = line.where((e) => _resumeEpisodeNumber(e.title) == number);
+  final match = matches.singleOrNull;
+  if (match == null || match.id.trim().isEmpty) return null;
+  return line.where((e) => e.id == match.id).singleOrNull;
+}
+
+@visibleForTesting
+Duration? refreshedCachePosition({
+  required Progress? progress,
+  required String provider,
+  required String contentId,
+  required String episodeId,
+  required Episode target,
+}) {
+  final number = _resumeEpisodeNumber(target.title);
+  if (progress == null || progress.provider != provider ||
+      progress.nativeId != contentId || progress.episodeId != episodeId ||
+      number == null || _resumeEpisodeNumber(progress.episodeTitle) != number ||
+      progress.finished || progress.position <= 0 ||
+      (progress.duration > 0 && progress.position >= progress.duration - 10)) {
+    return null;
+  }
+  return Duration(seconds: progress.position);
+}
+
 // One exact cache request owns the FFI reply and its guarded native open.
 // No URL/token is part of this ownership, and it never becomes persisted state.
 class _CachePlaybackOwner {
@@ -1331,10 +1391,10 @@ class TouchVideoGestures extends StatefulWidget {
 }
 
 class _TouchVideoGesturesState extends State<TouchVideoGestures> {
-  late _TouchVideoScaleRecognizer _recognizer;
+  _TouchVideoScaleRecognizer? _recognizer;
   _VideoDrag? _mode;
   Offset _origin = Offset.zero;
-  int _pointers = 0;
+  final _activePointers = <int>{};
   bool _cancelled = false;
   double _brightness = 100;
   double _startBrightness = 100;
@@ -1350,7 +1410,18 @@ class _TouchVideoGesturesState extends State<TouchVideoGestures> {
     if (!widget.enabled) {
       _cancelled = true;
       _preview = null;
+      _recognizer = null;
+    }
+    if (!widget.enabled || !widget.longPressEnabled) {
       _longPressTimer?.cancel();
+      if (_longPressStarted) {
+        _cancelled = true;
+        _longPressStarted = false;
+        // The parent restores the rate and refreshes its overlay.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) oldWidget.onLongPressEnd();
+        });
+      }
     }
   }
 
@@ -1412,9 +1483,10 @@ class _TouchVideoGesturesState extends State<TouchVideoGestures> {
     final value = _preview;
     return Listener(
       onPointerDown: (event) {
-        if (_pointers++ != 0) {
+        if (!_activePointers.add(event.pointer)) return;
+        if (_activePointers.length > 1) {
           _longPressTimer?.cancel();
-          if (_pointers == 2) {
+          if (_activePointers.length == 2 && !_cancelled && widget.enabled) {
             _mode = _VideoDrag.zoom;
             if (_preview != null) setState(() => _preview = null);
             _startZoom = widget.zoom;
@@ -1423,7 +1495,7 @@ class _TouchVideoGesturesState extends State<TouchVideoGestures> {
           }
           return;
         }
-        _cancelled = false;
+        _cancelled = !widget.enabled;
         _origin = event.localPosition;
         _mode = null;
         _startVolume = widget.volume;
@@ -1432,31 +1504,33 @@ class _TouchVideoGesturesState extends State<TouchVideoGestures> {
         if (widget.enabled && widget.longPressEnabled) {
           final position = event.localPosition;
           _longPressTimer = Timer(kLongPressTimeout, () {
-            if (!mounted || !widget.enabled || _pointers != 1 || _mode != null) {
+            if (!mounted || !widget.enabled || !widget.longPressEnabled ||
+                _cancelled || _activePointers.length != 1 || _mode != null ||
+                _recognizer == null) {
               return;
             }
             _longPressStarted = true;
-            _recognizer.claim();
+            _recognizer?.claim();
             widget.onLongPressStart(position);
           });
         }
       },
       onPointerMove: (event) {
-        if (_pointers == 1 && !_longPressStarted &&
+        if (_activePointers.length == 1 && !_longPressStarted &&
             (event.localPosition - _origin).distance > kTouchSlop) {
           _longPressTimer?.cancel();
         }
       },
-      onPointerUp: (_) {
-        _pointers--;
-        if (_pointers == 0) {
+      onPointerUp: (event) {
+        if (!_activePointers.remove(event.pointer)) return;
+        if (_activePointers.isEmpty) {
           _longPressTimer?.cancel();
           if (_longPressStarted) widget.onLongPressEnd();
           _longPressStarted = false;
         }
       },
-      onPointerCancel: (_) {
-        _pointers--;
+      onPointerCancel: (event) {
+        if (!_activePointers.remove(event.pointer)) return;
         _cancelled = true;
         _longPressTimer?.cancel();
         if (_longPressStarted) widget.onLongPressEnd();
@@ -1845,6 +1919,10 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   Future<void> _retryCurrentAttempt() async {
+    if (_needsEpisodeSelection) {
+      _openEpisodeSelection();
+      return;
+    }
     if (_earlyEndAttempt == _attempt.token) {
       _pendingSeek = _position;
       _resumedThisSession = true;
@@ -3213,6 +3291,14 @@ class _PlayerPageState extends State<PlayerPage>
   /// Resolve the same episode on another line and reuse the existing resume path.
   void _pickEpisodeFlag(String flag, {bool autoFallback = false}) {
     if (flag == _selectedFlag || !_flagsOf(_episodes).contains(flag)) return;
+    if (_needsEpisodeSelection) {
+      if (autoFallback) return;
+      setState(() {
+        _selectedFlag = flag;
+        _sourceCode = flag;
+      });
+      return;
+    }
     if (autoFallback) {
       _explicitUserFlagPick = false;
     } else {
@@ -6399,7 +6485,7 @@ class _PlayerPageState extends State<PlayerPage>
         if (!_ownsPlayer(player)) return;
         final hwdec = override ?? _controller.notifier.value?.configuration.hwdec;
         debugPrint(
-          '[PLAYER] mpv: hwdec=${hwdec ?? 'default'}, load-unsafe-playlists=yes',
+          '[PLAYER] mpv: hwdec=${hwdec ?? '由视频控制器选择'}, load-unsafe-playlists=yes',
         );
       }
     } catch (e) {
@@ -6554,7 +6640,8 @@ class _PlayerPageState extends State<PlayerPage>
       if (native is! NativePlayer) return;
       final mode = _hwdecMode;
       final controllerDefault = Platform.isAndroid && mode == HwdecMode.auto
-          ? (await _controller.platform.future).configuration.hwdec
+          ? (await _controller.platform.future.timeout(const Duration(seconds: 2)))
+              .configuration.hwdec
           : null;
       if (!_ownsPlayer(player) || mode != _hwdecMode) return;
       final hwdec = playerHwdecOverride(
@@ -8161,6 +8248,17 @@ class _PlayerPageState extends State<PlayerPage>
   final Expando<_CachePlaybackOwner> _cachePlaybackOwners = Expando<_CachePlaybackOwner>();
   _CachePlaybackOwner? _pendingCachePlayback;
   bool _cacheTupleCancelled = false;
+  bool get _cacheEpisodeUpdated => _cacheTupleCancelled &&
+      _attempt.phase == PlaybackAttemptPhase.cancelled &&
+      (_errorKind == 'episode_selection_required' || _errorKind == null);
+  bool get _needsEpisodeSelection => _cacheEpisodeUpdated &&
+      _errorKind == 'episode_selection_required';
+
+  void _openEpisodeSelection() {
+    _collapseControlsForSheet();
+    setState(() => _episodeSheetOpen = true);
+    _pauseForEpisodeSheet();
+  }
 
   bool _cacheOwnerTupleMatches(_CachePlaybackOwner owner) {
     if (owner.sourceId != _provider || owner.contentId != _contentId ||
@@ -8196,7 +8294,7 @@ class _PlayerPageState extends State<PlayerPage>
     _pendingCachePlayback = null;
   }
 
-  void _cancelCacheOwner(_CachePlaybackOwner owner) {
+  void _cancelCacheOwner(_CachePlaybackOwner owner, {Episode? replacement}) {
     final ownsPending = identical(_pendingCachePlayback, owner);
     final ownsAttempt = !owner.openCompleted && _isCurrentPlayResolve(owner.generation) &&
         owner.session == _playSessionGen && owner.attemptToken == _attempt.token;
@@ -8214,7 +8312,9 @@ class _PlayerPageState extends State<PlayerPage>
     _cacheTupleCancelled = true;
     _cancelAttempt();
     _clearInitialCachedIdentity();
-    _attemptRetry = _reload;
+    _attemptRetry = replacement != null
+        ? () => _retryUpdatedEpisode(owner, replacement)
+        : null;
     _progressTimer?.cancel();
     _progressTimer = null;
     _attemptView.value++;
@@ -8222,10 +8322,61 @@ class _PlayerPageState extends State<PlayerPage>
       _loading = false;
       _current = null;
       _streams = [];
-      _error = '剧集信息已更新，已取消旧缓存请求。请重新选择剧集或重试。';
-      _errorKind = null;
+      _error = replacement == null
+          ? '无法确认原线路上的剧集，请重新选集。'
+          : '剧集信息已更新，已取消旧缓存请求。请重新选择剧集或重试。';
+      _errorKind = replacement == null ? 'episode_selection_required' : null;
+      if (replacement == null || owner.initialIdentity != null) _pendingSeek = null;
       _errorLoginKind = null;
     });
+  }
+
+  Future<void> _retryUpdatedEpisode(_CachePlaybackOwner owner, Episode target) async {
+    final session = _playSessionGen;
+    final token = _attempt.token;
+    final switching = _rewatchToken;
+    bool matches() => mounted && !_playClosed && session == _playSessionGen &&
+        switching == _rewatchToken && token == _attempt.token &&
+        _provider == owner.sourceId && !_needsEpisodeSelection &&
+        _contentId == owner.contentId && _selectedFlag == owner.lineId &&
+        currentEpisodeId == target.id &&
+        refreshedCacheEpisode(episodeId: owner.episodeId,
+            requireUniqueNumber: true,
+            title: target.title, lineId: owner.lineId,
+            episodes: _episodes)?.id == target.id;
+    if (!matches()) return;
+    final identity = owner.initialIdentity;
+    if (identity != null && identity.isCurrent) {
+      try {
+        final previous = await _progressForEpisode(
+          owner.sourceId, owner.contentId, owner.episodeId,
+        );
+        if (!matches()) return;
+        if (identity.isCurrent) {
+          _pendingSeek = refreshedCachePosition(
+            progress: previous, provider: owner.sourceId,
+            contentId: owner.contentId, episodeId: owner.episodeId, target: target,
+          );
+          _resumedThisSession = _pendingSeek != null;
+        }
+      } catch (error) {
+        debugPrint('[PLAYER] 无法读取更新前的剧集进度：${error.runtimeType}');
+      }
+    }
+    if (matches()) await _reload();
+  }
+
+  Future<Progress?> _progressForEpisode(
+    String provider, String contentId, String? episodeId,
+  ) async {
+    final latest = await SourinApi.getProgress(provider, contentId);
+    if (latest == null || episodeId == null || episodeId.isEmpty ||
+        latest.episodeId == episodeId) {
+      return latest;
+    }
+    final rows = await SourinApi.listAllProgress();
+    return rows.where((row) => row.provider == provider &&
+        row.nativeId == contentId && row.episodeId == episodeId).singleOrNull ?? latest;
   }
 
   Future<StreamCandidate?> _reopenCurrentEpisode(
@@ -8701,19 +8852,9 @@ class _PlayerPageState extends State<PlayerPage>
        * ⚠️ 平局取**会话自己**那条：与「镜像只是补充」的定位一致，
        *    也让「镜像不存在」这条路径与今天**逐字同构**。
        */
-      var own = await SourinApi.getProgress(_provider, _contentId);
-      // The work's latest row may belong to a different source or episode.
-      // Explicit history selection needs its own row, never that latest row's
-      // position. Keep the generation check below after this additional await.
-      if (!_isLocalSession && own != null &&
-          episodeIdAtEntry != null && episodeIdAtEntry.isNotEmpty &&
-          own.episodeId != episodeIdAtEntry) {
-        final rows = await SourinApi.listAllProgress();
-        final exact = rows.where((row) =>
-            row.provider == _provider && row.nativeId == _contentId &&
-            row.episodeId == episodeIdAtEntry).toList();
-        if (exact.length == 1) own = exact.single;
-      }
+      final own = await _progressForEpisode(
+        _provider, _contentId, _isLocalSession ? null : episodeIdAtEntry,
+      );
       final mirrorTarget = _mirrorOrigin;
       Progress? peer;
       if (mirrorTarget != null) {
@@ -15512,7 +15653,11 @@ class _PlayerPageState extends State<PlayerPage>
   void updateEpisodes(List<Episode> episodes) {
     final selectedSource = _sourceCode;
     final selectedEpisode = currentEpisodeId;
-    if (_episodes.isNotEmpty &&
+    final pendingCache = _pendingCachePlayback;
+    final pendingCacheNeedsCatalogue = pendingCache != null &&
+        !pendingCache.openCompleted && _cacheOwnerIsCurrent(pendingCache);
+    if (!pendingCacheNeedsCatalogue && !_cacheEpisodeUpdated &&
+        _episodes.isNotEmpty &&
         selectedSource != null && selectedSource.isNotEmpty &&
         selectedEpisode != null &&
         episodes.every((episode) =>
@@ -15536,19 +15681,42 @@ class _PlayerPageState extends State<PlayerPage>
 
     final previousId = currentEpisodeId;
     final previousTitle = _currentEpisodeTitle ?? _unlistedEpisodeTitle;
-    final pendingCache = _pendingCachePlayback;
-    final pendingCacheNeedsCatalogue = pendingCache != null &&
-        !pendingCache.openCompleted && _cacheOwnerIsCurrent(pendingCache);
-    // An unlisted in-flight request already has a real line. Keep that line
-    // when a detail list contains the same episode ID on multiple lines.
-    final pendingLine = pendingCache != null && !pendingCache.retired &&
-        !pendingCache.openCompleted && _cacheOwnerIsCurrent(pendingCache) &&
-        pendingCache.sourceId == _provider &&
-        pendingCache.contentId == _contentId && pendingCache.episodeId == previousId
-        ? pendingCache.lineId : null;
+    // A cache request may precede the first catalogue. Its index has no meaning.
+    if (pendingCacheNeedsCatalogue || _cacheEpisodeUpdated) {
+      final line = pendingCacheNeedsCatalogue ? pendingCache.lineId : _selectedFlag;
+      final target = refreshedCacheEpisode(
+        episodeId: previousId ?? '',
+        requireUniqueNumber: !pendingCacheNeedsCatalogue,
+        title: previousTitle,
+        lineId: line ?? '',
+        episodes: episodes,
+      );
+      final retained = target != null && target.id == previousId;
+      final selected = pendingCacheNeedsCatalogue || retained ? target : null;
+      setState(() {
+        _episodes = episodes;
+        _unlistedEpisodeId = null;
+        _unlistedEpisodeTitle = null;
+        _epIndex = selected == null ? episodes.length : episodes.indexOf(selected);
+        _selectedFlag = line;
+        _syncSelectedFlag();
+        if (!retained) _sourceCode = _selectedFlag;
+        if (!pendingCacheNeedsCatalogue && !retained) {
+          _errorKind = 'episode_selection_required';
+          _attemptRetry = null;
+          _pendingSeek = null;
+        }
+      });
+      if (pendingCacheNeedsCatalogue && !retained) {
+        _cancelCacheOwner(pendingCache, replacement: selected);
+      }
+      _reportEpisodeChanged();
+      if (selected != null && biliAutoUpdateEnabled()) unawaited(_biliAutoRefresh());
+      return;
+    }
     final previousFlag = _epIndex >= 0 && _epIndex < _episodes.length
         ? _episodes[_epIndex].flag
-        : pendingLine ?? _selectedFlag;
+        : _selectedFlag;
     final retainedIndex = episodes.indexWhere(
       (e) =>
           e.id == previousId &&
@@ -15563,11 +15731,8 @@ class _PlayerPageState extends State<PlayerPage>
         _current == null &&
         !oldFile &&
         _isConcretePanEpisode(episodes[selectedIndex].id);
-    // A pending cache-only open still needs the catalogue's identity check.
-    // Keep its existing cancellation path when the actual tuple is replaced.
     final keepUnlistedEpisode = oldFile ||
-        (previousId != null && previousId.isNotEmpty && !shouldHandoff &&
-            !pendingCacheNeedsCatalogue);
+        (previousId != null && previousId.isNotEmpty && !shouldHandoff);
     debugPrint(
       '[PLAYER] updateEpisodes：${_episodes.length} → ${episodes.length} 集'
       '（${shouldHandoff ? "分享请求接管到具体文件" : "保留当前播放"}）',
@@ -15763,6 +15928,7 @@ class _PlayerPageState extends State<PlayerPage>
     _stopPlaybackBeforeSwitch();
     setState(() {
       _epIndex = i;
+      if (_cacheEpisodeUpdated) _sourceCode = ep.flag;
       _selectedFlag = ep.flag;
       _resetNonMediaAutoSkip();
       _episodeSheetOpen = false;
@@ -21087,6 +21253,7 @@ class _PlayerPageState extends State<PlayerPage>
                         )
                       : null
                   : () {
+                      if (_anySheetOpen || _sheetGuardHold) return;
                       debugPrint('[PLAYER-KEY] 双击 ⇒ 切换全屏');
                       unawaited(_toggleFullscreen());
                     },
@@ -21421,8 +21588,8 @@ class _PlayerPageState extends State<PlayerPage>
                     // ── 错误 ──
                     if (_error != null)
                       _ErrorOverlay(
-                        episodeUpdated: _cacheTupleCancelled &&
-                            _attempt.phase == PlaybackAttemptPhase.cancelled,
+                        episodeUpdated: _cacheEpisodeUpdated,
+                        selectEpisode: _needsEpisodeSelection,
                         message: _error!,
                         phaseHeadline: _attempt.timeout?.headline,
                         contextLabel: _attempt.contextLabel,
@@ -21430,12 +21597,8 @@ class _PlayerPageState extends State<PlayerPage>
                         onCopyDiagnostics: () => unawaited(_copyDiagnosticLog()),
                         onRetry: _retryCurrentAttempt,
                         onBack: _onErrorBack,
-                        onLines: _flagsOf(_episodes).length > 1
-                            ? () {
-                                _collapseControlsForSheet();
-                                setState(() => _episodeSheetOpen = true);
-                                _pauseForEpisodeSheet();
-                              }
+                        onLines: !_needsEpisodeSelection && _flagsOf(_episodes).length > 1
+                            ? _openEpisodeSelection
                             : null,
                         /*
                      * ★ 只有**确实是登录问题**时才给登录按钮（用户要求）
@@ -23307,6 +23470,7 @@ class _ErrorOverlay extends StatelessWidget {
   const _ErrorOverlay({
     required String message,
     bool episodeUpdated = false,
+    this.selectEpisode = false,
     required this.onRetry,
     required this.onBack,
     this.onLogin,
@@ -23316,11 +23480,13 @@ class _ErrorOverlay extends StatelessWidget {
     String? phaseHeadline,
     this.contextLabel,
     PlaybackFailure? failure,
-  }) : message = episodeUpdated ? '请重新选择剧集或重试。' : message,
+  }) : message = selectEpisode ? '无法确认原线路上的剧集，请重新选集。'
+           : episodeUpdated ? '请重新选择剧集或重试。' : message,
        phaseHeadline = episodeUpdated ? '剧集信息已更新' : phaseHeadline,
        failure = episodeUpdated ? null : failure;
 
   final String message;
+  final bool selectEpisode;
   final VoidCallback onRetry;
   final VoidCallback onBack;
   final VoidCallback? onLines;
@@ -23540,7 +23706,7 @@ class _ErrorOverlay extends StatelessWidget {
              *    老路径的行为一个字都不改。
              */
       if (failure?.canRetry ?? true)
-        ui.FilledButton(onPressed: onRetry, child: const Text('重试')),
+        ui.FilledButton(onPressed: onRetry, child: Text(selectEpisode ? '重新选集' : '重试')),
     ],
   );
 }
@@ -23571,6 +23737,7 @@ class PlayerErrorCardForProbe extends StatelessWidget {
     super.key,
     this.failure,
     this.episodeUpdated = false,
+    this.selectEpisode = false,
     this.rawOnly,
     this.contextLabel,
     required this.onRetry,
@@ -23584,6 +23751,7 @@ class PlayerErrorCardForProbe extends StatelessWidget {
   /// 归类后的失败（与生产完全同一个类型）
   final PlaybackFailure? failure;
   final bool episodeUpdated;
+  final bool selectEpisode;
 
   /// 改前对照：把这条原文**原样**上屏（不归类、不净化）
   final String? rawOnly;
@@ -23611,6 +23779,7 @@ class PlayerErrorCardForProbe extends StatelessWidget {
     }
     return _ErrorOverlay(
       episodeUpdated: episodeUpdated,
+      selectEpisode: selectEpisode,
       message: failure?.detail ?? '',
       failure: failure,
       contextLabel: contextLabel,

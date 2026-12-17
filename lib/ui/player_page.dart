@@ -1171,6 +1171,28 @@ bool canRevertToLastPlayableSource({
       lastEpisodeId != targetEpisodeId;
 }
 
+@visibleForTesting
+void restorePlayableLinePreference({
+  required String provider,
+  required String contentId,
+  required List<Episode> episodes,
+  required int episodeIndex,
+  required String? episodeId,
+  required String? sourceCode,
+  required String? failedLine,
+}) {
+  if (failedLine == null || failedLine.trim().isEmpty ||
+      UiPrefs.sourcePref(provider, contentId) != failedLine ||
+      episodeIndex < 0 || episodeIndex >= episodes.length ||
+      episodeId == null || episodeId.trim().isEmpty) return;
+  final episode = episodes[episodeIndex];
+  final line = episode.flag;
+  if (episode.id != episodeId || line == null || line.trim().isEmpty ||
+      line == failedLine || (sourceCode != null && sourceCode != line) ||
+      episodes.where((e) => e.id == episodeId).singleOrNull == null) return;
+  UiPrefs.setSourcePref(provider, contentId, line);
+}
+
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
     super.key,
@@ -20815,6 +20837,19 @@ class _PlayerPageState extends State<PlayerPage>
     // A cross-source lookup may pick another line. Only a new frame can rearm recovery.
     if (_androidPhone) _lastPlayableSource = null;
     if (prev.provider == _provider && prev.contentId == _contentId) {
+      final failed = _attemptTarget;
+      if (failed != null && failed.lineKnown &&
+          failed.provider == prev.provider && failed.contentId == prev.contentId) {
+        restorePlayableLinePreference(
+          provider: prev.provider,
+          contentId: prev.contentId,
+          episodes: prev.episodes,
+          episodeIndex: prev.episodeIndex,
+          episodeId: prev.episodeId,
+          sourceCode: prev.sourceCode,
+          failedLine: failed.sourceCode,
+        );
+      }
       setState(() {
         if (prev.episodes.isNotEmpty) {
           _episodes = List<Episode>.of(prev.episodes);

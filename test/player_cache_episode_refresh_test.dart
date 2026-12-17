@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/disk_cache.dart';
 import 'package:sourin_spike/core/models.dart';
 import 'package:sourin_spike/core/playback_resume.dart';
+import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/ui/player_page.dart';
 import 'package:sourin_spike/ui/widgets/line_quality_builder.dart';
 
@@ -30,6 +31,51 @@ void main() {
     provider: 'cms', contentId: 'show', episodeId: oldAddress,
     history: history, episodes: episodes, rememberedLine: remembered,
   );
+
+  const played = Episode(id: oldAddress, title: '第2集', flag: '高清');
+  void restore({
+    List<Episode> episodes = const [played, other],
+    String? sourceCode = '高清',
+    String? failedLine = 'B',
+  }) => restorePlayableLinePreference(
+    provider: 'cms', contentId: 'show', episodes: episodes, episodeIndex: 0,
+    episodeId: oldAddress, sourceCode: sourceCode, failedLine: failedLine,
+  );
+
+  test('故障线返回后恢复高清偏好，重新加载偏好并换址仍续播到 30 秒', () async {
+    final root = await Directory.systemTemp.createTemp('sourin-line-');
+    UiPrefs.debugResetForTest();
+    addTearDown(() async {
+      UiPrefs.debugResetForTest();
+      await root.delete(recursive: true);
+    });
+    await UiPrefs.load(root.path);
+    UiPrefs.setSourcePref('cms', 'show', 'B');
+    expect(redirected(remembered: UiPrefs.sourcePref('cms', 'show')), isNull);
+    restore();
+    await UiPrefs.flush();
+    UiPrefs.debugResetForTest();
+    await UiPrefs.load(root.path);
+    final remembered = UiPrefs.sourcePref('cms', 'show');
+    expect(remembered, '高清');
+    expect(redirected(remembered: remembered)?.position, const Duration(seconds: 30));
+  });
+
+  test('不改写后选偏好、未知故障线路或分集身份冲突的偏好', () {
+    UiPrefs.debugResetForTest();
+    addTearDown(UiPrefs.debugResetForTest);
+    UiPrefs.setSourcePref('cms', 'show', '标清');
+    restore();
+    expect(UiPrefs.sourcePref('cms', 'show'), '标清');
+    UiPrefs.setSourcePref('cms', 'show', 'B');
+    restore(failedLine: null);
+    restore(sourceCode: '标清');
+    restore(episodes: []);
+    restore(episodes: [other, played]);
+    restore(episodes: [played, played]);
+    restore(episodes: const [Episode(id: oldAddress, title: '第2集')]);
+    expect(UiPrefs.sourcePref('cms', 'show'), 'B');
+  });
 
   test('无缓存历史换址后复用同线路同一资源第 2 集的 30 秒进度', () {
     expect(redirected(), (episode: replacement, position: const Duration(seconds: 30)));

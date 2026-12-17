@@ -2403,6 +2403,9 @@ class _LinePopoverState extends State<_LinePopover> {
                   label: option.label,
                   hint: option.hint,
                   checked: option.checked,
+                  checkedColor: option.hint == '无效'
+                      ? Theme.of(context).colorScheme.error
+                      : const Color(0xFF32C7FF),
                   onTap: option.enabled ? () => _pickLine(option.value) : null,
                 ),
             ],

@@ -1,7 +1,11 @@
 import 'package:flutter/services.dart';
+import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/models.dart';
+import 'package:sourin_spike/ui/app_scaffold.dart' show AppThemeHost;
+import 'package:sourin_spike/ui/app_theme.dart';
+import 'package:sourin_spike/ui/widgets/detail_raw_meta.dart';
 import 'package:sourin_spike/ui/player/player_bottom_bar.dart'
     show PlayerBottomBar, PlayerMoreMenuData;
 import 'package:sourin_spike/ui/player/player_popover.dart'
@@ -75,6 +79,80 @@ Future<void> _mountBar(
 }
 
 void main() {
+  for (final brightness in Brightness.values) {
+    testWidgets('播放页和选集面板的无效线路显示错误色且允许重试和切线 $brightness', (t) async {
+      final theme = AppTheme.themeFor(brightness);
+      final selected = <String>[];
+      const sources = [
+        PlaySource(code: 'hd', title: '高清'),
+        PlaySource(code: 'bad', title: '故障 503', count: 3),
+      ];
+      Future<void> mount(bool failed) async {
+        String? quality(String code) => code == 'bad' && failed ? '无效' : '540P';
+        await t.pumpWidget(MaterialApp(
+          theme: theme,
+          builder: (_, child) => AppThemeHost(data: theme, child: child!),
+          home: Scaffold(
+            body: Column(children: [
+              DetailSourcePicker(
+                sources: sources,
+                active: 'bad',
+                onPick: (source) => selected.add(source.code),
+                qualityLabel: quality,
+              ),
+              EpisodeLineBar(
+                flags: const ['hd', 'bad'],
+                selected: 'bad',
+                onPick: selected.add,
+                qualityLabel: quality,
+              ),
+            ]),
+          ),
+        ));
+        await t.pumpAndSettle();
+      }
+
+      miuix.MiuixButtonColors colors(String label) => t.widget<miuix.MiuixButton>(
+        find.ancestor(of: find.text(label), matching: find.byType(miuix.MiuixButton)),
+      ).colors!;
+      await mount(true);
+      final scheme = Theme.of(t.element(find.text('故障 503'))).colorScheme;
+      for (final label in ['故障 503', 'bad · 无效']) {
+        expect(colors(label).color, scheme.errorContainer);
+        await t.tap(find.text(label));
+        await t.pumpAndSettle();
+      }
+      expect(colors('故障 503').contentColor, scheme.onErrorContainer);
+      for (final label in ['无效', '3', 'bad · 无效']) {
+        expect(t.widget<Text>(find.text(label)).style?.color, scheme.onErrorContainer);
+      }
+      await t.tap(find.text('高清'));
+      await t.tap(find.text('hd · 540P'));
+      await t.pumpAndSettle();
+      expect(selected, ['bad', 'bad', 'hd', 'hd']);
+      await mount(false);
+      expect(colors('故障 503').color, isNot(scheme.errorContainer));
+      expect(colors('bad · 540P').color, isNot(scheme.errorContainer));
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('底栏无效线路的选中勾使用错误色且可以换线', (t) async {
+    final selected = <String>[];
+    await _mountBar(t, size: const Size(360, 800), lines: const [
+      PopoverOption(value: 'bad', label: '故障 503', hint: '无效', checked: true),
+      PopoverOption(value: 'hd', label: '高清'),
+    ], onLine: selected.add);
+    await t.tap(find.text('线路'));
+    await t.pumpAndSettle();
+    final scheme = Theme.of(t.element(find.text('无效'))).colorScheme;
+    final check = find.descendant(of: find.byType(PlayerPopoverSurface), matching: find.byType(Icon));
+    expect(t.widget<Icon>(check).color, scheme.error);
+    await t.tap(find.text('高清'));
+    await t.pumpAndSettle();
+    expect(selected, ['hd']);
+  });
+
   test('episode context uses compatible optional snake-case fields', () {
     expect(const PlayRequest().toJson(), isEmpty);
     expect(

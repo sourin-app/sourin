@@ -432,6 +432,7 @@ class PopoverRow extends StatelessWidget {
     required this.label,
     this.hint,
     this.checked = false,
+    this.checkedColor = const Color(0xFF32C7FF),
     this.onTap,
     this.focusNode,
   });
@@ -439,6 +440,7 @@ class PopoverRow extends StatelessWidget {
   final String label;
   final String? hint;
   final bool checked;
+  final Color checkedColor;
   final VoidCallback? onTap;
   final FocusNode? focusNode;
 
@@ -458,7 +460,7 @@ class PopoverRow extends StatelessWidget {
             ),
             shape: RoundedRectangleBorder(borderRadius: Radii.rSm),
             backgroundColor: checked
-                ? const Color(0x1832C7FF)
+                ? checkedColor.withAlpha(0x18)
                 : Colors.transparent,
             foregroundColor: const Color(0xFFF2F2F2),
             disabledForegroundColor: const Color(0xFF7A7A7A),
@@ -469,10 +471,10 @@ class PopoverRow extends StatelessWidget {
               SizedBox(
                 width: 18,
                 child: checked
-                    ? const Icon(
+                    ? Icon(
                         AppIcons.check,
                         size: 15,
-                        color: Color(0xFF32C7FF),
+                        color: checkedColor,
                       )
                     : null,
               ),

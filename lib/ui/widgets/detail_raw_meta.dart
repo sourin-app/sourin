@@ -341,10 +341,15 @@ class _SourceButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = miuix.MiuixTheme.of(context).colors;
+    final scheme = Theme.of(context).colorScheme;
+    final selectedText = failed ? scheme.onErrorContainer : colors.onPrimary;
+    final badgeText = active ? selectedText : colors.onSurface;
     final button = ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 260),
       child: ui.ChoiceChip(
         selected: active,
+        selectedColor: failed ? scheme.errorContainer : null,
+        labelStyle: active && failed ? TextStyle(color: selectedText) : null,
         onSelected: (_) => onTap(),
         label: Row(
           mainAxisSize: MainAxisSize.min,
@@ -369,7 +374,7 @@ class _SourceButton extends StatelessWidget {
                   fontWeight: FontWeight.w600,
                   color: failed
                       ? (active
-                            ? colors.onPrimary.withValues(alpha: 0.8)
+                            ? selectedText
                             : colors.onSurface.withValues(alpha: 0.6))
                       : null,
                 ),
@@ -379,14 +384,14 @@ class _SourceButton extends StatelessWidget {
               const SizedBox(width: Sp.x2),
               miuix.MiuixBadge(
                 containerColor: active
-                    ? colors.onPrimary.withValues(alpha: 0.18)
+                    ? selectedText.withValues(alpha: 0.18)
                     : colors.surfaceContainer,
-                contentColor: active ? colors.onPrimary : colors.onSurface,
+                contentColor: badgeText,
                 child: Text(
                   '$count',
                   style: TextStyle(
                     fontSize: FontSizes.cap,
-                    color: active ? colors.onPrimary : colors.onSurface,
+                    color: badgeText,
                   ),
                 ),
               ),

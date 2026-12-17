@@ -1511,6 +1511,10 @@ class LineChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = AppPalette.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final failed = quality == '无效';
+    final selectedFill = failed ? scheme.errorContainer : colors.primary;
+    final selectedText = failed ? scheme.onErrorContainer : colors.primaryForeground;
     return Material(
       type: MaterialType.transparency,
       child: ui.ChoiceChip(
@@ -1519,7 +1523,7 @@ class LineChip extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
             fontSize: FontSizes.sm,
-            color: selected ? colors.primaryForeground : colors.mutedForeground,
+            color: selected ? selectedText : colors.mutedForeground,
             fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
           ),
         ),
@@ -1527,8 +1531,8 @@ class LineChip extends StatelessWidget {
         onSelected: (_) => onTap(),
         showCheckmark: false,
         backgroundColor: colors.card,
-        selectedColor: colors.primary,
-        side: BorderSide(color: selected ? colors.primary : colors.border),
+        selectedColor: selectedFill,
+        side: BorderSide(color: selected ? selectedFill : colors.border),
         shape: const RoundedRectangleBorder(borderRadius: Radii.rSm),
         padding: const EdgeInsets.symmetric(horizontal: Sp.x3, vertical: Sp.x2),
         labelPadding: EdgeInsets.zero,

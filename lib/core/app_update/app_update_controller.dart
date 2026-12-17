@@ -28,7 +28,6 @@ import 'app_version.dart';
 import 'client.dart';
 import 'release.dart';
 import 'route.dart';
-import 'semver.dart';
 import 'sha256.dart';
 
 /// 一次检查的结果
@@ -298,10 +297,15 @@ class AppUpdateController extends ChangeNotifier {
 
     try {
       final current = (await AppVersion.load()).version;
-      final rel = _includePrerelease
-          ? await _fetchLatestOfAny()
-          : await _fetchLatest();
-      final newer = _pickNewer(releases: [rel], current: current);
+      final includePrerelease = _includePrerelease;
+      final releases = includePrerelease
+          ? await _fetchReleases()
+          : [await _fetchLatest()];
+      final newer = selectNewerRelease(
+        releases,
+        current: current,
+        target: includePrerelease ? UpdateHttp.currentTarget() : null,
+      );
       // ⚠️ 检查时间必须在「是否被忽略」判断**之前**落盘（CR-07）：
       // 旧代码在忽略分支直接 return，_lastCheckAt 从来没被写进去 ⇒
       // shouldAutoCheck 恒为 true ⇒ 每次启动都重新查、重新弹窗，
@@ -344,42 +348,16 @@ class AppUpdateController extends ChangeNotifier {
 
   static String _short(String v) => v.length > 12 ? '${v.substring(0, 12)}…' : v;
 
-  /// 从一批候选里挑出**比当前版本新**的（已是最新时返回 null）
-  ///
-  /// 单独抽出来是为了能离线测：候选是现成的 [ReleaseInfo]。
-  ReleaseInfo? _pickNewer({
-    required List<ReleaseInfo> releases,
-    required String current,
-  }) {
-    final cur = SemVer.tryParse(current);
-    if (cur == null) return null;
-    ReleaseInfo? best;
-    for (final r in releases) {
-      final v = SemVer.tryParse(r.tag);
-      if (v == null) continue;
-      if (v.compareTo(cur) <= 0) continue;
-      if (best == null) {
-        best = r;
-        continue;
-      }
-      final bv = SemVer.tryParse(best.tag)!;
-      if (v.compareTo(bv) > 0) best = r;
-    }
-    return best;
-  }
-
   Future<ReleaseInfo> _fetchLatest() async {
     final body = await _http.getText(Uri.parse('$apiBase/repos/$repoOwner/$repoName/releases/latest'),
         headers: {'Accept': 'application/vnd.github+json'});
     return parseReleaseJson(jsonDecode(body) as Map<String, dynamic>);
   }
 
-  Future<ReleaseInfo> _fetchLatestOfAny() async {
+  Future<List<ReleaseInfo>> _fetchReleases() async {
     final body = await _http.getText(Uri.parse('$apiBase/repos/$repoOwner/$repoName/releases?per_page=20'),
         headers: {'Accept': 'application/vnd.github+json'});
-    final list = parseReleaseListJson(jsonDecode(body) as List<dynamic>);
-    if (list.isEmpty) throw ReleaseParseException('没有可用的发布记录');
-    return list.first;
+    return parseReleaseListJson(jsonDecode(body) as List<dynamic>);
   }
 
   /// 当前平台该下的那个资产（没有则 null）

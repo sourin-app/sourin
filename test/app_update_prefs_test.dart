@@ -21,9 +21,9 @@ void main() {
   });
 
   tearDown(() async {
-    try {
-      tmp.deleteSync(recursive: true);
-    } catch (_) {}
+    await UiPrefs.flush();
+    UiPrefs.debugResetForTest();
+    await tmp.delete(recursive: true);
   });
 
   group('自动检查的节流', () {

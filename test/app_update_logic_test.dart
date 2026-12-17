@@ -125,6 +125,53 @@ void main() {
     });
   });
 
+  group('多平台预发布筛选', () {
+    const arm64 = (UpdatePlatform.android, 'arm64-v8a');
+    const androidTag = 'v1.4.0-android-rc1';
+    Map<String, dynamic> entry(String tag, String file) => {
+      'tag_name': tag,
+      'prerelease': tag.contains('-'),
+      'assets': [
+        {'name': file, 'browser_download_url': 'https://example.org/$file'},
+      ],
+    };
+
+    final mixed = parseReleaseListJson([
+      entry(androidTag, 'sourin-android-arm64-$androidTag.apk'),
+      entry('v1.4.0-ios-rc1', 'sourin-ios-v1.4.0-ios-rc1.ipa'),
+      entry('v1.4.0-rc6', 'sourin-macos-v1.4.0-rc6.dmg'),
+      entry('v1.5.0-rc1', 'sourin-android-armv7-v1.5.0-rc1.apk'),
+      entry('v1.3.0', 'sourin-android-universal-v1.3.0.apk'),
+    ]);
+
+    test('跳过更高版本的其他平台和不同 ABI，顺序不影响结果', () {
+      for (final releases in [mixed, mixed.reversed]) {
+        expect(selectNewerRelease(releases, current: '1.2.0', target: arm64)?.tag,
+            androidTag);
+        expect(selectNewerRelease(releases, current: '1.2.0',
+            target: (UpdatePlatform.macos, null))?.tag, 'v1.4.0-rc6');
+      }
+    });
+
+    test('包含预发布时仍可选中兼容的稳定版通用包', () {
+      expect(selectNewerRelease(mixed, current: '1.2.0',
+          target: (UpdatePlatform.androidTv, 'x86_64'))?.tag, 'v1.3.0');
+    });
+
+    test('没有匹配项、列表为空、已安装同版本时不提示更新', () {
+      expect(selectNewerRelease(mixed, current: '1.2.0',
+          target: (UpdatePlatform.windows, null)), isNull);
+      expect(selectNewerRelease([], current: '1.2.0', target: arm64), isNull);
+      expect(selectNewerRelease(mixed, current: androidTag, target: arm64), isNull);
+    });
+
+    test('稳定版通道保留缺少平台附件时的更新说明', () {
+      final stable = parseReleaseJson({'tag_name': 'v1.4.0', 'assets': []});
+      expect(selectNewerRelease([stable], current: androidTag, target: null),
+          same(stable));
+    });
+  });
+
   group('按平台选资产', () {
     final r = parseReleaseJson(_release());
 

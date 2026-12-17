@@ -157,6 +157,28 @@ int _asInt(Object? v) {
 /// 下载哪个平台
 enum UpdatePlatform { windows, android, androidTv, macos, ios }
 
+ReleaseInfo? selectNewerRelease(
+  Iterable<ReleaseInfo> releases, {
+  required String current,
+  required (UpdatePlatform, String?)? target,
+}) {
+  final installed = SemVer.tryParse(current);
+  if (installed == null) return null;
+  var bestVersion = installed;
+  ReleaseInfo? best;
+  for (final release in releases) {
+    final version = SemVer.tryParse(release.tag);
+    if (version == null || version.compareTo(bestVersion) <= 0) continue;
+    if (target != null &&
+        selectAsset(release, target.$1, abi: target.$2) == null) {
+      continue;
+    }
+    best = release;
+    bestVersion = version;
+  }
+  return best;
+}
+
 /// 按平台挑资产；挑不到返回 null（UI 据此显示「无可用安装包」）
 ///
 /// # CI 的产物名（与 `.github/workflows/build.yml` 逐字对齐）

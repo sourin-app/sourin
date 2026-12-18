@@ -83,11 +83,28 @@ pub fn is_file_id(id: &str) -> bool {
 pub fn kind_of_code(code: &str) -> Option<PanKind> {
     [
         PanKind::Quark, PanKind::Uc, PanKind::Baidu, PanKind::Aliyun, PanKind::Xunlei,
-        PanKind::Pan115, PanKind::Pan123, PanKind::Tianyi, PanKind::Guangya,
+        PanKind::Pan115, PanKind::Pan123, PanKind::Tianyi, PanKind::Guangya, PanKind::Caiyun,
     ].into_iter().find(|kind| kind.code() == code)
 }
 
 pub fn share_url(kind: PanKind, share_id: &str, passcode: &str) -> Result<String, String> {
+    if kind == PanKind::Caiyun {
+        if share_id.is_empty() || share_id.chars().any(|c| c.is_control() || matches!(c, '/' | '?' | '#' | '&')) {
+            return Err("网盘分享地址无效".into());
+        }
+        let mut url = reqwest::Url::parse("https://yun.139.com/shareweb/")
+            .map_err(|_| "网盘分享地址无效")?;
+        let fragment = if passcode.is_empty() {
+            format!("/w/i/{share_id}")
+        } else {
+            let mut qp = reqwest::Url::parse("https://yun.139.com/")
+                .map_err(|_| "网盘分享地址无效")?;
+            qp.query_pairs_mut().append_pair("pwd", passcode);
+            format!("/w/i/{share_id}?{}", qp.query().unwrap_or(""))
+        };
+        url.set_fragment(Some(&fragment));
+        return Ok(url.to_string());
+    }
     let base = match kind {
         PanKind::Quark => "https://pan.quark.cn/s/",
         PanKind::Uc => "https://drive.uc.cn/s/",
@@ -98,7 +115,7 @@ pub fn share_url(kind: PanKind, share_id: &str, passcode: &str) -> Result<String
         PanKind::Pan123 => "https://www.123pan.com/s/",
         PanKind::Tianyi => "https://cloud.189.cn/t/",
         PanKind::Guangya => "https://www.guangyapan.com/s/",
-        PanKind::Unknown => return Err("无法识别网盘种类".into()),
+        PanKind::Caiyun | PanKind::Unknown => return Err("无法识别网盘种类".into()),
     };
     let mut url = reqwest::Url::parse(base).map_err(|_| "网盘分享地址无效")?;
     url.path_segments_mut().map_err(|_| "网盘分享地址无效")?.pop_if_empty().push(share_id);
@@ -278,6 +295,7 @@ pub async fn resolve_share(url: &str, fid: Option<&str>, spec: &EpisodeSpec) -> 
             .await
             .map(|play| vec![play]),
         PanKind::Aliyun => super::pan_ali_play::resolve_selected(&share.share_id, passcode, fid, spec).await,
+        PanKind::Caiyun => super::pan_139_play::resolve_selected(&share.share_id, passcode, fid, spec).await,
         _ => Err(format!("{}的分享播放尚未接入：{}", share.kind.display(), outcome.summary)),
     }
 }
@@ -435,6 +453,18 @@ async fn share_episodes_using_classified(
                 flag: flag.to_string(),
             }).collect())
         }
+        PanKind::Caiyun => {
+            let files = match checker.caiyun_client() {
+                Some(client) => super::pan_139_play::list_share_files_with_client(&share.share_id, passcode, client).await,
+                None => super::pan_139_play::list_share_files(&share.share_id, passcode).await,
+            }
+            .map_err(classify_listing_error)?;
+            Ok(files.into_iter().map(|f| CspEpisode {
+                id: encode_file_id(share.kind, &share.share_id, passcode, &f.fid),
+                title: f.name,
+                flag: flag.to_string(),
+            }).collect())
+        }
         _ => Err(ShareExpandFailure::Retain(format!(
             "{}的分享文件列表尚未接入：{}",
             share.kind.display(),
@@ -469,6 +499,7 @@ fn pan_short_label(kind: PanKind) -> &'static str {
         PanKind::Baidu => "百度",
         PanKind::Aliyun => "阿里",
         PanKind::Xunlei => "迅雷",
+        PanKind::Caiyun => "移动",
         _ => kind.display(),
     }
 }
@@ -586,7 +617,7 @@ pub(crate) async fn expand_detail_with_options(
     for (index, episode) in detail.episodes.iter().enumerate() {
         let url = share_page_payload(&episode.id);
         let share = crate::pan::parse_share(&url);
-        if !matches!(share.kind, PanKind::Quark | PanKind::Uc | PanKind::Xunlei | PanKind::Baidu | PanKind::Aliyun) || share.share_id.is_empty() { continue; }
+        if !matches!(share.kind, PanKind::Quark | PanKind::Uc | PanKind::Xunlei | PanKind::Baidu | PanKind::Aliyun | PanKind::Caiyun) || share.share_id.is_empty() { continue; }
         share_kinds.insert(index, share.kind);
         shares.entry(url).or_default().push(index);
     }

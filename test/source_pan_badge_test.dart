@@ -64,13 +64,20 @@ void main() {
     expect(linePanLabel('child::${episode('https://drive.uc.cn/s/a')}'), 'UC');
     expect(linePanLabel('app99:bad!'), isNull);
     expect(linePanLabel('https://yun.139.com/shareweb/#/w/i/a'), '移动');
+    expect(linePanLabel('https://yun.139.com/shareweb/#/m/i/a?pwd=1234'), '移动');
+    expect(linePanLabel('https://caiyun.139.com/w/i/a'), '移动');
+    expect(linePanLabel('https://yun.139.com/shareweb/#/w/i/'), isNull);
     expect(
       linePanLabel('https://yun.139.com.evil.test/shareweb/#/w/i/a'),
       isNull,
     );
     expect(
       panShareHostKind(Uri.parse('https://yun.139.com/shareweb/#/w/i/a')),
-      isNull,
+      'caiyun',
+    );
+    expect(
+      panShareHostKind(Uri.parse('https://caiyun.139.com/m/i/a')),
+      'caiyun',
     );
   });
 

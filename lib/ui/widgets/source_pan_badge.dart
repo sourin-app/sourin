@@ -112,6 +112,7 @@ const _kindLabels = {
   'tianyi': '天翼',
   'guangya': '光鸭',
   'xunlei': '迅雷',
+  'caiyun': '移动',
 };
 
 // Keep the player preflight and visible labels on the same host boundaries.
@@ -131,6 +132,8 @@ const panShareHostKinds = {
   'guangyapan.com': 'guangya',
   'pan.xunlei.com': 'xunlei',
   'xunlei.com': 'xunlei',
+  'yun.139.com': 'caiyun',
+  'caiyun.139.com': 'caiyun',
 };
 
 String? panShareHostKind(Uri uri) {
@@ -193,15 +196,15 @@ String? linePanLabel(String id, {String? checkedKind}) {
   }
   final uri = Uri.tryParse(value);
   if (uri == null || uri.userInfo.isNotEmpty) return null;
-  // Yidong4K shares are display-only: the native preflight does not handle 139.
-  if (uri.scheme == 'https' &&
-      uri.host == 'yun.139.com' &&
-      uri.path == '/shareweb/' &&
-      uri.fragment.startsWith('/w/i/') &&
-      uri.fragment.length > 5)
-    return '移动';
   final kind = panShareHostKind(uri);
   if (kind == null) return null;
+  if (kind == 'caiyun') {
+    final fragPath = uri.fragment.split('?').first;
+    final rawPath = fragPath.isNotEmpty ? fragPath : uri.path;
+    final match = RegExp(r'^/(?:w|m)/i/([^/?#]+)$').firstMatch(rawPath);
+    if (match == null || match.group(1)!.isEmpty) return null;
+    return _kindLabels[kind];
+  }
   final path = uri.path.split('/');
   if (path.length < 3 || path[2].isEmpty) return null;
   if (path[1] != 's' &&

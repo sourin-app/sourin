@@ -147,6 +147,7 @@ const Map<String, String> _panOfficialSiteUrls = <String, String>{
   'tianyi': 'https://cloud.189.cn/',
   'guangya': 'https://guangyapan.com/',
   'xunlei': 'https://pan.xunlei.com/',
+  'caiyun': 'https://yun.139.com/',
 };
 
 const Map<String, String> _siteOfficialUrls = <String, String>{
@@ -1938,6 +1939,19 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
             const SizedBox(height: Sp.x1),
             _ellipsisLine(
               '123 云盘暂不提供扫码协议，请点击登录输入账号与密码',
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.onSurfaceVariant,
+                height: 1.3,
+              ),
+            ),
+          ],
+          if (a.kind == 'caiyun' &&
+              a.keyringAvailable &&
+              !a.hasCredential) ...<Widget>[
+            const SizedBox(height: Sp.x1),
+            _ellipsisLine(
+              '移动云盘分享默认免登播放，登录可解锁原画直链',
               style: TextStyle(
                 fontSize: FontSizes.cap,
                 color: colors.onSurfaceVariant,

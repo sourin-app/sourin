@@ -158,6 +158,7 @@ fn endpoints(base: &str) -> PanEndpoints {
         xunlei_captcha: format!("{base}/captcha/init"),
         xunlei_share: format!("{base}/drive/v1/share"),
         aliyun_anon: format!("{base}/adrive/get_share_by_anonymous"),
+        caiyun_outlink: format!("{base}/caiyun/getOutLinkInfoV6"),
     }
 }
 

@@ -1138,7 +1138,8 @@ impl MediaProvider for CspProvider {
                 let payload = super::pan_episode_select::share_page_payload(&first.1.id);
                 let share = crate::pan::parse_share(&payload);
                 matches!(share.kind, crate::pan::PanKind::Quark | crate::pan::PanKind::Uc
-                    | crate::pan::PanKind::Baidu | crate::pan::PanKind::Xunlei)
+                    | crate::pan::PanKind::Baidu | crate::pan::PanKind::Xunlei
+                    | crate::pan::PanKind::Caiyun)
                     && !share.share_id.is_empty()
             };
             // An unexpanded share is not a concrete file: keep the selection for fresh listing.

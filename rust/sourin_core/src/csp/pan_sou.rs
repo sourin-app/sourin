@@ -182,14 +182,24 @@ pub(super) fn share_url(text: &str) -> Option<(reqwest::Url, PanKind)> {
         || url.password().is_some() {
         return None;
     }
-    let path = url.path();
-    if !(path.starts_with("/s/") || path.starts_with("/t/")) {
-        return None;
-    }
     let mut share_target = url.clone();
     share_target.set_query(None);
-    share_target.set_fragment(None);
     let share = pan::parse_share(share_target.as_str());
+    let path = url.path();
+    if share.kind == PanKind::Caiyun {
+        let has_caiyun_path = path.starts_with("/w/i/")
+            || path.starts_with("/m/i/")
+            || url.fragment().is_some_and(|f| f.starts_with("/w/i/") || f.starts_with("/m/i/"));
+        if !has_caiyun_path {
+            return None;
+        }
+    } else {
+        if !(path.starts_with("/s/") || path.starts_with("/t/")) {
+            return None;
+        }
+        share_target.set_fragment(None);
+    }
+    let share = if share.kind == PanKind::Caiyun { share } else { pan::parse_share(share_target.as_str()) };
     if share.kind == PanKind::Unknown || share.share_id.is_empty() {
         return None;
     }
@@ -226,7 +236,7 @@ pub(super) fn share_detail(
 
 pub(super) fn share_play(flag: &str, id: &str) -> Result<Vec<CspPlay>, String> {
     let (url, kind) = share_url(id).ok_or("剧集缺少有效的网盘分享地址")?;
-    if !matches!(kind, PanKind::Quark | PanKind::Uc | PanKind::Baidu | PanKind::Xunlei) {
+    if !matches!(kind, PanKind::Quark | PanKind::Uc | PanKind::Baidu | PanKind::Xunlei | PanKind::Caiyun) {
         return Err(format!("unsupported: {}的分享播放尚未接入", kind.display()));
     }
     // CspProvider resolves the share using its selected episode and account context.

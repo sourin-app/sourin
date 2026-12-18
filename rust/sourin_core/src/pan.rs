@@ -53,6 +53,8 @@ pub enum PanKind {
     Guangya,
     /// ★ 2026-10-27（R3-C）：迅雷云盘（同上，原先缺这一档）
     Xunlei,
+    /// 移动云盘（139 / 和彩云）
+    Caiyun,
     /// 认不出（**不是错误**，是"这个链接不归我管"）
     Unknown,
 }
@@ -70,6 +72,7 @@ impl PanKind {
             PanKind::Tianyi => "tianyi",
             PanKind::Guangya => "guangya",
             PanKind::Xunlei => "xunlei",
+            PanKind::Caiyun => "caiyun",
             PanKind::Unknown => "unknown",
         }
     }
@@ -86,6 +89,7 @@ impl PanKind {
             PanKind::Tianyi => "天翼云盘",
             PanKind::Guangya => "光鸭云盘",
             PanKind::Xunlei => "迅雷云盘",
+            PanKind::Caiyun => "移动云盘",
             PanKind::Unknown => "未知网盘",
         }
     }
@@ -326,6 +330,8 @@ fn detect_kind(url: &str) -> PanKind {
         // ★ 2026-10-27（R3-C）：迅雷云盘主域名
         //   证据（dex 字符串池）：`pan.xunlei.com`（分享页）+ `api-pan.xunlei.com/drive/v1/*`
         PanKind::Xunlei
+    } else if host_is(&h, "yun.139.com") || host_is(&h, "caiyun.139.com") {
+        PanKind::Caiyun
     } else {
         PanKind::Unknown
     }
@@ -341,13 +347,25 @@ fn detect_kind(url: &str) -> PanKind {
 /// cloud.189.cn/t/<id>
 /// ```
 /// 统一取「`/s/` 或 `/t/` 之后那一段」，其余形态返回空串（**不猜**）。
-fn extract_share_id(url: &str, _kind: PanKind) -> String {
+fn extract_share_id(url: &str, kind: PanKind) -> String {
     let after_scheme = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
     // 去掉 host 部分，只留 path + query
     let path = match after_scheme.find('/') {
         Some(i) => &after_scheme[i..],
         None => return String::new(),
     };
+    if kind == PanKind::Caiyun {
+        for seg in ["/w/i/", "/m/i/"] {
+            if let Some(pos) = path.find(seg) {
+                let rest = &path[pos + seg.len()..];
+                let id = rest.split(['/', '?', '&', '#']).next().unwrap_or("");
+                if !id.is_empty() {
+                    return id.to_string();
+                }
+            }
+        }
+        return String::new();
+    }
     let path = path.split(['?', '#']).next().unwrap_or(path);
     for seg in ["/s/", "/t/"] {
         if let Some(pos) = path.find(seg) {
@@ -429,6 +447,8 @@ mod tests {
             // ★★ 2026-10-27（R3-C）新增两档：光鸭 / 迅雷
             ("https://app.guangyapan.com/pan", PanKind::Guangya),
             ("https://pan.xunlei.com/s/abc", PanKind::Xunlei),
+            ("https://yun.139.com/shareweb/#/w/i/2yA8x3HAXdV06", PanKind::Caiyun),
+            ("https://caiyun.139.com/m/i/2zwSkDsGo5H69", PanKind::Caiyun),
         ];
         for (url, want) in cases {
             assert_eq!(detect_kind(url), want, "url={url}");
@@ -483,6 +503,8 @@ mod tests {
             "https://pan.quark.cn.evil.com/s/abc",
             "https://notpan.baidu.com/s/abc",
             "https://quark.cn/s/abc", // 不是 pan. 子域
+            "https://yun.139.com.evil.com/shareweb/#/w/i/abc",
+            "https://notyun.139.com/shareweb/#/w/i/abc",
         ];
         for url in bad {
             assert_eq!(
@@ -505,6 +527,32 @@ mod tests {
             extract_share_id("https://cloud.189.cn/t/xyz789", PanKind::Tianyi),
             "xyz789"
         );
+        assert_eq!(
+            extract_share_id("https://yun.139.com/shareweb/#/w/i/2yA8x3HAXdV06", PanKind::Caiyun),
+            "2yA8x3HAXdV06"
+        );
+        assert_eq!(
+            extract_share_id("https://yun.139.com/shareweb/#/m/i/2zwSkDsGo5H69?pwd=ab12", PanKind::Caiyun),
+            "2zwSkDsGo5H69"
+        );
+        assert_eq!(
+            extract_share_id("https://caiyun.139.com/w/i/2zwSkNtmxfm32", PanKind::Caiyun),
+            "2zwSkNtmxfm32"
+        );
+        assert_eq!(
+            extract_share_id("https://caiyun.139.com/m/i/2zwSdvWo8Ksn2?pwd=1234", PanKind::Caiyun),
+            "2zwSdvWo8Ksn2"
+        );
+        assert_eq!(
+            extract_share_id("https://yun.139.com/shareweb/#/w/i/", PanKind::Caiyun),
+            ""
+        );
+        let parsed = parse_share("https://yun.139.com/shareweb/#/w/i/2zwSkDsGo5H69?pwd=ab12");
+        assert_eq!(parsed.kind, PanKind::Caiyun);
+        assert_eq!(parsed.share_id, "2zwSkDsGo5H69");
+        assert_eq!(parsed.pwd_in_url.as_deref(), Some("ab12"));
+        assert_eq!(PanKind::Caiyun.code(), "caiyun");
+        assert_eq!(PanKind::Caiyun.display(), "移动云盘");
     }
 
     #[test]

@@ -17,7 +17,7 @@ CapturedCookie ck(String domain, String name, String value) =>
 void main() {
   group('每盘配置表（判据来源 = Lead 批复 + 扫码链路实测基线）', () {
     test('只有三家有网页登录配置（115 已撤，2026-11-01）', () {
-      for (final kind in ['quark', 'uc', 'baidu']) {
+      for (final kind in ['quark', 'uc', 'baidu', 'caiyun']) {
         expect(PanWebLoginSpec.of(kind), isNotNull, reason: kind);
       }
       /*
@@ -42,6 +42,7 @@ void main() {
       expect(PanWebLoginSpec.of('quark')!.requiredKeys, ['__pus', '__kps']);
       expect(PanWebLoginSpec.of('uc')!.requiredKeys, ['__pus', '__kps']);
       expect(PanWebLoginSpec.of('baidu')!.requiredKeys, ['BDUSS']);
+      expect(PanWebLoginSpec.of('caiyun')!.requiredKeys, ['authorization']);
       // 115 已撤 ⇒ 不再有键名判据（它那四个键是扫码协议产物，不是网页 cookie）
     });
 
@@ -55,6 +56,9 @@ void main() {
       final baidu = PanWebLoginSpec.of('baidu')!;
       expect(baidu.loginUrl, startsWith('https://passport.baidu.com/'));
       expect(baidu.cookieDomainSuffix, 'baidu.com');
+      final caiyun = PanWebLoginSpec.of('caiyun')!;
+      expect(caiyun.loginUrl, 'https://yun.139.com/');
+      expect(caiyun.cookieDomainSuffix, '139.com');
       // 115 已撤 ⇒ 没有登录入口 URL / 域判据（见上面两条的说明）
     });
   });

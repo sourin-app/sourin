@@ -45,6 +45,8 @@ fn intermediate_supported_shares_do_not_broaden_the_family_parser() {
         "https://pan.xunlei.com/s/fixture",
         "https://www.alipan.com/s/fixture",
         "https://www.aliyundrive.com/s/fixture",
+        "https://yun.139.com/shareweb/#/w/i/2yA8x3HAXdV06",
+        "https://caiyun.139.com/m/i/2zwSkDsGo5H69?pwd=ab12",
     ] {
         assert!(parse_share_page(url).is_none());
         assert!(share_page_play(url, "fixture-ua").is_some());
@@ -57,6 +59,8 @@ fn intermediate_candidates_reject_invalid_or_unhandled_urls() {
         "https://pan.baidu.com.evil.invalid/s/1fixture",
         "https://pan.xunlei.com.evil.invalid/s/fixture",
         "https://www.alipan.com.evil.invalid/s/fixture",
+        "https://yun.139.com.evil.invalid/shareweb/#/w/i/2yA8x3HAXdV06",
+        "https://yun.139.com/shareweb/#/w/i/",
         "https://user:password@pan.baidu.com/s/1fixture",
         "ftp://pan.baidu.com/s/1fixture",
         "https://pan.baidu.com/s/1fixture\n",

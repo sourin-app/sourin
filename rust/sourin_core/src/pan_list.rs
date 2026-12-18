@@ -361,6 +361,12 @@ pub async fn list_share_at(
         }
         let has_handle = match kind {
             PanKind::Baidu => d.path.as_deref().map(|p| !p.is_empty()).unwrap_or(false),
+            PanKind::Caiyun => d
+                .path
+                .as_deref()
+                .or(d.fid.as_deref())
+                .map(|p| !p.is_empty())
+                .unwrap_or(false),
             _ => d.fid.as_deref().map(|f| !f.is_empty()).unwrap_or(false),
         };
         if !has_handle {
@@ -371,6 +377,7 @@ pub async fn list_share_at(
         PanKind::Quark => quark_list(share_id, pwd, dir).await,
         PanKind::Uc => uc_list(share_id, pwd, dir).await,
         PanKind::Baidu => baidu_list(share_id, pwd, dir).await,
+        PanKind::Caiyun => caiyun_list(share_id, pwd, dir).await,
         other => Err(format!(
             "{} 的匿名列目录还没有实现（目前已做：夸克 / UC / 百度；见 .probe/pan-anon-probe.md）",
             other.display()
@@ -864,6 +871,131 @@ async fn baidu_list(
     })
 }
 
+pub fn parse_caiyun_outlink(json: &str) -> Result<(String, Vec<PanEntry>), String> {
+    let v: Value = serde_json::from_str(json)
+        .map_err(|e| format!("移动云盘外链响应不是 JSON（{e}）：{}", head(json)))?;
+    let code = crate::csp::pan_139_play::extract_result_code(&v).unwrap_or_default();
+    let desc = v.get("desc").and_then(Value::as_str).unwrap_or("");
+    if let Some((_, msg)) = crate::csp::pan_139_play::classify_result_code(&code, desc) {
+        return Err(msg);
+    }
+    let data = v
+        .get("data")
+        .ok_or_else(|| "移动云盘外链响应缺 data（结构可能变了）".to_string())?;
+    let title = data
+        .get("linkName")
+        .or_else(|| data.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let mut out = Vec::new();
+    if let Some(ca_list) = data.get("caLst").and_then(Value::as_array) {
+        for it in ca_list {
+            let name = it.get("caName").and_then(Value::as_str).unwrap_or("").trim();
+            if name.is_empty() {
+                continue;
+            }
+            let path = it
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let fid = it
+                .get("caID")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            out.push(PanEntry {
+                name: name.to_string(),
+                size: 0,
+                is_dir: true,
+                fid: fid.or_else(|| path.clone()),
+                path,
+            });
+        }
+    }
+    if let Some(co_list) = data.get("coLst").and_then(Value::as_array) {
+        for it in co_list {
+            let name = it.get("coName").and_then(Value::as_str).unwrap_or("").trim();
+            if name.is_empty() {
+                continue;
+            }
+            let fid = it
+                .get("coID")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let path = it
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            out.push(PanEntry {
+                name: name.to_string(),
+                size: num_of(it.get("coSize")),
+                is_dir: false,
+                fid,
+                path,
+            });
+        }
+    }
+    if out.is_empty() {
+        return Err("移动云盘外链目录为空或缺少有效条目".to_string());
+    }
+    Ok((title, out))
+}
+
+async fn caiyun_list(
+    link_id: &str,
+    passcode: Option<&str>,
+    dir: Option<&PanEntry>,
+) -> Result<PanListing, String> {
+    use crate::csp::pan_139_play::{
+        outlink_info_request, DEFAULT_OUTLINK_BASE, ORIGIN, OUTLINK_INFO_PATH, SHARE_REFERER,
+    };
+    let c = client()?;
+    let mut steps: Vec<String> = Vec::new();
+    let p_ca_id = dir
+        .and_then(|d| d.path.as_deref().or(d.fid.as_deref()))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("root");
+    let url = format!("{DEFAULT_OUTLINK_BASE}{OUTLINK_INFO_PATH}");
+    let body = outlink_info_request(link_id, passcode.unwrap_or(""), p_ca_id, 1, 200);
+    let text = match c
+        .post(&url)
+        .header(reqwest::header::ORIGIN, ORIGIN)
+        .header(reqwest::header::REFERER, SHARE_REFERER)
+        .header(reqwest::header::ACCEPT, "application/json, text/plain, */*")
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(r) => {
+            let st = r.status().as_u16();
+            match r.text().await {
+                Ok(t) => t.also_check(st, &mut steps),
+                Err(e) => return Err(fail(&steps, format!("读移动云盘响应失败：{e}"))),
+            }
+        }
+        Err(e) => return Err(fail(&steps, format!("移动云盘外链请求失败：{e}"))),
+    };
+    let (title, entries) = match parse_caiyun_outlink(&text) {
+        Ok(v) => v,
+        Err(e) => return Err(fail(&steps, e)),
+    };
+    let n = entries.len();
+    Ok(PanListing {
+        title,
+        entries,
+        note: format!("已列出 {n} 个文件，移动云盘分享默认支持免登播放，登录可解锁原画直链"),
+    })
+}
+
 /// 小助手：非 2xx/3xx 时把状态码记进失败明细（**不中断**——后续步骤可能仍成功）
 trait AlsoCheck {
     fn also_check(self, status: u16, steps: &mut Vec<String>) -> Self;
@@ -1184,6 +1316,29 @@ mod tests {
             let r = futures_lite_block(list_share(k, "abc", None));
             assert!(r.is_err(), "{:?} 应 Err", k);
             assert!(r.unwrap_err().contains("还没有实现"));
+        }
+    }
+
+    #[test]
+    fn caiyun_outlink_parses_dirs_and_files_and_rejects_errors() {
+        let ok = r#"{"resultCode":"0","desc":"","data":{"linkName":"以他人之名","caLst":[{"caID":"dir1","caName":"1080P","path":"root/dir1"}],"coLst":[{"coID":"file1","coName":"EP01.mkv","coSize":1234567,"path":"root/file1"}]}}"#;
+        let (title, entries) = parse_caiyun_outlink(ok).expect("应能解析移动云盘外链");
+        assert_eq!(title, "以他人之名");
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].is_dir);
+        assert_eq!(entries[0].path.as_deref(), Some("root/dir1"));
+        assert_eq!(entries[0].fid.as_deref(), Some("dir1"));
+        assert!(!entries[1].is_dir);
+        assert_eq!(entries[1].name, "EP01.mkv");
+        assert_eq!(entries[1].size, 1_234_567);
+
+        for bad in [
+            r#"{"resultCode":"02080301","desc":"提取码错误"}"#,
+            r#"{"resultCode":"200000727","desc":"分享不存在"}"#,
+            r#"{"resultCode":"0","data":{"caLst":[],"coLst":[]}}"#,
+            "not json",
+        ] {
+            assert!(parse_caiyun_outlink(bad).is_err(), "坏样本必须 Err：{bad}");
         }
     }
 

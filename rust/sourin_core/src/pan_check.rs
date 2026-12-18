@@ -279,6 +279,7 @@ pub struct PanEndpoints {
     pub xunlei_captcha: String,
     pub xunlei_share: String,
     pub aliyun_anon: String,
+    pub caiyun_outlink: String,
 }
 
 impl Default for PanEndpoints {
@@ -297,6 +298,11 @@ impl Default for PanEndpoints {
             xunlei_share: "https://pan.xunlei.com/drive/v1/share".into(),
             aliyun_anon:
                 "https://api.aliyundrive.com/adrive/v3/share_link/get_share_by_anonymous".into(),
+            caiyun_outlink: format!(
+                "{}{}",
+                crate::csp::pan_139_play::DEFAULT_OUTLINK_BASE,
+                crate::csp::pan_139_play::OUTLINK_INFO_PATH
+            ),
         }
     }
 }
@@ -379,6 +385,7 @@ struct OperationTransport {
     drive_client: reqwest::Client,
     xunlei_client: reqwest::Client,
     aliyun_client: reqwest::Client,
+    caiyun_client: reqwest::Client,
 }
 
 struct Shared {
@@ -496,13 +503,20 @@ impl PanChecker {
                     crate::csp::pan_ali_play::http_client_builder())
                     .map_err(|_| "网盘文件网络策略不可用".to_string())?
                     .build().map_err(|_| "阿里云盘 HTTP 客户端初始化失败".to_string())?;
-                Ok((client, baidu_client, drive_client, xunlei_client, aliyun_client))
+                let caiyun_client = proxy.client_builder_for(provider,
+                    crate::csp::pan_139_play::http_client_builder())
+                    .map_err(|_| "网盘文件网络策略不可用".to_string())?
+                    .build().map_err(|_| "移动云盘 HTTP 客户端初始化失败".to_string())?;
+                Ok((client, baidu_client, drive_client, xunlei_client, aliyun_client, caiyun_client))
             })();
             if !namespace.is_current() {
                 continue;
             }
-            let (client, baidu_client, drive_client, xunlei_client, aliyun_client) = clients?;
-            let transport = Arc::new(OperationTransport { namespace, client, baidu_client, drive_client, xunlei_client, aliyun_client });
+            let (client, baidu_client, drive_client, xunlei_client, aliyun_client, caiyun_client) =
+                clients?;
+            let transport = Arc::new(OperationTransport {
+                namespace, client, baidu_client, drive_client, xunlei_client, aliyun_client, caiyun_client,
+            });
             if let Ok(mut cached) = self.shared.transport.lock() {
                 *cached = Some(transport.clone());
             }
@@ -527,6 +541,9 @@ impl PanChecker {
     }
     pub(crate) fn aliyun_client(&self) -> Option<reqwest::Client> {
         self.operation.as_ref().map(|operation| operation.aliyun_client.clone())
+    }
+    pub(crate) fn caiyun_client(&self) -> Option<reqwest::Client> {
+        self.operation.as_ref().map(|operation| operation.caiyun_client.clone())
     }
 
     fn client(&self) -> &reqwest::Client {
@@ -645,6 +662,7 @@ impl PanChecker {
             PanKind::Baidu => self.check_baidu(share_id, pwd).await,
             PanKind::Aliyun => self.check_aliyun(share_id).await,
             PanKind::Xunlei => self.check_xunlei(share_id, pwd).await,
+            PanKind::Caiyun => self.check_caiyun(share_id, pwd).await,
             _ => unreachable!("外层 match 已收窄"),
         }
     }
@@ -750,7 +768,12 @@ impl PanChecker {
         }
         // ⑥ 分发（unsupported 的盘不发请求）
         let outcome = match kind {
-            PanKind::Quark | PanKind::Uc | PanKind::Baidu | PanKind::Aliyun | PanKind::Xunlei => {
+            PanKind::Quark
+            | PanKind::Uc
+            | PanKind::Baidu
+            | PanKind::Aliyun
+            | PanKind::Xunlei
+            | PanKind::Caiyun => {
                 let _permit = self.shared.sem.clone().acquire_owned().await;
                 self.probe_implemented(kind, &share_id, passcode.as_deref()).await
             }
@@ -1094,6 +1117,61 @@ impl PanChecker {
             Err(_) => CheckOutcome::new(CheckState::Uncertain, TEXT_FAILED),
         }
     }
+
+    async fn check_caiyun(&self, share_id: &str, pwd: Option<&str>) -> CheckOutcome {
+        use crate::csp::pan_139_play::{
+            classify_result_code, extract_result_code, outlink_info_request, OutlinkErrorKind,
+            ORIGIN, SHARE_REFERER, UA,
+        };
+
+        let req = outlink_info_request(share_id, pwd.unwrap_or(""), "root", 1, 20);
+        match self
+            .post_json_text(
+                &self.shared.endpoints.caiyun_outlink,
+                UA,
+                &[
+                    ("Referer", SHARE_REFERER.into()),
+                    ("Origin", ORIGIN.into()),
+                    ("Accept", "application/json, text/plain, */*".into()),
+                ],
+                &req,
+            )
+            .await
+        {
+            Ok((status, body)) => {
+                if matches!(status, 403 | 429) {
+                    return CheckOutcome::new(CheckState::Uncertain, TEXT_UNVERIFIABLE);
+                }
+                if status >= 500 {
+                    return CheckOutcome::new(CheckState::Uncertain, TEXT_FAILED);
+                }
+                let v: Value = match serde_json::from_str(&body) {
+                    Ok(v) => v,
+                    Err(_) => return CheckOutcome::new(CheckState::Uncertain, TEXT_FAILED),
+                };
+                let code = extract_result_code(&v).unwrap_or_default();
+                let desc = v.get("desc").and_then(Value::as_str).unwrap_or("");
+                if let Some((kind, _)) = classify_result_code(&code, desc) {
+                    return match kind {
+                        OutlinkErrorKind::Dead => CheckOutcome::new(CheckState::Bad, TEXT_DEAD),
+                        OutlinkErrorKind::Locked => CheckOutcome::new(CheckState::Locked, TEXT_LOCKED),
+                        OutlinkErrorKind::Auth | OutlinkErrorKind::Retain => {
+                            CheckOutcome::new(CheckState::Uncertain, TEXT_UNVERIFIABLE)
+                        }
+                    };
+                }
+                let data = v.get("data");
+                let has_ca = data.and_then(|d| d.get("caLst")).and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+                let has_co = data.and_then(|d| d.get("coLst")).and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+                if has_ca || has_co {
+                    CheckOutcome::new(CheckState::Ok, TEXT_OK)
+                } else {
+                    CheckOutcome::new(CheckState::Bad, TEXT_NO_FILE)
+                }
+            }
+            Err(_) => CheckOutcome::new(CheckState::Uncertain, TEXT_FAILED),
+        }
+    }
 }
 
 /// 迅雷 share 响应的判据（hp0：`share_status_text` OK / CRITICAL_PRESSURE / pass_code）
@@ -1124,7 +1202,15 @@ fn xunlei_verdict(v: &Value) -> CheckOutcome {
 /// 本阶段**已接入**预检的盘（其余一律 unsupported；115/123/天翼/139/光鸭/caiyun
 /// 的端点在参考实现里被字符串加密，如实不做——不许猜）
 fn is_implemented(kind: PanKind) -> bool {
-    matches!(kind, PanKind::Quark | PanKind::Uc | PanKind::Baidu | PanKind::Aliyun | PanKind::Xunlei)
+    matches!(
+        kind,
+        PanKind::Quark
+            | PanKind::Uc
+            | PanKind::Baidu
+            | PanKind::Aliyun
+            | PanKind::Xunlei
+            | PanKind::Caiyun
+    )
 }
 
 fn is_http_url(text: &str) -> bool {
@@ -1451,6 +1537,7 @@ mod tests {
             xunlei_captcha: format!("{base}/captcha/init"),
             xunlei_share: format!("{base}/drive/v1/share"),
             aliyun_anon: format!("{base}/adrive/get_share_by_anonymous"),
+            caiyun_outlink: format!("{base}/caiyun/getOutLinkInfoV6"),
         }
     }
 
@@ -1962,6 +2049,54 @@ mod tests {
         let (out, _, _) = c2.check_one("https://pan.xunlei.com/s/abc", None).await;
         assert_eq!(out.state, CheckState::Uncertain);
         assert_eq!(out.summary, TEXT_UNVERIFIABLE);
+    }
+
+    #[tokio::test]
+    async fn caiyun_replay_ok_locked_dead_and_uncertain() {
+        let base_ok = spawn_replay(
+            vec![(
+                "/caiyun/getOutLinkInfoV6",
+                200,
+                r#"{"resultCode":"0","desc":"","data":{"caLst":[],"coLst":[{"coID":"c1","coName":"EP01.mkv","coSize":1024}]}}"#.into(),
+            )],
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+        let c_ok = PanChecker::with_endpoints(endpoints_at(&base_ok));
+        let (out, kind, sid) = c_ok.check_one("https://yun.139.com/shareweb/#/w/i/2yA8x3HAXdV06", None).await;
+        assert_eq!(out.state, CheckState::Ok);
+        assert_eq!(kind, PanKind::Caiyun);
+        assert_eq!(sid, "2yA8x3HAXdV06");
+
+        let base_locked = spawn_replay(
+            vec![("/caiyun/getOutLinkInfoV6", 200, r#"{"resultCode":"02080301","desc":"提取码错误"}"#.into())],
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+        let (out, _, _) = PanChecker::with_endpoints(endpoints_at(&base_locked))
+            .check_one("https://yun.139.com/shareweb/#/w/i/2yA8x3HAXdV06", None)
+            .await;
+        assert_eq!(out.state, CheckState::Locked);
+
+        let base_dead = spawn_replay(
+            vec![("/caiyun/getOutLinkInfoV6", 200, r#"{"resultCode":"200000727","desc":"分享链接不存在"}"#.into())],
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+        let (out, _, _) = PanChecker::with_endpoints(endpoints_at(&base_dead))
+            .check_one("https://yun.139.com/shareweb/#/w/i/2yA8x3HAXdV06", None)
+            .await;
+        assert_eq!(out.state, CheckState::Bad);
+
+        let base_rate = spawn_replay(
+            vec![("/caiyun/getOutLinkInfoV6", 429, "rate limited".into())],
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+        let (out, _, _) = PanChecker::with_endpoints(endpoints_at(&base_rate))
+            .check_one("https://yun.139.com/shareweb/#/w/i/2yA8x3HAXdV06", None)
+            .await;
+        assert_eq!(out.state, CheckState::Uncertain);
     }
 
     #[tokio::test]

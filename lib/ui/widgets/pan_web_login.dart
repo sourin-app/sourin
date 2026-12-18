@@ -145,6 +145,13 @@ class PanWebLoginSpec {
       cookieDomainSuffix: 'baidu.com',
       requiredKeys: <String>['BDUSS'],
     ),
+    'caiyun': PanWebLoginSpec(
+      kind: 'caiyun',
+      kindName: '移动云盘',
+      loginUrl: 'https://yun.139.com/',
+      cookieDomainSuffix: '139.com',
+      requiredKeys: <String>['authorization'],
+    ),
   };
 
   /// 查某盘的配置；不在三家名单里 ⇒ null（调用方不放入口）

@@ -200,6 +200,7 @@ impl Replay {
             xunlei_captcha: format!("{base}/unused"),
             xunlei_share: format!("{base}/unused"),
             aliyun_anon: format!("{base}/unused"),
+            caiyun_outlink: format!("{base}/unused"),
         });
         Self { drive: PanDrive::with_spec("OperationFixture", spec), checker, host, seen, gate, server }
     }

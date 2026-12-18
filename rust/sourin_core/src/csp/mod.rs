@@ -90,6 +90,7 @@ pub mod pan_playback_guard;
 pub mod pan_xunlei_play;
 pub mod pan_baidu_play;
 pub mod pan_ali_play;
+pub mod pan_139_play;
 
 pub mod short_haokan;
 pub mod ting_shijie;

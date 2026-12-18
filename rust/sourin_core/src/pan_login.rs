@@ -2465,6 +2465,10 @@ pub async fn qr_login_start(kind: PanKind) -> Result<QrSession, String> {
              两者都不是二维码 ⇒ 不画一个扫不动的码"
                 .to_string(),
         ),
+        PanKind::Caiyun => Err(
+            "移动云盘暂未接入扫码登录：分享资源默认支持免登播放，如需原画直链请在账号中心使用网页登录"
+                .to_string(),
+        ),
         other => Err(format!(
             "{} 的扫码登录尚未接入",
             other.display()
@@ -2603,7 +2607,7 @@ pub fn status_of(kind: PanKind) -> KindStatus {
 
 /// 全部盘的登录状态（**顺序固定**，便于 UI 与门禁比对）
 pub fn status_all() -> Vec<KindStatus> {
-    const ORDER: [PanKind; 9] = [
+    const ORDER: [PanKind; 10] = [
         PanKind::Quark,
         PanKind::Uc,
         PanKind::Baidu,
@@ -2613,6 +2617,7 @@ pub fn status_all() -> Vec<KindStatus> {
         PanKind::Pan123,
         PanKind::Aliyun,
         PanKind::Pan115,
+        PanKind::Caiyun,
     ];
     ORDER.iter().copied().map(status_of).collect()
 }
@@ -2752,8 +2757,11 @@ pub fn kind_from_code(code: &str) -> Result<PanKind, String> {
     if code.is_empty() {
         return Err("kind 为空 —— 请指定要登录哪个网盘".to_string());
     }
+    if matches!(code, "139" | "yidong" | "mobile") {
+        return Ok(PanKind::Caiyun);
+    }
     // 用 status_all 的固定顺序当"全部候选"，避免再抄一份清单
-    const ORDER: [PanKind; 9] = [
+    const ORDER: [PanKind; 10] = [
         PanKind::Quark,
         PanKind::Uc,
         PanKind::Baidu,
@@ -2763,6 +2771,7 @@ pub fn kind_from_code(code: &str) -> Result<PanKind, String> {
         PanKind::Pan123,
         PanKind::Aliyun,
         PanKind::Pan115,
+        PanKind::Caiyun,
     ];
     ORDER
         .iter()
@@ -2852,9 +2861,10 @@ mod tests {
     #[test]
     fn status_all_covers_nine_kinds_in_fixed_order() {
         let all = status_all();
-        assert_eq!(all.len(), 9, "★ 9 个盘都要有状态行（不多不少）");
+        assert_eq!(all.len(), 10, "★ 10 个盘都要有状态行（不多不少）");
         assert_eq!(all[0].kind, PanKind::Quark);
         assert_eq!(all[8].kind, PanKind::Pan115);
+        assert_eq!(all[9].kind, PanKind::Caiyun);
         // 反空真：kind_name 必须非空（否则 UI 显示空行）
         for s in all {
             assert!(!s.kind_name.is_empty(), "{:?} 的显示名不该为空", s.kind);
@@ -3710,7 +3720,7 @@ mod tests {
     fn ffi_status_field_names_match_ui_contract() {
         let v = serde_json::to_value(command_status()).expect("应能序列化");
         let arr = v.get("accounts").and_then(|a| a.as_array()).expect("要有 accounts 数组");
-        assert_eq!(arr.len(), 9);
+        assert_eq!(arr.len(), 10);
         let o = arr[0].as_object().expect("每行是对象");
         for k in ["kind", "kindName", "loggedIn", "account", "expired", "keyringAvailable"] {
             assert!(
@@ -3758,9 +3768,12 @@ mod tests {
         for k in [
             PanKind::Quark, PanKind::Uc, PanKind::Baidu, PanKind::Guangya,
             PanKind::Xunlei, PanKind::Tianyi, PanKind::Pan123, PanKind::Aliyun,
-            PanKind::Pan115,
+            PanKind::Pan115, PanKind::Caiyun,
         ] {
             assert_eq!(kind_from_code(k.code()).unwrap(), k, "code={}", k.code());
+        }
+        for alias in ["139", "yidong", "mobile"] {
+            assert_eq!(kind_from_code(alias).unwrap(), PanKind::Caiyun, "alias={alias}");
         }
         // ★ 未知值必须**报错**，不许默认成某个盘（那样用户点 A 盘的按钮会登 B 盘）
         let e = kind_from_code("not-a-pan").expect_err("未知 kind 应报错");
@@ -3815,7 +3828,9 @@ mod tests {
 fn web_login_kind_of(code: &str) -> Result<PanKind, String> {
     let kind = kind_from_code(code)?;
     match kind {
-        PanKind::Quark | PanKind::Uc | PanKind::Baidu | PanKind::Pan115 => Ok(kind),
+        PanKind::Quark | PanKind::Uc | PanKind::Baidu | PanKind::Pan115 | PanKind::Caiyun => {
+            Ok(kind)
+        }
         PanKind::Tianyi => Err(
             "天翼云盘暂不放网页登录入口：网页登录态的适配没有完成，请用扫码登录（它的现状不变）"
                 .to_string(),
@@ -3884,6 +3899,20 @@ fn validate_web_login_credential(
                 .to_string(),
         );
     }
+    if kind == PanKind::Caiyun {
+        let has_caiyun_key = values
+            .iter()
+            .any(|(k, v)| {
+                (k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("ORCHES-C-TOKEN"))
+                    && !v.is_empty()
+            });
+        if !has_caiyun_key {
+            return Err(
+                "没有捕获到完整的移动云盘登录态，请在登录窗口完成登录后重新检测"
+                    .to_string(),
+            );
+        }
+    }
     let account = account.trim();
     let account = if account.is_empty() {
         kind.display().to_string()
@@ -3930,7 +3959,7 @@ mod web_login_gate {
     /// ★★★ 白名单：四家放行，其余盘必须**说清该用哪条路**（不许笼统拒绝）
     #[test]
     fn web_login_whitelist_is_exactly_four_kinds() {
-        for code in ["quark", "uc", "baidu", "115"] {
+        for code in ["quark", "uc", "baidu", "115", "caiyun"] {
             assert!(web_login_kind_of(code).is_ok(), "{code} 应在白名单内");
         }
         let e = web_login_kind_of("aliyun").expect_err("阿里不放网页登录");
@@ -3986,6 +4015,7 @@ mod pan_login_ux_gate {
             ("uc", "__pus=local-test-value"),
             ("baidu", "OTHER=local-test-value"),
             ("115", "UID=local-test-value"),
+            ("caiyun", "OTHER=local-test-value"),
         ] {
             assert!(validate_web_login_credential(kind, "", cookie).is_err());
         }
@@ -4020,6 +4050,8 @@ mod pan_login_ux_gate {
             ("uc", "__pus=local-test-value; __kps=local-test-value"),
             ("baidu", "BDUSS=local-test-value"),
             ("115", "UID=1; CID=2; SEID=3"),
+            ("caiyun", "authorization=Basic%20cGM6MTM4MDAxMzgwMDA6dG9rZW4="),
+            ("caiyun", "ORCHES-C-TOKEN=local-test-token"),
         ] {
             assert!(validate_web_login_credential(kind, "", cookie).is_ok());
         }

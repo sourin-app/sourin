@@ -568,7 +568,8 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
           providerName: displayName,
         ) ??
         detectPanKindForSource(candidate.provider, providerName: displayName);
-    return kind != null && !logged.contains(kind);
+    if (kind == null || isAnonymousPlayablePanKind(kind)) return false;
+    return !logged.contains(kind);
   }
 
   @override

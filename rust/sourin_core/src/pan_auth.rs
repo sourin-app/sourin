@@ -57,6 +57,7 @@ const ALL_PAN_KINDS: &[PanKind] = &[
     PanKind::Tianyi,
     PanKind::Guangya,
     PanKind::Xunlei,
+    PanKind::Caiyun,
 ];
 
 /// 钥匙串服务名（与 `proxy.rs` 的服务名并列，互不干扰）
@@ -169,6 +170,7 @@ fn kind_from_code(code: &str) -> Option<PanKind> {
         //    门禁：`pan_auth::tests::every_code_roundtrips_through_decode`）
         "guangya" => Some(PanKind::Guangya),
         "xunlei" => Some(PanKind::Xunlei),
+        "caiyun" | "139" | "yidong" | "mobile" => Some(PanKind::Caiyun),
         _ => None,
     }
 }
@@ -546,6 +548,7 @@ mod tests {
             PanKind::Tianyi,
             PanKind::Guangya,
             PanKind::Xunlei,
+            PanKind::Caiyun,
         ];
         for k in all {
             let c = cred(k, "k=v", None);
@@ -590,6 +593,9 @@ mod tests {
             PanKind::Pan123,
             PanKind::Pan115,
             PanKind::Tianyi,
+            PanKind::Guangya,
+            PanKind::Xunlei,
+            PanKind::Caiyun,
         ]
         .iter()
         .map(|k| format!("pan/{}", k.code()))

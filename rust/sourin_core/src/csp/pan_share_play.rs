@@ -131,7 +131,7 @@ pub fn share_page_play(url: &str, ua: &str) -> Option<super::CspPlay> {
             return None;
         }
         let share = crate::pan::parse_share(parsed.as_str());
-        if !matches!(share.kind, PanKind::Baidu | PanKind::Xunlei | PanKind::Aliyun)
+        if !matches!(share.kind, PanKind::Baidu | PanKind::Xunlei | PanKind::Aliyun | PanKind::Caiyun)
             || share.share_id.is_empty()
             || !share.share_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
             || share.pwd_in_url.as_deref().is_some_and(|pwd| pwd.chars().any(char::is_control)) {
@@ -228,8 +228,10 @@ mod tests {
         // 百度候选只用于宿主检查/解析，不宣称本层已经返回媒体。
         assert!(share_page_play("https://pan.baidu.com/s/1iLOQ464Uz5Q3MYQ3Qu0y9w?pwd=wogg", ua).unwrap().label.unwrap().contains("宿主检查解析"));
         assert!(share_page_play("https://pan.baidu.com/s/1yCHnLlsJLd_yyoaZjvRSEg?pwd=vp3x", ua).is_some());
-        // 139（yidong_4k 真 resUrl 形态）⇒ None
-        assert!(share_page_play("https://yun.139.com/shareweb/#/w/i/2yA8x3HAXdV06", ua).is_none());
+        // 139（yidong_4k 真 resUrl 形态）⇒ 待宿主检查解析
+        let caiyun = share_page_play("https://yun.139.com/shareweb/#/w/i/2yA8x3HAXdV06", ua)
+            .expect("移动云盘分享页应生成中间候选");
+        assert!(caiyun.label.as_deref().unwrap_or("").contains("宿主检查解析"));
         // 直链媒体不是分享页 ⇒ None
         assert!(share_page_play("https://cdn.example/vod/a.m3u8", ua).is_none());
     }

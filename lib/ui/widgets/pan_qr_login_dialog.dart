@@ -20,6 +20,7 @@ String? panKindOfProvider(String providerId) => switch (providerId) {
   'csp-pan-guangya' => 'guangya',
   'csp-pan-share' || 'csp-pan-uc' => 'uc',
   'csp-pan-quark' => 'quark',
+  'csp-yidong4k' => 'caiyun',
   _ => null,
 };
 
@@ -33,6 +34,7 @@ String panKindDisplay(String kind) => switch (kind) {
   'tianyi' => '天翼云盘',
   'guangya' => '光鸭云盘',
   'xunlei' => '迅雷云盘',
+  'caiyun' => '移动云盘',
   _ => kind,
 };
 

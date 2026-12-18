@@ -490,12 +490,8 @@ impl CspSite for Yidong4K {
                 label: Some("直链".to_string()),
             }]);
         }
-        if lower.contains("yun.139.com") {
-            return Err(
-                "这条是「移动云盘（139）分享页」：本机没有接入网盘转发服务，取不到直链，\
-                 所以现在播不了（浏览/搜索/详情都正常，只有这一步要账号）"
-                    .to_string(),
-            );
+        if let Some(p) = crate::csp::pan_share_play::share_page_play(raw, UA) {
+            return Ok(vec![p]);
         }
         Err(format!("这条链接不是已知网盘分享页，也不是直链媒体：{raw}"))
     }
@@ -648,15 +644,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pan_share_is_refused_honestly() {
+    async fn pan_share_yields_host_candidate() {
         let s = Yidong4K::new();
-        let e = s
+        let plays = s
             .play("", "https://yun.139.com/shareweb/#/w/i/2yA8x3HAXdV06", "")
             .await
-            .expect_err("★ 分享页不是播放地址，必须 Err");
-        assert!(e.contains("移动云盘"), "要点名哪家盘：{e}");
-        assert!(e.contains("转发服务"), "要说清缺什么：{e}");
-        assert!(!e.contains("尚未实现"), "类实现了，不许混用文案：{e}");
+            .expect("移动云盘分享页应交给宿主检查解析");
+        assert_eq!(plays.len(), 1);
+        assert_eq!(plays[0].url, "https://yun.139.com/shareweb/#/w/i/2yA8x3HAXdV06");
+        let label = plays[0].label.as_deref().unwrap_or("");
+        assert!(label.contains("宿主检查解析") && label.contains("移动云盘"), "{label}");
     }
 
     #[tokio::test]
@@ -738,13 +735,13 @@ mod tests {
             d.episodes[0].id
         );
 
-        // ④ play：分享页必须**如实拒绝**（不伪造直链）
-        let e = s
+        // ④ play：分享页交给宿主检查解析
+        let plays = s
             .play("移动云盘", &d.episodes[0].id, "")
             .await
-            .expect_err("★ 分享页不该被当播放地址");
-        println!("Yidong4K.play(分享页) → Err: {e}");
-        assert!(e.contains("移动云盘") || e.contains("网盘"), "{e}");
+            .expect("分享页应返回待宿主检查解析的中间候选");
+        println!("Yidong4K.play(分享页) → Ok: {:?}", plays[0].label);
+        assert!(plays[0].label.as_deref().unwrap_or("").contains("宿主检查解析"));
 
         // ⑤ 搜索
         let r = s.search("爱情", 1, "").await.expect("live search 必须成功");

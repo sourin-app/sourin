@@ -57,7 +57,7 @@ CapturedCookie ck(String domain, String name, String value) =>
 void main() {
   group('A. 115 网页登录已撤（撤 ≠ 消失，必须给替代路径）', () {
     test('A1 115 不再有网页登录配置（三家名单）', () {
-      for (final kind in ['quark', 'uc', 'baidu']) {
+      for (final kind in ['quark', 'uc', 'baidu', 'caiyun']) {
         expect(PanWebLoginSpec.of(kind), isNotNull, reason: '$kind 仍应可用');
       }
       // ★★ 注入证红：把 115 的配置加回去 ⇒ 本条必须红
@@ -84,7 +84,7 @@ void main() {
 
     test('A3 只有 115 标记为已撤；三家不许被误伤', () {
       expect(PanWebLoginSpec.panWebLoginRetired('115'), isTrue);
-      for (final kind in ['quark', 'uc', 'baidu']) {
+      for (final kind in ['quark', 'uc', 'baidu', 'caiyun']) {
         expect(PanWebLoginSpec.panWebLoginRetired(kind), isFalse,
             reason: '★ $kind 仍能网页登录，不许被标成已撤');
         expect(PanWebLoginSpec.panWebLoginUnsupportedReason(kind), isNull);
@@ -330,7 +330,7 @@ void main() {
           File('lib/ui/settings/pan_settings_page.dart').readAsStringSync();
       expect(src.contains('static const Set<String> _webLoginKinds'), isFalse);
       expect(src.contains('PanWebLoginSpec.of(a.kind)'), isTrue);
-      expect(PanWebLoginSpec.all.keys.toSet(), {'quark', 'uc', 'baidu'});
+      expect(PanWebLoginSpec.all.keys.toSet(), {'quark', 'uc', 'baidu', 'caiyun'});
       expect(PanWebLoginSpec.of('115'), isNull);
       // 115 行的替代路径：必须引用那句原因（一处写、处处用）
       expect(

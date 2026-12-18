@@ -129,7 +129,13 @@ const Map<String, String> _kPanShareHostKinds = <String, String>{
   'xunlei.com': 'xunlei',
   'mypikpak.com': 'pikpak',
   'yun.139.com': 'caiyun',
+  'caiyun.139.com': 'caiyun',
 };
+
+const Set<String> kAnonymousPlayablePanKinds = <String>{'caiyun'};
+
+bool isAnonymousPlayablePanKind(String? kind) =>
+    kind != null && kAnonymousPlayablePanKinds.contains(kind);
 
 final RegExp _kImportedPanProviderRegex =
     RegExp(r'^csp-([a-z0-9_]+)-[0-9a-f]{8}(?:-[1-9][0-9]*)?$');
@@ -831,6 +837,7 @@ class DoubanAutoPlayResolver {
           (sim >= bestSim - 0.01 && entry.watchedAt > bestByTitle.watchedAt)) {
         bestByTitle = entry;
         bestSim = sim;
+    if (isAnonymousPlayablePanKind(kind)) return false;
       }
     }
     return bestByTitle;

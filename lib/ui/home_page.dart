@@ -3107,7 +3107,8 @@ class HomePageState extends State<HomePage> {
     final manifest =
         _enabled.where((p) => p.id == effectiveProvider).firstOrNull;
     final isCatalog =
-        isBuiltinDoubanProviderId(effectiveProvider) ||
+        isDoubanProviderId(effectiveProvider) ||
+        isDoubanCatalogProvider(manifest) ||
         (manifest != null && isCatalogOnlyProvider(manifest));
     if (widget.onPickSourceAndPlay != null) {
       final preferProvider = isCatalog ? null : effectiveProvider;

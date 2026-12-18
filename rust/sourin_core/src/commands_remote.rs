@@ -179,10 +179,10 @@ pub fn remote_status(hub: &crate::remote::RemoteHub) -> serde_json::Value {
 /// ```
 /// 探测可用端口：`auto_fallback = false` 时仅尝试指定端口；
 /// `auto_fallback = true` 时遇到 `AddrInUse` 顺延探测 `port..=port+10`，用于同机多实例避让。
-pub async fn probe_remote_port(
+async fn bind_remote_port(
     preferred_port: u16,
     auto_fallback: bool,
-) -> Result<u16, (u16, std::io::Error)> {
+) -> Result<(u16, tokio::net::TcpListener), (u16, std::io::Error)> {
     let max_offset: u16 = if auto_fallback { 10 } else { 0 };
     let mut last_err: Option<(u16, std::io::Error)> = None;
     for offset in 0..=max_offset {
@@ -194,9 +194,8 @@ pub async fn probe_remote_port(
         }
         let addr = crate::remote::bind_addr(candidate);
         match tokio::net::TcpListener::bind(addr).await {
-            Ok(probe) => {
-                drop(probe);
-                return Ok(candidate);
+            Ok(listener) => {
+                return Ok((candidate, listener));
             }
             Err(e) => {
                 let is_in_use = e.kind() == std::io::ErrorKind::AddrInUse;
@@ -213,6 +212,18 @@ pub async fn probe_remote_port(
             std::io::Error::new(std::io::ErrorKind::AddrInUse, "无可用监听端口"),
         )
     }))
+}
+
+pub async fn probe_remote_port(
+    preferred_port: u16,
+    auto_fallback: bool,
+) -> Result<u16, (u16, std::io::Error)> {
+    bind_remote_port(preferred_port, auto_fallback)
+        .await
+        .map(|(port, listener)| {
+            drop(listener);
+            port
+        })
 }
 
 pub async fn spawn_remote_server(
@@ -234,7 +245,7 @@ pub async fn spawn_remote_server_with_options(
         return Ok(hub.port());
     }
 
-    let bound_port = probe_remote_port(port, auto_fallback_port)
+    let (bound_port, listener) = bind_remote_port(port, auto_fallback_port)
         .await
         .map_err(|(failed_port, e)| {
         /*
@@ -275,10 +286,10 @@ pub async fn spawn_remote_server_with_options(
     hub.set_port(bound_port);
     hub.set_running(true);
 
-    // 后台跑服务；退出时把 running 置回 false
+    // 直接把已绑定的 listener 交给 server，避免探测后释放再重绑的端口竞态
     let h = hub.clone();
     tokio::spawn(async move {
-        if let Err(e) = crate::remote::server::serve(h.clone(), bound_port).await {
+        if let Err(e) = crate::remote::server::serve_with_listener(h.clone(), listener, bound_port).await {
             log::error!("遥控服务结束: {e}");
         }
         h.set_running(false);

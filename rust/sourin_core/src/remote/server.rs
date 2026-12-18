@@ -61,13 +61,23 @@ const PAGE: &str = include_str!("page.html");
 ///    所以调用方（`request_shutdown`）是**轮询端口是否可绑**，
 ///    而不是死等这个 future —— 只要 listener 释放了就算成功。
 pub async fn serve(hub: Arc<RemoteHub>, port: u16) -> Result<(), String> {
-    let shutdown_rx = hub.resubscribe_shutdown();
-    let app = build_router(hub.clone());
-
     let addr = super::bind_addr(port);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| format!("无法监听 {addr}：{e}"))?;
+    serve_with_listener(hub, listener, port).await
+}
+
+pub async fn serve_with_listener(
+    hub: Arc<RemoteHub>,
+    listener: tokio::net::TcpListener,
+    port: u16,
+) -> Result<(), String> {
+    let shutdown_rx = hub.resubscribe_shutdown();
+    let app = build_router(hub.clone());
+    let addr = listener
+        .local_addr()
+        .unwrap_or_else(|_| super::bind_addr(port));
 
     log::info!("遥控服务已启动: http://{addr}/");
 

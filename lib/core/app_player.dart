@@ -69,12 +69,25 @@ class AppPlayer extends Player {
   AppPlayer._(
     PlayerConfiguration configuration,
     FutureOr<void> Function()? beforeDispose,
+  ) : this._withPlatform(
+        configuration,
+        beforeDispose,
+        implementation.createAppPlayerPlatform(configuration),
+      );
+
+  AppPlayer._withPlatform(
+    PlayerConfiguration configuration,
+    FutureOr<void> Function()? beforeDispose,
+    PlatformPlayer? customPlatform,
   ) : super(
         configuration: configuration,
-        platformPlayer: implementation.createAppPlayerPlatform(configuration),
+        platformPlayer: customPlatform,
       ) {
     lifecycle.register(this, () async {
       await beforeDispose?.call();
+      if (customPlatform == null && !lifecycle.isClosing) {
+        await Future<void>(() {});
+      }
       await super.dispose();
     });
   }

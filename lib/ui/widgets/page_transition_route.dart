@@ -155,6 +155,19 @@ class SourinPageTransitionsBuilder extends ZoomPageTransitionsBuilder {
      *      空壳断言）。
      */
     if (style == PageTransitionStyle.zoom) {
+      if (!route.allowSnapshotting || routeHasLiveTexture(route)) {
+        return ZoomPageTransitionsBuilder(
+          allowSnapshotting: false,
+          allowEnterRouteSnapshotting: false,
+          backgroundColor: backgroundColor,
+        ).buildTransitions<T>(
+          route,
+          context,
+          animation,
+          secondaryAnimation,
+          child,
+        );
+      }
       return super.buildTransitions<T>(
         route,
         context,
@@ -165,9 +178,6 @@ class SourinPageTransitionsBuilder extends ZoomPageTransitionsBuilder {
     }
 
     final curve = MotionPrefs.curve(context, Motion.easeOut);
-    final retainPaint =
-        style == PageTransitionStyle.fade &&
-        Theme.of(context).platform == TargetPlatform.windows;
 
     // ① 新页：按用户选的风格入场
     final entering = PageTransition.apply(
@@ -177,9 +187,9 @@ class SourinPageTransitionsBuilder extends ZoomPageTransitionsBuilder {
       child: debugDisableExitSnapshot
           ? child
           : _ExitSnapshot(
+              route: route,
               animation: secondaryAnimation,
               primaryAnimation: animation,
-              retainPaint: retainPaint,
               child: child,
             ),
       style: style,
@@ -320,17 +330,82 @@ bool debugDisableExitSnapshot = false;
 ///
 /// ⚠️ `widget.animation` 只用于「过渡结束后让快照失效」这一件事 ——
 ///    不用它驱动任何视觉（缩放/淡出仍在外面那两层做）。
+final Expando<bool> _liveTextureRoutes = Expando<bool>('routeLiveTexture');
+
+/// 查询某个路由是否已挂载原生视频纹理（`TextureLayer`）。
+///
+/// Flutter 的 `TextureLayer` 未重写 `supportsRasterization()`（返回 true），
+/// 若对其开启 `SnapshotWidget` 离屏光栅快照，退场首帧会在 UI 线程同步执行
+/// `OffsetLayer.toImageSync()` 回读整屏硬件解码纹理，造成明显卡顿。
+bool routeHasLiveTexture(Route<dynamic> route) =>
+    _liveTextureRoutes[route] == true;
+
+/// 标记子树内含原生视频纹理：在路由退场期间禁用 `SnapshotWidget` 离屏 `toImageSync()`，
+/// 改用 `RepaintBoundary` 复用合成层完成过渡动画。
+class RouteLiveTextureBoundary extends StatefulWidget {
+  const RouteLiveTextureBoundary({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<RouteLiveTextureBoundary> createState() =>
+      _RouteLiveTextureBoundaryState();
+}
+
+class _RouteLiveTextureBoundaryState extends State<RouteLiveTextureBoundary> {
+  _ExitSnapshotState? _registeredHost;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != null) {
+      _liveTextureRoutes[route] = true;
+    }
+    final nextHost = _ExitSnapshotScope.maybeOf(context);
+    if (!identical(_registeredHost, nextHost)) {
+      _registeredHost?._unregisterLiveTexture();
+      _registeredHost = nextHost;
+      _registeredHost?._registerLiveTexture();
+    }
+  }
+
+  @override
+  void dispose() {
+    _registeredHost?._unregisterLiveTexture();
+    _registeredHost = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(child: widget.child);
+}
+
+class _ExitSnapshotScope extends InheritedWidget {
+  const _ExitSnapshotScope({required this.host, required super.child});
+
+  final _ExitSnapshotState host;
+
+  static _ExitSnapshotState? maybeOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<_ExitSnapshotScope>()
+      ?.host;
+
+  @override
+  bool updateShouldNotify(_ExitSnapshotScope oldWidget) =>
+      !identical(oldWidget.host, host);
+}
+
 class _ExitSnapshot extends StatefulWidget {
   const _ExitSnapshot({
+    required this.route,
     required this.animation,
     required this.primaryAnimation,
-    required this.retainPaint,
     required this.child,
   });
 
+  final PageRoute<dynamic> route;
   final Animation<double> animation;
   final Animation<double> primaryAnimation;
-  final bool retainPaint;
   final Widget child;
 
   @override
@@ -387,6 +462,24 @@ class _ExitSnapshotState extends State<_ExitSnapshot> {
   ///   （`t486` 的阳性对照抓出来的）。详见 `_onStatus` 里的说明。
   /// ```
   bool _snapshotting = false;
+  int _liveTextureCount = 0;
+
+  void _registerLiveTexture() {
+    _liveTextureCount++;
+    if (_snapshotting) {
+      _snapshotting = false;
+      _c.allowSnapshotting = false;
+    }
+  }
+
+  void _unregisterLiveTexture() {
+    if (_liveTextureCount > 0) _liveTextureCount--;
+  }
+
+  bool get _canSnapshot =>
+      widget.route.allowSnapshotting &&
+      _liveTextureCount == 0 &&
+      !routeHasLiveTexture(widget.route);
 
   @override
   void initState() {
@@ -415,7 +508,7 @@ class _ExitSnapshotState extends State<_ExitSnapshot> {
     // stay live; only exiting/covered content is cached inside the outer motion.
     final secondary = widget.animation.status;
     final flying =
-        !widget.retainPaint &&
+        _canSnapshot &&
         (secondary == AnimationStatus.forward ||
             secondary == AnimationStatus.reverse ||
             widget.primaryAnimation.status == AnimationStatus.reverse);
@@ -448,15 +541,14 @@ class _ExitSnapshotState extends State<_ExitSnapshot> {
 
   @override
   Widget build(BuildContext context) {
-    return SnapshotWidget(
-      controller: _c,
-      mode: SnapshotMode.permissive,
-      autoresize: true,
-      // Windows fade keeps the recorded paint layer. The compositor still
-      // animates it, without first copying the previous page to an image.
-      child: widget.retainPaint
-          ? RepaintBoundary(child: widget.child)
-          : widget.child,
+    return _ExitSnapshotScope(
+      host: this,
+      child: SnapshotWidget(
+        controller: _c,
+        mode: SnapshotMode.permissive,
+        autoresize: true,
+        child: widget.child,
+      ),
     );
   }
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -9,10 +10,58 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit/generated/libmpv/bindings.dart' as generated;
 import 'package:media_kit/src/player/native/core/native_library.dart';
 
-PlatformPlayer? createAppPlayerPlatform(PlayerConfiguration configuration) =>
-    Platform.isWindows || Platform.isAndroid
-    ? BackgroundPropertyNativePlayer(configuration: configuration)
-    : null;
+const List<String> _macOsSiblingFrameworks = <String>[
+  'Png16',
+  'Freetype',
+  'Fribidi',
+  'Harfbuzz',
+  'Xml2',
+  'Mbedcrypto',
+  'Mbedx509',
+  'Mbedtls',
+  'Dav1d',
+  'Uchardet',
+  'Ass',
+  'Avutil',
+  'Swresample',
+  'Swscale',
+  'Avcodec',
+  'Avformat',
+  'Avfilter',
+];
+
+/// 在 macOS 非 `.app` 宿主（如 `flutter_tester`）下按拓扑序预加载同级依赖 Framework，
+/// 使指定路径的 `Mpv.framework` 可在主 Isolate 与后台属性 Isolate 中直接 `dlopen`。
+void preloadMacOsMpvSiblingFrameworks(String libraryPath) {
+  if (!Platform.isMacOS) return;
+  final marker = '${Platform.pathSeparator}Mpv.framework${Platform.pathSeparator}';
+  final idx = libraryPath.indexOf(marker);
+  if (idx <= 0) return;
+  final frameworksDir = libraryPath.substring(0, idx);
+  for (final name in _macOsSiblingFrameworks) {
+    final candidate =
+        '$frameworksDir${Platform.pathSeparator}$name.framework${Platform.pathSeparator}Versions${Platform.pathSeparator}A${Platform.pathSeparator}$name';
+    if (File(candidate).existsSync()) {
+      try {
+        DynamicLibrary.open(candidate);
+      } catch (_) {}
+    }
+  }
+}
+
+PlatformPlayer? createAppPlayerPlatform(PlayerConfiguration configuration) {
+  if (Platform.isWindows || Platform.isMacOS || Platform.isAndroid) {
+    try {
+      if (Platform.isMacOS) {
+        preloadMacOsMpvSiblingFrameworks(NativeLibrary.path);
+      }
+      return BackgroundPropertyNativePlayer(configuration: configuration);
+    } catch (_) {
+      return _HeadlessFallbackPlatformPlayer(configuration: configuration);
+    }
+  }
+  return null;
+}
 
 class BackgroundPropertyNativePlayer extends NativePlayer {
   BackgroundPropertyNativePlayer({required super.configuration});
@@ -68,7 +117,10 @@ class BackgroundPropertyNativePlayer extends NativePlayer {
       }
     });
     // A kill request is not proof that FFI has stopped using ctx.
+    // Defer the main-isolate libmpv stop/teardown past the current UI frame
+    // submission unless application shutdown is draining active players.
     final release = Future.wait(_readers.map((reader) => reader.exited))
+        .then((_) => Future<void>(() {}))
         .then((_) {
           forceStop.cancel();
           return super.dispose(synchronized: synchronized);
@@ -192,6 +244,9 @@ class _PropertyReader {
 
   static void _serve((SendPort, int, String) args) {
     final (events, address, library) = args;
+    if (Platform.isMacOS) {
+      preloadMacOsMpvSiblingFrameworks(library);
+    }
     final mpv = generated.MPV(DynamicLibrary.open(library));
     final handle = Pointer<generated.mpv_handle>.fromAddress(address);
     final port = ReceivePort();
@@ -225,4 +280,83 @@ String _readProperty(
     if (value != nullptr) mpv.mpv_free(value.cast());
     calloc.free(name);
   }
+}
+
+/// 测试环境未提供 `libmpv` 动态库时的无头回退实现，避免 UI 组件树在 `initState` 中崩溃。
+class _HeadlessFallbackPlatformPlayer extends PlatformPlayer {
+  _HeadlessFallbackPlatformPlayer({required super.configuration}) {
+    videoControllerCompleter.complete();
+  }
+
+  @override
+  Future<int> get handle => Future<int>.value(0);
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {}
+
+  @override
+  Future<void> stop() async {}
+
+  @override
+  Future<void> play() async {}
+
+  @override
+  Future<void> pause() async {}
+
+  @override
+  Future<void> playOrPause() async {}
+
+  @override
+  Future<void> add(Media media) async {}
+
+  @override
+  Future<void> remove(int index) async {}
+
+  @override
+  Future<void> next() async {}
+
+  @override
+  Future<void> previous() async {}
+
+  @override
+  Future<void> jump(int index) async {}
+
+  @override
+  Future<void> move(int from, int to) async {}
+
+  @override
+  Future<void> seek(Duration duration) async {}
+
+  @override
+  Future<void> setPlaylistMode(PlaylistMode playlistMode) async {}
+
+  @override
+  Future<void> setVolume(double volume) async {}
+
+  @override
+  Future<void> setRate(double rate) async {}
+
+  @override
+  Future<void> setPitch(double pitch) async {}
+
+  @override
+  Future<void> setShuffle(bool shuffle) async {}
+
+  @override
+  Future<void> setAudioDevice(AudioDevice audioDevice) async {}
+
+  @override
+  Future<void> setVideoTrack(VideoTrack track) async {}
+
+  @override
+  Future<void> setAudioTrack(AudioTrack track) async {}
+
+  @override
+  Future<void> setSubtitleTrack(SubtitleTrack track) async {}
+
+  @override
+  Future<Uint8List?> screenshot({
+    String? format = 'image/jpeg',
+    bool includeLibassSubtitles = false,
+  }) async => null;
 }

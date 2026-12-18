@@ -504,6 +504,8 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
     }
     s.onFullscreenChanged = (full) {
       if (!mounted) return;
+      if (!full && _isRouteExiting) return;
+      if (_explicitFullscreen == full) return;
       debugPrint('[MEDIA] 播放器通知：全屏=$full '
           '⇒ ${full ? "收起详情区（只剩视频）" : "恢复合并页"}');
       /*
@@ -636,8 +638,17 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
     if (mounted) setState(() {});
   }
 
+  bool get _isRouteExiting {
+    if (!mounted) return true;
+    final route = ModalRoute.of(context);
+    return route != null &&
+        (!route.isCurrent ||
+            route.animation?.status == AnimationStatus.reverse);
+  }
+
   @override
   void onWindowLeaveFullScreen() {
+    if (_isRouteExiting) return;
     debugPrint('[MEDIA] 收到 leave-full-screen 事件（Windows 无边框下通常不会来）');
     if (mounted) setState(() {});
   }

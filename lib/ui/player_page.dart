@@ -177,6 +177,7 @@ import 'subtitle/subtitle_panel.dart';
 import 'tokens.dart';
 import 'widgets/app_loading.dart';
 import 'widgets/app_toast.dart';
+import 'widgets/page_transition_route.dart' show RouteLiveTextureBoundary;
 import 'widgets/bili_import_dialog.dart';
 import 'widgets/danmaku_info_panel.dart';
 import 'widgets/danmaku_overlay.dart';
@@ -1497,265 +1498,6 @@ class PlayerPage extends StatefulWidget {
 ///    （我第一版塞进了 State 类内部，编译报
 ///     `Enums can't be declared inside classes`）。
 enum _LongPressKind { rewind, rateBoost }
-
-enum _VideoDrag { seek, brightness, volume, zoom }
-
-class _TouchVideoScaleRecognizer extends ScaleGestureRecognizer {
-  void claim() => resolve(GestureDisposition.accepted);
-
-  @override
-  void handleEvent(PointerEvent event) {
-    super.handleEvent(event);
-    // 短距离捏合可能达不到默认缩放阈值，第二指按下即排除单击和双击。
-    if (event is PointerDownEvent && pointerCount >= 2) claim();
-  }
-}
-
-class TouchVideoGestures extends StatefulWidget {
-  const TouchVideoGestures({
-    super.key,
-    required this.enabled,
-    required this.canSeek,
-    required this.longPressEnabled,
-    required this.volume,
-    required this.zoom,
-    required this.onSeek,
-    required this.onVolume,
-    required this.onZoom,
-    required this.onLongPressStart,
-    required this.onLongPressEnd,
-    required this.onMultiTouchStart,
-    required this.child,
-  });
-
-  final bool enabled;
-  final bool canSeek;
-  final bool longPressEnabled;
-  final double volume;
-  final double zoom;
-  final ValueChanged<int> onSeek;
-  final ValueChanged<double> onVolume;
-  final void Function(double, {required bool save}) onZoom;
-  final ValueChanged<Offset> onLongPressStart;
-  final VoidCallback onLongPressEnd;
-  final VoidCallback onMultiTouchStart;
-  final Widget child;
-
-  @override
-  State<TouchVideoGestures> createState() => _TouchVideoGesturesState();
-}
-
-class _TouchVideoGesturesState extends State<TouchVideoGestures> {
-  _TouchVideoScaleRecognizer? _recognizer;
-  _VideoDrag? _mode;
-  Offset _origin = Offset.zero;
-  final _activePointers = <int>{};
-  bool _cancelled = false;
-  double _brightness = 100;
-  double _startBrightness = 100;
-  double _startVolume = 0;
-  double _startZoom = 100;
-  int? _preview;
-  Timer? _longPressTimer;
-  bool _longPressStarted = false;
-
-  @override
-  void didUpdateWidget(TouchVideoGestures oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!widget.enabled) {
-      _cancelled = true;
-      _preview = null;
-      _recognizer = null;
-    }
-    if (!widget.enabled || !widget.longPressEnabled) {
-      _longPressTimer?.cancel();
-      if (_longPressStarted) {
-        _cancelled = true;
-        _longPressStarted = false;
-        // The parent restores the rate and refreshes its overlay.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) widget.onLongPressEnd();
-        });
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _longPressTimer?.cancel();
-    super.dispose();
-  }
-
-  void _update(ScaleUpdateDetails event) {
-    if (_cancelled || !widget.enabled || _longPressStarted) return;
-    final size = context.size!;
-    if (size.isEmpty) return;
-    final delta = event.localFocalPoint - _origin;
-    if (_mode == _VideoDrag.zoom && event.pointerCount < 2) return;
-    _mode ??= delta.dx.abs() >= delta.dy.abs()
-        ? _VideoDrag.seek
-        : _origin.dx < size.width / 2
-            ? _VideoDrag.brightness
-            : _VideoDrag.volume;
-    final vertical = -100 * delta.dy / size.height;
-    final next = switch (_mode!) {
-      _VideoDrag.seek => widget.canSeek
-          ? (delta.dx / size.width * PlayerGestures.doubleTapSeconds * 10).round()
-          : null,
-      _VideoDrag.brightness => (_startBrightness + vertical).clamp(10, 100).round(),
-      _VideoDrag.volume => (_startVolume + vertical).clamp(0, 100).round(),
-      _VideoDrag.zoom => (_startZoom * event.scale).clamp(50, 200).round(),
-    };
-    if (next == null || next == _preview) return;
-    setState(() {
-      _preview = next;
-      if (_mode == _VideoDrag.brightness) _brightness = next.toDouble();
-    });
-    if (_mode == _VideoDrag.zoom) widget.onZoom(next.toDouble(), save: false);
-  }
-
-  void _end(ScaleEndDetails event) {
-    // Flutter 在指针数变化时结束上一段手势，双指操作不能提交单指跳转。
-    final mode = _mode;
-    if (mode == _VideoDrag.zoom && event.pointerCount >= 2) return;
-    final value = _preview;
-    if (value == null) return;
-    setState(() => _preview = null);
-    if (_cancelled || !widget.enabled) return;
-    if (mode == _VideoDrag.zoom) {
-      widget.onZoom(value.toDouble(), save: true);
-    } else if (event.pointerCount == 0) {
-      if (mode == _VideoDrag.seek && widget.canSeek && value != 0) {
-        widget.onSeek(value);
-      } else if (mode == _VideoDrag.volume && value != _startVolume.round()) {
-        widget.onVolume(value.toDouble());
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final value = _preview;
-    return Listener(
-      onPointerDown: (event) {
-        if (!_activePointers.add(event.pointer)) return;
-        if (_activePointers.length > 1) {
-          _longPressTimer?.cancel();
-          if (_activePointers.length == 2 && !_cancelled && widget.enabled) {
-            _mode = _VideoDrag.zoom;
-            if (_preview != null) setState(() => _preview = null);
-            _startZoom = widget.zoom;
-            widget.onMultiTouchStart();
-            _longPressStarted = false;
-          }
-          return;
-        }
-        _cancelled = !widget.enabled;
-        _origin = event.localPosition;
-        _mode = null;
-        _startVolume = widget.volume;
-        _startBrightness = _brightness;
-        _longPressStarted = false;
-        if (widget.enabled && widget.longPressEnabled) {
-          final position = event.localPosition;
-          _longPressTimer = Timer(kLongPressTimeout, () {
-            if (!mounted || !widget.enabled || !widget.longPressEnabled ||
-                _cancelled || _activePointers.length != 1 || _mode != null ||
-                _recognizer == null) {
-              return;
-            }
-            _longPressStarted = true;
-            _recognizer?.claim();
-            widget.onLongPressStart(position);
-          });
-        }
-      },
-      onPointerMove: (event) {
-        if (_activePointers.length == 1 && !_longPressStarted &&
-            (event.localPosition - _origin).distance > kTouchSlop) {
-          _longPressTimer?.cancel();
-        }
-      },
-      onPointerUp: (event) {
-        if (!_activePointers.remove(event.pointer)) return;
-        if (_activePointers.isEmpty) {
-          _longPressTimer?.cancel();
-          if (_longPressStarted) widget.onLongPressEnd();
-          _longPressStarted = false;
-        }
-      },
-      onPointerCancel: (event) {
-        if (!_activePointers.remove(event.pointer)) return;
-        _cancelled = true;
-        _longPressTimer?.cancel();
-        if (_longPressStarted) widget.onLongPressEnd();
-        _longPressStarted = false;
-      },
-      child: RawGestureDetector(
-        behavior: HitTestBehavior.opaque,
-        gestures: {
-          if (widget.enabled)
-            _TouchVideoScaleRecognizer:
-                GestureRecognizerFactoryWithHandlers<_TouchVideoScaleRecognizer>(
-              _TouchVideoScaleRecognizer.new,
-              (recognizer) {
-                _recognizer = recognizer
-                  ..gestureSettings = MediaQuery.maybeGestureSettingsOf(context)
-                  ..onUpdate = _update
-                  ..onEnd = _end;
-              },
-            ),
-        },
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            widget.child,
-            if (_brightness < 100)
-              ColoredBox(color: Colors.black.withValues(alpha: 1 - _brightness / 100)),
-            if (value != null)
-              Center(
-                child: _TipBubble(text: switch (_mode!) {
-                  _VideoDrag.seek => value >= 0 ? '快进 ${value}s' : '快退 ${-value}s',
-                  _VideoDrag.brightness => '亮度 $value%',
-                  _VideoDrag.volume => '音量 $value%',
-                  _VideoDrag.zoom => '缩放 $value%',
-                }),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class TouchPlayerDoubleTap {
-  double? _fraction;
-
-  void down(Offset local, double width) {
-    _fraction = width > 0 ? local.dx / width : null;
-  }
-
-  void cancel() => _fraction = null;
-
-  void confirm({
-    required VoidCallback toggle,
-    required ValueChanged<int> seek,
-  }) {
-    final fraction = _fraction;
-    cancel();
-    if (fraction == null) return;
-    if (!PlayerGestures.doubleTapEnabled ||
-        (fraction >= 1 / 3 && fraction < 2 / 3)) {
-      if (PlayerGestures.touchPauseGesture == TouchPauseGesture.doubleTap) {
-        toggle();
-      }
-      return;
-    }
-    seek(
-      PlayerGestures.doubleTapStep(forward: fraction >= 2 / 3).inSeconds,
-    );
-  }
-}
 
 /// 四个方向键 —— `_onKey` 里判断"要不要让给选集面板"用
 ///
@@ -3757,6 +3499,9 @@ class _PlayerPageState extends State<PlayerPage>
   /// 把详情页也弹掉。可达路径是「**按住** Esc / 返回键」（系统 ~30ms 重复派发）。
   /// 详见 `_exitPlayer` 开头那段注释。
   bool _exiting = false;
+  bool _fullscreenLayoutFrozenOnExit = false;
+  bool _windowFullscreenRestoredOnExit = false;
+  final ValueNotifier<bool> _exitFreezeLive = ValueNotifier<bool>(false);
 
   /// ★ 画中画状态
   ///
@@ -4686,6 +4431,10 @@ class _PlayerPageState extends State<PlayerPage>
           area: DanmakuConfig.area,
         ),
       );
+  late final Listenable _danmakuOverlayLive = Listenable.merge(<Listenable>[
+    _danmakuQuickLive,
+    _exitFreezeLive,
+  ]);
 
   /*
    * ══════════════════════════════════════════════════════════════════
@@ -5688,6 +5437,7 @@ class _PlayerPageState extends State<PlayerPage>
     );
     _playerInitialized = true;
     _controller = VideoController(_player);
+    _controller.platform.future.ignore();
 
     /*
      * ★ 连播策略 / 音量倍速偏好 —— 必须在起播**之前**读出来
@@ -7270,7 +7020,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// ⚠️ 边界契约：只更新时长状态 + 写线路时长缓存；**不许**在这里做
   /// 选线/重解析/跳集（见订阅处的边界注释与对应门禁）。
   void _onDurationTick(Duration d) {
-    if (!mounted || _earlyEndAttempt == _attempt.token) return;
+    if (!mounted || _exiting || _playClosed || _earlyEndAttempt == _attempt.token) return;
     if (_nativeOpenAttempt == _attempt.token) _nativeDuration = d;
     /*
      * ★★★ task-9（2026-10-30）：清单事实覆盖不可靠的 duration 读数
@@ -7330,7 +7080,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   void _bindPlayerStreams() {
     _player.stream.playing.listen((v) {
-      if (_playClosed || AppPlayer.lifecycle.isClosing) return;
+      if (_exiting || _playClosed || AppPlayer.lifecycle.isClosing) return;
       if (mounted) {
         setState(() => _playing = v);
         if (_attempt.hasFrame || _attemptPaused) {
@@ -7551,7 +7301,7 @@ class _PlayerPageState extends State<PlayerPage>
   // ```
 
   void _onBuffering(bool value) {
-    if (!mounted || _playClosed || AppPlayer.lifecycle.isClosing) return;
+    if (!mounted || _exiting || _playClosed || AppPlayer.lifecycle.isClosing) return;
     setState(() => _buffering = value);
     _attempt.buffering(_attempt.token, value, _attemptNow);
     _attemptView.value++;
@@ -8346,7 +8096,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// ⇒ seek / 续播 / 片头片尾判定 / 快退 读到的仍是**最新值**，
   ///   不存在"为了省重建而让状态变旧"的代价。
   void _onPositionTick(Duration p) {
-    if (!mounted || _playClosed || AppPlayer.lifecycle.isClosing ||
+    if (!mounted || _exiting || _playClosed || AppPlayer.lifecycle.isClosing ||
         _earlyEndAttempt == _attempt.token) return;
     if (_stoppedForSwitch && _nativeOpenAttempt != _attempt.token) return;
     // Before the replacement reaches native open, the clock still belongs to
@@ -16595,7 +16345,7 @@ class _PlayerPageState extends State<PlayerPage>
   ///
   /// ⚠️ 只读 —— 不得因为被读而改变任何状态。
   @override
-  bool get isFullscreen => _fullscreen;
+  bool get isFullscreen => _fullscreen || _fullscreenLayoutFrozenOnExit;
 
   /// ★★★ 全屏状态变化的回调（`MediaSession` 的实现，task-58）
   ///
@@ -19367,6 +19117,10 @@ class _PlayerPageState extends State<PlayerPage>
   Future<void> _toggleFullscreen({bool awaitOs = true}) async {
     _fullscreenCalls++;
     final next = !_fullscreen;
+    if (_exiting && !next) {
+      await _restoreWindowFullscreenOnExit(awaitOs: awaitOs);
+      return;
+    }
     setState(() => _fullscreen = next);
     // ★ N11：`_cursorIdleHidden` 的判据含 `_fullscreen` ⇒ 同步广播一次
     _pushCursorLive();
@@ -21477,6 +21231,7 @@ class _PlayerPageState extends State<PlayerPage>
     // 在任何暂停清理和路由返回之前捕获用户播放意图。
     // dispose 仅兜底；单次守卫防止退场阶段重复回传。
     _reportLivePlaybackExit();
+    _freezePlaybackForExit();
     /*
      * ★★★ task-8 ①（Owner 2026-10-09 第三批）：返回卡顿
      *
@@ -21597,6 +21352,67 @@ class _PlayerPageState extends State<PlayerPage>
   /// 把「标题栏退出深色态」推到**返回帧画完之后**（详见 `_exitPlayer` 里的长注释）。
   ///
   /// Dispose uses the same idempotent release during route replacement.
+  void _freezePlaybackForExit() {
+    _progressTimer?.cancel();
+    _progressTimer = null;
+    _bufferPoller?.stop();
+    _countdownTimer?.cancel();
+    _rewatchTimer?.cancel();
+    _hideTimer?.cancel();
+    _cursorIdleTimer?.cancel();
+    _rewindTimer?.cancel();
+    _pcArrowHoldTimer?.cancel();
+    _pcArrowHoldTimer = null;
+    _danmakuBadgeTimer?.cancel();
+    _tvSeekHudTimer?.cancel();
+    _tvBackExitTimer?.cancel();
+    _sheetGuardTimer?.cancel();
+    _sheetGuardTimer = null;
+    _prefetchYieldTimer?.cancel();
+    _prefetchYieldTimer = null;
+    _attemptTimer?.cancel();
+    _videoOutputToken++;
+    if (_playing) {
+      _playing = false;
+    }
+    if (!_exitFreezeLive.value) {
+      _exitFreezeLive.value = true;
+    }
+    if (_playerInitialized) {
+      unawaited(_player.pause().catchError((Object _) {}));
+    }
+  }
+
+  Future<void> _restoreWindowFullscreenOnExit({required bool awaitOs}) async {
+    if (_windowFullscreenRestoredOnExit) return;
+    _windowFullscreenRestoredOnExit = true;
+    if (_fullscreen) {
+      _fullscreenLayoutFrozenOnExit = true;
+      _fullscreen = false;
+    }
+    _pushCursorLive();
+    _titleBarSession.setFullscreen(false);
+    if (widget.isTouchOnly) {
+      final change = _applyTouchFullscreen(false);
+      if (awaitOs) {
+        await change;
+      } else {
+        unawaited(change);
+      }
+      return;
+    }
+    if (!Device.isDesktop) return;
+    try {
+      if (awaitOs) {
+        await windowManager.setFullScreen(false);
+      } else {
+        unawaited(
+          windowManager.setFullScreen(false).catchError((Object _) {}),
+        );
+      }
+    } catch (_) {}
+  }
+
   void _scheduleTitleBarDarkReset() {
     _titleBarSession.release();
   }
@@ -21629,7 +21445,7 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   void _onCacheSpeedObservation(double? bytesPerSecond) {
-    if (!mounted || _playClosed) return;
+    if (!mounted || _exiting || _playClosed) return;
     if (_cacheSpeedBytesPerSec == bytesPerSecond) return;
     setState(() => _cacheSpeedBytesPerSec = bytesPerSecond);
   }
@@ -21778,7 +21594,7 @@ class _PlayerPageState extends State<PlayerPage>
     double? statePercent,
     double? spanSec,
   ) {
-    if (!mounted || _playClosed) return;
+    if (!mounted || _exiting || _playClosed) return;
     _bufferStatePercent = statePercent;
     if (end == null) {
       // ★ 读不到就如实清空（不保留上一次的值 —— 那会变成"卡住不动"的假区间）
@@ -21852,9 +21668,9 @@ class _PlayerPageState extends State<PlayerPage>
     _attemptView.dispose();
     _hwdecToken++;
     _reportLivePlaybackExit();
-    // The same scoped cleanup runs once for navigation and application quit.
-    // This synchronous widget teardown never waits for the network; the app
-    // lifecycle retains the pending task until native callbacks may detach.
+    // The same scoped pan_cleanup_temp runs once for navigation and application
+    // quit. This synchronous widget teardown never waits for the network; the
+    // app lifecycle retains the pending task until native callbacks detach.
     unawaited(AppPlayer.lifecycle.dispose(_panCleanupOwner));
     /*
      * ★ 2026-10-08（Owner 第 9 条）：控制条动画控制器必须跟着本页销毁 ——
@@ -21946,6 +21762,7 @@ class _PlayerPageState extends State<PlayerPage>
     //   ⚠️ 无监听者需要摘（订阅它的 `ValueListenableBuilder` 在 dispose 前
     //     已随树拆掉，它自己会 removeListener）—— 直接 dispose 即可。
     _danmakuQuickLive.dispose();
+    _exitFreezeLive.dispose();
     /*
      * ★ 注销 early handler + 释放显式 FocusNode（task-42）
      *
@@ -22004,10 +21821,16 @@ class _PlayerPageState extends State<PlayerPage>
      * ⚠️ 这里是同步上下文，只能 fire-and-forget —— 所以它是兜底，
      *    不是主路径（主路径必须 await，否则会闪）。
      */
-    if (_fullscreen && widget.isTouchOnly) {
-      unawaited(_applyTouchFullscreen(false));
-    } else if (_fullscreen && Device.isDesktop) {
-      unawaited(windowManager.setFullScreen(false));
+    if (!_windowFullscreenRestoredOnExit && _fullscreen) {
+      _windowFullscreenRestoredOnExit = true;
+      _titleBarSession.setFullscreen(false);
+      if (widget.isTouchOnly) {
+        unawaited(_applyTouchFullscreen(false));
+      } else if (Device.isDesktop) {
+        unawaited(
+          windowManager.setFullScreen(false).catchError((Object _) {}),
+        );
+      }
     }
     /*
      * ★ 幂等地把标题栏置为可见（2026-09-24）
@@ -22510,23 +22333,26 @@ class _PlayerPageState extends State<PlayerPage>
                      * （context 里 `_danmakuSettings` 的这四个字段在拖动期间**不更新**
                      *  —— 见 `_pushDanmakuQuickLive`；真值只在 `live.value` 里。）
                      */
-                        child: ValueListenableBuilder<DanmakuQuickValues>(
-                          valueListenable: _danmakuQuickLive,
-                          builder: (context, qv, _) => DanmakuOverlay(
-                            aspect: _displayAspect,
-                            comments: _danmakuComments,
-                            position: _position,
-                            playing: _playing,
-                            rate: _rate,
-                            enabled: _danmakuEnabled,
-                            fontScale: qv.fontScale,
-                            opacity: qv.opacity,
-                            speed: qv.speed,
-                            area: qv.area,
-                            // ★ Owner 2026-10-11：拖动「显示区域」滑杆期间点亮引导遮罩
-                            areaGuide: _showDanmakuAreaGuide,
-                            badge: _danmakuBadge,
-                          ),
+                        child: ListenableBuilder(
+                          listenable: _danmakuOverlayLive,
+                          builder: (context, _) {
+                            final qv = _danmakuQuickLive.value;
+                            return DanmakuOverlay(
+                              aspect: _displayAspect,
+                              comments: _danmakuComments,
+                              position: _position,
+                              playing: _playing && !_exiting,
+                              rate: _rate,
+                              enabled: _danmakuEnabled,
+                              fontScale: qv.fontScale,
+                              opacity: qv.opacity,
+                              speed: qv.speed,
+                              area: qv.area,
+                              // ★ Owner 2026-10-11：拖动「显示区域」滑杆期间点亮引导遮罩
+                              areaGuide: _showDanmakuAreaGuide,
+                              badge: _danmakuBadge,
+                            );
+                          },
                         ),
                       ),
                     ),
@@ -24488,30 +24314,37 @@ class _PlayerPageState extends State<PlayerPage>
         ),
       ),
     );
-    return PopScope<bool>(
-      canPop:
-          !_recoverOnSystemBack &&
-          !(widget.isTouchOnly && _fullscreen) &&
-          !(_effectiveIsTv && !_exiting && _error == null),
-      onPopInvokedWithResult: (didPop, result) {
-        if (didPop) {
-          _reportLivePlaybackExit();
-        } else if (widget.isTouchOnly && _fullscreen) {
-          unawaited(_toggleFullscreen());
-        } else if (_recoverOnSystemBack) {
-          _onErrorBack();
-        } else if (_effectiveIsTv) {
-          _onKey(
-            _pageFocusNode,
-            const KeyDownEvent(
-              timeStamp: Duration.zero,
-              physicalKey: PhysicalKeyboardKey(0),
-              logicalKey: LogicalKeyboardKey.goBack,
-            ),
-          );
-        }
-      },
-      child: page,
+    return RouteLiveTextureBoundary(
+      child: PopScope<bool>(
+        canPop:
+            !_recoverOnSystemBack &&
+            !(widget.isTouchOnly && _fullscreen) &&
+            !(_effectiveIsTv && !_exiting && _error == null),
+        onPopInvokedWithResult: (didPop, result) {
+          if (didPop) {
+            _exiting = true;
+            _reportLivePlaybackExit();
+            _freezePlaybackForExit();
+            if (_fullscreen) {
+              unawaited(_restoreWindowFullscreenOnExit(awaitOs: false));
+            }
+          } else if (widget.isTouchOnly && _fullscreen) {
+            unawaited(_toggleFullscreen());
+          } else if (_recoverOnSystemBack) {
+            _onErrorBack();
+          } else if (_effectiveIsTv) {
+            _onKey(
+              _pageFocusNode,
+              const KeyDownEvent(
+                timeStamp: Duration.zero,
+                physicalKey: PhysicalKeyboardKey(0),
+                logicalKey: LogicalKeyboardKey.goBack,
+              ),
+            );
+          }
+        },
+        child: page,
+      ),
     );
   }
 }
@@ -24519,6 +24352,265 @@ class _PlayerPageState extends State<PlayerPage>
 // ═══════════════════════════════════════════════════════════════════════
 //  子组件
 // ═══════════════════════════════════════════════════════════════════════
+
+enum _VideoDrag { seek, brightness, volume, zoom }
+
+class _TouchVideoScaleRecognizer extends ScaleGestureRecognizer {
+  void claim() => resolve(GestureDisposition.accepted);
+
+  @override
+  void handleEvent(PointerEvent event) {
+    super.handleEvent(event);
+    // 短距离捏合可能达不到默认缩放阈值，第二指按下即排除单击和双击。
+    if (event is PointerDownEvent && pointerCount >= 2) claim();
+  }
+}
+
+class TouchVideoGestures extends StatefulWidget {
+  const TouchVideoGestures({
+    super.key,
+    required this.enabled,
+    required this.canSeek,
+    required this.longPressEnabled,
+    required this.volume,
+    required this.zoom,
+    required this.onSeek,
+    required this.onVolume,
+    required this.onZoom,
+    required this.onLongPressStart,
+    required this.onLongPressEnd,
+    required this.onMultiTouchStart,
+    required this.child,
+  });
+
+  final bool enabled;
+  final bool canSeek;
+  final bool longPressEnabled;
+  final double volume;
+  final double zoom;
+  final ValueChanged<int> onSeek;
+  final ValueChanged<double> onVolume;
+  final void Function(double, {required bool save}) onZoom;
+  final ValueChanged<Offset> onLongPressStart;
+  final VoidCallback onLongPressEnd;
+  final VoidCallback onMultiTouchStart;
+  final Widget child;
+
+  @override
+  State<TouchVideoGestures> createState() => _TouchVideoGesturesState();
+}
+
+class _TouchVideoGesturesState extends State<TouchVideoGestures> {
+  _TouchVideoScaleRecognizer? _recognizer;
+  _VideoDrag? _mode;
+  Offset _origin = Offset.zero;
+  final _activePointers = <int>{};
+  bool _cancelled = false;
+  double _brightness = 100;
+  double _startBrightness = 100;
+  double _startVolume = 0;
+  double _startZoom = 100;
+  int? _preview;
+  Timer? _longPressTimer;
+  bool _longPressStarted = false;
+
+  @override
+  void didUpdateWidget(TouchVideoGestures oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled) {
+      _cancelled = true;
+      _preview = null;
+      _recognizer = null;
+    }
+    if (!widget.enabled || !widget.longPressEnabled) {
+      _longPressTimer?.cancel();
+      if (_longPressStarted) {
+        _cancelled = true;
+        _longPressStarted = false;
+        // The parent restores the rate and refreshes its overlay.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) widget.onLongPressEnd();
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _longPressTimer?.cancel();
+    super.dispose();
+  }
+
+  void _update(ScaleUpdateDetails event) {
+    if (_cancelled || !widget.enabled || _longPressStarted) return;
+    final size = context.size!;
+    if (size.isEmpty) return;
+    final delta = event.localFocalPoint - _origin;
+    if (_mode == _VideoDrag.zoom && event.pointerCount < 2) return;
+    _mode ??= delta.dx.abs() >= delta.dy.abs()
+        ? _VideoDrag.seek
+        : _origin.dx < size.width / 2
+            ? _VideoDrag.brightness
+            : _VideoDrag.volume;
+    final vertical = -100 * delta.dy / size.height;
+    final next = switch (_mode!) {
+      _VideoDrag.seek => widget.canSeek
+          ? (delta.dx / size.width * PlayerGestures.doubleTapSeconds * 10).round()
+          : null,
+      _VideoDrag.brightness => (_startBrightness + vertical).clamp(10, 100).round(),
+      _VideoDrag.volume => (_startVolume + vertical).clamp(0, 100).round(),
+      _VideoDrag.zoom => (_startZoom * event.scale).clamp(50, 200).round(),
+    };
+    if (next == null || next == _preview) return;
+    setState(() {
+      _preview = next;
+      if (_mode == _VideoDrag.brightness) _brightness = next.toDouble();
+    });
+    if (_mode == _VideoDrag.zoom) widget.onZoom(next.toDouble(), save: false);
+  }
+
+  void _end(ScaleEndDetails event) {
+    // Flutter 在指针数变化时结束上一段手势，双指操作不能提交单指跳转。
+    final mode = _mode;
+    if (mode == _VideoDrag.zoom && event.pointerCount >= 2) return;
+    final value = _preview;
+    if (value == null) return;
+    setState(() => _preview = null);
+    if (_cancelled || !widget.enabled) return;
+    if (mode == _VideoDrag.zoom) {
+      widget.onZoom(value.toDouble(), save: true);
+    } else if (event.pointerCount == 0) {
+      if (mode == _VideoDrag.seek && widget.canSeek && value != 0) {
+        widget.onSeek(value);
+      } else if (mode == _VideoDrag.volume && value != _startVolume.round()) {
+        widget.onVolume(value.toDouble());
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final value = _preview;
+    return Listener(
+      onPointerDown: (event) {
+        if (!_activePointers.add(event.pointer)) return;
+        if (_activePointers.length > 1) {
+          _longPressTimer?.cancel();
+          if (_activePointers.length == 2 && !_cancelled && widget.enabled) {
+            _mode = _VideoDrag.zoom;
+            if (_preview != null) setState(() => _preview = null);
+            _startZoom = widget.zoom;
+            widget.onMultiTouchStart();
+            _longPressStarted = false;
+          }
+          return;
+        }
+        _cancelled = !widget.enabled;
+        _origin = event.localPosition;
+        _mode = null;
+        _startVolume = widget.volume;
+        _startBrightness = _brightness;
+        _longPressStarted = false;
+        if (widget.enabled && widget.longPressEnabled) {
+          final position = event.localPosition;
+          _longPressTimer = Timer(kLongPressTimeout, () {
+            if (!mounted || !widget.enabled || !widget.longPressEnabled ||
+                _cancelled || _activePointers.length != 1 || _mode != null ||
+                _recognizer == null) {
+              return;
+            }
+            _longPressStarted = true;
+            _recognizer?.claim();
+            widget.onLongPressStart(position);
+          });
+        }
+      },
+      onPointerMove: (event) {
+        if (_activePointers.length == 1 && !_longPressStarted &&
+            (event.localPosition - _origin).distance > kTouchSlop) {
+          _longPressTimer?.cancel();
+        }
+      },
+      onPointerUp: (event) {
+        if (!_activePointers.remove(event.pointer)) return;
+        if (_activePointers.isEmpty) {
+          _longPressTimer?.cancel();
+          if (_longPressStarted) widget.onLongPressEnd();
+          _longPressStarted = false;
+        }
+      },
+      onPointerCancel: (event) {
+        if (!_activePointers.remove(event.pointer)) return;
+        _cancelled = true;
+        _longPressTimer?.cancel();
+        if (_longPressStarted) widget.onLongPressEnd();
+        _longPressStarted = false;
+      },
+      child: RawGestureDetector(
+        behavior: HitTestBehavior.opaque,
+        gestures: {
+          if (widget.enabled)
+            _TouchVideoScaleRecognizer:
+                GestureRecognizerFactoryWithHandlers<_TouchVideoScaleRecognizer>(
+              _TouchVideoScaleRecognizer.new,
+              (recognizer) {
+                _recognizer = recognizer
+                  ..gestureSettings = MediaQuery.maybeGestureSettingsOf(context)
+                  ..onUpdate = _update
+                  ..onEnd = _end;
+              },
+            ),
+        },
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            widget.child,
+            if (_brightness < 100)
+              ColoredBox(color: Colors.black.withValues(alpha: 1 - _brightness / 100)),
+            if (value != null)
+              Center(
+                child: _TipBubble(text: switch (_mode!) {
+                  _VideoDrag.seek => value >= 0 ? '快进 ${value}s' : '快退 ${-value}s',
+                  _VideoDrag.brightness => '亮度 $value%',
+                  _VideoDrag.volume => '音量 $value%',
+                  _VideoDrag.zoom => '缩放 $value%',
+                }),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class TouchPlayerDoubleTap {
+  double? _fraction;
+
+  void down(Offset local, double width) {
+    _fraction = width > 0 ? local.dx / width : null;
+  }
+
+  void cancel() => _fraction = null;
+
+  void confirm({
+    required VoidCallback toggle,
+    required ValueChanged<int> seek,
+  }) {
+    final fraction = _fraction;
+    cancel();
+    if (fraction == null) return;
+    if (!PlayerGestures.doubleTapEnabled ||
+        (fraction >= 1 / 3 && fraction < 2 / 3)) {
+      if (PlayerGestures.touchPauseGesture == TouchPauseGesture.doubleTap) {
+        toggle();
+      }
+      return;
+    }
+    seek(
+      PlayerGestures.doubleTapStep(forward: fraction >= 2 / 3).inSeconds,
+    );
+  }
+}
 
 /// 光标态**局部重建**的鼠标区域（N11，2026-10-18）
 ///
@@ -27780,6 +27872,8 @@ const kProbeVideo = String.fromEnvironment('PROBE_VIDEO');
 int? debugPlayerDanmakuCount() => _livePlayerState?._danmakuComments.length;
 
 /// 当前弹幕开关状态
+bool? debugPlayerBufferPollerRunningForProbe() =>
+    _livePlayerState?.debugPlayerBufferPollerRunningForProbe();
 bool? debugPlayerDanmakuEnabled() => _livePlayerState?._danmakuEnabled;
 
 /// 当前弹幕状态摘要（面板里那行字）
@@ -31174,6 +31268,25 @@ bool? debugPlayerIsSettingsOpenForProbe() => _livePlayerState?._settingsOpen;
 
 @visibleForTesting
 bool? debugPlayerIsExitingForProbe() => _livePlayerState?._exiting;
+
+@visibleForTesting
+bool? debugPlayerProgressTimerActiveForProbe() =>
+    _livePlayerState?._progressTimer?.isActive;
+
+@visibleForTesting
+bool? debugPlayerPlayingStateForProbe() => _livePlayerState?._playing;
+
+@visibleForTesting
+void debugPlayerSetPlayingAndStartTimersForProbe(bool playing) {
+  final s = _livePlayerState;
+  if (s == null) return;
+  // ignore: invalid_use_of_protected_member
+  s.setState(() => s._playing = playing);
+  if (playing) {
+    s._startProgressSaver();
+    s._bufferPoller?.start();
+  }
+}
 
 @visibleForTesting
 HwdecMode? debugPlayerHwdecModeForProbe() => _livePlayerState?._hwdecMode;

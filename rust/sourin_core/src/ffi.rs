@@ -1199,6 +1199,10 @@ async fn dispatch_inner(req: &str) -> String {
                 crate::commands::douban_backdrop(st, &id).await
             }).await
         }
+        "clear_douban_cache" => match crate::commands::clear_douban_cache() {
+            Ok(v) => serde_json::to_string(&v).unwrap_or_else(|_| r#"{"ok":true}"#.to_string()),
+            Err(e) => err_json(&e, "other"),
+        },
         "get_provider_home" => {
             let provider = match a.str("provider") {
                 Ok(s) => s.to_string(),

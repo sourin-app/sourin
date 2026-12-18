@@ -5,6 +5,7 @@ import 'dart:ui' as ui_fx;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/device.dart';
+import '../../core/home_recommendation_rotator.dart';
 import '../../core/media_badge_formatter.dart';
 import '../../core/models.dart';
 import '../../core/provider_display.dart';
@@ -104,6 +105,7 @@ class HomeCinemaView extends StatefulWidget {
     this.autoRotateInterval = _kDefaultHeroRotateInterval,
     this.random,
     this.clock,
+    this.refreshEpoch = 0,
     this.myShelf,
     this.discoveryNotice,
     this.onBrowse,
@@ -131,6 +133,7 @@ class HomeCinemaView extends StatefulWidget {
   final Duration autoRotateInterval;
   final math.Random? random;
   final DateTime Function()? clock;
+  final int refreshEpoch;
   final Widget? myShelf;
   final Widget? discoveryNotice;
   final void Function(String provider, String sectionTitle, SectionSource src)?
@@ -230,11 +233,20 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
   @override
   void initState() {
     super.initState();
-    _random = widget.random ?? math.Random();
+    _random = widget.random ?? _seededHeroRandom();
     final sections = _visibleSections();
     _rememberSectionCovers(sections);
     _syncHeroQueue(sections, resetQueue: true);
     _syncRotateTimer();
+  }
+
+  math.Random _seededHeroRandom() {
+    final now = (widget.clock ?? DateTime.now)();
+    final dateKey = formatHomeDateKey(now);
+    final seed = stableHomeSeed(
+      'hero::${widget.currentSource}::$dateKey::${widget.refreshEpoch}',
+    );
+    return math.Random(seed);
   }
 
   @override
@@ -244,15 +256,30 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
       _random = widget.random!;
     }
     var resetQueue = false;
+    var restartTimer = false;
     if (oldWidget.currentSource != widget.currentSource) {
       _selectedCategoryId = _kAllCategoryId;
       _resetBackdropState(clearCache: true);
+      if (widget.random == null) {
+        _random = _seededHeroRandom();
+      }
       resetQueue = true;
+      restartTimer = true;
+    }
+    if (oldWidget.refreshEpoch != widget.refreshEpoch) {
+      if (widget.random == null) {
+        _random = _seededHeroRandom();
+      }
+      _heroQueueIndex = 0;
+      _rotateEpoch++;
+      resetQueue = true;
+      restartTimer = true;
     }
     final sections = _visibleSections();
     _rememberSectionCovers(sections);
     _syncHeroQueue(sections, resetQueue: resetQueue);
-    if (oldWidget.autoRotateInterval != widget.autoRotateInterval) {
+    if (restartTimer ||
+        oldWidget.autoRotateInterval != widget.autoRotateInterval) {
       _restartRotateTimer();
     } else {
       _syncRotateTimer();
@@ -696,9 +723,19 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
     if (resetQueue ||
         _heroQueue.isEmpty ||
         _heroRecommendSource != pool.source) {
+      final previousHeadId = _heroQueueIndex < _heroQueue.length
+          ? _heroQueue[_heroQueueIndex].item.id
+          : null;
       _awaitingStep = false;
       _backdropAttemptsLeft = _kBackdropAttemptsPerStep;
       final shuffled = List<_HeroCandidate>.of(candidates)..shuffle(_random);
+      if (resetQueue &&
+          previousHeadId != null &&
+          shuffled.length > 1 &&
+          shuffled.first.item.id == previousHeadId) {
+        final first = shuffled.removeAt(0);
+        shuffled.add(first);
+      }
       _heroQueue
         ..clear()
         ..addAll(shuffled);

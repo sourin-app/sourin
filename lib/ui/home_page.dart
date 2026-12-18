@@ -60,6 +60,7 @@ import '../core/ffi.dart' show HealthLease, SourinCore, userErrorText;
 import '../core/home_failure_retry.dart';
 import '../core/home_click_action.dart';
 import '../core/home_mode.dart';
+import '../core/home_recommendation_rotator.dart';
 import '../core/media_badge_formatter.dart';
 import '../core/provider_display.dart';
 import '../core/json_utils.dart' show jmapOrNull, jmap, jlist;
@@ -410,7 +411,10 @@ class HomeSnapshot {
     required this.groups,
     required Map<String, List<MediaItem>> items,
     required this.at,
-  }) : items = Map<String, List<MediaItem>>.unmodifiable(items);
+    String? cacheDate,
+  })  : items = Map<String, List<MediaItem>>.unmodifiable(items),
+        explicitCacheDate = normalizeHomeDateKey(cacheDate) != null,
+        cacheDate = normalizeHomeDateKey(cacheDate) ?? formatHomeDateKey(at);
 
   /// 分区骨架指纹（就是 `_fingerprint`）—— 骨架变了，这份快照就不作数了
   final String fingerprint;
@@ -423,6 +427,19 @@ class HomeSnapshot {
 
   /// 存入时刻（TTL 判据）
   final DateTime at;
+
+  /// 写入时对应的自然日（`YYYY-MM-DD`，用于跨自然日触发后台强制刷新）
+  final String cacheDate;
+
+  /// 标记 `cacheDate` 是否由构造/磁盘显式提供（兼容未传入自定义 `cacheDate` 的旧快照）
+  final bool explicitCacheDate;
+
+  /// 判断本快照相对 [now] 是否已跨自然日。
+  bool isCrossDay(DateTime now) => isHomeCacheCrossDay(
+        cacheDate: cacheDate,
+        cachedAt: at,
+        now: now,
+      );
 
   /// 卡片总数（探针读数用：证明"秒开的第一帧"里真的有内容）
   int get cardCount {
@@ -443,6 +460,7 @@ class HomeSnapshot {
   Map<String, dynamic> toJson() => <String, dynamic>{
     'fingerprint': fingerprint,
     'at': at.millisecondsSinceEpoch,
+    'cacheDate': cacheDate,
     'groups': [for (final g in groups) g.toJson()],
     // ⚠️ items 的键是 'provider::sectionId' —— 原样存（它就是 _sectionItems 的键）
     'items': <String, dynamic>{
@@ -482,6 +500,7 @@ class HomeSnapshot {
         groups: groups,
         items: items,
         at: DateTime.fromMillisecondsSinceEpoch(atMs),
+        cacheDate: j['cacheDate'] as String?,
       );
     } catch (_) {
       // 坏数据 ⇒ 当作没有缓存（调用方走冷加载）
@@ -1690,9 +1709,24 @@ class HomePageState extends State<HomePage> {
   int _aggregateRevision = 0;
   int _homeLoadEpoch = 0;
   int _coverRefreshEpoch = 0;
+  int _refreshEpoch = 0;
+  int _heroRotationEpoch = 0;
   final Map<String, DateTime> _catalogFetchedAt = {};
   final Set<String> _sessionUnavailableSources = <String>{};
   int _bgRefreshToken = 0;
+
+  DateTime _now() => (widget.catalogClock ?? DateTime.now)();
+
+  @visibleForTesting
+  int get debugRefreshEpoch => _refreshEpoch;
+
+  @visibleForTesting
+  int get debugHeroRotationEpoch => _heroRotationEpoch;
+
+  void _bumpHeroRotationEpoch() {
+    if (!mounted || _disposed) return;
+    setState(() => _heroRotationEpoch++);
+  }
 
   Duration _softRefreshIntervalFor(String provider) =>
       isBuiltinDoubanProviderId(provider)
@@ -1842,10 +1876,15 @@ class HomePageState extends State<HomePage> {
     required String provider,
     required int epoch,
     required List<({String sectionId, SectionSource source})> sections,
+    bool clearDoubanCacheFirst = false,
+    bool rotateHeroOnComplete = false,
   }) {
     if (sections.isEmpty) return;
     final token = ++_bgRefreshToken;
     unawaited(() async {
+      if (clearDoubanCacheFirst) {
+        await SourinApi.clearDoubanCache();
+      }
       final tasks = <Future<void> Function()>[
         for (final s in sections)
           () async {
@@ -1874,6 +1913,9 @@ class HomePageState extends State<HomePage> {
           epoch == _homeLoadEpoch &&
           provider == _currentSource) {
         _cacheSource(provider);
+        if (rotateHeroOnComplete) {
+          _bumpHeroRotationEpoch();
+        }
       }
     }());
   }
@@ -1903,6 +1945,12 @@ class HomePageState extends State<HomePage> {
   }) async {
     debugPrint('[HOME] loadAll 开始 (force=$force, reason=$reason)');
     final epoch = ++_homeLoadEpoch;
+    final isManualRefresh = force && reason == 'user-refresh';
+    if (isManualRefresh) {
+      _refreshEpoch++;
+      await SourinApi.clearDoubanCache();
+      if (!mounted || _disposed || epoch != _homeLoadEpoch) return;
+    }
     if (reason == 'providers-changed' || reason == 'github-source-enabled') {
       _catalogFetchedAt.clear();
       _sessionUnavailableSources.clear();
@@ -2133,11 +2181,24 @@ class HomePageState extends State<HomePage> {
         now: DateTime.now(),
       );
       final hasCachedSnapshot = cachedTop != null && cachedTop.groups.isNotEmpty;
-      final nowClock = (widget.catalogClock ?? DateTime.now)();
+      final wallNow = DateTime.now();
+      final isCrossDaySnapshot =
+          hasCachedSnapshot && cachedTop.isCrossDay(wallNow);
+      final effectiveCrossDaySnapshot = hasCachedSnapshot &&
+          (widget.catalogClock != null && !cachedTop.explicitCacheDate
+              ? isCrossDaySnapshot
+              : (widget.catalogClock != null
+                  ? cachedTop.isCrossDay(widget.catalogClock!())
+                  : isCrossDaySnapshot));
       final softRefreshWindow = _softRefreshIntervalFor(current);
+      final cachedTopAge =
+          hasCachedSnapshot ? wallNow.difference(cachedTop.at) : null;
       final snapshotSoftFresh =
           hasCachedSnapshot &&
-          nowClock.difference(cachedTop.at) <= softRefreshWindow;
+          !effectiveCrossDaySnapshot &&
+          cachedTopAge != null &&
+          !cachedTopAge.isNegative &&
+          cachedTopAge <= softRefreshWindow;
       final showSkeleton = _groups.isEmpty && cachedTop == null;
       if (cachedTop != null && _groups.isEmpty) {
         debugPrint(
@@ -2163,10 +2224,13 @@ class HomePageState extends State<HomePage> {
       final fetchedAt = _catalogFetchedAt[current];
       final catalogAge = fetchedAt == null
           ? null
-          : (widget.catalogClock ?? DateTime.now)().difference(fetchedAt);
+          : _now().difference(fetchedAt);
       final reuseCatalog =
           !force &&
-          ((snapshotSoftFresh && cachedTop.groups.isNotEmpty) ||
+          !effectiveCrossDaySnapshot &&
+          ((widget.catalogClock == null &&
+                  snapshotSoftFresh &&
+                  cachedTop.groups.isNotEmpty) ||
               ((reason == 'tab-switch' || reason == 'source-switch') &&
                   !sourcesChanged &&
                   _error == null &&
@@ -2181,6 +2245,7 @@ class HomePageState extends State<HomePage> {
         _catalogFetchedAt.remove(current);
         debugPrint('[HOME] 请求当前源目录（源=$current）');
         List<ProviderGroup> fetched;
+        var catalogFetchFailed = false;
         try {
           fetched = await SourinApi.getProviderHome(current);
         } catch (e) {
@@ -2190,6 +2255,7 @@ class HomePageState extends State<HomePage> {
           if (hasCachedSnapshot) {
             debugPrint('[HOME] 源($current)目录刷新失败，保留现有缓存快照: $e');
             fetched = cachedTop.groups;
+            catalogFetchFailed = true;
           } else {
             final fellBack = await _attemptAutoFallback(
               failedProvider: current,
@@ -2205,7 +2271,9 @@ class HomePageState extends State<HomePage> {
           return;
         }
         next = fetched.where((g) => g.provider == current).toList();
-        _catalogFetchedAt[current] = (widget.catalogClock ?? DateTime.now)();
+        if (!catalogFetchFailed) {
+          _catalogFetchedAt[current] = _now();
+        }
         _allGroups = [
           ..._allGroups.where((g) => g.provider != current),
           ...next,
@@ -2254,16 +2322,28 @@ class HomePageState extends State<HomePage> {
         now: DateTime.now(),
       );
       final recentItems = recent?.items ?? const <String, List<MediaItem>>{};
+      final nowForFresh = DateTime.now();
+      final recentCrossDay =
+          effectiveCrossDaySnapshot ||
+          (recent != null &&
+              (widget.catalogClock != null && recent.explicitCacheDate
+                  ? recent.isCrossDay(_now())
+                  : recent.isCrossDay(nowForFresh)));
+      final recentAge =
+          recent == null ? null : nowForFresh.difference(recent.at);
       final recentlyFresh =
           recent != null &&
-          DateTime.now().difference(recent.at) <=
+          !recentCrossDay &&
+          recentAge != null &&
+          !recentAge.isNegative &&
+          recentAge <=
               (reason == 'user-refresh'
                   ? kHomeCacheFreshFor
                   : softRefreshWindow);
       if (recentlyFresh) {
         debugPrint(
           '[HOME] 快照足够新（源=$current，存了 '
-          '${DateTime.now().difference(recent.at).inSeconds}s）'
+          '${recentAge.inSeconds}s）'
           ' ⇒ 仅复用已取得的区块，缺项仍需加载',
         );
       }
@@ -2288,7 +2368,8 @@ class HomePageState extends State<HomePage> {
             pendingTasks.add(() => _loadSection(g.provider, s.id, s.source));
           } else if (!has && !tried && !cachedSection) {
             pendingTasks.add(() => _loadSection(g.provider, s.id, s.source));
-          } else if (has && !recentlyFresh && recent != null) {
+          } else if (has &&
+              (recentCrossDay || (!recentlyFresh && recent != null))) {
             silentRefreshSections.add((sectionId: s.id, source: s.source));
           }
         }
@@ -2309,7 +2390,13 @@ class HomePageState extends State<HomePage> {
           provider: current,
           epoch: epoch,
           sections: silentRefreshSections,
+          clearDoubanCacheFirst:
+              recentCrossDay && isBuiltinDoubanProviderId(current),
+          rotateHeroOnComplete: recentCrossDay,
         );
+      }
+      if (isManualRefresh || (recentCrossDay && silentRefreshSections.isEmpty)) {
+        _bumpHeroRotationEpoch();
       }
 
       if (mounted && _loading) setState(() => _loading = false);
@@ -2376,7 +2463,9 @@ class HomePageState extends State<HomePage> {
        * ⚠️ 存的是**当前源的子集 + 子集指纹**（见 _cacheSource）——
        *    命中判据与写入判据必须是同一个指纹，否则永不命中。
        */
-      _cacheSource(current);
+      if (!recentCrossDay || silentRefreshSections.isEmpty) {
+        _cacheSource(current);
+      }
 
       /*
        * ★ 渲染探针（2026-09-23）—— **不依赖屏幕**
@@ -2513,15 +2602,55 @@ class HomePageState extends State<HomePage> {
       if (retryConfiguration != null &&
           (!health.isConfigurationCurrent(retryConfiguration) ||
               !retryConfiguration.retryAllowed)) return;
+      final dateKey = formatHomeDateKey(_now());
+      final rotationEpoch = _refreshEpoch;
+      final watchedIds = <String>{
+        for (final entry in _cinemaHistory) ...[
+          if (entry.key.trim().isNotEmpty) entry.key.trim(),
+          if (entry.nativeId.trim().isNotEmpty) entry.nativeId.trim(),
+          if (entry.provider.trim().isNotEmpty &&
+              entry.nativeId.trim().isNotEmpty)
+            '${entry.provider.trim()}:${entry.nativeId.trim()}',
+        ],
+      };
+      final watchedTitles = <String>{
+        for (final entry in _cinemaHistory)
+          if (entry.title.trim().isNotEmpty) entry.title.trim(),
+      };
+      final targetPage = homeSectionPageForEpoch(
+        dateKey: dateKey,
+        sectionId: '$provider::$sectionId',
+        refreshEpoch: rotationEpoch,
+      );
+      final isCatalogRecommended =
+          isBuiltinDoubanProviderId(provider) ||
+          _enabled.any((p) => p.id == provider && isCatalogOnlyProvider(p));
+      final effectiveTargetPage = isCatalogRecommended ? targetPage : 1;
       if (src.isCategory && src.categoryId != null) {
-        final page = await SourinApi.getList(
-          provider, src.categoryId!, onHealthLease: captureLease,
+        final rawItems = await _fetchItemsWithPageFallback(
+          targetPage: effectiveTargetPage,
+          fetcher: (page) async => (await SourinApi.getList(
+            provider,
+            src.categoryId!,
+            page: page,
+            onHealthLease: captureLease,
+          )).items,
         );
+        final rotatedItems = isCatalogRecommended
+            ? rotateHomeSectionItems(
+                rawItems,
+                dateKey: dateKey,
+                sectionId: '$provider::$sectionId',
+                refreshEpoch: rotationEpoch,
+                watchedIds: watchedIds,
+                watchedTitles: watchedTitles,
+              )
+            : rawItems;
         if (mayPublish()) {
           outcome = true;
-          _rememberItemsCovers(page.items, fallbackProvider: provider);
+          _rememberItemsCovers(rotatedItems, fallbackProvider: provider);
           setState(() {
-            _sectionItems[key] = page.items;
+            _sectionItems[key] = rotatedItems;
             _sectionErrors.remove(key);
             _failedSectionRequests.remove(key);
             // ★ task-11：**空结果也算"拉过"** —— 否则缓存命中后的后台刷新
@@ -2530,14 +2659,30 @@ class HomePageState extends State<HomePage> {
           });
         }
       } else if (src.isRank && src.rankId != null) {
-        final page = await SourinApi.getRank(
-          provider, src.rankId!, onHealthLease: captureLease,
+        final rawItems = await _fetchItemsWithPageFallback(
+          targetPage: effectiveTargetPage,
+          fetcher: (page) async => (await SourinApi.getRank(
+            provider,
+            src.rankId!,
+            page: page,
+            onHealthLease: captureLease,
+          )).items,
         );
+        final rotatedItems = isCatalogRecommended
+            ? rotateHomeSectionItems(
+                rawItems,
+                dateKey: dateKey,
+                sectionId: '$provider::$sectionId',
+                refreshEpoch: rotationEpoch,
+                watchedIds: watchedIds,
+                watchedTitles: watchedTitles,
+              )
+            : rawItems;
         if (mayPublish()) {
           outcome = true;
-          _rememberItemsCovers(page.items, fallbackProvider: provider);
+          _rememberItemsCovers(rotatedItems, fallbackProvider: provider);
           setState(() {
-            _sectionItems[key] = page.items;
+            _sectionItems[key] = rotatedItems;
             _sectionErrors.remove(key);
             _failedSectionRequests.remove(key);
             _markLoaded(provider, sectionId);
@@ -2577,6 +2722,22 @@ class HomePageState extends State<HomePage> {
     } finally {
       onOutcome?.call(outcome);
     }
+  }
+
+  Future<List<MediaItem>> _fetchItemsWithPageFallback({
+    required int targetPage,
+    required Future<List<MediaItem>> Function(int page) fetcher,
+  }) async {
+    if (targetPage <= 1) {
+      return fetcher(1);
+    }
+    try {
+      final items = await fetcher(targetPage);
+      if (items.isNotEmpty) return items;
+    } catch (_) {
+      // 榜单条目不足一页时（如正在热映）分页可能报错或返回空，回退第 1 页兜底。
+    }
+    return fetcher(1);
   }
 
   /// A source card retries only concrete failed home requests already retained
@@ -2745,10 +2906,11 @@ class HomePageState extends State<HomePage> {
     // Invalidate immediately, before the local provider-list await in loadAll.
     ++_homeLoadEpoch;
     final fingerprint = _sourceFingerprint(id);
+    final now = DateTime.now();
     final cached = homeListCache.take(
       id,
       fingerprint: fingerprint,
-      now: DateTime.now(),
+      now: now,
     );
     setState(() {
       _currentSource = id;
@@ -2765,7 +2927,8 @@ class HomePageState extends State<HomePage> {
     UiPrefs.setHomeSource(id);
     final stale =
         cached != null &&
-        DateTime.now().difference(cached.at) > kHomeCacheFreshFor;
+        !cached.isCrossDay(now) &&
+        now.difference(cached.at) > kHomeCacheFreshFor;
     unawaited(() async {
       await loadAll(force: stale, reason: 'source-switch');
       if (mounted && id == _currentSource && cached == null) _restoreScroll(id);
@@ -2805,13 +2968,16 @@ class HomePageState extends State<HomePage> {
         .where((g) => g.provider == provider)
         .toList();
     if (groups.isEmpty) return;
+    final now = DateTime.now();
+    final cacheDateNow = widget.catalogClock?.call() ?? now;
     homeListCache.put(
       provider,
       HomeSnapshot(
         fingerprint: _sourceFingerprint(provider),
         groups: groups,
         items: mine,
-        at: DateTime.now(),
+        at: now,
+        cacheDate: formatHomeDateKey(cacheDateNow),
       ),
     );
     debugPrint(
@@ -3195,6 +3361,8 @@ class HomePageState extends State<HomePage> {
         followingItems: _cinemaFollowing,
         favoriteItems: _cinemaFavorites,
         watchHistory: _cinemaHistory,
+        clock: widget.catalogClock,
+        refreshEpoch: _heroRotationEpoch,
         discoveryNotice: SourceDiscoveryEntry(
           noticeOnly: true,
           onSourcesChanged: () =>

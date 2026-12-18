@@ -1961,4 +1961,82 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'refreshEpoch change resets hero queue, index and rotation timer immediately',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 900);
+      addTearDown(t.view.reset);
+
+      final items = <MediaItem>[
+        for (var i = 1; i <= 6; i++)
+          MediaItem(
+            id: 'douban:h$i',
+            title: '焦点大片$i',
+            note: '9.$i',
+          ),
+      ];
+      final itemsByKey = <String, List<MediaItem>>{
+        'douban::hot-movies': items,
+      };
+      final fixedClock = DateTime(2026, 12, 18, 10, 0);
+
+      String currentHeroTitle() {
+        final heroStage = find.byKey(
+          const ValueKey('home-cinema-hero'),
+        );
+        for (final item in items) {
+          final finder = find.descendant(
+            of: heroStage,
+            matching: find.text(item.title),
+          );
+          if (finder.evaluate().isNotEmpty) return item.title;
+        }
+        return '';
+      }
+
+      Widget buildView(int epoch) => _buildHost(
+        brightness: Brightness.dark,
+        child: HomeCinemaView(
+          enabledSources: _sources,
+          currentSource: 'douban',
+          groups: _groups,
+          itemsOf: (p, s) => itemsByKey['$p::$s'] ?? const <MediaItem>[],
+          isSectionLoading: (_, __) => false,
+          onRefresh: () async {},
+          onPickSourceAndPlay: (_) {},
+          autoRotateInterval: const Duration(seconds: 10),
+          clock: () => fixedClock,
+          refreshEpoch: epoch,
+        ),
+      );
+
+      await t.pumpWidget(buildView(0));
+      await t.pumpAndSettle();
+      final initialHero = currentHeroTitle();
+      expect(initialHero, isNotEmpty);
+
+      // 经过 7 秒（尚未到达 10 秒轮播点）后触发 refreshEpoch 变更
+      await t.pump(const Duration(seconds: 7));
+      await t.pumpWidget(buildView(1));
+      await t.pumpAndSettle();
+
+      final refreshedHero = currentHeroTitle();
+      expect(refreshedHero, isNotEmpty);
+      expect(
+        refreshedHero,
+        isNot(initialHero),
+        reason: 'refreshEpoch 变更后 Hero 队列应立即重建并切换到新作品',
+      );
+
+      // 计时器已重置为完整的 10 秒：再过 5 秒仍停留在新队首，累计到 10 秒后才自动切下一张
+      await t.pump(const Duration(seconds: 5));
+      expect(currentHeroTitle(), refreshedHero);
+
+      await t.pump(const Duration(seconds: 6));
+      await t.pumpAndSettle();
+      expect(currentHeroTitle(), isNot(refreshedHero));
+    },
+  );
 }

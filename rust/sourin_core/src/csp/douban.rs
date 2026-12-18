@@ -349,6 +349,12 @@ impl<T: Clone + Send + Sync + 'static> TtlInflightCache<T> {
         guard.finish(res)
     }
 
+    fn clear_entries(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.entries.clear();
+        }
+    }
+
     #[cfg(test)]
     fn clear(&self) {
         if let Ok(mut guard) = self.state.lock() {
@@ -373,10 +379,9 @@ fn backdrop_cache() -> &'static TtlInflightCache<Option<String>> {
     })
 }
 
-#[cfg(test)]
+/// 清理豆瓣列表/首页推荐的进程级内存缓存（保留剧照缓存与进行中的并发请求）。
 pub fn clear_cache() {
-    list_cache().clear();
-    backdrop_cache().clear();
+    list_cache().clear_entries();
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1406,6 +1411,77 @@ mod tests {
         );
         assert_eq!(q_value(r#"{"tags":"动画"}"#, "tags").as_deref(), Some("动画"));
         assert_eq!(q_value("榜单=", "榜单"), None, "空值视作没给");
+    }
+
+    #[tokio::test]
+    async fn clear_cache_evicts_list_entries_and_forces_refetch_without_touching_backdrops() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_for_srv = hits.clone();
+        let srv = serve(move |req| {
+            let n = hits_for_srv.fetch_add(1, Ordering::SeqCst) + 1;
+            if req.uri.path() == "/list" {
+                axum::Json(json!({
+                    "generation": n,
+                    "subject_collection_items": [{
+                        "id": format!("{n}"),
+                        "title": format!("第{n}批"),
+                        "pic": {"normal": "https://img9.doubanio.com/view/photo/s_ratio_poster/public/p1.jpg"}
+                    }]
+                }))
+                .into_response()
+            } else if req.uri.path() == "/movie/991001/photos" {
+                axum::Json(json!({
+                    "photos": [{
+                        "image": {
+                            "raw": {
+                                "url": "https://img9.doubanio.com/view/photo/raw/public/still_keep.jpg",
+                                "width": 1920,
+                                "height": 1080
+                            }
+                        }
+                    }]
+                }))
+                .into_response()
+            } else {
+                axum::http::StatusCode::NOT_FOUND.into_response()
+            }
+        })
+        .await;
+
+        let site = Douban::new();
+        let list_url = format!("{}/list", srv.url);
+
+        // 先填充列表缓存与剧照缓存
+        let first = site.get_json_cached(&list_url).await.unwrap();
+        let cached = site.get_json_cached(&list_url).await.unwrap();
+        assert_eq!(first["generation"], cached["generation"]);
+        let backdrop_first = site
+            .fetch_backdrop_url_with_base(&srv.url, "991001")
+            .await
+            .unwrap();
+        assert_eq!(
+            backdrop_first.as_deref(),
+            Some("https://img9.doubanio.com/view/photo/raw/public/still_keep.jpg")
+        );
+        let hits_before_clear = hits.load(Ordering::SeqCst);
+        assert_eq!(hits_before_clear, 2);
+
+        // 通过非 test 路径暴露的 clear_cache / commands::clear_douban_cache 清理列表缓存
+        let cmd_res = crate::commands::clear_douban_cache().unwrap();
+        assert_eq!(cmd_res["ok"], json!(true));
+
+        // 列表缓存被清空，再次拉取必须回源拿到新数据
+        let refetched = site.get_json_cached(&list_url).await.unwrap();
+        assert_ne!(refetched["generation"], first["generation"]);
+        assert_eq!(hits.load(Ordering::SeqCst), hits_before_clear + 1);
+
+        // 剧照缓存不受影响，不再重复回源
+        let backdrop_after = site
+            .fetch_backdrop_url_with_base(&srv.url, "991001")
+            .await
+            .unwrap();
+        assert_eq!(backdrop_after, backdrop_first);
+        assert_eq!(hits.load(Ordering::SeqCst), hits_before_clear + 1);
     }
 
     // ── 真网络（CSP_LIVE=1 + --ignored）──

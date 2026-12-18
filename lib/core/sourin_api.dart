@@ -288,6 +288,10 @@ class SourinApi {
   })?
   debugRankFetcher;
 
+  /// 测试注入点：`clear_douban_cache`（用于断言首页手动/跨日刷新触发了缓存清理）
+  @visibleForTesting
+  static Future<void> Function()? debugClearDoubanCache;
+
   /// 装/卸这两个注入点（`null` = 恢复真实实现）
   static void debugSetListFetchers({
     Future<Page<MediaItem>> Function(String, String, {int page})? getList,
@@ -1178,6 +1182,22 @@ class SourinApi {
     final u = jmap(r)?['url'];
     if (u is String && u.trim().isNotEmpty) return u.trim();
     return null;
+  }
+
+  /// 清理 Rust 侧豆瓣列表内存缓存（用于首页手动刷新/跨日刷新穿透 30 分钟缓存）。
+  ///
+  /// 桌面或移动端无 FFI / 核心暂不可用时静默容错，不阻塞后续刷新请求。
+  static Future<void> clearDoubanCache() async {
+    final hook = debugClearDoubanCache;
+    if (hook != null) {
+      await hook();
+      return;
+    }
+    try {
+      await SourinCore.callAsync('clear_douban_cache', const {});
+    } catch (_) {
+      // 缓存清理属于刷新前置优化，失败时继续拉取而不阻断首页刷新。
+    }
   }
 
   /// 作品详情（含剧集列表）

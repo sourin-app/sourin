@@ -1091,6 +1091,12 @@ pub async fn douban_backdrop(
     Ok(serde_json::json!({ "url": url }))
 }
 
+/// 清理豆瓣推荐列表的进程级 TTL 内存缓存（手动刷新或跨日刷新穿透 30 分钟缓存）
+pub fn clear_douban_cache() -> Result<serde_json::Value, String> {
+    crate::csp::douban::clear_cache();
+    Ok(serde_json::json!({ "ok": true }))
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 //  测试
 // ═══════════════════════════════════════════════════════════════════════

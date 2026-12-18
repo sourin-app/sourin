@@ -1,14 +1,17 @@
 /// Shared dialog layout with a real Miuix card and one dismissal contract.
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/device.dart';
 import '../app_scaffold.dart';
 import '../app_theme.dart';
+import '../spatial_nav.dart' show ensureDialogInitialFocus;
 import '../tokens.dart';
 import '../../design/icons/app_icons.dart';
 import 'app_miuix_dialog_host.dart';
@@ -156,13 +159,27 @@ class AppDialogShell extends StatelessWidget {
             child: overlay,
           )
         : overlay;
-    shell = AppMiuixDialogHost(child: FocusTraversalGroup(child: shell));
+    shell = Shortcuts(
+      shortcuts: const <ShortcutActivator, Intent>{
+        SingleActivator(LogicalKeyboardKey.numpadEnter): ActivateIntent(),
+        SingleActivator(LogicalKeyboardKey.gameButtonA): ActivateIntent(),
+      },
+      child: TvDialogFocusGuard(
+        preferNonTextInput: true,
+        child: FocusTraversalGroup(child: shell),
+      ),
+    );
+    shell = AppMiuixDialogHost(child: shell);
     // Keep the host mounted when a submission temporarily disables dismissal.
     // Removing this wrapper would dispose its popup, draft and focus scope.
     return CallbackShortcuts(
       bindings: {
         if (onClose != null)
           const SingleActivator(LogicalKeyboardKey.escape): () {
+            if (closeEnabled) onClose!();
+          },
+        if (onClose != null)
+          const SingleActivator(LogicalKeyboardKey.goBack): () {
             if (closeEnabled) onClose!();
           },
       },
@@ -268,6 +285,99 @@ class _ActionBar extends StatelessWidget {
       ),
     ],
   );
+}
+
+/// TV 模式下的弹窗焦点守护：挂载后自动把首焦点落入弹窗内可聚焦控件，
+/// 关闭卸载后若触发前的原焦点仍挂载且可聚焦，则自动恢复原焦点。
+///
+/// 非 TV 模式（`!Device.needsFocusRing`）零额外聚焦干预，保持既有桌面与触屏行为。
+class TvDialogFocusGuard extends StatefulWidget {
+  const TvDialogFocusGuard({
+    super.key,
+    required this.child,
+    this.preferNonTextInput = false,
+  });
+
+  final Widget child;
+  final bool preferNonTextInput;
+
+  @override
+  State<TvDialogFocusGuard> createState() => _TvDialogFocusGuardState();
+}
+
+class _TvDialogFocusGuardState extends State<TvDialogFocusGuard> {
+  FocusNode? _previousFocus;
+  bool _restoreScheduled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!Device.needsFocusRing) return;
+    final current = FocusManager.instance.primaryFocus;
+    if (current != null && current is! FocusScopeNode) {
+      _previousFocus = current;
+    }
+    _scheduleInitialFocus(remainingTries: 6);
+  }
+
+  void _scheduleInitialFocus({required int remainingTries}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !Device.needsFocusRing) return;
+      final scope = FocusScope.of(context);
+      final focused = ensureDialogInitialFocus(
+        scope: scope,
+        preferNonTextInput: widget.preferNonTextInput,
+      );
+      if (!focused && remainingTries > 1) {
+        _scheduleInitialFocus(remainingTries: remainingTries - 1);
+      }
+    });
+  }
+
+  void _restorePreviousFocus() {
+    if (_restoreScheduled || !Device.needsFocusRing) return;
+    final previous = _previousFocus;
+    _previousFocus = null;
+    if (previous == null) return;
+    _restoreScheduled = true;
+    scheduleMicrotask(() {
+      if (_canRestore(previous)) {
+        previous.requestFocus();
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_canRestore(previous) && !previous.hasPrimaryFocus) {
+          final current = FocusManager.instance.primaryFocus;
+          final inPopup = _nodeInsidePopupRoute(current);
+          if (!inPopup) {
+            previous.requestFocus();
+          }
+        }
+      });
+    });
+  }
+
+  static bool _canRestore(FocusNode node) {
+    final ctx = node.context;
+    if (ctx == null || !node.canRequestFocus) return false;
+    final route = ModalRoute.of(ctx);
+    if (route != null && !route.isCurrent) return false;
+    return true;
+  }
+
+  static bool _nodeInsidePopupRoute(FocusNode? node) {
+    final ctx = node?.context;
+    if (ctx == null) return false;
+    return ModalRoute.of(ctx) is PopupRoute;
+  }
+
+  @override
+  void dispose() {
+    _restorePreviousFocus();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// Historical capture probes still assign this flag; Miuix has no glass layer.

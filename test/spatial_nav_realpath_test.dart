@@ -63,6 +63,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/device.dart';
 import 'package:sourin_spike/shell.dart';
+import 'package:sourin_spike/ui/shell_layouts/tv_side_rail_layout.dart';
 import 'package:sourin_spike/ui/spatial_nav.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
@@ -1530,34 +1531,26 @@ void main() {
           reason: '★ 应用控件下面没有独立可聚焦目标，仍是可导航的叶子');
 
       final retry = find.widgetWithText(controls.OutlinedButton, '重新尝试启动');
-      final navigation = find.byKey(const ValueKey('shell-navigation-bar'));
-      final home = find.ancestor(
-          of: find.descendant(of: navigation, matching: find.text(AppTab.home.label)),
-          matching: find.byType(FocusableActionDetector));
-      final live = find.ancestor(
-          of: find.descendant(of: navigation, matching: find.text(AppTab.live.label)),
-          matching: find.byType(FocusableActionDetector));
+      final navigation = find.byKey(TvSideRailShellLayout.railContainerKey);
+      final home = find.descendant(
+        of: navigation,
+        matching: find.byKey(ValueKey('shell-nav-${AppTab.home.name}')),
+      );
+      final live = find.descendant(
+        of: navigation,
+        matching: find.byKey(ValueKey('shell-nav-${AppTab.live.name}')),
+      );
       expect(retry, findsOneWidget);
       expect(navigation, findsOneWidget);
+      expect(find.byKey(const ValueKey('shell-navigation-bar')), findsNothing);
       expect(home, findsOneWidget);
       expect(live, findsOneWidget);
       expect(find.ancestor(
           of: find.byElementPredicate((e) => identical(e, focus.context)),
           matching: retry), findsOneWidget,
-          reason: '★ 焦点必须属于真实重试按钮，不能只碰巧有相同矩形');
+          reason: '★ TV 冷启动焦点必须优先落在内容区真实重试按钮，不能直接落进侧栏');
 
-      final candidates = List<Rect>.from(spatialNavCandidates);
-      expect(candidates, isNotEmpty,
-          reason: '前置：候选池不能是空的，否则下面的比较恒真');
-      candidates.sort((x, y) {
-        final dy = x.top.compareTo(y.top);
-        return dy != 0 ? dy : x.left.compareTo(y.left);
-      });
-      final topMost = candidates.first;
       final focusRect = _rectOf(focus);
-      debugPrint('【④-D】最靠上的候选=$topMost 实际焦点矩形=$focusRect');
-      expect(focusRect, topMost,
-          reason: '★ primeFocusSoon 的落点是最靠上最靠左的真实候选');
       expect(focusRect, t.getRect(retry));
       expect(focusRect!.width, greaterThan(0));
       expect(focusRect.height, greaterThan(0));
@@ -1565,18 +1558,24 @@ void main() {
           reason: '★ 已有真实控件焦点时不能重新播种或抢走焦点');
       expect(FocusManager.instance.primaryFocus, same(focus));
 
-      await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-      await t.pump();
+      // 内容区最左列按 ←：确定性进入 TV 左侧导航栏的当前选中项（首页）并自动展开。
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await t.pumpAndSettle();
       final firstNavigation = FocusManager.instance.primaryFocus;
       expect(firstNavigation, isNotNull);
       expect(firstNavigation, isNot(same(focus)));
       expect(find.ancestor(
           of: find.byElementPredicate((e) => identical(e, firstNavigation!.context)),
           matching: home), findsOneWidget,
-          reason: '★ 一次 Down 必须只到下方首页按钮，不能跳过导航项');
-      expect(_rectOf(firstNavigation!), t.getRect(home));
+          reason: '★ 一次 Left 必须确定性进入左侧导航栏首页项，不能跳过导航项');
+      expect(
+        t.getSize(navigation).width,
+        TvSideRailShellLayout.expandedWidth,
+        reason: '★ 焦点进入侧栏后必须自动展开',
+      );
 
-      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      // 侧栏内按 ↓：单步移至紧邻的直播项，不跳过或二次步进。
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await t.pump();
       final next = FocusManager.instance.primaryFocus;
       expect(next, isNotNull);
@@ -1584,8 +1583,7 @@ void main() {
       expect(find.ancestor(
           of: find.byElementPredicate((e) => identical(e, next!.context)),
           matching: live), findsOneWidget,
-          reason: '★ 一次 Right 必须只到紧邻直播按钮，不能跳过或二次步进');
-      expect(_rectOf(next!), t.getRect(live));
+          reason: '★ 一次 Down 必须只到紧邻直播按钮，不能跳过或二次步进');
       expect(t.takeException(), isNull);
     });
   });

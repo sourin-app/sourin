@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/device.dart';
 import '../../design/widgets/app_glass_dialog.dart';
 import '../../design/widgets/app_text_button.dart';
+import '../spatial_nav.dart' show ensureDialogInitialFocus;
 import '../tokens.dart';
 import 'app_loading.dart';
 import 'overlay_motion.dart' show showAppDialog;
@@ -109,6 +111,14 @@ class _PanQrLoginDialogState extends State<PanQrLoginDialog> {
   bool _current(int generation) =>
       mounted && generation == _generation && !_finished;
 
+  void _ensureTvDialogFocus() {
+    if (!Device.needsFocusRing) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !Device.needsFocusRing) return;
+      ensureDialogInitialFocus(context: context);
+    });
+  }
+
   void _stop(String message) {
     _finished = true;
     _timer?.cancel();
@@ -121,6 +131,7 @@ class _PanQrLoginDialogState extends State<PanQrLoginDialog> {
         _svg = '';
         _key = '';
       });
+      _ensureTvDialogFocus();
     }
   }
 
@@ -167,6 +178,7 @@ class _PanQrLoginDialogState extends State<PanQrLoginDialog> {
         _busy = false;
         _state = '等待扫码…';
       });
+      _ensureTvDialogFocus();
       _scheduleNextPoll(generation, _initialPollDelay);
       _deadline = Timer(const Duration(minutes: 3), () {
         if (_current(generation)) _stop('本次扫码已超时，请重新获取二维码');

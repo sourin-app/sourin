@@ -60,6 +60,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'ui_prefs.dart';
+
 /// TV 常见 UA 标志词（与 `device.ts` 的 `TV_UA_MARKERS` 一致）
 ///
 /// ⚠️ 大小写敏感，按原样匹配 —— 原版注释强调过这一点。
@@ -85,6 +87,61 @@ enum DeviceKind {
   tv,
 }
 
+/// 界面模式用户兜底偏好（持久化在 [UiPrefs.uiModeKey]）
+enum UiModePreference {
+  /// 自动：遵循系统能力探测结果
+  auto,
+
+  /// 强制触屏（手机 / 平板布局）
+  touch,
+
+  /// 强制 TV（大屏遥控器布局）
+  tv,
+}
+
+/// 根据 Android 原生特征解析设备类型（纯函数，便于覆盖国产盒子与投影仪边界场景）
+///
+/// 命中以下任一条件即视为 TV：
+/// - `leanback` / `leanbackOnly` / `television`
+/// - `uiModeTelevision`（部分国产盒子/投影仪未声明 leanback 但处于 UI_MODE_TYPE_TELEVISION）
+/// - `!touchscreen`（无触摸屏设备默认按 TV 遥控形态处理）
+DeviceKind resolveAndroidDeviceKind({
+  required bool leanback,
+  required bool touchscreen,
+  bool uiModeTelevision = false,
+  bool television = false,
+  bool leanbackOnly = false,
+}) {
+  if (leanback || leanbackOnly || television || uiModeTelevision || !touchscreen) {
+    return DeviceKind.tv;
+  }
+  return DeviceKind.touchOnly;
+}
+
+/// 将 [UiPrefs.uiMode] 字符串解析为 [UiModePreference]
+UiModePreference parseUiModePreference(String? raw) {
+  switch (raw?.trim()) {
+    case 'touch':
+      return UiModePreference.touch;
+    case 'tv':
+      return UiModePreference.tv;
+    default:
+      return UiModePreference.auto;
+  }
+}
+
+/// 将 [UiModePreference] 转换为持久化字符串
+String uiModePreferenceToPref(UiModePreference pref) {
+  switch (pref) {
+    case UiModePreference.auto:
+      return 'auto';
+    case UiModePreference.touch:
+      return 'touch';
+    case UiModePreference.tv:
+      return 'tv';
+  }
+}
+
 /// 设备能力
 ///
 /// # 为什么不用 `kIsDesktop` 那种简单常量
@@ -99,50 +156,100 @@ enum DeviceKind {
 class Device {
   Device._();
 
-  static DeviceKind? _cached;
+  static DeviceKind? _detected;
+  static DeviceKind? _testOverride;
+  static UiModePreference _userUiMode = UiModePreference.auto;
+  static ValueNotifier<DeviceKind>? _kindNotifier;
+
+  /// 供 `ShellPage` / `SourinApp` 监听设备形态切换（平滑重建，无需重启 App）
+  static ValueNotifier<DeviceKind> get kindNotifier {
+    final existing = _kindNotifier;
+    if (existing != null) {
+      final resolved = kind;
+      if (existing.value != resolved) {
+        existing.value = resolved;
+      }
+      return existing;
+    }
+    return _kindNotifier = ValueNotifier<DeviceKind>(kind);
+  }
+
+  /// 当前生效的用户兜底模式
+  static UiModePreference get userUiMode => _userUiMode;
 
   /// 当前设备类型（带缓存 —— 判定要读平台通道，不该每帧做）
-  static DeviceKind get kind => _cached ??= _detect();
+  static DeviceKind get kind {
+    final override = _testOverride;
+    if (override != null) return override;
+    final base = _detected ??= _detect();
+    return _resolveEffectiveKind(base, _userUiMode);
+  }
 
-  /// ★ 启动时调用：用平台通道**异步**确定设备类型
+  static DeviceKind _resolveEffectiveKind(
+    DeviceKind detected,
+    UiModePreference pref,
+  ) {
+    switch (pref) {
+      case UiModePreference.auto:
+        return detected;
+      case UiModePreference.tv:
+        return DeviceKind.tv;
+      case UiModePreference.touch:
+        // 桌面平台保持 desktop 优先，避免桌面误切为手机触控布局
+        if (detected == DeviceKind.desktop) return DeviceKind.desktop;
+        return DeviceKind.touchOnly;
+    }
+  }
+
+  static void _syncKindNotifier() {
+    final notifier = _kindNotifier;
+    if (notifier == null) return;
+    final current = kind;
+    if (notifier.value != current) {
+      notifier.value = current;
+    }
+  }
+
+  /// 应用用户界面模式兜底覆写并平滑通知监听方。
   ///
-  /// # 为什么需要单独一个初始化步骤（2026-09-22 在 Android TV 上踩到）
-  ///
-  /// `kind` 是同步 getter，拿不到平台通道的结果 —— 所以它只能走
-  /// 兜底启发式，在 Android TV 上会**误判成 touchOnly**：
-  /// ```text
-  /// Android 上拿不到 userAgent（Flutter 没有这个 API）
-  ///   → _detect() 落到最后的 return DeviceKind.touchOnly
-  ///   → Device.isTv == false
-  ///   → 焦点环不画、字号不放大
-  ///   → ★ 更糟：showsHints == false，**TV 上看不到遥控器提示**
-  /// ```
-  /// 最后一条最严重：TV 用户最需要知道遥控器怎么操作，却什么都看不到。
-  ///
-  /// # 用法
-  ///
-  /// 在 `runApp` 之前 await 一次：
-  /// ```dart
-  /// WidgetsFlutterBinding.ensureInitialized();
-  /// await Device.init();
-  /// runApp(...);
-  /// ```
-  /// 这样首帧就是正确的设备布局（避免先按手机画再跳成 TV 的抖动 ——
-  /// 大屏上那种闪动非常明显，原版注释也强调过）。
+  /// [persist] 默认为 true，同步写入 [UiPrefs.setUiMode]；
+  /// 在启动阶段从 [UiPrefs] 回放偏好时可传 `persist: false`。
+  static void applyUserUiMode(
+    UiModePreference pref, {
+    bool persist = true,
+  }) {
+    _userUiMode = pref;
+    if (persist) {
+      UiPrefs.setUiMode(uiModePreferenceToPref(pref));
+    }
+    _syncKindNotifier();
+  }
+
+  /// 从已加载的 [UiPrefs] 同步用户界面模式（适合在 `UiPrefs.load` 后调用）
+  static void syncUserUiModeFromPrefs() {
+    applyUserUiMode(
+      parseUiModePreference(UiPrefs.uiMode),
+      persist: false,
+    );
+  }
+
+  /// ★ 启动时调用：用平台通道**异步**确定设备类型，并合并已加载的 [UiPrefs.uiMode] 覆写
   static Future<void> init() async {
-    if (_cached != null) return;
+    _userUiMode = parseUiModePreference(UiPrefs.uiMode);
+    if (_testOverride != null) {
+      _syncKindNotifier();
+      return;
+    }
+    if (_detected != null) {
+      _syncKindNotifier();
+      return;
+    }
     try {
       final k = await detectViaPlatform();
       if (k != null) {
-        _cached = k;
-        /*
-         * 打印**派生值**而不只是类型 —— 这些才是真正影响渲染的开关。
-         *
-         * 加这行的原因：TV 适配的样式（字号/焦点环/提示区块）都挂在
-         * 这几个派生值上。只报 "tv" 不能证明样式生效 ——
-         * 万一某个 getter 写错，类型对而样式不对，光看类型看不出来。
-         */
-        debugPrint('[DEVICE] 平台通道判定: ${k.name}');
+        _detected = k;
+        _syncKindNotifier();
+        debugPrint('[DEVICE] 平台通道判定: ${k.name} (uiMode=${_userUiMode.name}, effective=${kind.name})');
         debugPrint('[DEVICE] isTv=$isTv touchOnly=$isTouchOnly '
             'showsHints=$showsHints needsFocusRing=$needsFocusRing '
             'textScale=$textScale safeArea=$safeAreaHorizontal');
@@ -152,8 +259,9 @@ class Device {
       debugPrint('[DEVICE] 平台通道不可用: $e');
     }
     // 通道不可用 → 用兜底启发式（桌面上本来就正确）
-    _cached = _detect();
-    debugPrint('[DEVICE] 兜底判定: ${_cached!.name}');
+    _detected = _detect();
+    _syncKindNotifier();
+    debugPrint('[DEVICE] 兜底判定: ${_detected!.name} (uiMode=${_userUiMode.name}, effective=${kind.name})');
   }
 
   /// 是否电视（遥控器操作）
@@ -278,33 +386,37 @@ class Device {
       const ch = MethodChannel('sourin/device');
       final r = await ch.invokeMethod<Map<dynamic, dynamic>>('features');
       if (r == null) return null;
-      final leanback = r['leanback'] == true;
-      final touch = r['touchscreen'] == true;
-
-      /*
-       * 判定顺序（对应原版 device.ts 的分支）
-       *
-       * ```text
-       * ① leanback=true        → TV（这是 TV 的定义）
-       * ② 没有触摸屏           → TV（盒子通常也不声明 leanback，
-       *                          但没有触摸屏这点足够说明问题）
-       * ③ 有触摸屏             → 手机/平板
-       * ```
-       * ⚠️ ② 必须在 ③ 之前 —— 顺序反了会把 TV 判成手机
-       *    （原版注释明确记录了「必须先排除 TV 否则会误判」）。
-       */
-      if (leanback) return DeviceKind.tv;
-      if (!touch) return DeviceKind.tv;
-      return DeviceKind.touchOnly;
+      return resolveAndroidDeviceKind(
+        leanback: r['leanback'] == true,
+        touchscreen: r['touchscreen'] == true,
+        uiModeTelevision: r['uiModeTelevision'] == true,
+        television: r['television'] == true,
+        leanbackOnly: r['leanbackOnly'] == true,
+      );
     } catch (_) {
-      // 通道没注册（本轮就是这样）→ 交给上层兜底
+      // 通道没注册 → 交给上层兜底
       return null;
     }
   }
 
-  /// 允许测试/诊断时强制覆盖
+  /// 允许测试/诊断时强制覆盖；传 null 时清除测试覆写并重置系统探测与用户模式缓存
   @visibleForTesting
-  static void overrideKind(DeviceKind? k) => _cached = k;
+  static void overrideKind(DeviceKind? k) {
+    _testOverride = k;
+    if (k == null) {
+      _detected = null;
+      _userUiMode = UiModePreference.auto;
+    }
+    _syncKindNotifier();
+  }
+
+  /// 测试专用：注入系统探测结果以验证与用户兜底模式的合并逻辑
+  @visibleForTesting
+  static void debugSetDetectedKindForTest(DeviceKind? k) {
+    _testOverride = null;
+    _detected = k;
+    _syncKindNotifier();
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════

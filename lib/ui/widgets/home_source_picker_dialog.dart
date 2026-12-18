@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/device.dart';
 import '../../core/douban_autoplay_resolver.dart';
 import '../../core/provider_display.dart';
 import '../../core/source_origin_display.dart';
@@ -1058,7 +1059,7 @@ class _CandidateRow extends StatelessWidget {
             LayoutBuilder(
               builder: (context, constraints) {
                 final compactLayout = constraints.maxWidth < 430;
-                final infoSection = ui.InkWell(
+                final infoSection = _FocusableDialogTile(
                   onTap: isPlayingDirect ? null : onPlayDirect,
                   borderRadius: BorderRadius.circular(6),
                   child: Padding(
@@ -1523,6 +1524,50 @@ class _LinesSection extends StatelessWidget {
             onTap: () => onPickLine(line),
           ),
       ],
+    );
+  }
+}
+
+class _FocusableDialogTile extends StatefulWidget {
+  const _FocusableDialogTile({
+    required this.onTap,
+    required this.borderRadius,
+    required this.child,
+  });
+
+  final VoidCallback? onTap;
+  final BorderRadius borderRadius;
+  final Widget child;
+
+  @override
+  State<_FocusableDialogTile> createState() => _FocusableDialogTileState();
+}
+
+class _FocusableDialogTileState extends State<_FocusableDialogTile> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final showRing = Device.needsFocusRing && _focused;
+    return DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(
+        borderRadius: widget.borderRadius,
+        border: showRing
+            ? Border.all(color: colors.primary, width: 2)
+            : null,
+      ),
+      child: ui.InkWell(
+        onTap: widget.onTap,
+        borderRadius: widget.borderRadius,
+        onFocusChange: (hasFocus) {
+          if (_focused != hasFocus) {
+            setState(() => _focused = hasFocus);
+          }
+        },
+        child: widget.child,
+      ),
     );
   }
 }

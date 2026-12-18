@@ -1,10 +1,12 @@
 /// Compact confirmation dialog; the legacy name remains for existing callers.
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:material_ui/material_ui.dart';
 
 import '../../ui/tokens.dart';
+import '../../ui/widgets/app_dialog_shell.dart' show TvDialogFocusGuard;
 import '../../ui/widgets/app_miuix_dialog_host.dart';
 import 'app_text_button.dart';
 
@@ -28,13 +30,25 @@ class AppGlassDialog extends StatelessWidget {
     final media = MediaQuery.of(context);
     final colors = Theme.of(context).colorScheme;
     final route = ModalRoute.of(context);
-    return AppMiuixDialogHost(
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: route?.barrierDismissible == true
-            ? () => Navigator.of(context).maybePop()
-            : null,
-        child: Padding(
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.goBack): () {
+          Navigator.of(context).maybePop();
+        },
+      },
+      child: AppMiuixDialogHost(
+        child: Shortcuts(
+          shortcuts: const <ShortcutActivator, Intent>{
+            SingleActivator(LogicalKeyboardKey.numpadEnter): ActivateIntent(),
+            SingleActivator(LogicalKeyboardKey.gameButtonA): ActivateIntent(),
+          },
+          child: TvDialogFocusGuard(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: route?.barrierDismissible == true
+                ? () => Navigator.of(context).maybePop()
+                : null,
+            child: Padding(
           padding:
               const EdgeInsets.all(Sp.x4) +
               EdgeInsets.only(bottom: media.viewInsets.bottom),
@@ -105,6 +119,9 @@ class AppGlassDialog extends StatelessWidget {
           ),
         ),
       ),
+    ),
+    ),
+    ),
     );
   }
 }

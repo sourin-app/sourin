@@ -75,6 +75,55 @@ import 'package:flutter/widgets.dart';
 /// 方向
 enum NavDir { up, down, left, right }
 
+/// 单次空间导航移动结果
+enum SpatialNavMoveResult {
+  /// 成功移动到邻居节点，或由边界回调确定性接管了焦点
+  moved,
+
+  /// 当前方向在内容区边缘已无邻居（可供调用方决定是否切入侧边栏等）
+  hitBoundary,
+
+  /// 当前无可用焦点起点或当前页面无任何可聚焦候选
+  noFocus,
+}
+
+/// 边界回退回调：返回 true 表示回调已接管焦点移动
+typedef SpatialNavBoundaryCallback = bool Function(FocusNode current);
+
+/// TV 内容区左边界回退回调（由 Shell 等顶层容器注册，向左侧栏交接焦点）
+SpatialNavBoundaryCallback? onLeftEdgeFallback;
+
+/// [onLeftEdgeFallback] 的语义别名，供调用方按边界命中语义注册
+SpatialNavBoundaryCallback? onLeftBoundaryHit;
+
+/// 从左侧栏按右方向键离开时的边界回调（由 Shell 等顶层容器注册）
+SpatialNavBoundaryCallback? onRightBoundaryFromRail;
+
+/// 注册或清理空间导航的边界回调，返回清理函数
+VoidCallback registerSpatialNavBoundaryHooks({
+  SpatialNavBoundaryCallback? onLeftEdgeFallbackHook,
+  SpatialNavBoundaryCallback? onLeftBoundaryHitHook,
+  SpatialNavBoundaryCallback? onRightBoundaryFromRailHook,
+}) {
+  final prevLeftEdge = onLeftEdgeFallback;
+  final prevLeftHit = onLeftBoundaryHit;
+  final prevRightRail = onRightBoundaryFromRail;
+  onLeftEdgeFallback = onLeftEdgeFallbackHook;
+  onLeftBoundaryHit = onLeftBoundaryHitHook;
+  onRightBoundaryFromRail = onRightBoundaryFromRailHook;
+  return () {
+    if (identical(onLeftEdgeFallback, onLeftEdgeFallbackHook)) {
+      onLeftEdgeFallback = prevLeftEdge;
+    }
+    if (identical(onLeftBoundaryHit, onLeftBoundaryHitHook)) {
+      onLeftBoundaryHit = prevLeftHit;
+    }
+    if (identical(onRightBoundaryFromRail, onRightBoundaryFromRailHook)) {
+      onRightBoundaryFromRail = prevRightRail;
+    }
+  };
+}
+
 /// 交叉轴权重 —— **左右方向**用（照抄原版 `CROSS_WEIGHT = 2.2`）
 ///
 /// 值越大越"只肯走同一行/列"。一排卡片能顺畅左右走，
@@ -736,70 +785,36 @@ _Candidate? _findNeighborInViewport({
 /// `requestFocus()` 下一帧才生效，同帧读 `hasFocus` 必然是 false）。
 ///
 /// 想确认"焦点最终在哪"，请读真实状态，不要依赖这个返回值。
-bool moveFocus(NavDir dir) {
+bool moveFocus(NavDir dir) =>
+    moveFocusWithResult(dir) == SpatialNavMoveResult.moved;
+
+/// 按几何邻居移动焦点，并区分「移动成功 / 命中边界 / 无可用焦点」
+SpatialNavMoveResult moveFocusWithResult(
+  NavDir dir, {
+  SpatialNavBoundaryCallback? leftEdgeFallback,
+  SpatialNavBoundaryCallback? rightBoundaryFromRail,
+}) {
   spatialNavLog.clear();
   // 每轮重置 —— 否则上一轮的 prime 会被误读成"这一轮也 prime 了"
   spatialNavPrimedRect = null;
-  /*
-   * ★ 入口计数（诊断"一次按键移动了两格"用）
-   *
-   * # 为什么要单独打这一行
-   *
-   * 真机实测抓到一个现象：一次 RIGHT **让焦点前进了两格**：
-   * ```text
-   * [NAV] dir=NavDir.right 移动到 ... | 当前=(356,274,504,540) | 选中=(516,274,664,540)
-   * [NAV] 帧后确认: 期望=(516,274) 实际矩形=(676,274)   <- 又前进了一格
-   * ```
-   * 两个可能，修法完全不同：
-   * ```text
-   * A. 我的 handler 被注册了两次 → 每次按键 moveFocus 跑两遍
-   *    （入口会打出 2 行）
-   * B. 我的 handler 只跑一遍，但**事件没有被消费掉**，
-   *    继续流到 Flutter 内建的 DirectionalFocusIntent → 又走了一格
-   *    （入口只打 1 行）
-   * ```
-   * 光看焦点最终位置永远分不出这两者。
-   */
   if (_navTrace) {
     // ignore: avoid_print
     print('[NAV] >> 进入 moveFocus dir=$dir');
   }
   final cur0 = FocusManager.instance.primaryFocus;
 
-  /*
-   * 起点矩形：正常情况下取当前焦点的；若起点是容器则被下面的
-   * prime 分支替换成"刚种下的那个控件的矩形"（所以必须可变）。
-   */
-  Rect? from = _currentRect();
+  if (dir == NavDir.right && cur0 != null && _isLeafFocusTarget(cur0)) {
+    final railExit = rightBoundaryFromRail ?? onRightBoundaryFromRail;
+    if (railExit != null && !_isInsideModalPopup(cur0) && railExit(cur0)) {
+      spatialNavLog.add('右侧栏出口回调接管 -> 已移出侧栏');
+      _traceNav('dir=$dir 侧栏右边界回调接管');
+      return SpatialNavMoveResult.moved;
+    }
+  }
 
-  /*
-   * ══════════════════════════════════════════════════════════════════════
-   * ★★★ 起点是容器（scope）时，**先 prime**（缺陷②的调用侧修法）
-   * ══════════════════════════════════════════════════════════════════════
-   *
-   * # 为什么必须在这里修，而不是只改调用点
-   *
-   * `shell.dart` 的守卫是 `if (primaryFocus == null) primeFocus()` ——
-   * 而实测 `primaryFocus` **永远不为 null**（`ModalScope` 一挂载就持有它）。
-   * 那个分支是死的，所以这个修复**不能**只依赖调用点：
-   * 任何调用 `moveFocus` 的地方（探针、将来的别的页面）
-   * 都必须自己能处理"起点是容器"的情况。
-   *
-   * 改调用点还要动 `shell.dart`（正被 AB/AD/AG 改）——
-   * 在 `spatial_nav.dart` 内部解决可以零冲突，且覆盖面更广。
-   * 调用点那行因此变成**冗余但无害**（`primeFocus` 自己会判据）。
-   *
-   * # 这就是原版 `onKeyDown` 里的同一件事
-   *
-   * ```js
-   * const cur = pool.find((c) => c.el === active);
-   * if (!cur) { focusFirst(root); return; }   // ← 起点不在候选池里 → 先落一个
-   * ```
-   * 原版是**内联在导航里的**，不是靠外层守卫。这里对齐原版结构。
-   *
-   * ⚠️ `primeFocus()` 内部会再 `_collect()` 一次（代价可接受：
-   *    只在"起点不可用"时发生，正常导航一次都不会走这里）。
-   */
+  Rect? from = _currentRect();
+  FocusNode? activeNode = cur0;
+
   if (cur0 != null && !_isLeafFocusTarget(cur0)) {
     spatialNavLog.add(
       '起点是容器(${cur0.debugLabel ?? cur0.runtimeType}) -> 先 prime',
@@ -807,21 +822,8 @@ bool moveFocus(NavDir dir) {
 
     final primed = _primeTarget();
     if (primed != null) {
-      /*
-       * ★ 关键：**用刚种下的那个候选的矩形当起点**，不要回头去问
-       *   `_currentRect()`。
-       *
-       * `requestFocus()` 的实际生效时机（同帧 / 下一帧）在 Flutter
-       * 版本之间变过，而 `moveFocus` 是**同步**函数，没法等一帧。
-       * 依赖"读完就是新焦点"会让这个修复变成一个**时序赌博**：
-       * 猜对了能用，猜错了就静默退回"起点=整屏"的老行为。
-       *
-       * 而我**已经知道**种给谁了（`_primeTarget()` 的返回值），
-       * 它的矩形是现成的 —— 直接拿来当起点，时序无关、必然正确。
-       * 这正是本项目那条纪律：不要依赖"我以为已经生效"的状态，
-       * 用已知的事实。
-       */
       from = primed.rect;
+      activeNode = primed.node;
       spatialNavPrimedRect = primed.rect;
       spatialNavLog.add('  已 prime 到=${_fmtRect(primed.rect)}（用作起点）');
     }
@@ -829,22 +831,8 @@ bool moveFocus(NavDir dir) {
 
   if (from == null) {
     spatialNavLog.add('当前焦点矩形拿不到 -> 放弃');
-    /*
-     * ★ 这一条也必须追踪
-     *
-     * 实测时出现过一个**看起来像"按键没送达"**的现象：
-     * ```text
-     * DOWN#2..#8  移动→<无>  实际→<无>  hash 完全不变
-     * ```
-     * 而真相是：焦点在底栏 tab 上（`_BottomItem`），
-     * 「底栏是最后一行」的守卫**刻意**让它不动 —— 这是**设计**，不是 bug。
-     *
-     * 不把这条打出来的话，日志里**一行都没有**，
-     * 与「handler 根本没收到按键」在证据上**完全无法区分**。
-     * 而那两者的结论是相反的（一个是正确行为，一个是真故障）。
-     */
     _traceNav('dir=$dir 无焦点矩形 -> 放弃');
-    return false;
+    return SpatialNavMoveResult.noFocus;
   }
 
   final candidates = _collect();
@@ -852,10 +840,10 @@ bool moveFocus(NavDir dir) {
   if (candidates.isEmpty) {
     spatialNavLog.add('候选为空（页面上没有可聚焦控件）');
     _traceNav('dir=$dir 无候选');
-    return false;
+    return SpatialNavMoveResult.noFocus;
   }
 
-  final cur = FocusManager.instance.primaryFocus;
+  final cur = activeNode ?? FocusManager.instance.primaryFocus;
   Object? curGroup;
   cur?.context?.visitAncestorElements((el) {
     if (el.widget is Scrollable) {
@@ -914,19 +902,23 @@ bool moveFocus(NavDir dir) {
    * 也正好是原版的做法。
    */
   final curInBottomBar = _isInBottomBar(cur);
+  final curInSideRail = _isInSideRail(cur);
+  // 内容区移动时排除左侧 TV 导航栏，避免 ↑/↓ 或横轨按 ← 误跳进侧栏；
+  // 进入侧栏统一由左边界回调（onLeftEdgeFallback）确定性交接。
+  bool excludeSideRail(_Candidate c) => !curInSideRail && _isInSideRail(c.node);
 
   _Candidate? best;
   if (dir == NavDir.down && !curInBottomBar) {
-    // ① 先在**内容区**里找（排除底栏）
+    // ① 先在**内容区**里找（排除底栏与侧栏）
     best = _findNeighborInViewport(
       dir: dir,
       from: from,
       candidates: candidates,
       cur: cur,
       curGroup: curGroup,
-      exclude: (c) => _isInBottomBar(c.node),
+      exclude: (c) => _isInBottomBar(c.node) || excludeSideRail(c),
     );
-    // ② 内容区没有更多了 → 才允许落到底栏
+    // ② 内容区没有更多了 → 才允许落到底栏（仍排除侧栏）
     if (best == null) {
       spatialNavLog.add('  内容区没邻居 -> 允许落底栏（第二轮）');
       best = _findNeighborInViewport(
@@ -935,6 +927,7 @@ bool moveFocus(NavDir dir) {
         candidates: candidates,
         cur: cur,
         curGroup: curGroup,
+        exclude: excludeSideRail,
       );
     }
   } else {
@@ -944,38 +937,38 @@ bool moveFocus(NavDir dir) {
       candidates: candidates,
       cur: cur,
       curGroup: curGroup,
+      exclude: excludeSideRail,
     );
   }
 
   if (best == null) {
-    /*
-     * 这个方向上没有邻居 —— **什么都不做**。
-     *
-     * 原版注释：
-     * > 否则 → 什么都不做（**不要绕回第一个，那很晕**）
-     *
-     * ──────────────────────────────────────────────────────────────
-     * ★ 实测的**结构性死路**（2026-09-23，emulator-5554 冷启动，
-     *   `TV_NAV_TRACE=true` 构建）—— 记录在这里，免得以后有人把它
-     *   当成"算法 bug"去改判据：
-     * ──────────────────────────────────────────────────────────────
-     * ```text
-     * #3 [NAV] dir=NavDir.up 未移动 | 候选=21 | 方向=NavDir.up 当前=(96,24,192,60)
-     *        | 不符=20 交叉超限=0 比较=0 | 没有可用邻居 -> 不动（不绕回）
-     *    焦点=InkWell<_ShelfTabChip<...>> | 矩形=(96,24,192,60)
-     * #4 与 #3 逐字节相同（帧 P3 == P4）
-     * ```
-     * 当前焦点是源条上的 pill chip（`_ShelfTabChip`），矩形
-     * `(96,24,192,60)` **在视口内**；21 个候选里 20 个被
-     * "中心点差 < `_minAdvance`"挡掉、**0 个**进入比较 ——
-     * 也就是它上方真的没有可去的控件。
-     *
-     * 所以"UP3 不动"是**正确行为**（比绕回第一个好）。
-     * ⚠️ 不许为了让它变绿去放宽 `_minAdvance` 或改这行日志文本。
-     */
+    if (dir == NavDir.left && cur != null) {
+      final hasLeftPeerInTrack = _hasUnscrolledHorizontalLeftCandidate(
+        cur: cur,
+        from: from,
+        curGroup: curGroup,
+        candidates: candidates,
+      );
+      if (hasLeftPeerInTrack) {
+        spatialNavLog.add('同横向轨道左侧仍可滚回 -> 阻止左边界回退');
+        _traceNav('dir=$dir 横向轨道左滚回中');
+        return SpatialNavMoveResult.moved;
+      }
+
+      if (_isPrimaryRouteWithoutPopup(cur)) {
+        final leftHook =
+            leftEdgeFallback ?? onLeftEdgeFallback ?? onLeftBoundaryHit;
+        if (leftHook != null && leftHook(cur)) {
+          spatialNavLog.add('左边界回调接管 -> 已交接焦点');
+          _traceNav('dir=$dir 左边界回调接管');
+          return SpatialNavMoveResult.moved;
+        }
+      }
+    }
+
     spatialNavLog.add('没有可用邻居 -> 不动（不绕回）');
     _traceNav('dir=$dir 未移动');
-    return false;
+    return SpatialNavMoveResult.hitBoundary;
   }
 
   /*
@@ -1029,7 +1022,7 @@ bool moveFocus(NavDir dir) {
   if (dir == NavDir.down && curInBottomBar && !_isInBottomBar(best.node)) {
     spatialNavLog.add('已在底栏 + 目标是内容区 -> 不动（底栏是最后一行）');
     _traceNav('dir=down 底栏守卫拦截');
-    return false;
+    return SpatialNavMoveResult.hitBoundary;
   }
 
   /*
@@ -1071,11 +1064,11 @@ bool moveFocus(NavDir dir) {
   if (_navDryRun) {
     spatialNavLog.add('DRYRUN 不搬（只算）');
     _traceNav('dir=$dir 算出 $targetDesc 但 DRYRUN 不 requestFocus');
-    return true;
+    return SpatialNavMoveResult.moved;
   }
 
   best.node.requestFocus();
-  _scrollIntoView(best.node, immediate: !selInside);
+  _scrollIntoView(best.node, dir: dir, immediate: !selInside);
 
   spatialNavLog.add('已 requestFocus');
   _traceNav('dir=$dir 移动到 $targetDesc');
@@ -1127,6 +1120,85 @@ bool moveFocus(NavDir dir) {
     });
   }
 
+  return SpatialNavMoveResult.moved;
+}
+
+bool _isInsideModalPopup(FocusNode node) {
+  final ctx = node.context;
+  if (ctx == null) return false;
+  final route = ModalRoute.of(ctx);
+  return route is PopupRoute;
+}
+
+/// 仅在一级页面且无弹窗路由遮挡时允许左边界回退到侧栏
+bool _isPrimaryRouteWithoutPopup(FocusNode node) {
+  final ctx = node.context;
+  if (ctx == null) return false;
+  final route = ModalRoute.of(ctx);
+  if (route == null) return true;
+  if (route is PopupRoute) return false;
+  return route.isFirst && route.isCurrent;
+}
+
+/// 查找节点最近的横向 Scrollable（若最内层为纵向滚动则停止）
+ScrollableState? _nearestHorizontalScrollable(FocusNode node) {
+  final ctx = node.context;
+  if (ctx == null) return null;
+  ScrollableState? found;
+  ctx.visitAncestorElements((el) {
+    if (el is StatefulElement && el.state is ScrollableState) {
+      final state = el.state as ScrollableState;
+      if (axisDirectionToAxis(state.axisDirection) == Axis.horizontal) {
+        found = state;
+      }
+      return false;
+    }
+    return true;
+  });
+  return found;
+}
+
+/// 当横向轨道已向右滚动导致左侧控件被懒加载回收或移出缓存区时，
+/// 先向左回滚该横轨一页幅度，避免在非首个海报卡上按 ← 误触发左侧栏回退。
+bool _hasUnscrolledHorizontalLeftCandidate({
+  required FocusNode cur,
+  required Rect from,
+  required Object? curGroup,
+  required List<_Candidate> candidates,
+}) {
+  final horizontal = _nearestHorizontalScrollable(cur);
+  if (horizontal == null) return false;
+  final position = horizontal.position;
+  if (!position.hasPixels || !position.hasContentDimensions) return false;
+  if (position.pixels <= position.minScrollExtent + 1.0) return false;
+
+  final step = math.max(from.width, position.viewportDimension * 0.45);
+  final targetOffset = (position.pixels - step).clamp(
+    position.minScrollExtent,
+    position.maxScrollExtent,
+  );
+  if ((position.pixels - targetOffset).abs() < 1.0) return false;
+
+  position.jumpTo(targetOffset);
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (cur.context == null) return;
+    final current = FocusManager.instance.primaryFocus;
+    if (current != null && !identical(current, cur)) return;
+    final refreshed = _collect();
+    final curRect = _currentRect();
+    if (curRect == null) return;
+    final leftNeighbor = _findNeighbor(
+      dir: NavDir.left,
+      from: curRect,
+      candidates: refreshed,
+      cur: cur,
+      curGroup: curGroup,
+    );
+    if (leftNeighbor != null) {
+      leftNeighbor.node.requestFocus();
+      _scrollIntoView(leftNeighbor.node, dir: NavDir.left, immediate: true);
+    }
+  });
   return true;
 }
 
@@ -1163,6 +1235,34 @@ class BottomBarMarker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => child;
+}
+
+/// 标记 TV 左侧可展开导航栏子树，防止内容区空间导航按几何坐标直接跨入侧栏。
+class SideRailMarker extends StatelessWidget {
+  const SideRailMarker({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => child;
+}
+
+/// 该节点是否位于 TV 左侧可展开导航栏子树内。
+bool isNodeInSideRail(FocusNode? node) => _isInSideRail(node);
+
+bool _isInSideRail(FocusNode? node) {
+  if (node == null) return false;
+  final ctx = node.context;
+  if (ctx == null) return false;
+  var found = false;
+  ctx.visitAncestorElements((el) {
+    if (el.widget is SideRailMarker) {
+      found = true;
+      return false;
+    }
+    return true;
+  });
+  return found;
 }
 
 /// 该节点是否位于**底栏**里（向上找 [BottomBarMarker] 祖先）
@@ -1287,9 +1387,10 @@ class SpatialNavHandler {
   /// 是否正在文本输入框里打字（是的话方向键要放行给输入框）
   final bool Function()? isTyping;
 
-  /// 上一次的方向与是否真的移动成功（诊断用）
+  /// 上一次的方向、移动结果与是否真的移动成功（诊断用）
   NavDir? lastDir;
   bool lastMoved = false;
+  SpatialNavMoveResult? lastResult;
 
   bool handle(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
@@ -1323,7 +1424,9 @@ class SpatialNavHandler {
     if (FocusManager.instance.primaryFocus == null) return false;
 
     lastDir = dir;
-    lastMoved = moveFocus(dir);
+    final result = moveFocusWithResult(dir);
+    lastResult = result;
+    lastMoved = result == SpatialNavMoveResult.moved;
 
     /*
      * ★ 无论有没有找到邻居，**都要 return true**
@@ -1511,7 +1614,11 @@ _Candidate? _primeTarget({
    * `ListView` 懒加载 + `IndexedStack` 保活的组合），
    * 所以显式按几何排序更可靠 —— 结果与原版一致（左上角第一个）。
    */
-  candidates.sort(
+  // 默认播种焦点优先落在内容区，避免 TV 冷启动或路由返回时把焦点直接扔进左侧导航栏。
+  final nonRail = candidates.where((c) => !_isInSideRail(c.node)).toList();
+  final pool = nonRail.isNotEmpty ? nonRail : candidates;
+
+  pool.sort(
     selector ??
         (a, b) {
           final dy = a.rect.top.compareTo(b.rect.top);
@@ -1520,7 +1627,7 @@ _Candidate? _primeTarget({
         },
   );
 
-  final chosen = candidates.first;
+  final chosen = pool.first;
   chosen.node.requestFocus();
   return chosen;
 }
@@ -1599,6 +1706,137 @@ bool primeFocusSoon() {
     primed = primeFocus();
   });
   return primed;
+}
+
+/// 节点是否属于 [scope] 子树内的真实可聚焦叶子控件
+bool _isLeafFocusInsideScope(FocusNode? node, FocusScopeNode scope) {
+  if (node == null || !_isLeafFocusTarget(node)) return false;
+  return identical(node, scope) ||
+      node.ancestors.any((ancestor) => identical(ancestor, scope));
+}
+
+/// 将焦点引导到指定 [FocusScopeNode] 内的首个可聚焦叶子控件
+///
+/// 若当前焦点已经落在该作用域的某个真实控件上，则不抢占并返回 false。
+/// 返回 true 表示本次调用已向作用域内首枚控件发起 `requestFocus()`。
+bool primeFocusInScope(
+  FocusScopeNode scope, {
+  bool preferNonTextInput = false,
+}) {
+  if (scope.context == null) return false;
+  final cur = FocusManager.instance.primaryFocus;
+  if (_isLeafFocusInsideScope(cur, scope)) return false;
+
+  final inScope = _collect()
+      .where(
+        (candidate) => candidate.node.ancestors.any(
+          (ancestor) => identical(ancestor, scope),
+        ),
+      )
+      .toList();
+
+  if (inScope.isEmpty) {
+    for (final node in scope.traversalDescendants) {
+      if (!node.canRequestFocus || node.skipTraversal) continue;
+      if (!_isLeafFocusTarget(node)) continue;
+      if (node.context == null) continue;
+      node.requestFocus();
+      return true;
+    }
+    return false;
+  }
+
+  inScope.sort((a, b) {
+    final dy = a.rect.top.compareTo(b.rect.top);
+    if (dy != 0) return dy;
+    return a.rect.left.compareTo(b.rect.left);
+  });
+
+  if (preferNonTextInput) {
+    final nonEditable = inScope
+        .where((c) => !_isEditableTextNode(c.node))
+        .toList();
+    if (nonEditable.isNotEmpty) {
+      nonEditable.first.node.requestFocus();
+      return true;
+    }
+  }
+
+  inScope.first.node.requestFocus();
+  return true;
+}
+
+bool _isEditableTextNode(FocusNode node) {
+  final ctx = node.context;
+  if (ctx == null) return false;
+  if (ctx.widget is EditableText) return true;
+  var editable = false;
+  ctx.visitAncestorElements((el) {
+    if (el.widget is EditableText) {
+      editable = true;
+      return false;
+    }
+    return true;
+  });
+  return editable;
+}
+
+/// 确保弹窗挂载后焦点落在弹窗内首个可聚焦控件上，避免 TV 打开弹窗后失焦或停在容器 Scope 上
+///
+/// 支持显式传入弹窗的 [scope] 或任意弹窗内 [context]；两者皆省略时从当前顶层 [PopupRoute]
+/// 所在的焦点作用域中选取首个可聚焦控件。
+bool ensureDialogInitialFocus({
+  FocusScopeNode? scope,
+  BuildContext? context,
+  bool preferNonTextInput = false,
+}) {
+  FocusManager.instance.applyFocusChangesIfNeeded();
+
+  final targetScope =
+      scope ?? (context != null ? FocusScope.of(context) : null);
+  if (targetScope != null) {
+    if (primeFocusInScope(
+      targetScope,
+      preferNonTextInput: preferNonTextInput,
+    )) {
+      return true;
+    }
+    return _isLeafFocusInsideScope(
+      FocusManager.instance.primaryFocus,
+      targetScope,
+    );
+  }
+
+  final cur = FocusManager.instance.primaryFocus;
+  if (cur != null && _isLeafFocusTarget(cur) && _isInsideModalPopup(cur)) {
+    return true;
+  }
+
+  final popupCandidates = _collect()
+      .where((c) => _isInsideModalPopup(c.node))
+      .toList();
+  if (popupCandidates.isEmpty) {
+    return primeFocus();
+  }
+
+  popupCandidates.sort((a, b) {
+    final dy = a.rect.top.compareTo(b.rect.top);
+    if (dy != 0) return dy;
+    return a.rect.left.compareTo(b.rect.left);
+  });
+
+  if (preferNonTextInput) {
+    final nonEditable = popupCandidates
+        .where((c) => !_isEditableTextNode(c.node))
+        .toList();
+    if (nonEditable.isNotEmpty) {
+      nonEditable.first.node.requestFocus();
+      return true;
+    }
+  }
+
+  popupCandidates.first.node.requestFocus();
+  return true;
 }
 
 /// 进新路由时自动种焦点（挂到 `MaterialApp.navigatorObservers`）
@@ -1845,10 +2083,31 @@ class FocusPrimingObserver extends NavigatorObserver {
 /// 两者都在同一个同步回调里跑完，**没有任何 await**，
 /// 所以"滚动重建子节点把 FocusNode 回收掉"的风险没有变大
 /// （见 moveFocus 里那段 ⚠️ 顺序注释）。
-void _scrollIntoView(FocusNode node, {bool immediate = false}) {
+void _scrollIntoView(
+  FocusNode node, {
+  NavDir? dir,
+  bool immediate = false,
+}) {
   final ctx = node.context;
   if (ctx == null) return;
   try {
+    final horizontal = _nearestHorizontalScrollable(node);
+    if (horizontal != null &&
+        (dir == NavDir.left || dir == NavDir.right)) {
+      final alignmentPolicy = immediate
+          ? ScrollPositionAlignmentPolicy.explicit
+          : dir == NavDir.left
+          ? ScrollPositionAlignmentPolicy.keepVisibleAtStart
+          : ScrollPositionAlignmentPolicy.keepVisibleAtEnd;
+      Scrollable.ensureVisible(
+        ctx,
+        alignment: 0.25,
+        alignmentPolicy: alignmentPolicy,
+        duration: immediate ? Duration.zero : const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+      );
+      return;
+    }
     Scrollable.ensureVisible(
       ctx,
       alignment: 0.5,

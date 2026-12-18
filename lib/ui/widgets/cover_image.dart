@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../core/cover_disk_cache.dart';
+import '../../core/device.dart';
 
 final _doubanImageHost = RegExp(r'^img[0-9]*\.(?:doubanio|douban)\.com$');
 final _doubanMobileImageHost = RegExp(r'^qnmob[0-9]*(?:-sign)?\.doubanio\.com$');
@@ -422,6 +423,12 @@ Future<void> _rejectTransparentSentinel(ui.ImmutableBuffer buffer) async {
 ///   所以这个上界只影响"缓存 key 是否一致"，不影响画质与内存。
 const int kCoverDecodeMaxPx = 4096;
 
+/// TV 模式下网络海报解码宽度上限（物理像素），避免低配 armv7 盒子被 1080p/4K 原图撑爆内存。
+const int kTvCoverDecodeMaxWidthPx = 420;
+
+/// TV 模式下网络海报解码高度上限（物理像素），与 2:3 海报比例对齐。
+const int kTvCoverDecodeMaxHeightPx = 630;
+
 /// 按**布局宽度**算出 `Image.network` 的 `cacheWidth`（物理像素）。
 ///
 /// ═══════════════════════════════════════════════════════════════════
@@ -467,10 +474,11 @@ const int kCoverDecodeMaxPx = 4096;
 /// 所以非有限值一律退到 [kCoverDecodeMaxPx]，绝不把异常留给
 /// `round()`。
 int coverDecodeWidth(BuildContext context, double layoutWidth) {
+  final maxPx = Device.isTv ? kTvCoverDecodeMaxWidthPx : kCoverDecodeMaxPx;
   final dpr = MediaQuery.devicePixelRatioOf(context);
   final raw = layoutWidth * dpr;
-  if (!raw.isFinite) return kCoverDecodeMaxPx;
-  return raw.round().clamp(1, kCoverDecodeMaxPx).toInt();
+  if (!raw.isFinite) return maxPx;
+  return raw.round().clamp(1, maxPx).toInt();
 }
 
 /// 按**目标框高度**算出 `BoxFit.cover` 需要的解码高度（物理像素）。
@@ -537,6 +545,7 @@ int coverDecodeHeightFor(
   double? layoutHeight,
 }) {
   final base = coverDecodeWidth(context, layoutWidth);
+  final maxPx = Device.isTv ? kTvCoverDecodeMaxHeightPx : kCoverDecodeMaxPx;
 
   if (layoutHeight == null || !layoutHeight.isFinite || layoutHeight <= 0) {
     return base;
@@ -544,8 +553,8 @@ int coverDecodeHeightFor(
 
   final dpr = MediaQuery.devicePixelRatioOf(context);
   final raw = layoutHeight * dpr;
-  if (!raw.isFinite) return kCoverDecodeMaxPx;
-  final px = raw.round().clamp(1, kCoverDecodeMaxPx).toInt();
+  if (!raw.isFinite) return maxPx;
+  final px = raw.round().clamp(1, maxPx).toInt();
   return px > base ? px : base;
 }
 

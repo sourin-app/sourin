@@ -72,7 +72,7 @@ abstract final class Sp {
   /// ```
   /// ⚠️ 余量 20 是**故意留的** —— 刚好贴着底栏会让最后一行显得"被顶住"，
   ///    多留一点滚到底时视觉上更舒服。
-  static double get bottomBarInset => Device.isTv ? 110 : 72;
+  static double get bottomBarInset => Device.isTv ? Sp.x6 : 72;
 }
 
 /// 圆角（原版 `--r-*`）

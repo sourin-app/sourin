@@ -263,6 +263,26 @@ class UiPrefs {
     }
   }
 
+  /// 界面交互模式兜底覆写键：'auto'（默认，移除键） / 'touch' / 'tv'
+  static const uiModeKey = 'dsh.uiMode';
+
+  /// 当前持久化的界面模式，未知值回落为 'auto'
+  static String get uiMode {
+    final raw = _data[uiModeKey]?.trim();
+    if (raw == 'touch' || raw == 'tv') return raw!;
+    return 'auto';
+  }
+
+  /// 写入界面模式：'auto' 或未知/空值移除键，仅持久化 'touch' / 'tv'
+  static void setUiMode(String mode) {
+    final normalized = mode.trim();
+    if (normalized == 'touch' || normalized == 'tv') {
+      set(uiModeKey, normalized);
+    } else {
+      remove(uiModeKey);
+    }
+  }
+
   // ══════════════════════════════════════════════════════════════════
   //  ★★★ Owner 第 12 条：自定义直播源分组
   // ══════════════════════════════════════════════════════════════════

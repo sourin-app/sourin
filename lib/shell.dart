@@ -165,6 +165,8 @@ import 'ui/app_scaffold.dart';
 import 'ui/shell_layouts/bottom_bar_layout.dart';
 import 'ui/shell_layouts/shell_layout.dart';
 import 'ui/shell_layouts/miuix_shell_navigation.dart';
+import 'ui/shell_layouts/tv_side_rail_layout.dart';
+import 'ui/tv/tv_rail_controller.dart';
 
 import 'package:flutter_miuix/miuix.dart' as miuix;
 
@@ -732,6 +734,7 @@ Future<void> main() async {
      *
      * ⚠️ 顺序不能反：必须**先** `UiPrefs.load(dir)`，再 `syncFromPrefs()`。
      */
+    Device.syncUserUiModeFromPrefs();
     PageTransitionStyleStore.syncFromPrefs();
     HomeModeStore.syncFromPrefs();
     HomeClickActionStore.syncFromPrefs();
@@ -825,6 +828,8 @@ Future<void> main() async {
     } catch (e) {
       debugPrint('[SHELL] ★ 手机端关闭遥控失败（不影响使用）: $e');
     }
+  } else if (coreError == null) {
+    unawaited(_syncRemoteDeviceIdentity());
   }
 
   /*
@@ -1559,7 +1564,25 @@ class _SourinAppState extends State<SourinApp> with WidgetsBindingObserver {
          *   `cycleChannel` 内部按**可见列表**算，语义正确。
          */
     liveChannelStep: (delta) => _liveChannelStep.value = delta,
+    importTvbox: _importTvboxFromRemote,
+    importLive: _importLiveFromRemote,
   );
+
+  Future<void> _importTvboxFromRemote(String url, {String? name}) async {
+    await SourinApi.importTvboxConfig(url, name: name);
+    final ctx = AppTray.navigatorKey.currentContext;
+    if (ctx != null && ctx.mounted) {
+      showAppToast(ctx, '已导入手机推送的点播源');
+    }
+  }
+
+  Future<void> _importLiveFromRemote(String url, {String? name}) async {
+    await SourinApi.importLiveSource(url, name: name);
+    final ctx = AppTray.navigatorKey.currentContext;
+    if (ctx != null && ctx.mounted) {
+      showAppToast(ctx, '已导入手机推送的直播源');
+    }
+  }
 
   /// 直播切频道信号（task-39）—— `ShellPage` 订阅它
   ///
@@ -1733,6 +1756,7 @@ class _SourinAppState extends State<SourinApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     appThemeRevision.addListener(_onThemeChanged);
+    Device.kindNotifier.addListener(_onDeviceKindChanged);
     /*
      * ★ 跟随系统时要响应系统明暗切换（原版用 matchMedia 的 change 事件）
      *
@@ -1746,6 +1770,7 @@ class _SourinAppState extends State<SourinApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     appThemeRevision.removeListener(_onThemeChanged);
+    Device.kindNotifier.removeListener(_onDeviceKindChanged);
     WidgetsBinding.instance.removeObserver(this);
     // ★ task-39：遥控切频道信号（本类持有）
     //   ⚠️ `_liveVisible` 在 `_ShellPageState` 里（它的 dispose 自己管）
@@ -1754,6 +1779,13 @@ class _SourinAppState extends State<SourinApp> with WidgetsBindingObserver {
   }
 
   void _onThemeChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _onDeviceKindChanged() {
+    if (!Device.isTouchOnly && widget.coreError == null) {
+      unawaited(_syncRemoteDeviceIdentity());
+    }
     if (mounted) setState(() {});
   }
 
@@ -2806,6 +2838,10 @@ class ShellOcclusionObserver extends NavigatorObserver {
 class _ShellPageState extends State<ShellPage>
     with SingleTickerProviderStateMixin {
   AppTab _tab = AppTab.home;
+  late final TvRailController _tvRailController = TvRailController();
+  VoidCallback? _disposeSpatialBoundaryHooks;
+  DeviceKind _lastDeviceKind = Device.kind;
+  DateTime? _lastTvExitBackAt;
 
   /*
    * ══════════════════════════════════════════════════════════════════════
@@ -3335,7 +3371,16 @@ class _ShellPageState extends State<ShellPage>
      * 每次进新路由也会再种一次（`FocusPrimingObserver`，挂在
      * `MaterialApp.navigatorObservers` 上）—— 那才是缺陷② 的本体。
      */
-    primeFocusSoon();
+    if (Device.isTv) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !Device.isTv) return;
+        if (!primeFocusInScope(_tvRailController.contentScopeNode)) {
+          primeFocusSoon();
+        }
+      });
+    } else {
+      primeFocusSoon();
+    }
 
     /*
      * ★★★ 底部徽标：**开机就取一次**（task-40）
@@ -3579,6 +3624,24 @@ class _ShellPageState extends State<ShellPage>
      * 照旧走焦点树（播放器快捷键、输入框打字都不受影响）。
      */
     FocusManager.instance.addEarlyKeyEventHandler(_onEarlyKey);
+    _disposeSpatialBoundaryHooks = registerSpatialNavBoundaryHooks(
+      onLeftEdgeFallbackHook: (current) {
+        if (!Device.isTv || _playerOpen) return false;
+        if (_tvRailController.isNodeInRail(current)) return false;
+        return _tvRailController.enterRail(_tab);
+      },
+      onRightBoundaryFromRailHook: (current) {
+        if (!Device.isTv || _playerOpen) return false;
+        if (!_tvRailController.isNodeInRail(current)) return false;
+        return _tvRailController.exitRailToContent(
+          _tab,
+          fallbackPrime: _primeTvContentFocus,
+        );
+      },
+    );
+    Device.kindNotifier.addListener(_onShellDeviceKindChanged);
+    RemoteBridgeEvents.searchPush.addListener(_onRemoteSearchPush);
+    RemoteBridgeEvents.sourceImported.addListener(_onRemoteSourceImported);
 
     /*
      * ★★★ 保活缓存 —— **惰性**创建（task-41）
@@ -3787,12 +3850,59 @@ class _ShellPageState extends State<ShellPage>
      * 只接管**方向键** —— 其余按键照旧走焦点树的正常派发。
      */
     final k = event.logicalKey;
+    final isRootRoute = ModalRoute.of(context)?.isCurrent == true;
+    if (Device.isTv &&
+        isRootRoute &&
+        (k == LogicalKeyboardKey.escape || k == LogicalKeyboardKey.goBack)) {
+      final live = _liveKey.currentState;
+      if (_tab == AppTab.live &&
+          !_tvRailController.isFocusInRail &&
+          live != null &&
+          (live.isAllChannelsOpen || live.hasTvChannelNumberBuffer)) {
+        return false;
+      }
+      _handleTvRootBack();
+      return true;
+    }
+
     final isArrow =
         k == LogicalKeyboardKey.arrowUp ||
         k == LogicalKeyboardKey.arrowDown ||
         k == LogicalKeyboardKey.arrowLeft ||
         k == LogicalKeyboardKey.arrowRight;
     if (!isArrow) return false;
+
+    if (Device.isTv && isRootRoute && _tvRailController.isFocusInRail) {
+      if (k == LogicalKeyboardKey.arrowUp) {
+        _tvRailController.moveRailFocusBy(-1, fallbackTab: _tab);
+        return true;
+      }
+      if (k == LogicalKeyboardKey.arrowDown) {
+        _tvRailController.moveRailFocusBy(1, fallbackTab: _tab);
+        return true;
+      }
+      if (k == LogicalKeyboardKey.arrowRight) {
+        _tvRailController.exitRailToContent(
+          _tab,
+          fallbackPrime: _primeTvContentFocus,
+        );
+        return true;
+      }
+      return true;
+    }
+
+    // TV 直播页在内容区聚焦时，将 ↑/↓ 切台、抽屉方向键与多线路 ←/→ 交由 LivePage 自身 early handler 处理。
+    if (Device.isTv && isRootRoute && _tab == AppTab.live) {
+      final live = _liveKey.currentState;
+      if (live != null) {
+        if (k == LogicalKeyboardKey.arrowUp ||
+            k == LogicalKeyboardKey.arrowDown ||
+            live.isAllChannelsOpen ||
+            live.hasTvMultiLine) {
+          return false;
+        }
+      }
+    }
 
     /*
      * ══════════════════════════════════════════════════════════════════
@@ -3989,6 +4099,12 @@ class _ShellPageState extends State<ShellPage>
     //    `removeEarlyKeyEventHandler` —— 用 `removeHandler` 会**静默失败**
     //    （两个不同集合），页面销毁后 handler 仍活着。
     FocusManager.instance.removeEarlyKeyEventHandler(_onEarlyKey);
+    _disposeSpatialBoundaryHooks?.call();
+    _disposeSpatialBoundaryHooks = null;
+    Device.kindNotifier.removeListener(_onShellDeviceKindChanged);
+    RemoteBridgeEvents.searchPush.removeListener(_onRemoteSearchPush);
+    RemoteBridgeEvents.sourceImported.removeListener(_onRemoteSourceImported);
+    _tvRailController.dispose();
     // ★ task-39：注销遥控切频道信号（与 initState 的 addListener 配对）
     widget.liveChannelStep?.removeListener(_onLiveChannelStep);
     // ★ 2026-10-13：路由遮挡 listener 也必须注销（与 initState 配对）
@@ -4051,7 +4167,10 @@ class _ShellPageState extends State<ShellPage>
 
   void _switchTo(AppTab t) {
     if (t == _tab) return;
-    FocusManager.instance.primaryFocus?.unfocus();
+    final wasInTvRail = Device.isTv && _tvRailController.isFocusInRail;
+    if (!wasInTvRail) {
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
     final from = _tab;
     /*
      * ★★★ task-14 ⑨ 白屏修复（2026-10-04）：把离场页**留在合成里**一个窗口期
@@ -4149,7 +4268,13 @@ class _ShellPageState extends State<ShellPage>
     debugPrint('[NAV] ${from.name} -> ${t.name}');
     // 通知探针（诊断用；正式代码不传这个回调，等于无开销）
     widget.onTabChanged?.call(t);
-    if (t == AppTab.search && Device.isDesktop) {
+    if (wasInTvRail && Device.isTv) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _tab == t && ModalRoute.isCurrentOf(context) == true) {
+          _tvRailController.tabNodeFor(t)?.requestFocus();
+        }
+      });
+    } else if (t == AppTab.search && Device.isDesktop) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _tab == AppTab.search && ModalRoute.isCurrentOf(context) == true) {
           _searchKey.currentState?.focusInput();
@@ -4423,7 +4548,13 @@ class _ShellPageState extends State<ShellPage>
      *    ⇒ 那些页面拿不到 ShellScope。这是**刻意的**：
      *      它们是"全屏页"，没有"tab 可见性"的概念。
      */
-    return ShellScope(
+    return PopScope(
+      canPop: !Device.isTv,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop || !Device.isTv) return;
+        _handleTvRootBack();
+      },
+      child: ShellScope(
       notifier: _activeTab,
       child: AppScaffold(
         /*
@@ -4664,7 +4795,8 @@ class _ShellPageState extends State<ShellPage>
           ),
         ), // ← Material(type: transparency) 的收尾（见上方的长注释）
       ), // ← AppScaffold 的收尾
-    ); // ← ShellScope 的收尾
+    ), // ← ShellScope 的收尾
+    );
   }
 
   /// ★★★ 第 14 条：**内容区**（保活逻辑全在这里，与改动前逐字一致）
@@ -5117,7 +5249,80 @@ class _ShellPageState extends State<ShellPage>
   ///
   /// ⚠️ 老用户 `ui-prefs.json` 里可能还存着 `sideRail` / `topBar` ——
   ///    一律回落底栏式。一个认不出的字符串不能让界面空白。
+  void _primeTvContentFocus() {
+    primeFocusInScope(_tvRailController.contentScopeNode);
+  }
+
+  void _onShellDeviceKindChanged() {
+    if (!mounted) return;
+    final next = Device.kind;
+    if (next == _lastDeviceKind) return;
+    _lastDeviceKind = next;
+    _lastTvExitBackAt = null;
+    setState(() {
+      for (var i = 0; i < _pageCache.length; i++) {
+        _pageCache[i] = null;
+      }
+      _visited
+        ..clear()
+        ..add(_tab);
+    });
+  }
+
+  void _onRemoteSearchPush() {
+    if (!mounted) return;
+    final ev = RemoteBridgeEvents.searchPush.value;
+    if (ev == null || ev.keyword.trim().isEmpty) return;
+    final nav = Navigator.maybeOf(context);
+    if (nav != null && nav.canPop()) {
+      nav.popUntil((route) => route.isFirst);
+    }
+    if (_tab != AppTab.search) {
+      _switchTo(AppTab.search);
+    }
+  }
+
+  void _onRemoteSourceImported() {
+    if (!mounted) return;
+    final ev = RemoteBridgeEvents.sourceImported.value;
+    if (ev == null) return;
+    _homeKey.currentState?.loadAll(force: true, reason: 'remote-import');
+    if (ev.kind == 'live') {
+      _liveKey.currentState?.loadAll(keepSelection: true);
+    }
+    _settingsKey.currentState?.loadAll();
+  }
+
+  void _handleTvRootBack() {
+    if (!mounted) return;
+    if (!_tvRailController.isFocusInRail) {
+      _tvRailController.enterRail(_tab);
+      return;
+    }
+    if (_tab != AppTab.home) {
+      _switchTo(AppTab.home);
+      _tvRailController.enterRail(AppTab.home);
+      return;
+    }
+    final now = DateTime.now();
+    final prev = _lastTvExitBackAt;
+    if (prev != null && now.difference(prev) <= const Duration(seconds: 2)) {
+      _lastTvExitBackAt = null;
+      unawaited(SystemNavigator.pop());
+      return;
+    }
+    _lastTvExitBackAt = now;
+    showAppToast(context, '再按一次返回键退出');
+  }
+
   ShellLayout _currentLayout(AppPalette colors) {
+    if (Device.isTv) {
+      return TvSideRailShellLayout(
+        controller: _tvRailController,
+        unread: _unread,
+        onExitToContent: _primeTvContentFocus,
+      );
+    }
     return BottomBarShellLayout(
       nav: BottomBarMarker(child: _bottomBar(colors)),
     );
@@ -5217,6 +5422,7 @@ class _ShellPageState extends State<ShellPage>
            * `key` 由 `MyShelf` 按**当前 tab** 算好（`shelfTabToFollowKey`）。
            */
           onSeeAllShelf: _openFollowTab,
+          onManageSources: () => _switchTo(AppTab.settings),
           /*
            * ★ 点「我的」卡片 → 直接进播放器续播
            *
@@ -7987,3 +8193,28 @@ const List<LocalizationsDelegate<dynamic>> kAppLocalizationsDelegates =
       GlobalWidgetsLocalizations.delegate,
       GlobalCupertinoLocalizations.delegate,
     ];
+
+Future<void> _syncRemoteDeviceIdentity() async {
+  try {
+    final deviceType = Device.isTv
+        ? 'tv'
+        : Device.isDesktop
+        ? 'desktop'
+        : 'mobile';
+    final deviceName = Device.isTv
+        ? '源影 TV'
+        : Platform.isMacOS
+        ? '源影 Mac'
+        : Platform.isWindows
+        ? '源影 Windows'
+        : Platform.isLinux
+        ? '源影 Linux'
+        : '源影设备';
+    await SourinApi.remoteSetDeviceInfo(
+      deviceName: deviceName,
+      deviceType: deviceType,
+    );
+  } catch (e) {
+    debugPrint('[SHELL] 上报局域网遥控设备身份失败（忽略）: $e');
+  }
+}

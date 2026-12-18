@@ -1,11 +1,15 @@
 package app.sourin.sourin_spike
 
 import android.app.PictureInPictureParams
+import android.app.UiModeManager
+import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -55,10 +59,24 @@ import io.flutter.plugin.common.MethodChannel
  */
 class MainActivity : FlutterActivity() {
 
+    private fun isUiModeTelevision(): Boolean {
+        val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        return uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    }
+
+    private fun isTvHardware(): Boolean {
+        val pm = packageManager
+        val uiModeTelevision = isUiModeTelevision()
+        val leanback = pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+        val touchscreen = pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+        return uiModeTelevision || leanback || !touchscreen
+    }
+
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) return
+        // TV 设备不走手机 edge-to-edge / 刘海屏适配，避免电视安全区或系统栏行为异常
+        if (isTvHardware()) return
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT < 35) {
             window.statusBarColor = Color.TRANSPARENT
@@ -73,6 +91,20 @@ class MainActivity : FlutterActivity() {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+    }
+
+    /**
+     * 确保电视遥控器关键键码完整透传给 Flutter 引擎，不被 Activity 层吞掉。
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_CENTER,
+            KeyEvent.KEYCODE_MENU,
+            KeyEvent.KEYCODE_CHANNEL_UP,
+            KeyEvent.KEYCODE_CHANNEL_DOWN,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> return super.dispatchKeyEvent(event)
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     /** 记录 Flutter 侧请求的比例，onUserLeaveHint 时复用 */
@@ -109,13 +141,15 @@ class MainActivity : FlutterActivity() {
                             "touchscreen" to pm.hasSystemFeature(
                                 PackageManager.FEATURE_TOUCHSCREEN
                             ),
-                            // 补充信息，便于诊断（不参与判定）
+                            // 补充信息与国产 TV/盒子/投影仪多维度判定特征
                             "leanbackOnly" to pm.hasSystemFeature(
                                 "android.software.leanback_only"
                             ),
                             "television" to pm.hasSystemFeature(
                                 PackageManager.FEATURE_TELEVISION
                             ),
+                            "uiModeTelevision" to isUiModeTelevision(),
+                            "dpad" to (resources.configuration.navigation == Configuration.NAVIGATION_DPAD),
                         )
                     )
                 }

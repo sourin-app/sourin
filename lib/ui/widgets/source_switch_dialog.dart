@@ -40,6 +40,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/device.dart';
 import '../../core/provider_display.dart';
 import '../../core/source_origin_display.dart';
 import '../../core/sourin_api.dart';
@@ -662,7 +663,8 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
                 Expanded(
                   child: ui.TextField(
                     controller: _kw,
-                    autofocus: widget.title.trim().isEmpty,
+                    autofocus:
+                        !Device.needsFocusRing && widget.title.trim().isEmpty,
                     textInputAction: TextInputAction.search,
                     onSubmitted: (_) => _run(),
                     decoration: const InputDecoration(
@@ -928,9 +930,8 @@ class _CandidateBlock extends StatelessWidget {
           ),
           const SizedBox(height: Sp.x2),
           for (final it in candidate.items.take(8))
-            ui.InkWell(
+            _SwitchCandidateItem(
               onTap: () => onPick(it),
-              borderRadius: Radii.rSm,
               child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: Sp.x2,
@@ -982,6 +983,48 @@ class _CandidateBlock extends StatelessWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _SwitchCandidateItem extends StatefulWidget {
+  const _SwitchCandidateItem({
+    required this.onTap,
+    required this.child,
+  });
+
+  final VoidCallback onTap;
+  final Widget child;
+
+  @override
+  State<_SwitchCandidateItem> createState() => _SwitchCandidateItemState();
+}
+
+class _SwitchCandidateItemState extends State<_SwitchCandidateItem> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final showRing = Device.needsFocusRing && _focused;
+    return DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(
+        borderRadius: Radii.rSm,
+        border: showRing
+            ? Border.all(color: colors.primary, width: 2)
+            : null,
+      ),
+      child: ui.InkWell(
+        onTap: widget.onTap,
+        borderRadius: Radii.rSm,
+        onFocusChange: (hasFocus) {
+          if (_focused != hasFocus) {
+            setState(() => _focused = hasFocus);
+          }
+        },
+        child: widget.child,
       ),
     );
   }

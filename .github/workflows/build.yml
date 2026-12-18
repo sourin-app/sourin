@@ -1782,11 +1782,25 @@ jobs:
           set -euo pipefail
           # ★ 仓库里的 .cargo/config.toml.example 写的是 Windows 路径，
           #   Linux CI 上用环境变量覆盖（Cargo 读 CARGO_TARGET_<三斜线大写>_LINKER）。
-          NDKBIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          NDKLLVM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          NDKBIN="$NDKLLVM/bin"
+          NDKSYSROOT="$NDKLLVM/sysroot"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDKBIN/aarch64-linux-android24-clang"
           export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDKBIN/armv7a-linux-androideabi24-clang"
           export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
           export CC_armv7_linux_androideabi="$CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER"
+          # ★ 强制 bindgen 使用 NDK 自带 libclang 并把头文件搜索限定在 NDK sysroot：
+          #   Ubuntu runner 的系统 libclang 在没有 --sysroot 时会搜到宿主 /usr/include，
+          #   NDK 的 limits.h 又会 #include_next <limits.h> 命中宿主 /usr/include/limits.h，
+          #   触发 'bits/libc-header-start.h' file not found。
+          if [[ -f "$NDKLLVM/lib/libclang.so" ]] || compgen -G "$NDKLLVM/lib/libclang.so.*" >/dev/null; then
+            export LIBCLANG_PATH="$NDKLLVM/lib"
+          elif [[ -f "$NDKLLVM/lib64/libclang.so" ]] || compgen -G "$NDKLLVM/lib64/libclang.so.*" >/dev/null; then
+            export LIBCLANG_PATH="$NDKLLVM/lib64"
+          fi
+          export CLANG_PATH="$NDKBIN/clang"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android24 --sysroot=$NDKSYSROOT -isystem $NDKSYSROOT/usr/include/aarch64-linux-android -isystem $NDKSYSROOT/usr/include"
+          export BINDGEN_EXTRA_CLANG_ARGS_armv7_linux_androideabi="--target=armv7a-linux-androideabi24 --sysroot=$NDKSYSROOT -isystem $NDKSYSROOT/usr/include/arm-linux-androideabi -isystem $NDKSYSROOT/usr/include"
           # ★★★ NDKBIN 必须进 PATH —— 少了这行 `ring` 起不来（2026-10-08 实测，见下）
           #
           #   cc-rs 找**归档器**（ar/ranlib）的逻辑（`cc-1.4.7/src/lib.rs:3801-3820`）：

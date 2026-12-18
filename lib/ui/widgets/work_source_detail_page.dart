@@ -291,7 +291,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     final normalized = providerId.trim().toLowerCase();
     if (normalized.isEmpty) return true;
     if (isDemoProvider(normalized)) return true;
-    if (normalized == 'csp-douban') return true;
+    if (isDoubanProviderId(normalized)) return true;
     final status = SourceAvailabilityStore.of(providerId)?.status;
     return status == SourceAvailabilityStatus.catalogOnly ||
         status == SourceAvailabilityStatus.demoReadonly;

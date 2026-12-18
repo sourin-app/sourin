@@ -151,6 +151,59 @@ pub fn load_restore_failures(dir: &Path) -> Vec<RestoreFailure> {
     }
 }
 
+/// 旧源 ID 到主源 ID 的只读别名映射文件（用于去重迁移后的展示与配置回退）。
+pub fn provider_aliases_file(dir: &Path) -> PathBuf {
+    dir.join("provider-id-aliases.json")
+}
+
+pub fn load_provider_aliases(dir: &Path) -> std::collections::HashMap<String, String> {
+    match std::fs::read_to_string(provider_aliases_file(dir)) {
+        Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
+            log::warn!("provider-id-aliases.json 解析失败（将忽略）: {e}");
+            std::collections::HashMap::new()
+        }),
+        Err(_) => std::collections::HashMap::new(),
+    }
+}
+
+pub fn save_provider_aliases(
+    dir: &Path,
+    aliases: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    let p = provider_aliases_file(dir);
+    if aliases.is_empty() {
+        let _ = std::fs::remove_file(&p);
+        return Ok(());
+    }
+    let tmp = p.with_extension("json.tmp");
+    let body = serde_json::to_string_pretty(aliases).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, body).map_err(|e| format!("写入源别名表临时文件失败: {e}"))?;
+    std::fs::rename(&tmp, &p).map_err(|e| format!("替换源别名表失败: {e}"))?;
+    Ok(())
+}
+
+pub fn resolve_provider_alias_in(
+    aliases: &std::collections::HashMap<String, String>,
+    id: &str,
+) -> String {
+    let mut current = id;
+    for _ in 0..8 {
+        let Some(next) = aliases.get(current) else {
+            break;
+        };
+        if next.is_empty() || next == current {
+            break;
+        }
+        current = next.as_str();
+    }
+    current.to_string()
+}
+
+pub fn resolve_provider_alias(dir: &Path, id: &str) -> String {
+    let aliases = load_provider_aliases(dir);
+    resolve_provider_alias_in(&aliases, id)
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 //  测试
 // ═══════════════════════════════════════════════════════════════════════

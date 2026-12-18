@@ -1282,16 +1282,30 @@ pub fn channels_of(registry: &Arc<Registry>, data_dir: &Path) -> Vec<(String, St
 /// 删除不可逆（配置里那条记录就没了）；停用可以一键恢复（源列表里勾回来）。
 /// 而且用户此刻的诉求是"列表别重复"，不是"把这些站从磁盘抹掉"。
 /// ```
-/// 去重的**纯逻辑**（给门禁穷举；`items` = `(id, 站名, api)`）
+/// 去重的**纯逻辑**（基于精确站点指纹，脱离 site_key 与显示名）
 ///
 /// 返回 `(保留下来的 id 顺序, 判为重复的 id)`
 pub fn plan_dedupe(items: &[(String, String, String)]) -> (Vec<String>, Vec<String>) {
+    let rows: Vec<(String, String, Option<String>, Option<String>)> = items
+        .iter()
+        .map(|(id, _name, api)| (id.clone(), api.clone(), None, None))
+        .collect();
+    plan_dedupe_with_meta(&rows)
+}
+
+pub fn plan_dedupe_with_meta(
+    items: &[(String, String, Option<String>, Option<String>)],
+) -> (Vec<String>, Vec<String>) {
     let mut first_of: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     let mut kept: Vec<String> = Vec::new();
     let mut dupes: Vec<String> = Vec::new();
-    for (id, name, api) in items {
-        let key = format!("{}|{}", name.trim(), api.trim());
+    for (id, api, ext, rule_url) in items {
+        let key = crate::tvbox::canonical_site_fingerprint(
+            api,
+            ext.as_deref(),
+            rule_url.as_deref(),
+        );
         match first_of.get(&key) {
             None => {
                 first_of.insert(key, id.clone());
@@ -1311,20 +1325,38 @@ pub fn command_dedupe_sites(
     st: &crate::state::AppState,
 ) -> Result<serde_json::Value, String> {
     let metas = crate::tvbox::load_tvbox_metas(&st.data_dir);
-    let items: Vec<(String, String, String)> = st
+    let persisted = st
+        .third_party
+        .read()
+        .map_err(|_| "第三方源列表被污染".to_string())?
+        .clone();
+    let ext_by_id: std::collections::HashMap<String, Option<String>> = persisted
+        .into_iter()
+        .filter_map(|p| match p {
+            crate::model::PersistedProvider::Tvbox { id, ext, .. } => Some((id, ext)),
+            _ => None,
+        })
+        .collect();
+    let items: Vec<(String, String, Option<String>, Option<String>)> = st
         .registry
         .manifests()
         .into_iter()
         .filter(|m| m.kind == "tvbox" && m.id != AGGREGATE_ID)
         .map(|m| {
-            let api = metas
-                .get(&m.id)
+            let meta = metas.get(&m.id);
+            let api = meta
                 .map(|x| x.api.trim().to_string())
+                .filter(|a| !a.is_empty())
+                .or_else(|| {
+                    crate::csp::class_from_builtin_id(&m.id).map(|c| format!("csp_{c}"))
+                })
                 .unwrap_or_default();
-            (m.id, m.name, api)
+            let ext = ext_by_id.get(&m.id).cloned().flatten();
+            let rule_url = meta.and_then(|x| x.rule_url.clone());
+            (m.id, api, ext, rule_url)
         })
         .collect();
-    let (kept, dupes) = plan_dedupe(&items);
+    let (kept, dupes) = plan_dedupe_with_meta(&items);
     if dupes.is_empty() {
         return Ok(serde_json::json!({ "duplicates": 0, "disabled": [] }));
     }

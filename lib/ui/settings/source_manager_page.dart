@@ -115,14 +115,10 @@ String sourceOriginDescription(
   List<SourceOrigin> origins = const [],
   bool installedFromDiscovery = false,
 }) {
-  final parents = origins.where(
-    (o) =>
-        isTvboxSubscriptionOrigin(o) &&
-        o.relatedProviderIds.contains(provider.id),
-  );
-  if (parents.isNotEmpty) {
-    final names = parents.map(formatOriginShortName).toSet();
-    return '来自 ${names.join('、')}';
+  final aggregateOrigins = aggregateOriginsForProvider(provider.id, origins);
+  if (aggregateOrigins.isNotEmpty) {
+    final label = formatProviderOriginsLabel(aggregateOrigins);
+    if (label.isNotEmpty) return label;
   }
   if (origin != null && isTvboxSubscriptionOrigin(origin)) {
     return '来自 ${formatOriginShortName(origin)}';
@@ -353,6 +349,11 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
         final groups = <String, SourceOriginGroup>{};
         for (final origin in _catalog!.origins) {
           for (final id in origin.providerIds) {
+            origins.putIfAbsent(id, () => origin);
+          }
+        }
+        for (final origin in _catalog!.origins) {
+          for (final id in origin.relatedProviderIds) {
             origins.putIfAbsent(id, () => origin);
           }
         }
@@ -759,7 +760,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                 ui.TextButton(
                   onPressed: () => setState(() => _originId = origin.id),
                   child: Text(
-                    '${formatOriginShortName(origin)} · ${origin.providerIds.length} 个子源',
+                    '${formatOriginShortName(origin)} · ${({...origin.providerIds, ...origin.relatedProviderIds}).length} 个子源',
                     style: const TextStyle(letterSpacing: 0),
                   ),
                 ),
@@ -973,6 +974,45 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
       ProviderRemarks.set(provider.id, saved);
       if (mounted) setState(() {});
     }
+  }
+
+  Future<void> _confirmAndRemoveProvider(ProviderManifest provider) async {
+    final sharedOrigins = aggregateOriginsForProvider(
+      provider.id,
+      _catalog?.origins ?? const [],
+    );
+    if (sharedOrigins.length > 1) {
+      final names = sharedOrigins.map((o) => o.label).toSet().join('、');
+      final confirmed = await showAppDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AppDialogShell(
+          title: '移除共享子源',
+          subtitle: '该子源同时归属于多个订阅',
+          fill: false,
+          onClose: () => Navigator.of(dialogContext).pop(false),
+          actions: Wrap(
+            spacing: Sp.x2,
+            runSpacing: Sp.x2,
+            children: [
+              ui.TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('取消'),
+              ),
+              ui.FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text('确认移除'),
+              ),
+            ],
+          ),
+          child: Text(
+            '「${sourceDisplayLabel(provider.name, providerId: provider.id)}」被 $names 共享引用，移除后将同时从这些订阅中移除该子源。',
+            style: const TextStyle(letterSpacing: 0),
+          ),
+        ),
+      );
+      if (confirmed != true) return;
+    }
+    await _run(() => widget.onRemoveProvider(provider));
   }
 
   Future<void> _showRequestDetails(
@@ -1528,7 +1568,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                                     );
                                   } else if (value == 'remove') {
                                     unawaited(
-                                      _run(() => widget.onRemoveProvider(provider)),
+                                      _confirmAndRemoveProvider(provider),
                                     );
                                   }
                                 },
@@ -2811,7 +2851,11 @@ class _SourceOrderPageState extends State<SourceOrderPage> {
       itemBuilder: (context, index) {
         final provider = _draft[index];
         final origin = widget.origins
-            .where((o) => o.providerIds.contains(provider.id))
+            .where(
+              (o) =>
+                  o.providerIds.contains(provider.id) ||
+                  o.relatedProviderIds.contains(provider.id),
+            )
             .firstOrNull;
         return Padding(
           key: ValueKey(provider.id),

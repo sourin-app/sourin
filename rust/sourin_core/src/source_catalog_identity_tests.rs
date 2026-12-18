@@ -202,15 +202,16 @@ async fn bootstrap_repairs_saved_origins_and_edits_updates_and_restart_stay_isol
         install_fixture(&dir, id, id, url);
     }
     let rows: Vec<_> = ["local-tv-a", "local-tv-b", "remote-tv-a", "remote-tv-b"].into_iter().map(|id| {
+        let api = format!("https://api.invalid/vod/{id}");
         crate::tvbox::write_tvbox_meta(&dir, id, &crate::tvbox::TvboxSourceMeta {
             source_url: id.starts_with("remote").then(|| "https://remote.invalid/config".into()),
-            site_key: id.into(), site_name: id.into(), api: "https://api.invalid/vod".into(),
+            site_key: id.into(), site_name: id.into(), api: api.clone(),
             last_update_at: now_secs(), last_update_ok: true,
             ..Default::default()
         }).unwrap();
         PersistedProvider::Tvbox {
             searchable: None,
-            id: id.into(), name: id.into(), api: "https://api.invalid/vod".into(),
+            id: id.into(), name: id.into(), api,
             categories: vec![], parsers: vec![], ext: None,
         }
     }).collect();

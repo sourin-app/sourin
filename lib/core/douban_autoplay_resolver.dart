@@ -882,7 +882,7 @@ class DoubanAutoPlayResolver {
     final normalized = providerId.trim().toLowerCase();
     if (normalized.isEmpty) return true;
     if (isDemoProvider(normalized)) return true;
-    if (normalized == 'csp-douban') return true;
+    if (isDoubanProviderId(normalized)) return true;
     if (catalogOnlyProviderIds.contains(providerId.trim()) ||
         catalogOnlyProviderIds.contains(normalized)) {
       return true;

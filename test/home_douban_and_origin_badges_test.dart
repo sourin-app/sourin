@@ -14,6 +14,7 @@ import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/home_page.dart';
 import 'package:sourin_spike/ui/search_page.dart';
 import 'package:sourin_spike/ui/widgets/douban_direct_play_page.dart';
+import 'package:sourin_spike/ui/widgets/home_cinema_view.dart';
 import 'package:sourin_spike/ui/widgets/miuix_controls.dart' as ui;
 import 'package:sourin_spike/ui/widgets/my_shelf.dart';
 import 'package:sourin_spike/ui/widgets/source_bar.dart';
@@ -133,7 +134,7 @@ void main() {
       );
     });
 
-    test('homeSourceList 在内置豆瓣启用时去重聚合重复豆瓣源，内置禁用时最多保留一个可用豆瓣源', () {
+    test('homeSourceList 对任意已启用豆瓣目录源置顶并去重其余重复豆瓣源', () {
       const builtinDouban = ProviderManifest(
         id: 'csp-douban',
         name: '豆瓣推荐',
@@ -172,7 +173,7 @@ void main() {
         ['csp-douban', 'csp-alpha', 'csp-beta'],
       );
 
-      // 内置豆瓣禁用：保留第一个可用外部豆瓣源，隐藏其余重复豆瓣源
+      // 内置豆瓣禁用：首个可用豆瓣源同样置顶，并隐藏其余重复豆瓣源
       const disabledBuiltin = ProviderManifest(
         id: 'csp-douban',
         name: '豆瓣推荐',
@@ -187,7 +188,7 @@ void main() {
           aggDouban2,
           vodB,
         ]).map((p) => p.id).toList(),
-        ['csp-alpha', 'csp-douban-1234abcd', 'csp-beta'],
+        ['csp-douban-1234abcd', 'csp-alpha', 'csp-beta'],
       );
     });
 
@@ -312,6 +313,283 @@ void main() {
 
       expect(detailCalls, [('csp-alpha', 'm1')]);
       expect(directPlayItems.length, 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('影院模式优先绑定已启用豆瓣源（忽略粘滞普通 VOD），手动切源后保持选择', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 900);
+      addTearDown(tester.view.reset);
+
+      HomeModeStore.resetForTest(HomeLayoutMode.cinema);
+      UiPrefs.setHomeSource('csp-alpha');
+      final fetchedProviders = <String>[];
+      final homeKey = GlobalKey<HomePageState>();
+
+      SourinCore.debugCallAsyncTransport = (command, args) async {
+        switch (command) {
+          case 'list_providers':
+            return [
+              {
+                'id': 'csp-alpha',
+                'name': '影视甲',
+                'kind': 'tvbox',
+                'enabled': true,
+                'working': true,
+                'capabilities': {'vod': true},
+              },
+              {
+                'id': 'csp-douban-legacy',
+                'name': '豆瓣榜单',
+                'kind': 'tvbox',
+                'enabled': true,
+                'working': true,
+                'capabilities': {'vod': true, 'catalog_only': true},
+              },
+            ];
+          case 'get_provider_home':
+            final pid = args!['provider'] as String;
+            fetchedProviders.add(pid);
+            return [
+              {
+                'provider': pid,
+                'providerName': pid == 'csp-douban-legacy' ? '豆瓣榜单' : '影视甲',
+                'sections': [
+                  {
+                    'id': 'hot',
+                    'title': pid == 'csp-douban-legacy' ? '豆瓣热门' : '影视甲热门',
+                    'source': {'type': 'category', 'category_id': 'hot'},
+                  },
+                ],
+              },
+            ];
+          case 'source_catalog_get':
+            return {'origins': <dynamic>[], 'groups': <dynamic>[]};
+          case 'list_all_progress':
+          case 'list_favorites':
+          case 'list_history':
+            return <dynamic>[];
+          case 'repair_library_covers':
+            return 0;
+          default:
+            throw StateError('unexpected command: $command');
+        }
+      };
+
+      SourinApi.debugSetListFetchers(
+        getList: (provider, section, {int page = 1}) async => Page(
+          items: [
+            MediaItem(
+              id: '$provider:123456',
+              provider: provider,
+              title: provider == 'csp-douban-legacy' ? '豆瓣推荐片' : '影视甲片单',
+            ),
+          ],
+        ),
+      );
+      debugShelfLoadOverride = () async =>
+          (<Favorite>[], <Favorite>[], <Progress>[]);
+
+      await tester.pumpWidget(
+        _host(
+          HomePage(
+            key: homeKey,
+            onOpenDetail: (_, __) {},
+            onDirectPlayCatalogItem: (_) {},
+          ),
+        ),
+      );
+      await _boundedPump(tester);
+
+      expect(fetchedProviders, contains('csp-douban-legacy'));
+      expect(UiPrefs.homeSource, 'csp-alpha');
+      final cinema = tester.widget<HomeCinemaView>(find.byType(HomeCinemaView));
+      expect(cinema.currentSource, 'csp-douban-legacy');
+
+      // 用户显式手动切换为普通 VOD 源后，本次会话不再自动抢回豆瓣
+      homeKey.currentState!.debugSwitchSource('csp-alpha');
+      await _boundedPump(tester);
+      final cinemaAfterSwitch =
+          tester.widget<HomeCinemaView>(find.byType(HomeCinemaView));
+      expect(cinemaAfterSwitch.currentSource, 'csp-alpha');
+      expect(UiPrefs.homeSource, 'csp-alpha');
+
+      await homeKey.currentState!.loadAll(force: true, reason: 'manual-refresh');
+      await _boundedPump(tester);
+      final cinemaAfterRefresh =
+          tester.widget<HomeCinemaView>(find.byType(HomeCinemaView));
+      expect(cinemaAfterRefresh.currentSource, 'csp-alpha');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('豆瓣临时加载失败仅会话内降级，不永久禁用豆瓣也不覆写 UiPrefs.homeSource', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 900);
+      addTearDown(tester.view.reset);
+
+      UiPrefs.setHomeSource('csp-douban');
+      final enabledMutations = <Map<String, dynamic>>[];
+      final homeKey = GlobalKey<HomePageState>();
+
+      SourinCore.debugCallAsyncTransport = (command, args) async {
+        switch (command) {
+          case 'list_providers':
+            return [
+              {
+                'id': 'csp-douban',
+                'name': '豆瓣推荐',
+                'kind': 'csp',
+                'enabled': true,
+                'working': true,
+                'capabilities': {'vod': true, 'catalog_only': true},
+              },
+              {
+                'id': 'csp-alpha',
+                'name': '影视甲',
+                'kind': 'tvbox',
+                'enabled': true,
+                'working': true,
+                'capabilities': {'vod': true},
+              },
+            ];
+          case 'get_provider_home':
+            final pid = args!['provider'] as String;
+            if (pid == 'csp-douban') {
+              throw StateError('douban temporary timeout');
+            }
+            return [
+              {
+                'provider': pid,
+                'providerName': '影视甲',
+                'sections': [
+                  {
+                    'id': 'hot',
+                    'title': '影视甲热门',
+                    'source': {'type': 'category', 'category_id': 'hot'},
+                  },
+                ],
+              },
+            ];
+          case 'set_provider_enabled':
+            enabledMutations.add({...args!});
+            return true;
+          case 'source_catalog_get':
+            return {'origins': <dynamic>[], 'groups': <dynamic>[]};
+          case 'list_all_progress':
+            return <dynamic>[];
+          case 'repair_library_covers':
+            return 0;
+          default:
+            throw StateError('unexpected command: $command');
+        }
+      };
+
+      SourinApi.debugSetListFetchers(
+        getList: (provider, section, {int page = 1}) async => Page(
+          items: [
+            MediaItem(
+              id: '$provider:m1',
+              provider: provider,
+              title: '兜底影片',
+            ),
+          ],
+        ),
+      );
+      debugShelfLoadOverride = () async =>
+          (<Favorite>[], <Favorite>[], <Progress>[]);
+
+      await tester.pumpWidget(
+        _host(
+          HomePage(
+            key: homeKey,
+            onOpenDetail: (_, __) {},
+            onDirectPlayCatalogItem: (_) {},
+          ),
+        ),
+      );
+      await _boundedPump(tester, frames: 10);
+
+      expect(enabledMutations, isEmpty);
+      expect(UiPrefs.homeSource, 'csp-douban');
+      final bar = tester.widget<SourceBar>(find.byType(SourceBar));
+      expect(bar.current, 'csp-alpha');
+      expect(bar.sources.map((s) => s.id), contains('csp-douban'));
+      expect(find.text('兜底影片'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('HomeCinemaView 兼容 csp-douban-* 横图提取并支持顶栏切换推荐源', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 900);
+      addTearDown(tester.view.reset);
+
+      final backdropIds = <String>[];
+      final selectedSources = <String>[];
+      const doubanVariant = ProviderManifest(
+        id: 'csp-douban-abc123',
+        name: '聚合推荐',
+        capabilities: Capabilities(catalogOnly: true),
+      );
+      const vodSource = ProviderManifest(
+        id: 'csp-alpha',
+        name: '影视甲',
+      );
+      const hotSection = Section(
+        id: 'hot',
+        title: '热门电影',
+        source: SectionSource(type: 'category', categoryId: 'hot'),
+      );
+
+      await tester.pumpWidget(
+        _host(
+          HomeCinemaView(
+            enabledSources: const [doubanVariant, vodSource],
+            currentSource: 'csp-douban-abc123',
+            groups: const [
+              ProviderGroup(
+                provider: 'csp-douban-abc123',
+                providerName: '聚合推荐',
+                sections: [hotSection],
+              ),
+            ],
+            itemsOf: (_, __) => const [
+              MediaItem(
+                id: 'csp-douban-abc123:26387939',
+                provider: 'csp-douban-abc123',
+                title: '星际穿越',
+              ),
+            ],
+            isSectionLoading: (_, __) => false,
+            onRefresh: () async {},
+            onPickSourceAndPlay: (_) {},
+            onSelectSource: selectedSources.add,
+            fetchHeroBackdrop: (subjectId) async {
+              backdropIds.add(subjectId);
+              return null;
+            },
+          ),
+          brightness: Brightness.dark,
+        ),
+      );
+      await _boundedPump(tester);
+
+      expect(backdropIds, contains('26387939'));
+      expect(find.text('豆瓣榜单'), findsOneWidget);
+
+      final switcher = find.byKey(const ValueKey('home-cinema-source-switch'));
+      expect(switcher, findsOneWidget);
+      await tester.tap(switcher);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('影视甲').last);
+      await tester.pumpAndSettle();
+
+      expect(selectedSources, ['csp-alpha']);
       expect(tester.takeException(), isNull);
     });
   });

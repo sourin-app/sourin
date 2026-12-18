@@ -158,20 +158,6 @@ const kLivePreview = <({String id, String name})>[
 bool providesHomeContent(ProviderManifest p) =>
     p.capabilities.vod || isCatalogOnlyProvider(p);
 
-final RegExp _kDoubanProviderIdPattern = RegExp(
-  r'(?:^|[-_:])douban(?:$|[-_:])',
-  caseSensitive: false,
-);
-
-bool isDoubanCatalogProvider(ProviderManifest p) {
-  final id = p.id.trim().toLowerCase();
-  if (isBuiltinDoubanProviderId(id)) return true;
-  if (_kDoubanProviderIdPattern.hasMatch(id)) return true;
-  final name = p.name.trim();
-  if (name.contains('豆瓣')) return true;
-  return chineseSourceNameFor(name, providerId: p.id).contains('豆瓣');
-}
-
 /// 从「已启用的源」里挑出**首页可用的**那些（顺序原样保留）
 ///
 /// ⚠️ 顺序**绝不能重排** —— 那是用户在设置页拖出来的顺序
@@ -189,31 +175,24 @@ List<ProviderManifest> homeSourceList(List<ProviderManifest> all) {
             providesHomeContent(p),
       )
       .toList();
-  // 内置豆瓣源启用时固定排在首位，并自动去重隐藏聚合/外部重复豆瓣榜单源；
-  // 若内置豆瓣未启用，则最多保留第一个可用豆瓣榜单源，其余源保持原有顺序。
-  ProviderManifest? builtinDouban;
+  // 任意已启用豆瓣目录源均置顶（内置 csp-douban/douban 优先，其次首个可用豆瓣源），
+  // 并去重隐藏其余重复豆瓣条目，其余源保持原有顺序。
+  ProviderManifest? primaryDouban;
   for (final p in filtered) {
-    if (isBuiltinDoubanProviderId(p.id)) {
-      builtinDouban = p;
+    final lower = p.id.trim().toLowerCase();
+    if (lower == 'csp-douban' || lower == 'douban') {
+      primaryDouban = p;
       break;
     }
   }
-  if (builtinDouban != null) {
+  primaryDouban ??= filtered.where(isDoubanCatalogProvider).firstOrNull;
+  if (primaryDouban != null) {
     final others = filtered
         .where((p) => !isDoubanCatalogProvider(p))
         .toList(growable: false);
-    return <ProviderManifest>[builtinDouban, ...others];
+    return <ProviderManifest>[primaryDouban, ...others];
   }
-  var keptDouban = false;
-  final result = <ProviderManifest>[];
-  for (final p in filtered) {
-    if (isDoubanCatalogProvider(p)) {
-      if (keptDouban) continue;
-      keptDouban = true;
-    }
-    result.add(p);
-  }
-  return result;
+  return filtered;
 }
 
 /// 空态该说哪句话 —— **分情况**（2026-10-15 修正）
@@ -361,10 +340,8 @@ const Duration kHomeSoftRefreshDouban = Duration(minutes: 30);
 const Duration kHomeSoftRefreshNormal = Duration(minutes: 15);
 const int kHomeBackgroundRefreshConcurrency = 2;
 
-bool isBuiltinDoubanProviderId(String providerId) {
-  final lower = providerId.trim().toLowerCase();
-  return lower == 'csp-douban' || lower == 'douban';
-}
+bool isBuiltinDoubanProviderId(String providerId) =>
+    isDoubanProviderId(providerId);
 
 /// 自动降级候选评分排序：有效分类数最多 -> 首屏/缓存条目总数最多 -> 最近可用性最佳与延迟最低。
 List<ProviderManifest> rankHomeFallbackSources(
@@ -1662,6 +1639,18 @@ class HomePageState extends State<HomePage> {
       unawaited(_refreshCinemaHistory());
     }
     if (mounted) setState(() {});
+      if (!_userSwitchedSourceThisSession && _enabled.isNotEmpty) {
+        final cinemaDouban = _enabled
+            .where(
+              (p) =>
+                  isDoubanCatalogProvider(p) &&
+                  !_sessionUnavailableSources.contains(p.id),
+            )
+            .firstOrNull;
+        if (cinemaDouban != null && cinemaDouban.id != _currentSource) {
+          unawaited(loadAll(force: false, reason: 'mode-switch'));
+        }
+      }
   }
 
   @override
@@ -1715,6 +1704,7 @@ class HomePageState extends State<HomePage> {
   final Set<String> _sessionUnavailableSources = <String>{};
   int _bgRefreshToken = 0;
 
+  bool _userSwitchedSourceThisSession = false;
   DateTime _now() => (widget.catalogClock ?? DateTime.now)();
 
   @visibleForTesting
@@ -1729,7 +1719,7 @@ class HomePageState extends State<HomePage> {
   }
 
   Duration _softRefreshIntervalFor(String provider) =>
-      isBuiltinDoubanProviderId(provider)
+      isDoubanProviderId(provider)
           ? kHomeSoftRefreshDouban
           : kHomeSoftRefreshNormal;
 
@@ -1773,15 +1763,17 @@ class HomePageState extends State<HomePage> {
     Set<String> excluded = const <String>{},
   }) {
     if (homeSources.isEmpty) return '';
-    // 内置豆瓣处于启用态且未失效时优先展示；若已被用户手动禁用则不在 homeSources 内，绝不自动重开。
+    bool preferDoubanInCinema = false,
+    // 任意已启用豆瓣目录源处于可用态时优先展示；若已被用户手动禁用则不在 homeSources 内，绝不自动重开。
     final douban = homeSources
         .where(
-          (p) => isBuiltinDoubanProviderId(p.id) && !excluded.contains(p.id),
+          (p) => isDoubanCatalogProvider(p) && !excluded.contains(p.id),
         )
         .firstOrNull;
     if (douban != null) {
       if (preferred == douban.id) return douban.id;
       if (preferred.isEmpty ||
+      if (preferDoubanInCinema) return douban.id;
           excluded.contains(preferred) ||
           !homeSources.any((p) => p.id == preferred)) {
         return douban.id;
@@ -1807,19 +1799,13 @@ class HomePageState extends State<HomePage> {
     required String failedProvider,
     required List<ProviderManifest> homeSources,
     required int epoch,
-    required bool disableDoubanIfFailed,
   }) async {
     if (!mounted || _disposed || epoch != _homeLoadEpoch) return false;
     _sessionUnavailableSources.add(failedProvider);
-    if (disableDoubanIfFailed && isBuiltinDoubanProviderId(failedProvider)) {
+    if (isDoubanProviderId(failedProvider)) {
       debugPrint(
-        '[HOME] 内置豆瓣源($failedProvider)首屏检测不可用，自动禁用并降级到其他启用源',
+        '[HOME] 豆瓣源($failedProvider)本次会话暂不可用，临时降级到其他启用源（不永久禁用、不覆写偏好）',
       );
-      try {
-        await SourinApi.setProviderEnabled(failedProvider, false);
-      } catch (e) {
-        debugPrint('[HOME] 自动禁用豆瓣源失败: $e');
-      }
     }
     final candidates = homeSources
         .where(
@@ -1836,13 +1822,8 @@ class HomePageState extends State<HomePage> {
     );
     if (nextId.isEmpty || nextId == failedProvider) return false;
     debugPrint('[HOME] 首页主源自动降级：$failedProvider -> $nextId');
-    UiPrefs.setHomeSource(nextId);
     setState(() {
-      _enabled = homeSources
-          .where(
-            (p) => !(disableDoubanIfFailed && isBuiltinDoubanProviderId(p.id)),
-          )
-          .toList();
+      _enabled = homeSources;
       _currentSource = nextId;
       _groups = [];
       _fingerprint = _sourceFingerprint(nextId);
@@ -2101,15 +2082,34 @@ class HomePageState extends State<HomePage> {
        *      写死行号的注释必然过期（我自己这一轮就把空态从 :714
        *      推到了 :837）。引用**内容**比引用**位置**耐用。
        */
-      if (current.isEmpty ||
+      final preferDoubanInCinema =
+          HomeModeStore.current.value == HomeLayoutMode.cinema &&
+          !_userSwitchedSourceThisSession;
+      final needsRebind = current.isEmpty ||
           !homeSources.any((p) => p.id == current) ||
-          _sessionUnavailableSources.contains(current)) {
-        current = _pickPrimaryHomeSource(
+          _sessionUnavailableSources.contains(current) ||
+          (preferDoubanInCinema &&
+              homeSources.any(
+                (p) =>
+                    isDoubanCatalogProvider(p) &&
+                    !_sessionUnavailableSources.contains(p.id),
+              ) &&
+              !homeSources.any(
+                (p) => p.id == current && isDoubanCatalogProvider(p),
+              ));
+      if (needsRebind) {
+        final picked = _pickPrimaryHomeSource(
           homeSources,
           preferred: current,
           excluded: _sessionUnavailableSources,
         );
-        UiPrefs.setHomeSource(current);
+        final currentInvalid =
+            current.isEmpty || !homeSources.any((p) => p.id == current);
+        current = picked;
+        if (currentInvalid && !_sessionUnavailableSources.contains(_currentSource)) {
+          UiPrefs.setHomeSource(current);
+        }
+          preferDoubanInCinema: preferDoubanInCinema,
       }
 
       // Source availability is local and must reach the screen before the
@@ -2261,7 +2261,6 @@ class HomePageState extends State<HomePage> {
               failedProvider: current,
               homeSources: homeSources,
               epoch: epoch,
-              disableDoubanIfFailed: true,
             );
             if (fellBack) return;
             rethrow;
@@ -2391,7 +2390,7 @@ class HomePageState extends State<HomePage> {
           epoch: epoch,
           sections: silentRefreshSections,
           clearDoubanCacheFirst:
-              recentCrossDay && isBuiltinDoubanProviderId(current),
+              recentCrossDay && isDoubanProviderId(current),
           rotateHeroOnComplete: recentCrossDay,
         );
       }
@@ -2426,7 +2425,6 @@ class HomePageState extends State<HomePage> {
           failedProvider: current,
           homeSources: homeSources,
           epoch: epoch,
-          disableDoubanIfFailed: true,
         );
         if (fellBack) return;
       }
@@ -2623,8 +2621,12 @@ class HomePageState extends State<HomePage> {
         refreshEpoch: rotationEpoch,
       );
       final isCatalogRecommended =
-          isBuiltinDoubanProviderId(provider) ||
-          _enabled.any((p) => p.id == provider && isCatalogOnlyProvider(p));
+          isDoubanProviderId(provider) ||
+          _enabled.any(
+            (p) =>
+                p.id == provider &&
+                (isCatalogOnlyProvider(p) || isDoubanCatalogProvider(p)),
+          );
       final effectiveTargetPage = isCatalogRecommended ? targetPage : 1;
       if (src.isCategory && src.categoryId != null) {
         final rawItems = await _fetchItemsWithPageFallback(
@@ -2902,6 +2904,8 @@ class HomePageState extends State<HomePage> {
     if (id == _currentSource || !_enabled.any((p) => p.id == id)) return;
     if (_scrollController.hasClients) {
       _railScroll[_currentSource] = _scrollController.offset;
+    _userSwitchedSourceThisSession = true;
+    _sessionUnavailableSources.remove(id);
     }
     // Invalidate immediately, before the local provider-list await in loadAll.
     ++_homeLoadEpoch;
@@ -3054,7 +3058,8 @@ class HomePageState extends State<HomePage> {
     final manifest =
         _enabled.where((p) => p.id == effectiveProvider).firstOrNull;
     final isCatalog =
-        isBuiltinDoubanProviderId(effectiveProvider) ||
+        isDoubanProviderId(effectiveProvider) ||
+        isDoubanCatalogProvider(manifest) ||
         (manifest != null && isCatalogOnlyProvider(manifest));
     if (widget.onWorkTap != null) {
       final preferProvider = isCatalog ? null : effectiveProvider;
@@ -3109,7 +3114,8 @@ class HomePageState extends State<HomePage> {
     final manifest =
         _enabled.where((p) => p.id == effectiveProvider).firstOrNull;
     final isCatalog =
-        isBuiltinDoubanProviderId(effectiveProvider) ||
+        isDoubanProviderId(effectiveProvider) ||
+        isDoubanCatalogProvider(manifest) ||
         (manifest != null && isCatalogOnlyProvider(manifest));
     if (widget.onWorkTap != null) {
       final preferProvider = isCatalog ? null : effectiveProvider;

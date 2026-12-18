@@ -234,7 +234,7 @@ pub fn load(dir: &Path) -> SourceCatalog {
         .unwrap_or_default()
 }
 
-fn save(dir: &Path, catalog: &SourceCatalog) -> Result<(), String> {
+pub(crate) fn save(dir: &Path, catalog: &SourceCatalog) -> Result<(), String> {
     let path = dir.join(FILE);
     let tmp = dir.join("source-catalog.json.tmp");
     let mut stored = catalog.clone();
@@ -457,7 +457,8 @@ pub(crate) fn catalog_locked(state: &AppState) -> Result<SourceCatalog, String> 
         let mut seen = HashSet::new();
         origin.related_provider_ids.retain(|id| origin.kind == "tvbox"
             && seen.insert(id.clone())
-            && sources.iter().any(|source| source.kind == "live"
+            && !origin.provider_ids.contains(id)
+            && sources.iter().any(|source| matches!(source.kind.as_str(), "live" | "tvbox")
                 && source.provider_ids.contains(id)));
         if origin.kind == "tvbox"
             && !origin.primary_url.trim().is_empty()
@@ -471,9 +472,15 @@ pub(crate) fn catalog_locked(state: &AppState) -> Result<SourceCatalog, String> 
         {
             // Only this parent's actual VOD stamps can migrate the update clock.
             // A successful endpoint check is not an applied subscription update.
+            let mut vod_ids = origin.provider_ids.clone();
+            for rid in &origin.related_provider_ids {
+                if metas.contains_key(rid) && !vod_ids.contains(rid) {
+                    vod_ids.push(rid.clone());
+                }
+            }
             let (at, ok, error) = crate::tvbox::tvbox_aggregate_last_update(
                 &metas,
-                &origin.provider_ids,
+                &vod_ids,
             )
             .unwrap_or((0, false, None));
             origin.last_update_at = Some(at);
@@ -569,7 +576,27 @@ pub fn command_set_origin(
         for id in &binding.provider_ids {
             let mut meta = crate::tvbox::read_tvbox_meta(&state.data_dir, id).unwrap_or_default();
             meta.source_url = Some(binding.primary_url.clone());
+            for m in &mut meta.origin_memberships {
+                if m.origin_id == binding.id {
+                    m.source_url = Some(binding.primary_url.clone());
+                }
+            }
             crate::tvbox::write_tvbox_meta(&state.data_dir, id, &meta)?;
+        }
+        for id in &binding.related_provider_ids {
+            let Some(mut meta) = crate::tvbox::read_tvbox_meta(&state.data_dir, id) else {
+                continue;
+            };
+            let mut touched = false;
+            for m in &mut meta.origin_memberships {
+                if m.origin_id == binding.id {
+                    m.source_url = Some(binding.primary_url.clone());
+                    touched = true;
+                }
+            }
+            if touched {
+                crate::tvbox::write_tvbox_meta(&state.data_dir, id, &meta)?;
+            }
         }
     }
     if binding.kind == "js" {
@@ -721,11 +748,48 @@ pub fn record_import(
     backups: &[String],
     probe_failure: Option<(&str, usize)>,
 ) -> Result<String, String> {
+    record_import_with_shared(
+        state,
+        primary,
+        actual,
+        endpoint,
+        ids,
+        &[],
+        live_ids,
+        name,
+        backups,
+        probe_failure,
+    )
+}
+
+pub fn record_import_with_shared(
+    state: &AppState,
+    primary: &str,
+    actual: &str,
+    endpoint: &str,
+    ids: &[String],
+    shared_vod_ids: &[String],
+    live_ids: &[String],
+    name: Option<&str>,
+    backups: &[String],
+    probe_failure: Option<(&str, usize)>,
+) -> Result<String, String> {
     let _guard = WRITE.lock().map_err(|_| "源配置写入锁不可用")?;
     let mut out = catalog_locked(state)?;
-    let idx = out.origins.iter().position(|o| {
-        o.kind == "tvbox" && o.provider_ids.iter().any(|id| ids.contains(id))
-    }).or_else(|| matching_origin(&out, "tvbox", None, primary));
+    let trimmed_primary = primary.trim();
+    let idx = (!trimmed_primary.is_empty())
+        .then(|| {
+            out.origins
+                .iter()
+                .position(|o| o.kind == "tvbox" && o.primary_url.trim() == trimmed_primary)
+        })
+        .flatten()
+        .or_else(|| {
+            out.origins
+                .iter()
+                .position(|o| o.kind == "tvbox" && o.provider_ids.iter().any(|id| ids.contains(id)))
+        })
+        .or_else(|| matching_origin(&out, "tvbox", None, primary));
     let index = idx.unwrap_or_else(|| {
         out.origins.push(SourceOrigin {
             id: origin_id("tvbox", primary),
@@ -750,11 +814,14 @@ pub fn record_import(
             origin.provider_ids.push(id.clone());
         }
     }
-    // Replace this import's descendant set. A shared playlist can belong to
-    // several parents, while its address settings keep a single live owner.
+    // Replace this import's shared VOD and live references while keeping primary owners intact.
     let mut seen = HashSet::new();
-    origin.related_provider_ids = live_ids.iter()
-        .filter(|id| seen.insert((*id).clone())).cloned().collect();
+    origin.related_provider_ids = shared_vod_ids
+        .iter()
+        .chain(live_ids.iter())
+        .filter(|id| !origin.provider_ids.contains(*id) && seen.insert((*id).clone()))
+        .cloned()
+        .collect();
     origin.last_successful_url = Some(actual.to_owned());
     origin.last_successful_endpoint = Some(endpoint.to_owned());
     let completed_at = now_secs();
@@ -821,12 +888,23 @@ pub fn record_live_membership(
         .find(|origin| {
             origin.kind == "tvbox"
                 && (origin.id == tvbox_provider_id
-                    || origin.provider_ids.iter().any(|id| id == tvbox_provider_id))
+                    || origin.provider_ids.iter().any(|id| id == tvbox_provider_id)
+                    || origin
+                        .related_provider_ids
+                        .iter()
+                        .any(|id| id == tvbox_provider_id))
         })
         .ok_or("没有找到此 TVBox 源的父订阅")?;
-    let mut seen = HashSet::new();
-    let ids: Vec<String> = live_ids
+    let non_live: Vec<String> = origin
+        .related_provider_ids
         .iter()
+        .filter(|id| !known_live.contains(*id) && !origin.provider_ids.contains(*id))
+        .cloned()
+        .collect();
+    let mut seen = HashSet::new();
+    let ids: Vec<String> = non_live
+        .iter()
+        .chain(live_ids.iter())
         .filter(|id| seen.insert((*id).clone()))
         .cloned()
         .collect();
@@ -836,6 +914,15 @@ pub fn record_live_membership(
         save(&state.data_dir, &out)?;
     }
     Ok(changed)
+}
+
+/// TVBox 订阅更新产生的归属变更集合。
+#[derive(Debug, Default, Clone)]
+pub(crate) struct TvboxCatalogDelta {
+    pub added_primary: Vec<String>,
+    pub added_shared: Vec<String>,
+    pub detached: Vec<String>,
+    pub promoted_owners: Vec<(String, String)>,
 }
 
 /// Hold catalog ownership across first VOD publication and exact attribution.
@@ -849,6 +936,23 @@ pub(crate) fn commit_tvbox_provider_update<F>(
 where
     F: FnOnce() -> Result<Vec<String>, String>,
 {
+    commit_tvbox_catalog_update(state, origin_id, || {
+        let added_primary = apply()?;
+        Ok(TvboxCatalogDelta {
+            added_primary,
+            ..Default::default()
+        })
+    })
+}
+
+pub(crate) fn commit_tvbox_catalog_update<F>(
+    state: &AppState,
+    origin_id: &str,
+    apply: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Result<TvboxCatalogDelta, String>,
+{
     let _guard = WRITE.lock().map_err(|_| "源配置写入锁不可用")?;
     let mut out = load(&state.data_dir);
     let index = out
@@ -858,8 +962,8 @@ where
         .ok_or("没有找到此 TVBox 父订阅")?;
     // No reconciliation can infer ownership between registry/sidecar publication
     // inside apply and this raw-catalog exact binding.
-    let added_ids = apply()?;
-    for id in &added_ids {
+    let delta = apply()?;
+    for id in &delta.added_primary {
         if out.origins.iter().enumerate().any(|(i, origin)| {
             i != index && origin.kind == "tvbox" && origin.provider_ids.contains(id)
         }) {
@@ -867,9 +971,52 @@ where
         }
     }
     let mut changed = false;
-    for id in added_ids {
+    for id in delta.added_primary {
         if !out.origins[index].provider_ids.contains(&id) {
-            out.origins[index].provider_ids.push(id);
+            out.origins[index].provider_ids.push(id.clone());
+            changed = true;
+        }
+        let prev_len = out.origins[index].related_provider_ids.len();
+        out.origins[index]
+            .related_provider_ids
+            .retain(|rid| rid != &id);
+        if out.origins[index].related_provider_ids.len() != prev_len {
+            changed = true;
+        }
+    }
+    for id in delta.added_shared {
+        if !out.origins[index].provider_ids.contains(&id)
+            && !out.origins[index].related_provider_ids.contains(&id)
+        {
+            out.origins[index].related_provider_ids.push(id);
+            changed = true;
+        }
+    }
+    for id in delta.detached {
+        let p_len = out.origins[index].provider_ids.len();
+        out.origins[index].provider_ids.retain(|pid| pid != &id);
+        let r_len = out.origins[index].related_provider_ids.len();
+        out.origins[index]
+            .related_provider_ids
+            .retain(|rid| rid != &id);
+        if out.origins[index].provider_ids.len() != p_len
+            || out.origins[index].related_provider_ids.len() != r_len
+        {
+            changed = true;
+        }
+    }
+    for (provider_id, new_owner_origin_id) in delta.promoted_owners {
+        if let Some(target_origin) = out
+            .origins
+            .iter_mut()
+            .find(|origin| origin.kind == "tvbox" && origin.id == new_owner_origin_id)
+        {
+            target_origin
+                .related_provider_ids
+                .retain(|rid| rid != &provider_id);
+            if !target_origin.provider_ids.contains(&provider_id) {
+                target_origin.provider_ids.push(provider_id);
+            }
             changed = true;
         }
     }
@@ -877,6 +1024,78 @@ where
         save(&state.data_dir, &out)?;
     }
     Ok(())
+}
+
+/// 从指定父订阅解绑单个点播子源，并在主归属被剥离时按需转移到下一个父订阅。
+pub(crate) fn detach_tvbox_origin_membership(
+    state: &AppState,
+    origin_id: &str,
+    provider_id: &str,
+    next_owner_origin_id: Option<&str>,
+) -> Result<(), String> {
+    let _guard = WRITE.lock().map_err(|_| "源配置写入锁不可用")?;
+    let mut out = load(&state.data_dir);
+    let mut changed = false;
+    if let Some(origin) = out
+        .origins
+        .iter_mut()
+        .find(|o| o.kind == "tvbox" && o.id == origin_id)
+    {
+        let before_p = origin.provider_ids.len();
+        let before_r = origin.related_provider_ids.len();
+        origin.provider_ids.retain(|id| id != provider_id);
+        origin.related_provider_ids.retain(|id| id != provider_id);
+        if origin.provider_ids.len() != before_p || origin.related_provider_ids.len() != before_r {
+            changed = true;
+        }
+    }
+    if let Some(next_owner) = next_owner_origin_id {
+        if let Some(owner) = out
+            .origins
+            .iter_mut()
+            .find(|o| o.kind == "tvbox" && o.id == next_owner)
+        {
+            owner.related_provider_ids.retain(|id| id != provider_id);
+            if !owner.provider_ids.contains(&provider_id.to_owned()) {
+                owner.provider_ids.push(provider_id.to_owned());
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        save(&state.data_dir, &out)?;
+    }
+    Ok(())
+}
+
+/// 移除指定 TVBox 父订阅记录（调用前已将共享子源的主归属转移或清理）。
+pub(crate) fn remove_tvbox_origin_entry(
+    state: &AppState,
+    origin_id: &str,
+    promoted_owners: &[(String, String)],
+) -> Result<bool, String> {
+    let _guard = WRITE.lock().map_err(|_| "源配置写入锁不可用")?;
+    let mut out = load(&state.data_dir);
+    let before = out.origins.len();
+    out.origins
+        .retain(|o| !(o.kind == "tvbox" && o.id == origin_id));
+    let removed = out.origins.len() != before;
+    for (provider_id, next_owner) in promoted_owners {
+        if let Some(owner) = out
+            .origins
+            .iter_mut()
+            .find(|o| o.kind == "tvbox" && o.id == *next_owner)
+        {
+            owner.related_provider_ids.retain(|id| id != provider_id);
+            if !owner.provider_ids.contains(provider_id) {
+                owner.provider_ids.push(provider_id.clone());
+            }
+        }
+    }
+    if removed || !promoted_owners.is_empty() {
+        save(&state.data_dir, &out)?;
+    }
+    Ok(removed)
 }
 
 /// Fetch a resolved parent's own endpoints and stamp only that exact identity.
@@ -1644,10 +1863,11 @@ mod tests {
             .unwrap();
         let first = a["imported"][0]["id"].as_str().unwrap().to_owned();
         let second = b["imported"][0]["id"].as_str().unwrap().to_owned();
-        assert_ne!(
+        assert_eq!(
             first, second,
-            "A second real subscription must never overwrite the first"
+            "A second subscription with the same canonical fingerprint must reuse the primary provider"
         );
+        assert_eq!(b["imported"][0]["reusedExisting"], serde_json::json!(true));
         let snapshot = catalog(&state).unwrap();
         assert_eq!(
             snapshot
@@ -1657,20 +1877,36 @@ mod tests {
                 .count(),
             2
         );
+        let origin_a = snapshot
+            .origins
+            .iter()
+            .find(|o| o.primary_url == format!("{base}/a.json"))
+            .unwrap();
+        let origin_b = snapshot
+            .origins
+            .iter()
+            .find(|o| o.primary_url == format!("{base}/b.json"))
+            .unwrap();
+        assert!(origin_a.provider_ids.contains(&first));
+        assert!(origin_b.related_provider_ids.contains(&first));
+        assert!(
+            !origin_b.provider_ids.contains(&first),
+            "Shared provider must stay primary under origin A and related under origin B"
+        );
         let group = snapshot
             .groups
             .iter()
             .find(|g| g.provider_ids.contains(&first))
             .unwrap();
-        assert!(group.provider_ids.contains(&second));
-        command_select(&state, &group.id, &[second.clone()]).unwrap();
-        let checked = crate::tvbox::update_tvbox_source(&state, &second, true, false)
+        assert_eq!(group.provider_ids, vec![first.clone()]);
+        command_select(&state, &group.id, &[]).unwrap();
+        let checked = crate::tvbox::update_tvbox_source(&state, &origin_b.id, true, false)
             .await
             .unwrap();
         assert_eq!(checked["unchanged"], 1);
         assert_eq!(
             checked["unchangedForeign"], 0,
-            "Another subscription must not consume this origin's site identity"
+            "Origin B membership must match its own shared site identity"
         );
         let reimported = crate::tvbox::import_tvbox_config(&state, &format!("{base}/a.json"))
             .await
@@ -1692,13 +1928,7 @@ mod tests {
             .iter()
             .filter(|m| m.kind == "tvbox")
             .all(|m| !m.hidden));
-        let id = snapshot
-            .origins
-            .iter()
-            .find(|o| o.provider_ids.contains(&first))
-            .unwrap()
-            .id
-            .clone();
+        let id = origin_a.id.clone();
         command_set_origin(
             &state,
             &serde_json::json!({"id":id,"backupUrls":[format!("{base}/b.json")]}),
@@ -1712,7 +1942,7 @@ mod tests {
             .iter()
             .find(|g| g.provider_ids.contains(&first))
             .unwrap();
-        assert_eq!(group.selected_provider_ids, vec![second]);
+        assert!(group.selected_provider_ids.is_empty());
         assert_eq!(
             snapshot
                 .origins
@@ -1723,6 +1953,12 @@ mod tests {
                 .len(),
             1
         );
+        let restarted_b = snapshot
+            .origins
+            .iter()
+            .find(|o| o.id == origin_b.id)
+            .unwrap();
+        assert!(restarted_b.related_provider_ids.contains(&first));
         assert!(!restarted
             .registry
             .enabled_manifests()
@@ -1730,6 +1966,7 @@ mod tests {
             .any(|m| m.id == first));
         drop(restarted);
         server.abort();
+        let _ = std::fs::remove_dir_all(dir);
     }
     #[tokio::test]
     async fn reimport_primary_does_not_borrow_another_subscriptions_backup_identity() {
@@ -1740,19 +1977,31 @@ mod tests {
         let b_updated = updated.clone();
         let app = axum::Router::new()
             .route("/a.json", get(|| async {
-                r#"{"sites":[{"key":"shared","name":"Shared","type":1,"api":"./vod"},{"key":"added","name":"Additional","type":1,"api":"./vod"}]}"#
+                r#"{"sites":[{"key":"shared","name":"Shared","type":1,"api":"./vod-a-shared"},{"key":"added","name":"Additional","type":1,"api":"./vod-a-added"}]}"#
             }))
             .route("/b.json", get(move || {
                 let updated = b_updated.clone();
                 async move {
                     if updated.load(Ordering::SeqCst) {
-                        r#"{"sites":[{"key":"shared","name":"Shared refreshed","type":1,"api":"./vod"},{"key":"added","name":"Additional refreshed","type":1,"api":"./vod"}]}"#
+                        r#"{"sites":[{"key":"shared","name":"Shared refreshed","type":1,"api":"./vod-b-shared"},{"key":"added","name":"Additional refreshed","type":1,"api":"./vod-b-added"}]}"#
                     } else {
-                        r#"{"sites":[{"key":"shared","name":"Shared","type":1,"api":"./vod"}]}"#
+                        r#"{"sites":[{"key":"shared","name":"Shared","type":1,"api":"./vod-b-shared"}]}"#
                     }
                 }
             }))
             .route("/vod", get(|| async {
+                r#"{"class":[{"type_id":"1","type_name":"Movies"}],"list":[{"vod_id":"1","vod_name":"Fixture"}],"total":1}"#
+            }))
+            .route("/vod-a-shared", get(|| async {
+                r#"{"class":[{"type_id":"1","type_name":"Movies"}],"list":[{"vod_id":"1","vod_name":"Fixture"}],"total":1}"#
+            }))
+            .route("/vod-a-added", get(|| async {
+                r#"{"class":[{"type_id":"1","type_name":"Movies"}],"list":[{"vod_id":"1","vod_name":"Fixture"}],"total":1}"#
+            }))
+            .route("/vod-b-shared", get(|| async {
+                r#"{"class":[{"type_id":"1","type_name":"Movies"}],"list":[{"vod_id":"1","vod_name":"Fixture"}],"total":1}"#
+            }))
+            .route("/vod-b-added", get(|| async {
                 r#"{"class":[{"type_id":"1","type_name":"Movies"}],"list":[{"vod_id":"1","vod_name":"Fixture"}],"total":1}"#
             }));
         let (base, server) = serve(app).await;
@@ -1780,6 +2029,7 @@ mod tests {
         let before = catalog(&state).unwrap();
         let group_id = before.groups.iter().find(|g| g.provider_ids.contains(&b_shared)).unwrap().id.clone();
         command_select(&state, &group_id, &[b_shared.clone()]).unwrap();
+        assert!(crate::commands_provider::set_enabled_persisted(&state, &a_shared, false).unwrap());
         assert!(crate::commands_provider::set_enabled_persisted(&state, &a_added, false).unwrap());
         let before = catalog(&state).unwrap();
         let original_a = before.origins.iter().find(|o| o.id == a_origin_id).unwrap().clone();

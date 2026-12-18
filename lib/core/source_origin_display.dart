@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart'
     show ValueNotifier, immutable, visibleForTesting;
 
+import 'provider_display.dart';
 import 'sourin_api.dart';
 import 'ui_prefs.dart';
 
@@ -47,8 +48,32 @@ const Set<String> _genericTvboxSegments = <String>{
 
 bool isDemoProvider(String providerId) => providerId.trim() == 'demo';
 
+final RegExp _kDoubanProviderIdPattern = RegExp(
+  r'(?:^|[-_:])douban(?:$|[-_:])',
+  caseSensitive: false,
+);
+
+bool isDoubanProviderId(String? id) {
+  final raw = id?.trim().toLowerCase() ?? '';
+  if (raw.isEmpty) return false;
+  if (raw == 'csp-douban' || raw == 'douban' || raw == 'csp_douban') {
+    return true;
+  }
+  return raw.startsWith('csp-douban-') ||
+      raw.startsWith('csp_douban_') ||
+      _kDoubanProviderIdPattern.hasMatch(raw);
+}
+
+bool isDoubanCatalogProvider(ProviderManifest? manifest) {
+  if (manifest == null) return false;
+  if (isDoubanProviderId(manifest.id)) return true;
+  final name = manifest.name.trim();
+  if (name.contains('豆瓣')) return true;
+  return chineseSourceNameFor(name, providerId: manifest.id).contains('豆瓣');
+}
+
 bool isCatalogOnlyProvider(ProviderManifest p) =>
-    p.capabilities.catalogOnly || p.id.trim().toLowerCase() == 'csp-douban';
+    p.capabilities.catalogOnly || isDoubanProviderId(p.id);
 
 bool hasRemoteOriginUrl(SourceOrigin origin) {
   final uri = Uri.tryParse(origin.primaryUrl.trim());
@@ -234,6 +259,19 @@ SourceOriginBadgeInfo badgeInfoForOrigin(SourceOrigin origin) =>
       isAggregate: isAggregateTvboxOrigin(origin),
     );
 
+String formatProviderOriginsLabel(List<SourceOriginBadgeInfo> origins) {
+  if (origins.isEmpty) return '';
+  final names = <String>[];
+  final seen = <String>{};
+  for (final origin in origins) {
+    final label = origin.label.trim();
+    if (label.isEmpty || !seen.add(label)) continue;
+    names.add(label);
+  }
+  if (names.isEmpty) return '';
+  return '来自 ${names.join('、')}';
+}
+
 List<SourceOriginBadgeInfo> aggregateOriginsForProvider(
   String providerId,
   List<SourceOrigin> origins,
@@ -244,12 +282,16 @@ List<SourceOriginBadgeInfo> aggregateOriginsForProvider(
   }
   final seen = <String>{};
   final matched = <SourceOriginBadgeInfo>[];
+  // 主归属排前，共享归属紧随其后，保证同一子源的多订阅来源展示顺序稳定。
   for (final origin in origins) {
     if (!isAggregateTvboxOrigin(origin)) continue;
-    final belongs =
-        origin.providerIds.contains(pid) ||
-        origin.relatedProviderIds.contains(pid);
-    if (!belongs) continue;
+    if (!origin.providerIds.contains(pid)) continue;
+    if (!seen.add(_originDedupeKey(origin))) continue;
+    matched.add(badgeInfoForOrigin(origin));
+  }
+  for (final origin in origins) {
+    if (!isAggregateTvboxOrigin(origin)) continue;
+    if (!origin.relatedProviderIds.contains(pid)) continue;
     if (!seen.add(_originDedupeKey(origin))) continue;
     matched.add(badgeInfoForOrigin(origin));
   }
@@ -335,11 +377,19 @@ class SourceOriginRegistry {
       if (!isAggregateTvboxOrigin(origin)) continue;
       final info = badgeInfoForOrigin(origin);
       final dedupeKey = _originDedupeKey(origin);
-      final memberIds = <String>{
-        ...origin.providerIds,
-        ...origin.relatedProviderIds,
-      };
-      for (final rawId in memberIds) {
+      for (final rawId in origin.providerIds) {
+        final pid = rawId.trim();
+        if (pid.isEmpty) continue;
+        final seen = seenPerProvider.putIfAbsent(pid, () => <String>{});
+        if (!seen.add(dedupeKey)) continue;
+        index.putIfAbsent(pid, () => <SourceOriginBadgeInfo>[]).add(info);
+      }
+    }
+    for (final origin in catalog.origins) {
+      if (!isAggregateTvboxOrigin(origin)) continue;
+      final info = badgeInfoForOrigin(origin);
+      final dedupeKey = _originDedupeKey(origin);
+      for (final rawId in origin.relatedProviderIds) {
         final pid = rawId.trim();
         if (pid.isEmpty) continue;
         final seen = seenPerProvider.putIfAbsent(pid, () => <String>{});

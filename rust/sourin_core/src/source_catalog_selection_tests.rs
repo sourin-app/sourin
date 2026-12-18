@@ -57,7 +57,7 @@ fn scratch(tag: &str) -> std::path::PathBuf {
 fn imported_meta(dir: &Path, id: &str) {
     crate::tvbox::write_tvbox_meta(dir, id, &crate::tvbox::TvboxSourceMeta {
         source_url: Some("https://example.invalid/config".into()),
-        site_key: id.into(), site_name: id.into(), api: "https://example.invalid/vod".into(),
+        site_key: id.into(), site_name: id.into(), api: format!("https://example.invalid/vod/{id}"),
         ..Default::default()
     }).unwrap();
 }
@@ -103,7 +103,7 @@ globalThis.plugin = {
         imported_meta(&dir, id);
         PersistedProvider::Tvbox {
             searchable: None,
-            id: id.into(), name: id.into(), api: "https://example.invalid/vod".into(),
+            id: id.into(), name: id.into(), api: format!("https://example.invalid/vod/{id}"),
             categories: vec![], parsers: vec![], ext: None,
         }
     }).collect();

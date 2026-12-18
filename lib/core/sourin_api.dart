@@ -4299,6 +4299,7 @@ class TvboxSkippedSite {
   /// 配置里的 `type`（type0/1/3/4，可能缺失 → null）
   final int? type;
 
+    this.reusedExisting = false,
   /// `type` = 类型就不支持，没发请求；`probe` = 发了探测请求但失败
   final String stage;
 
@@ -4336,6 +4337,7 @@ class TvboxToolEntry {
 
   factory TvboxToolEntry.fromJson(Map<String, dynamic> json) => TvboxToolEntry(
     name: json['name'] as String? ?? '',
+  final bool reusedExisting;
     action: json['action'] as String? ?? '',
   );
 }
@@ -4350,6 +4352,9 @@ class TvboxToolEntry {
 ///
 /// 如果我们只显示"导入成功 N 个"，用户会以为「我这份配置就该有这么多源」，
 /// 永远不知道自己少了什么、为什么少。所以三份清单**全部**回传，
+        reusedExisting: j['reusedExisting'] is bool
+            ? j['reusedExisting'] as bool
+            : false,
 /// 界面逐条列出原因。
 class TvboxImportResult {
   const TvboxImportResult({
@@ -4705,6 +4710,7 @@ class TvboxLocalSite {
   );
 }
 
+    this.reusedExisting = false,
 /// 一条**变更**（同一个站，接口或名字变了）
 class TvboxSiteChange {
   const TvboxSiteChange({
@@ -4737,6 +4743,7 @@ class TvboxSiteChange {
 }
 
 /// 一条直播订阅归属变化；播放列表地址不是点播站的 api。
+  final bool reusedExisting;
 /// 移除归属的响应可以省略 url；旧核心没有直播字段时保留空默认值。
 class TvboxLiveMembershipChange {
   const TvboxLiveMembershipChange({
@@ -4748,6 +4755,9 @@ class TvboxLiveMembershipChange {
   final String id;
   final String name;
   final String url;
+    reusedExisting: j['reusedExisting'] is bool
+        ? j['reusedExisting'] as bool
+        : false,
 
   factory TvboxLiveMembershipChange.fromJson(Map<String, dynamic> j) =>
       TvboxLiveMembershipChange(
@@ -4993,6 +5003,7 @@ class TvboxSourceUpdate {
       liveNotApplied.isNotEmpty ||
       liveDeleted.isNotEmpty;
 
+    this.detached = const [],
   final int unchanged;
   final int unchangedForeign;
 
@@ -5031,6 +5042,9 @@ class TvboxSourceUpdate {
     unchanged: (j['unchanged'] as num?)?.toInt() ?? 0,
     unchangedForeign: (j['unchangedForeign'] as num?)?.toInt() ?? 0,
     skippedByType: (j['skippedByType'] as num?)?.toInt() ?? 0,
+  /// 仅解绑当前订阅归属、因仍归属其他聚合订阅而保留的共享源 ID 列表
+  final List<String> detached;
+
     unsupported: jlist(j['unsupported'], TvboxRemoteSite.fromJson),
     needsConfiguration: jlist(j['needsConfiguration'], TvboxRemoteSite.fromJson),
     tools: jlist(j['tools'], TvboxToolEntry.fromJson),
@@ -5086,6 +5100,7 @@ class PluginUpdateInfo {
 
   /// 本地当前版本（插件声明的 `@version`）
   final String version;
+    detached: _parseDetachedIds(j['detached']),
 
   /// ★ 没有安装链接 = 无法检测（**不是错误**，是如实的能力缺失）
   final bool needsSource;
@@ -5103,6 +5118,22 @@ class PluginUpdateInfo {
   ///
   /// 与 [hasUpdate] 是**两件事**：作者改了内容但忘了改版本号时
   /// `hasUpdate=false / sameContent=false` —— 我们不提示更新（保守），
+
+  static List<String> _parseDetachedIds(Object? raw) {
+    if (raw is! List) return const <String>[];
+    final ids = <String>[];
+    for (final item in raw) {
+      if (item is String && item.trim().isNotEmpty) {
+        ids.add(item.trim());
+      } else if (item is Map) {
+        final id = item['id'];
+        if (id is String && id.trim().isNotEmpty) {
+          ids.add(id.trim());
+        }
+      }
+    }
+    return ids;
+  }
   /// 但用户至少能从历史弹窗看到差异。
   final bool sameContent;
 

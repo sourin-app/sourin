@@ -16,6 +16,7 @@ import '../system_ui.dart';
 import '../tokens.dart';
 import 'app_inline_spinner.dart';
 import 'app_loading.dart';
+import 'app_menu.dart';
 import 'cover_image.dart';
 import 'miuix_controls.dart' as ui;
 import 'poster_card.dart';
@@ -401,11 +402,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
   }
 
   static bool _isDoubanSource(String providerId, String providerName) {
-    final id = providerId.trim().toLowerCase();
-    return id == 'douban' ||
-        id == 'csp-douban' ||
-        id == 'csp_douban' ||
-        providerName.contains('豆瓣');
+    return isDoubanProviderId(providerId) || providerName.contains('豆瓣');
   }
 
   static String _normalizeTitle(String raw) =>
@@ -821,7 +818,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
         ? raw.substring(0, idx).trim().toLowerCase()
         : (item.provider?.trim().toLowerCase() ?? widget.currentSource.toLowerCase());
     final idPart = idx >= 0 ? raw.substring(idx + 1).trim() : raw;
-    if (provider != 'csp-douban' && provider != 'douban') return null;
+    if (!isDoubanProviderId(provider)) return null;
     if (!_kDigitsOnly.hasMatch(idPart)) return null;
     return idPart;
   }
@@ -1057,8 +1054,8 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
       }
     }
 
-    final isDouban = widget.currentSource == 'douban' ||
-        (manifest?.name.contains('豆瓣') ?? false) ||
+    final isDouban = isDoubanProviderId(widget.currentSource) ||
+        isDoubanCatalogProvider(manifest) ||
         (group?.providerName.contains('豆瓣') ?? false);
     final isCatalog = manifest?.capabilities.catalogOnly == true || isDouban;
 
@@ -1186,6 +1183,17 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
               if (widget.modeSwitchButton != null) ...[
                 const SizedBox(width: Sp.x2),
                 widget.modeSwitchButton!,
+              ],
+              if (widget.onSelectSource != null &&
+                  widget.enabledSources.length > 1) ...[
+                const SizedBox(width: Sp.x2),
+                _CinemaSourceSwitchButton(
+                  key: const ValueKey('home-cinema-source-switch'),
+                  sources: widget.enabledSources,
+                  currentSource: widget.currentSource,
+                  currentLabel: sourceBadge.label,
+                  onSelect: widget.onSelectSource!,
+                ),
               ],
             ],
           ),
@@ -2414,6 +2422,74 @@ class _HeroHoverControls extends StatelessWidget {
   });
 
   final bool isDark;
+class _CinemaSourceSwitchButton extends StatelessWidget {
+  const _CinemaSourceSwitchButton({
+    super.key,
+    required this.sources,
+    required this.currentSource,
+    required this.currentLabel,
+    required this.onSelect,
+  });
+
+  final List<ProviderManifest> sources;
+  final String currentSource;
+  final String currentLabel;
+  final ValueChanged<String> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return AppMenuButton<String>(
+      tooltip: '切换首页推荐源：$currentLabel',
+      icon: AppIcons.swap_horiz,
+      iconSize: 18,
+      showFocusBorder: false,
+      subtleCircle: true,
+      items: [
+        for (final source in sources)
+          AppMenuItem<String>(
+            value: source.id,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 18,
+                  child: source.id == currentSource
+                      ? Icon(AppIcons.check, size: 15, color: colors.primary)
+                      : null,
+                ),
+                const SizedBox(width: Sp.x1),
+                Flexible(
+                  child: Text(
+                    isDoubanCatalogProvider(source)
+                        ? '豆瓣榜单'
+                        : formatProviderDisplayName(
+                            source.name,
+                            providerId: source.id,
+                          ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: FontSizes.sm,
+                      fontWeight: source.id == currentSource
+                          ? FontWeights.semibold
+                          : FontWeights.regular,
+                      color: source.id == currentSource
+                          ? colors.primary
+                          : colors.onSurface,
+                      letterSpacing: 0,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+      onSelected: onSelect,
+    );
+  }
+}
+
   final Animation<double> progressListenable;
   final VoidCallback onPrevious;
   final VoidCallback onNext;

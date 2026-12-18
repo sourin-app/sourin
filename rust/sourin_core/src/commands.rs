@@ -139,10 +139,22 @@ pub fn get_provider_enabled(state: &AppState, id: &str) -> Result<bool, String> 
     }
     let disabled = load_disabled(&state.data_dir);
     let aggregate = crate::tvbox_aggregate::load(&state.data_dir);
-    Ok(state.registry.get(id).map_or_else(
-        || !disabled.iter().any(|value| value == id),
-        |provider| crate::source_catalog::provider_enabled(provider.manifest(), &disabled, &aggregate),
-    ))
+    if let Some(provider) = state.registry.get(id) {
+        return Ok(crate::source_catalog::provider_enabled(
+            provider.manifest(),
+            &disabled,
+            &aggregate,
+        ));
+    }
+    let resolved = crate::persist::resolve_provider_alias(&state.data_dir, id);
+    if let Some(provider) = state.registry.get(&resolved) {
+        return Ok(crate::source_catalog::provider_enabled(
+            provider.manifest(),
+            &disabled,
+            &aggregate,
+        ));
+    }
+    Ok(!disabled.iter().any(|value| value == id || value == &resolved))
 }
 
 /// 读取当前源顺序（未设置过时返回注册顺序）

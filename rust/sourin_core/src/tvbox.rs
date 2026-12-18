@@ -411,6 +411,168 @@ pub fn normalize_api_url(api: &str) -> String {
     cut.trim_end_matches('/').to_string()
 }
 
+fn canonical_http_url_base(raw: &str, keep_query: bool) -> Option<String> {
+    let trimmed = raw.trim();
+    if !starts_http(trimmed) {
+        return None;
+    }
+    let mut url = reqwest::Url::parse(trimmed).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return None;
+    }
+    url.set_fragment(None);
+    if !keep_query {
+        url.set_query(None);
+    }
+    let scheme = url.scheme().to_ascii_lowercase();
+    let host = url.host_str()?.to_ascii_lowercase();
+    let port = match (scheme.as_str(), url.port()) {
+        ("http", Some(80)) | ("https", Some(443)) => None,
+        (_, p) => p,
+    };
+    let mut path = url.path().to_string();
+    if !keep_query {
+        while path.len() > 1 && path.ends_with('/') {
+            path.pop();
+        }
+        if path == "/" {
+            path.clear();
+        }
+    }
+    let mut out = format!("{scheme}://{host}");
+    if let Some(port) = port {
+        out.push(':');
+        out.push_str(&port.to_string());
+    }
+    out.push_str(&path);
+    if keep_query {
+        if let Some(q) = url.query() {
+            out.push('?');
+            out.push_str(q);
+        }
+    }
+    Some(out)
+}
+
+fn canonicalize_json_value(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut sorted: std::collections::BTreeMap<String, serde_json::Value> =
+                std::collections::BTreeMap::new();
+            for (k, v) in map {
+                sorted.insert(k.clone(), canonicalize_json_value(v));
+            }
+            let mut out = serde_json::Map::new();
+            for (k, v) in sorted {
+                out.insert(k, v);
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(canonicalize_json_value).collect())
+        }
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if starts_http(trimmed) {
+                if let Some(norm) = canonical_http_url_base(trimmed, true) {
+                    return serde_json::Value::String(norm.trim_end_matches('/').to_string());
+                }
+            }
+            serde_json::Value::String(trimmed.to_string())
+        }
+        other => other.clone(),
+    }
+}
+
+fn canonical_json_or_trimmed(ext: &str) -> String {
+    let trimmed = ext.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            return canonicalize_json_value(&parsed).to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn canonical_ext_value(ext: &str) -> String {
+    let trimmed = ext.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if starts_http(trimmed) {
+        if let Some(norm) = canonical_http_url_base(trimmed, true) {
+            return norm.trim_end_matches('/').to_string();
+        }
+    }
+    canonical_json_or_trimmed(trimmed)
+}
+
+fn is_ext_site_driven_csp(class: &str) -> bool {
+    matches!(
+        class,
+        "PanWebShare"
+            | "AppGet"
+            | "AppSy"
+            | "AppYs"
+            | "AppYsV2"
+            | "AppFox"
+            | "AppDrama"
+            | "AppRj"
+            | "AppQi"
+            | "App99"
+            | "JuheSo"
+            | "PanSou"
+            | "Bdjmcc"
+            | "Mipansou"
+            | "MiPanSou"
+            | "SeedHub"
+            | "AList"
+            | "WebDAV"
+            | "LocalFile"
+    ) || crate::csp::class_needs_ext(class)
+}
+
+/// 计算站点精确判重指纹（脱离 site_key 与显示名，按协议分流）。
+pub fn canonical_site_fingerprint(
+    api: &str,
+    ext: Option<&str>,
+    rule_url: Option<&str>,
+) -> String {
+    let api_norm = normalize_api_url(api);
+    let ext_raw = ext.unwrap_or("").trim();
+    if let Some(class) = crate::csp::class_of(&api_norm) {
+        if class == crate::csp::douban::Douban::CLASS {
+            return "csp|Douban".to_string();
+        }
+        let norm_rule = norm_tvbox_rule_url(rule_url).and_then(|u| canonical_http_url_base(&u, true));
+        if class == crate::csp::xbpq::Xbpq::CLASS || norm_rule.is_some() {
+            if let Some(rurl) = norm_rule {
+                return format!("csp_rule_url|{class}|{rurl}");
+            }
+            if let Some(rurl) = norm_tvbox_rule_url(Some(ext_raw))
+                .and_then(|u| canonical_http_url_base(&u, true))
+            {
+                return format!("csp_rule_url|{class}|{rurl}");
+            }
+            return format!("csp_inline|{class}|{}", canonical_json_or_trimmed(ext_raw));
+        }
+        if is_ext_site_driven_csp(class) {
+            return format!("csp_ext|{class}|{}", canonical_ext_value(ext_raw));
+        }
+        if ext_raw.is_empty() {
+            return format!("csp|{class}");
+        }
+        return format!("csp|{class}|{}", canonical_ext_value(ext_raw));
+    }
+    if let Some(http_url) = canonical_http_url_base(api, false) {
+        return format!("apple_cms|{http_url}");
+    }
+    format!("raw|{}|{}", api_norm.to_ascii_lowercase(), canonical_ext_value(ext_raw))
+}
+
 /// 把相对接口地址按配置来源地址补全（对应 resolveApi）
 pub fn resolve_api(api: &str, base_url: &str) -> Option<String> {
     let api = api.trim();
@@ -1437,6 +1599,23 @@ fn collect_sites_inner(
             }));
         }
     }
+    // 单聚合源内部按精确指纹去重：保留首条，其余直接跳过不参与并发探测。
+    let mut seen_fps: HashSet<String> = HashSet::new();
+    let mut deduped_jobs = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        let fp = canonical_site_fingerprint(&job.api, Some(&job.ext), job.rule_url.as_deref());
+        if seen_fps.insert(fp) {
+            deduped_jobs.push(job);
+        } else {
+            skipped.push(serde_json::json!({
+                "name": job.name,
+                "type": job.kind,
+                "stage": "duplicate",
+                "reason": "当前配置中存在相同子源，已跳过重复条目",
+            }));
+        }
+    }
+    let jobs = deduped_jobs;
     let lives = cfg
         .get("lives")
         .and_then(|v| v.as_array())
@@ -2422,22 +2601,34 @@ fn prepare_live_subscription_refresh(
     apply_new: bool,
 ) -> std::result::Result<LiveSubscriptionRefresh, String> {
     let catalog = crate::source_catalog::catalog(state)?;
-    let previous = catalog
-        .origins
-        .iter()
-        .find(|origin| {
-            origin.kind == "tvbox"
-                && (origin.id == tvbox_provider_id
-                    || origin.provider_ids.iter().any(|id| id == tvbox_provider_id))
-        })
-        .map(|origin| origin.related_provider_ids.clone())
-        .unwrap_or_default();
     let known_live: HashSet<String> = catalog
         .origins
         .iter()
         .filter(|origin| origin.kind == "live")
         .flat_map(|origin| origin.provider_ids.iter().cloned())
         .collect();
+    // related_provider_ids 同时承载共享点播源与直播源，这里仅比对直播子集。
+    let previous: Vec<String> = catalog
+        .origins
+        .iter()
+        .find(|origin| {
+            origin.kind == "tvbox"
+                && (origin.id == tvbox_provider_id
+                    || origin.provider_ids.iter().any(|id| id == tvbox_provider_id)
+                    || origin
+                        .related_provider_ids
+                        .iter()
+                        .any(|id| id == tvbox_provider_id))
+        })
+        .map(|origin| {
+            origin
+                .related_provider_ids
+                .iter()
+                .filter(|id| known_live.contains(*id))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
     let mut plan = LiveSubscriptionRefresh::default();
     let mut remote_ids = HashSet::new();
     for live in lives {
@@ -2501,7 +2692,11 @@ fn apply_live_subscription_refresh(
     if !catalog.origins.iter().any(|origin| {
         origin.kind == "tvbox"
             && (origin.id == tvbox_provider_id
-                || origin.provider_ids.iter().any(|id| id == tvbox_provider_id))
+                || origin.provider_ids.iter().any(|id| id == tvbox_provider_id)
+                || origin
+                    .related_provider_ids
+                    .iter()
+                    .any(|id| id == tvbox_provider_id))
     }) {
         return Err("没有找到此 TVBox 源的父订阅，未应用直播变化".into());
     }
@@ -2750,21 +2945,43 @@ async fn import_tvbox_inner(
             o.kind == "tvbox" && !subscription_url.is_empty()
                 && o.backup_urls.iter().any(|u| u == subscription_url)
         }));
+    let current_origin_id = existing_origin
+        .map(|o| o.id.clone())
+        .or_else(|| {
+            (!subscription_url.is_empty())
+                .then(|| crate::source_catalog::origin_id("tvbox", subscription_url))
+        });
     let mut imported: Vec<serde_json::Value> = Vec::new();
     let mut to_persist: Vec<crate::model::PersistedProvider> = Vec::new();
     let mut meta_rows = Vec::new();
+    let mut shared_meta_updates: Vec<(String, TvboxSourceMeta)> = Vec::new();
+    let mut shared_vod_ids: Vec<String> = Vec::new();
+    let mut detached_from_shared: Vec<(String, Option<String>)> = Vec::new();
     let import_candidate_ids: Vec<_> = old_metas.iter().filter_map(|(id, meta)| {
         let same_origin = existing_origin.map_or_else(
             || meta.source_url.as_deref().unwrap_or("") == subscription_url,
-            |origin| origin.provider_ids.iter().any(|old_id| old_id == id),
+            |origin| {
+                origin.provider_ids.iter().any(|old_id| old_id == id)
+                    || origin.related_provider_ids.iter().any(|old_id| old_id == id)
+            },
         );
         (!discovery_provider_ids.contains(id) && same_origin).then(|| id.clone())
     }).collect();
+    let global_existing_sources = local_tvbox_sources(state)?;
+    let mut global_fp_index: HashMap<String, String> = HashMap::new();
+    for (sid, _, api, ext, _) in &global_existing_sources {
+        if discovery_provider_ids.contains(sid) {
+            continue;
+        }
+        let rurl = old_metas.get(sid).and_then(|m| m.rule_url.as_deref());
+        let fp = canonical_site_fingerprint(api, ext.as_deref(), rurl);
+        global_fp_index.entry(fp).or_insert_with(|| sid.clone());
+    }
     let mut claimed_import_ids = HashSet::new();
     let pan_configs: HashMap<_, _> = if jobs.iter().any(|job| is_pan_web_share(&job.api)) {
-        local_tvbox_sources(state)?.into_iter()
+        global_existing_sources.iter()
             .filter(|(_, _, api, _, _)| is_pan_web_share(api))
-            .map(|(id, _, _, ext, _)| (id, ext.unwrap_or_default())).collect()
+            .map(|(id, _, _, ext, _)| (id.clone(), ext.clone().unwrap_or_default())).collect()
     } else { HashMap::new() };
     let mut original_key_counts = HashMap::new();
     for site in cfg["sites"].as_array().into_iter().flatten() {
@@ -2847,6 +3064,7 @@ async fn import_tvbox_inner(
                         "extLen": job.ext.trim().len(),
                         "probeFailed": probe_failed,
                         "reusedBuiltin": true,
+                        "reusedExisting": true,
                     }));
                 } else {
                     skipped.push(serde_json::json!({
@@ -2869,6 +3087,7 @@ async fn import_tvbox_inner(
             }
             imported_douban_this_run = true;
         }
+        let job_fp = canonical_site_fingerprint(&job.api, Some(&job.ext), job.rule_url.as_deref());
         // ★ csp 源用"与顺序无关"的 id（见 csp_id_base）；其余沿用 to_id
         let candidate_ids: Vec<_> = if job.csp.as_deref() == Some(crate::csp::local_file::LocalFile::CLASS) {
             import_candidate_ids.iter().filter(|id| old_metas.get(*id).is_some_and(|meta|
@@ -2913,10 +3132,133 @@ async fn import_tvbox_inner(
             continue;
             }
         };
-        let id = if let Some(existing) = existing { existing } else {
+        let is_shared_candidate = |cid: &str| {
+            existing_origin.is_some_and(|origin| {
+                !origin.provider_ids.iter().any(|pid| pid == cid)
+                    && origin.related_provider_ids.iter().any(|rid| rid == cid)
+            })
+        };
+        let mut resolved_existing = existing;
+        // 若同订阅候选为共享子源：指纹一致则仅更新本订阅归属，指纹变化则解绑并建独立新源。
+        if let Some(shared_id) = resolved_existing.as_deref().filter(|id| is_shared_candidate(id)) {
+            let existing_fp = global_existing_sources
+                .iter()
+                .find(|(sid, _, _, _, _)| sid == shared_id)
+                .map(|(_, _, api, ext, _)| {
+                    let rurl = old_metas.get(shared_id).and_then(|m| m.rule_url.as_deref());
+                    canonical_site_fingerprint(api, ext.as_deref(), rurl)
+                });
+            if existing_fp.as_deref() == Some(job_fp.as_str()) {
+                claimed_import_ids.insert(shared_id.to_owned());
+                if !shared_vod_ids.iter().any(|sid| sid == shared_id) {
+                    shared_vod_ids.push(shared_id.to_owned());
+                }
+                if let Some(origin_id) = current_origin_id.as_deref() {
+                    let mut updated_meta = old_metas.get(shared_id).cloned().unwrap_or_default();
+                    ensure_primary_membership(&mut updated_meta, &source_catalog, shared_id);
+                    upsert_origin_membership(
+                        &mut updated_meta,
+                        OriginSiteMembership {
+                            origin_id: origin_id.to_owned(),
+                            source_url: (!subscription_url.is_empty())
+                                .then(|| subscription_url.to_owned()),
+                            site_key: job.key.clone(),
+                            site_name: job.name.clone(),
+                            rule_url: job.rule_url.clone(),
+                        },
+                    );
+                    shared_meta_updates.push((shared_id.to_owned(), updated_meta));
+                }
+                let manifest_name = state
+                    .registry
+                    .get(shared_id)
+                    .map(|p| p.manifest().name.clone())
+                    .unwrap_or_else(|| job.name.clone());
+                imported.push(serde_json::json!({
+                    "id": shared_id,
+                    "name": manifest_name,
+                    "api": normalize_api_url(&job.api),
+                    "categories": ok.classes.len(),
+                    "total": ok.total,
+                    "persisted": true,
+                    "kindTag": if job.csp.is_some() { "csp" } else { "appleCms" },
+                    "extLen": job.ext.trim().len(),
+                    "probeFailed": probe_failed,
+                    "reusedExisting": true,
+                }));
+                continue;
+            } else {
+                if let Some(origin_id) = current_origin_id.as_deref() {
+                    let mut detached_meta = old_metas.get(shared_id).cloned().unwrap_or_default();
+                    let next_owner = remove_origin_membership_and_promote(
+                        &mut detached_meta,
+                        origin_id,
+                        false,
+                    );
+                    shared_meta_updates.push((shared_id.to_owned(), detached_meta));
+                    detached_from_shared.push((shared_id.to_owned(), next_owner));
+                }
+                resolved_existing = None;
+            }
+        }
+        // 未命中同订阅候选时，按精确指纹复用全局已注册主实例，不新建重复子源也不覆盖其配置。
+        if resolved_existing.is_none() {
+            if let Some(primary_id) = global_fp_index
+                .get(&job_fp)
+                .filter(|id| !claimed_import_ids.contains(id.as_str()))
+                .cloned()
+            {
+                claimed_import_ids.insert(primary_id.clone());
+            if !shared_vod_ids.iter().any(|sid| sid == &primary_id) {
+                shared_vod_ids.push(primary_id.clone());
+            }
+            if let Some(origin_id) = current_origin_id.as_deref() {
+                let mut updated_meta = shared_meta_updates
+                    .iter()
+                    .rev()
+                    .find(|(sid, _)| sid == &primary_id)
+                    .map(|(_, m)| m.clone())
+                    .or_else(|| old_metas.get(&primary_id).cloned())
+                    .unwrap_or_default();
+                ensure_primary_membership(&mut updated_meta, &source_catalog, &primary_id);
+                upsert_origin_membership(
+                    &mut updated_meta,
+                    OriginSiteMembership {
+                        origin_id: origin_id.to_owned(),
+                        source_url: (!subscription_url.is_empty())
+                            .then(|| subscription_url.to_owned()),
+                        site_key: job.key.clone(),
+                        site_name: job.name.clone(),
+                        rule_url: job.rule_url.clone(),
+                    },
+                );
+                shared_meta_updates.push((primary_id.clone(), updated_meta));
+            }
+            let manifest_name = state
+                .registry
+                .get(&primary_id)
+                .map(|p| p.manifest().name.clone())
+                .unwrap_or_else(|| job.name.clone());
+            imported.push(serde_json::json!({
+                "id": primary_id,
+                "name": manifest_name,
+                "api": normalize_api_url(&job.api),
+                "categories": ok.classes.len(),
+                "total": ok.total,
+                "persisted": true,
+                "kindTag": if job.csp.is_some() { "csp" } else { "appleCms" },
+                "extLen": job.ext.trim().len(),
+                "probeFailed": probe_failed,
+                "reusedExisting": true,
+            }));
+            continue;
+            }
+        }
+        let id = if let Some(existing) = resolved_existing { existing } else {
             unique_id(&id_base_for(job), &mut used)
         };
         claimed_import_ids.insert(id.clone());
+        global_fp_index.entry(job_fp).or_insert_with(|| id.clone());
         let config = persisted_site_config(&id, job, &ok, collect_parsers(&cfg));
         let (provider, tag) = build_persisted_site_provider(&config, state.proxy.clone())
             .map_err(|e| format!("生成源「{}」失败：{e}", job.name))?;
@@ -2940,10 +3282,27 @@ async fn import_tvbox_inner(
              */
             "extLen": job.ext.trim().len(),
             "probeFailed": probe_failed,
+            "reusedExisting": false,
         }));
         let group_id = old_metas.get(&id).and_then(|meta| meta.group_id.clone())
             .filter(|_| job.rule_url.is_none())
             .or_else(|| job.rule_url.as_deref().map(|url| tvbox_rule_group_id(url, &job.key, &job.api)));
+        let mut memberships = old_metas
+            .get(&id)
+            .map(|meta| meta.origin_memberships.clone())
+            .unwrap_or_default();
+        if let Some(origin_id) = current_origin_id.as_deref() {
+            upsert_origin_membership_vec(
+                &mut memberships,
+                OriginSiteMembership {
+                    origin_id: origin_id.to_owned(),
+                    source_url: (!subscription_url.is_empty()).then(|| subscription_url.to_owned()),
+                    site_key: job.key.clone(),
+                    site_name: job.name.clone(),
+                    rule_url: job.rule_url.clone(),
+                },
+            );
+        }
         meta_rows.push((
             id,
             TvboxSourceMeta {
@@ -2953,6 +3312,7 @@ async fn import_tvbox_inner(
                 rule_url: job.rule_url.clone(),
                 group_id,
                 probe_pending: probe_failed,
+                origin_memberships: memberships,
                 ..Default::default()
             },
         ));
@@ -3036,6 +3396,21 @@ async fn import_tvbox_inner(
             }
         }
     }
+    for (id, meta) in &shared_meta_updates {
+        if let Err(e) = write_tvbox_meta(&state.data_dir, id, meta) {
+            log::warn!("更新共享 TVBox 归属失败（{id}）：{e}");
+        }
+    }
+    if let Some(origin_id) = current_origin_id.as_deref() {
+        for (sid, next_owner) in &detached_from_shared {
+            let _ = crate::source_catalog::detach_tvbox_origin_membership(
+                state,
+                origin_id,
+                sid,
+                next_owner.as_deref(),
+            );
+        }
+    }
 
     let mut aggregate = crate::tvbox_aggregate::load(&state.data_dir);
     if aggregate.site_selection_explicit || !aggregate.enabled_site_ids.is_empty() {
@@ -3055,7 +3430,18 @@ async fn import_tvbox_inner(
             .filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
         let mut failed_probes = meta_rows.iter().filter_map(|(_, meta)| meta.probe_pending.as_deref());
         let probe_failure = failed_probes.next().map(|reason| (reason, 1 + failed_probes.count()));
-        Some(crate::source_catalog::record_import(state, subscription_url, &base_url, &successful_endpoint, &ids, &live_ids, name, backup_urls, probe_failure)?)
+        Some(crate::source_catalog::record_import_with_shared(
+            state,
+            subscription_url,
+            &base_url,
+            &successful_endpoint,
+            &ids,
+            &shared_vod_ids,
+            &live_ids,
+            name,
+            backup_urls,
+            probe_failure,
+        )?)
     } else { None };
 
     log::info!(
@@ -3108,6 +3494,21 @@ async fn import_tvbox_inner(
 // 用户可以用 set_tvbox_source 事后补一个链接 —— 与插件侧的
 // set_plugin_source 对称，同样是真实功能而不是测试开关。
 
+/// 单个父订阅与共享点播子源之间的归属记录。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OriginSiteMembership {
+    pub origin_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub site_key: String,
+    #[serde(default)]
+    pub site_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_url: Option<String>,
+}
+
 /// 一个 TVBox 源的「订阅来源」sidecar 条目
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3159,6 +3560,100 @@ pub struct TvboxSourceMeta {
     /// Configuration was saved before the source passed its first probe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_pending: Option<String>,
+    /// 多聚合源共享同一执行实例时的全部父归属；原 source_url/site_key/rule_url 为主归属投影。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub origin_memberships: Vec<OriginSiteMembership>,
+}
+
+pub(crate) fn upsert_origin_membership_vec(
+    memberships: &mut Vec<OriginSiteMembership>,
+    mut entry: OriginSiteMembership,
+) {
+    entry.source_url = norm_source_url(entry.source_url.as_deref());
+    entry.rule_url = norm_tvbox_rule_url(entry.rule_url.as_deref());
+    if let Some(existing) = memberships
+        .iter_mut()
+        .find(|m| m.origin_id == entry.origin_id)
+    {
+        *existing = entry;
+    } else {
+        memberships.push(entry);
+    }
+}
+
+pub(crate) fn upsert_origin_membership(
+    meta: &mut TvboxSourceMeta,
+    entry: OriginSiteMembership,
+) {
+    upsert_origin_membership_vec(&mut meta.origin_memberships, entry);
+}
+
+pub(crate) fn ensure_primary_membership(
+    meta: &mut TvboxSourceMeta,
+    catalog: &crate::source_catalog::SourceCatalog,
+    provider_id: &str,
+) {
+    let owner = catalog
+        .origins
+        .iter()
+        .find(|o| o.kind == "tvbox" && o.provider_ids.iter().any(|pid| pid == provider_id));
+    let primary_origin_id = owner
+        .map(|o| o.id.clone())
+        .or_else(|| {
+            norm_source_url(meta.source_url.as_deref())
+                .map(|url| crate::source_catalog::origin_id("tvbox", &url))
+        });
+    let Some(origin_id) = primary_origin_id else {
+        return;
+    };
+    if meta
+        .origin_memberships
+        .iter()
+        .any(|m| m.origin_id == origin_id)
+    {
+        return;
+    }
+    let source_url = owner
+        .map(|o| o.primary_url.trim().to_string())
+        .filter(|u| !u.is_empty())
+        .or_else(|| norm_source_url(meta.source_url.as_deref()));
+    meta.origin_memberships.insert(
+        0,
+        OriginSiteMembership {
+            origin_id,
+            source_url,
+            site_key: meta.site_key.clone(),
+            site_name: meta.site_name.clone(),
+            rule_url: norm_tvbox_rule_url(meta.rule_url.as_deref()),
+        },
+    );
+}
+
+pub(crate) fn remove_origin_membership_and_promote(
+    meta: &mut TvboxSourceMeta,
+    origin_id: &str,
+    was_primary: bool,
+) -> Option<String> {
+    meta.origin_memberships.retain(|m| m.origin_id != origin_id);
+    if !was_primary {
+        return None;
+    }
+    let next = meta.origin_memberships.first()?.clone();
+    meta.source_url = norm_source_url(next.source_url.as_deref());
+    meta.site_key = next.site_key;
+    if !next.site_name.is_empty() {
+        meta.site_name = next.site_name;
+    }
+    meta.rule_url = norm_tvbox_rule_url(next.rule_url.as_deref());
+    Some(next.origin_id)
+}
+
+fn membership_for_origin<'a>(
+    meta: Option<&'a TvboxSourceMeta>,
+    origin_id: Option<&str>,
+) -> Option<&'a OriginSiteMembership> {
+    let origin_id = origin_id?;
+    meta?.origin_memberships.iter().find(|m| m.origin_id == origin_id)
 }
 
 /// sidecar 的磁盘形态（带版本号，将来能迁移）
@@ -4297,6 +4792,7 @@ pub fn set_tvbox_source(
         probe_pending: old.probe_pending,
         rule_url: old.rule_url,
         group_id: old.group_id,
+        origin_memberships: old.origin_memberships,
     };
     write_tvbox_meta(&state.data_dir, id, &meta)?;
     Ok(serde_json::json!({
@@ -4477,6 +4973,139 @@ pub fn remove_tvbox_source(
     Ok(serde_json::json!({ "id": id, "removed": removed }))
 }
 
+/// 从指定父订阅解绑单个点播子源：若仍有其他父订阅归属则保留实例并按需转移主归属，归零才卸载清理。
+/// 返回值表示是否已彻底卸载子源。
+pub(crate) fn detach_tvbox_origin_provider(
+    state: &crate::state::AppState,
+    origin_id: Option<&str>,
+    provider_id: &str,
+) -> std::result::Result<bool, String> {
+    let Some(origin_id) = origin_id else {
+        crate::commands_provider::remove_provider(state, provider_id)?;
+        return Ok(true);
+    };
+    let catalog = crate::source_catalog::catalog(state)?;
+    let other_owners: Vec<&crate::source_catalog::SourceOrigin> = catalog
+        .origins
+        .iter()
+        .filter(|o| {
+            o.kind == "tvbox"
+                && o.id != origin_id
+                && (o.provider_ids.iter().any(|id| id == provider_id)
+                    || o.related_provider_ids.iter().any(|id| id == provider_id))
+        })
+        .collect();
+    if other_owners.is_empty() {
+        crate::source_catalog::detach_tvbox_origin_membership(state, origin_id, provider_id, None)?;
+        crate::commands_provider::remove_provider(state, provider_id)?;
+        return Ok(true);
+    }
+    let was_primary = catalog.origins.iter().any(|o| {
+        o.kind == "tvbox"
+            && o.id == origin_id
+            && o.provider_ids.iter().any(|id| id == provider_id)
+    });
+    let mut meta = read_tvbox_meta(&state.data_dir, provider_id).unwrap_or_default();
+    ensure_primary_membership(&mut meta, &catalog, provider_id);
+    for other in &other_owners {
+        if !meta.origin_memberships.iter().any(|m| m.origin_id == other.id) {
+            let fallback_membership = OriginSiteMembership {
+                origin_id: other.id.clone(),
+                source_url: norm_source_url(Some(&other.primary_url)),
+                site_key: meta.site_key.clone(),
+                site_name: meta.site_name.clone(),
+                rule_url: meta.rule_url.clone(),
+            };
+            upsert_origin_membership(&mut meta, fallback_membership);
+        }
+    }
+    let next_owner = remove_origin_membership_and_promote(&mut meta, origin_id, was_primary)
+        .or_else(|| was_primary.then(|| other_owners[0].id.clone()));
+    write_tvbox_meta(&state.data_dir, provider_id, &meta)?;
+    crate::source_catalog::detach_tvbox_origin_membership(
+        state,
+        origin_id,
+        provider_id,
+        next_owner.as_deref(),
+    )?;
+    Ok(false)
+}
+
+/// 删除整个 TVBox 聚合订阅：有其他父订阅共享的子源保留并按需转移主归属，归属归零的子源卸载清理。
+pub fn detach_or_remove_tvbox_origin(
+    state: &crate::state::AppState,
+    origin_id: &str,
+) -> std::result::Result<serde_json::Value, String> {
+    let catalog = crate::source_catalog::catalog(state)?;
+    let origin = catalog
+        .origins
+        .iter()
+        .find(|o| o.kind == "tvbox" && o.id == origin_id)
+        .cloned()
+        .ok_or_else(|| format!("没有找到 TVBox 订阅 {origin_id}"))?;
+    let known_live: HashSet<String> = catalog
+        .origins
+        .iter()
+        .filter(|o| o.kind == "live")
+        .flat_map(|o| o.provider_ids.iter().cloned())
+        .collect();
+    let mut member_ids: Vec<String> = origin.provider_ids.clone();
+    for rid in &origin.related_provider_ids {
+        if !known_live.contains(rid) && !member_ids.contains(rid) {
+            member_ids.push(rid.clone());
+        }
+    }
+    let mut deleted = Vec::new();
+    let mut retained = Vec::new();
+    let mut promoted_owners = Vec::new();
+    for pid in member_ids {
+        let other_owners: Vec<&crate::source_catalog::SourceOrigin> = catalog
+            .origins
+            .iter()
+            .filter(|o| {
+                o.kind == "tvbox"
+                    && o.id != origin_id
+                    && (o.provider_ids.iter().any(|id| id == &pid)
+                        || o.related_provider_ids.iter().any(|id| id == &pid))
+            })
+            .collect();
+        if other_owners.is_empty() {
+            crate::commands_provider::remove_provider(state, &pid)?;
+            let _ = forget_tvbox_meta(&state.data_dir, &pid);
+            deleted.push(pid);
+            continue;
+        }
+        let was_primary = origin.provider_ids.iter().any(|id| id == &pid);
+        let mut meta = read_tvbox_meta(&state.data_dir, &pid).unwrap_or_default();
+        ensure_primary_membership(&mut meta, &catalog, &pid);
+        for other in &other_owners {
+            if !meta.origin_memberships.iter().any(|m| m.origin_id == other.id) {
+                let fallback_membership = OriginSiteMembership {
+                    origin_id: other.id.clone(),
+                    source_url: norm_source_url(Some(&other.primary_url)),
+                    site_key: meta.site_key.clone(),
+                    site_name: meta.site_name.clone(),
+                    rule_url: meta.rule_url.clone(),
+                };
+                upsert_origin_membership(&mut meta, fallback_membership);
+            }
+        }
+        let next_owner = remove_origin_membership_and_promote(&mut meta, origin_id, was_primary)
+            .or_else(|| was_primary.then(|| other_owners[0].id.clone()));
+        write_tvbox_meta(&state.data_dir, &pid, &meta)?;
+        if let Some(next_owner) = next_owner {
+            promoted_owners.push((pid.clone(), next_owner));
+        }
+        retained.push(pid);
+    }
+    crate::source_catalog::remove_tvbox_origin_entry(state, origin_id, &promoted_owners)?;
+    Ok(serde_json::json!({
+        "originId": origin_id,
+        "deleted": deleted,
+        "retained": retained,
+    }))
+}
+
 /// 检测订阅链接有没有更新
 ///
 /// # 三种结局，都不许静默（与 check_plugin_update 同一条原则）
@@ -4541,6 +5170,17 @@ fn resolve_tvbox_refresh_target(
         .iter()
         .filter(|origin| origin.kind == "tvbox" && origin.provider_ids.iter().any(|sid| sid == id))
         .collect();
+    let shared_owners: Vec<_> = if owners.is_empty() && provider {
+        catalog
+            .origins
+            .iter()
+            .filter(|origin| {
+                origin.kind == "tvbox" && origin.related_provider_ids.iter().any(|sid| sid == id)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     if owners.len() > 1 {
         return Err("点播来源的父订阅身份不明确".into());
     }
@@ -4552,7 +5192,13 @@ fn resolve_tvbox_refresh_target(
         return Err("订阅与点播来源的身份冲突".into());
     }
     let origin = if provider {
-        owners.first().copied()
+        owners.first().copied().or_else(|| {
+            if shared_owners.len() == 1 {
+                shared_owners.first().copied()
+            } else {
+                None
+            }
+        })
     } else {
         exact.filter(|origin| origin.kind == "tvbox")
     };
@@ -4560,7 +5206,9 @@ fn resolve_tvbox_refresh_target(
         crate::source_catalog::validated_urls(&origin.primary_url, &origin.backup_urls)?;
         let ids = sources
             .iter()
-            .filter(|(sid, _, _, _, _)| origin.provider_ids.contains(sid))
+            .filter(|(sid, _, _, _, _)| {
+                origin.provider_ids.contains(sid) || origin.related_provider_ids.contains(sid)
+            })
             .map(|(sid, _, _, _, _)| sid.clone())
             .collect();
         return Ok(TvboxRefreshTarget {
@@ -4698,19 +5346,28 @@ pub async fn check_tvbox_updates(
         let locals: Vec<LocalSite> = sources
             .iter()
             .filter(|(sid, _, _, _, _)| ids.contains(sid))
-            .map(|(sid, name, api, ext, searchable)| LocalSite {
-                id: sid.clone(),
-                key: metas
-                    .get(sid)
-                    .map(|meta| meta.site_key.clone())
-                    .unwrap_or_default(),
-                name: name.clone(),
-                api: api.clone(),
-                ext: ext.clone(),
-                searchable: *searchable,
-                in_link: true,
-                probe_pending: pending.contains(sid),
-                rule_url: metas.get(sid).and_then(|meta| meta.rule_url.clone()),
+            .map(|(sid, name, api, ext, searchable)| {
+                let meta = metas.get(sid);
+                let membership = membership_for_origin(meta, origin_id);
+                LocalSite {
+                    id: sid.clone(),
+                    key: membership
+                        .map(|m| m.site_key.clone())
+                        .or_else(|| meta.map(|m| m.site_key.clone()))
+                        .unwrap_or_default(),
+                    name: membership
+                        .map(|m| m.site_name.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| name.clone()),
+                    api: api.clone(),
+                    ext: ext.clone(),
+                    searchable: *searchable,
+                    in_link: true,
+                    probe_pending: pending.contains(sid),
+                    rule_url: membership
+                        .and_then(|m| m.rule_url.clone())
+                        .or_else(|| meta.and_then(|m| m.rule_url.clone())),
+                }
             })
             .collect();
         let rule_urls = tvbox_rule_urls(&cfg, &actual_url);
@@ -5024,22 +5681,32 @@ async fn update_tvbox_source_inner(
     // 配对池只包含已解析目标拥有的点播源；共享地址的其他父订阅保持独立。
     let metas = load_tvbox_metas(&state.data_dir);
     let pending = pending_csp_probes(state, &metas)?;
+    let current_origin_id = target.origin_id();
     let in_link = |sid: &str| target.ids.iter().any(|id| id == sid);
     let locals: Vec<LocalSite> = sources
         .iter()
-        .map(|(sid, name, api, ext, searchable)| LocalSite {
-            id: sid.clone(),
-            key: metas
-                .get(sid)
-                .map(|m| m.site_key.clone())
-                .unwrap_or_default(),
-            name: name.clone(),
-            api: api.clone(),
-            ext: ext.clone(),
-            searchable: *searchable,
-                    in_link: in_link(sid),
-                rule_url: metas.get(sid).and_then(|meta| meta.rule_url.clone()),
-            probe_pending: pending.contains(sid),
+        .map(|(sid, name, api, ext, searchable)| {
+            let meta = metas.get(sid);
+            let membership = membership_for_origin(meta, current_origin_id);
+            LocalSite {
+                id: sid.clone(),
+                key: membership
+                    .map(|m| m.site_key.clone())
+                    .or_else(|| meta.map(|m| m.site_key.clone()))
+                    .unwrap_or_default(),
+                name: membership
+                    .map(|m| m.site_name.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| name.clone()),
+                api: api.clone(),
+                ext: ext.clone(),
+                searchable: *searchable,
+                in_link: in_link(sid),
+                rule_url: membership
+                    .and_then(|m| m.rule_url.clone())
+                    .or_else(|| meta.and_then(|m| m.rule_url.clone())),
+                probe_pending: pending.contains(sid),
+            }
         })
         .filter(|site| site.in_link)
         .collect();
@@ -5057,7 +5724,7 @@ async fn update_tvbox_source_inner(
     if !local_has_douban && global_has_douban {
         jobs.retain(|job| job.csp.as_deref() != Some(crate::csp::douban::Douban::CLASS));
     }
-    skipped.retain(|row| row["stage"] != "probe");
+    skipped.retain(|row| row["stage"] != "probe" && row["stage"] != "duplicate");
     let (tools, non_tools): (Vec<_>, Vec<_>) = skipped.into_iter()
         .partition(|row| row["stage"] == "tool");
     let (needs_configuration, skipped): (Vec<_>, Vec<_>) = non_tools.into_iter()
@@ -5212,11 +5879,55 @@ async fn update_tvbox_source_inner(
     let mut changed_out: Vec<serde_json::Value> = Vec::new();
     let mut not_applied: Vec<serde_json::Value> = Vec::new();
 
-    let apply_vod = || -> std::result::Result<Vec<String>, String> {
+    let catalog_snapshot = crate::source_catalog::load(&state.data_dir);
+    let discovery_provider_ids = crate::source_discovery::reserved_provider_ids(state)?;
+    let mut global_fp_index: HashMap<String, String> = HashMap::new();
+    for (sid, _, api, ext, _) in &sources {
+        if discovery_provider_ids.contains(sid) {
+            continue;
+        }
+        let rurl = metas.get(sid).and_then(|m| m.rule_url.as_deref());
+        let fp = canonical_site_fingerprint(api, ext.as_deref(), rurl);
+        global_fp_index.entry(fp).or_insert_with(|| sid.clone());
+    }
+    let has_other_parent = |sid: &str| -> bool {
+        let Some(origin_id) = current_origin_id else {
+            return false;
+        };
+        if catalog_snapshot.origins.iter().any(|o| {
+            o.kind == "tvbox"
+                && o.id != origin_id
+                && (o.provider_ids.iter().any(|id| id == sid)
+                    || o.related_provider_ids.iter().any(|id| id == sid))
+        }) {
+            return true;
+        }
+        metas.get(sid).is_some_and(|m| {
+            m.origin_memberships
+                .iter()
+                .any(|entry| entry.origin_id != origin_id)
+        })
+    };
+    let is_primary_owner = |sid: &str| -> bool {
+        let Some(origin_id) = current_origin_id else {
+            return true;
+        };
+        catalog_snapshot
+            .origins
+            .iter()
+            .find(|o| o.kind == "tvbox" && o.id == origin_id)
+            .is_none_or(|o| o.provider_ids.iter().any(|id| id == sid))
+    };
+
+    let apply_vod = || -> std::result::Result<crate::source_catalog::TvboxCatalogDelta, String> {
+        let mut delta = crate::source_catalog::TvboxCatalogDelta::default();
+        let mut latest_metas = metas.clone();
         for (idx, (remote_idx, local_id)) in todos.iter().enumerate() {
             let Some(job) = jobs.get(*remote_idx) else {
                 continue;
             };
+            let job_fp =
+                canonical_site_fingerprint(&job.api, Some(&job.ext), job.rule_url.as_deref());
             // Keep the existing configuration until its replacement probes successfully.
             // A new CSP with usable configuration may still be saved as unverified.
             let mut probe_failed: Option<String> = None;
@@ -5248,20 +5959,135 @@ async fn update_tvbox_source_inner(
                 }
             }) };
 
-            let (sid, is_new) = match local_id.clone() {
+            // 新增站点命中全局已有主实例：复用并登记共享归属，不新建 -2，也不覆写主实例配置。
+            if local_id.is_none() {
+                if !apply_new {
+                    not_applied.push(serde_json::json!({
+                        "name": job.name,
+                        "api": normalize_api_url(&job.api),
+                    }));
+                    continue;
+                }
+                if let Some(primary_id) = global_fp_index.get(&job_fp).cloned() {
+                    if let Some(origin_id) = current_origin_id {
+                        let mut updated_meta =
+                            latest_metas.get(&primary_id).cloned().unwrap_or_default();
+                        ensure_primary_membership(&mut updated_meta, &catalog_snapshot, &primary_id);
+                        upsert_origin_membership(
+                            &mut updated_meta,
+                            OriginSiteMembership {
+                                origin_id: origin_id.to_owned(),
+                                source_url: Some(url.clone()),
+                                site_key: job.key.clone(),
+                                site_name: job.name.clone(),
+                                rule_url: job.rule_url.clone(),
+                            },
+                        );
+                        latest_metas.insert(primary_id.clone(), updated_meta.clone());
+                        meta_writes.push((primary_id.clone(), updated_meta));
+                    }
+                    delta.added_shared.push(primary_id.clone());
+                    let manifest_name = state
+                        .registry
+                        .get(&primary_id)
+                        .map(|p| p.manifest().name.clone())
+                        .unwrap_or_else(|| job.name.clone());
+                    added_out.push(serde_json::json!({
+                        "id": primary_id,
+                        "name": manifest_name,
+                        "api": normalize_api_url(&job.api),
+                        "categories": ok.as_ref().map(|p| p.classes.len()).unwrap_or(0),
+                        "total": ok.as_ref().map(|p| p.total),
+                        "persisted": true,
+                        "extLen": job.ext.trim().len(),
+                        "probeFailed": probe_failed,
+                        "reusedExisting": true,
+                    }));
+                    continue;
+                }
+            }
+
+            // 共享子源发生变更时：
+            // - 指纹变化：解绑当前订阅归属并创建独立新源（主归属按需顺延给其他父订阅）；
+            // - 指纹未变且当前订阅仅共享引用：仅刷新本订阅 membership，不动主实例配置。
+            let mut forked_from_shared = false;
+            let mut effective_local_id = local_id.clone();
+            if let Some(existing_id) = local_id.as_deref().filter(|id| has_other_parent(id)) {
+                let existing_fp = sources
+                    .iter()
+                    .find(|(sid, _, _, _, _)| sid == existing_id)
+                    .map(|(_, _, api, ext, _)| {
+                        let rurl = latest_metas.get(existing_id).and_then(|m| m.rule_url.as_deref());
+                        canonical_site_fingerprint(api, ext.as_deref(), rurl)
+                    });
+                if existing_fp.as_deref() != Some(job_fp.as_str()) {
+                    if let Some(origin_id) = current_origin_id {
+                        let mut old_meta =
+                            latest_metas.get(existing_id).cloned().unwrap_or_default();
+                        ensure_primary_membership(&mut old_meta, &catalog_snapshot, existing_id);
+                        let was_primary = is_primary_owner(existing_id);
+                        let promoted = remove_origin_membership_and_promote(
+                            &mut old_meta,
+                            origin_id,
+                            was_primary,
+                        );
+                        latest_metas.insert(existing_id.to_owned(), old_meta.clone());
+                        meta_writes.push((existing_id.to_owned(), old_meta));
+                        delta.detached.push(existing_id.to_owned());
+                        if let Some(next_owner) = promoted {
+                            delta.promoted_owners.push((existing_id.to_owned(), next_owner));
+                        }
+                    }
+                    effective_local_id = None;
+                    forked_from_shared = true;
+                } else if !is_primary_owner(existing_id) {
+                    if let Some(origin_id) = current_origin_id {
+                        let mut old_meta =
+                            latest_metas.get(existing_id).cloned().unwrap_or_default();
+                        ensure_primary_membership(&mut old_meta, &catalog_snapshot, existing_id);
+                        upsert_origin_membership(
+                            &mut old_meta,
+                            OriginSiteMembership {
+                                origin_id: origin_id.to_owned(),
+                                source_url: Some(url.clone()),
+                                site_key: job.key.clone(),
+                                site_name: job.name.clone(),
+                                rule_url: job.rule_url.clone(),
+                            },
+                        );
+                        latest_metas.insert(existing_id.to_owned(), old_meta.clone());
+                        meta_writes.push((existing_id.to_owned(), old_meta));
+                    }
+                    let manifest_name = state
+                        .registry
+                        .get(existing_id)
+                        .map(|p| p.manifest().name.clone())
+                        .unwrap_or_else(|| job.name.clone());
+                    changed_out.push(serde_json::json!({
+                        "id": existing_id,
+                        "name": manifest_name,
+                        "api": normalize_api_url(&job.api),
+                        "categories": ok.as_ref().map(|p| p.classes.len()).unwrap_or(0),
+                        "total": ok.as_ref().map(|p| p.total),
+                        "persisted": true,
+                        "extLen": job.ext.trim().len(),
+                        "probeFailed": probe_failed,
+                        "reusedExisting": true,
+                    }));
+                    continue;
+                }
+            }
+
+            let (sid, is_new) = match effective_local_id {
                 Some(existing) => (existing, false),
                 None => {
-                    if !apply_new {
-                        // 用户没勾「同时加入新增站点」—— 如实报告，不偷偷加
-                        not_applied.push(serde_json::json!({
-                            "name": job.name,
-                            "api": normalize_api_url(&job.api),
-                        }));
-                        continue;
-                    }
-                    (unique_id(&id_base_for(job), &mut used), true)
+                    (unique_id(&id_base_for(job), &mut used), !forked_from_shared)
                 }
             };
+            if is_new || forked_from_shared {
+                delta.added_primary.push(sid.clone());
+                global_fp_index.entry(job_fp).or_insert_with(|| sid.clone());
+            }
 
             let api_norm = normalize_api_url(&job.api);
             let config = match (&policy_updates[idx], &ok) {
@@ -5278,23 +6104,44 @@ async fn update_tvbox_source_inner(
             let manifest = provider.manifest().clone();
             state.registry.register_with_default_enabled_and_health(provider, true, Some(tag));
             to_persist.push(config);
+            let mut memberships = if forked_from_shared || is_new {
+                Vec::new()
+            } else {
+                latest_metas
+                    .get(&sid)
+                    .map(|m| m.origin_memberships.clone())
+                    .unwrap_or_default()
+            };
+            if let Some(origin_id) = current_origin_id {
+                upsert_origin_membership_vec(
+                    &mut memberships,
+                    OriginSiteMembership {
+                        origin_id: origin_id.to_owned(),
+                        source_url: Some(url.clone()),
+                        site_key: job.key.clone(),
+                        site_name: job.name.clone(),
+                        rule_url: job.rule_url.clone(),
+                    },
+                );
+            }
+            let new_meta = TvboxSourceMeta {
+                source_url: Some(url.clone()),
+                site_key: job.key.clone(),
+                site_name: job.name.clone(),
+                api: api_norm.clone(),
+                rule_url: job.rule_url.clone(),
+                group_id: job.rule_url.as_deref().map(|rule_url| tvbox_rule_group_id(rule_url, &job.key, &job.api)),
+                installed_at: now_secs(),
+                last_update_at: now_secs(),
+                last_update_ok: true,
+                last_update_error: None,
+                probe_pending: probe_failed.clone(),
+                origin_memberships: memberships,
+            };
+            latest_metas.insert(sid.clone(), new_meta.clone());
             meta_writes.push((
                 sid.clone(),
-                TvboxSourceMeta {
-                    source_url: Some(url.clone()),
-                    site_key: job.key.clone(),
-                    site_name: job.name.clone(),
-                    api: api_norm.clone(),
-                    rule_url: job.rule_url.clone(),
-                    group_id: job.rule_url.as_deref().map(|rule_url| tvbox_rule_group_id(rule_url, &job.key, &job.api)),
-                    installed_at: now_secs(),
-                    // 走到这里的源刚被这次更新重写 ⇒ 盖成功章
-                    //（同链接下没变的源由下面的 stamp_link_update 统一补章）
-                    last_update_at: now_secs(),
-                    last_update_ok: true,
-                    last_update_error: None,
-                    probe_pending: probe_failed.clone(),
-                },
+                new_meta,
             ));
             let row = serde_json::json!({
                 "id": sid,
@@ -5308,6 +6155,7 @@ async fn update_tvbox_source_inner(
                 "extLen": job.ext.trim().len(),
                 "probeFailed": probe_failed,
                 "probeSkipped": policy_updates[idx].as_ref().map(|_| "searchPolicyOnly"),
+                "reusedExisting": false,
             });
             if is_new {
                 added_out.push(row);
@@ -5340,13 +6188,10 @@ async fn update_tvbox_source_inner(
         for (sid, meta) in meta_writes.iter() {
             write_tvbox_meta(&state.data_dir, sid, meta)?;
         }
-        Ok(added_out
-            .iter()
-            .filter_map(|row| row["id"].as_str().map(str::to_owned))
-            .collect())
+        Ok(delta)
     };
     if let Some(origin_id) = target.origin_id() {
-        crate::source_catalog::commit_tvbox_provider_update(state, origin_id, apply_vod)?;
+        crate::source_catalog::commit_tvbox_catalog_update(state, origin_id, apply_vod)?;
     } else {
         apply_vod()?;
     }
@@ -5364,16 +6209,21 @@ async fn update_tvbox_source_inner(
 
     // ── 远端消失的站：默认只报告 ────────────────────────────────────
     let mut deleted_out: Vec<serde_json::Value> = Vec::new();
+    let mut detached_out: Vec<serde_json::Value> = Vec::new();
     if want_delete {
         for l in diff.removed.iter() {
             // 只在**这一份订阅**里确认它真的没了才删
             if !locals.iter().any(|x| x.id == l.id && x.in_link) {
                 continue;
             }
-            match crate::commands_provider::remove_provider(state, &l.id) {
-                Ok(_) => {
-                    let _ = forget_tvbox_meta(&state.data_dir, &l.id);
-                    deleted_out.push(serde_json::json!({ "id": l.id, "name": l.name }));
+            match detach_tvbox_origin_provider(state, target.origin_id(), &l.id) {
+                Ok(removed_completely) => {
+                    if removed_completely {
+                        let _ = forget_tvbox_meta(&state.data_dir, &l.id);
+                        deleted_out.push(serde_json::json!({ "id": l.id, "name": l.name }));
+                    } else {
+                        detached_out.push(serde_json::json!({ "id": l.id, "name": l.name }));
+                    }
                 }
                 Err(e) => failed_out.push(serde_json::json!({
                     "name": l.name,
@@ -5385,7 +6235,11 @@ async fn update_tvbox_source_inner(
     }
 
     let updated =
-        live_changed || !added_out.is_empty() || !changed_out.is_empty() || !deleted_out.is_empty();
+        live_changed
+            || !added_out.is_empty()
+            || !changed_out.is_empty()
+            || !deleted_out.is_empty()
+            || !detached_out.is_empty();
     log::info!(
         "TVBox 订阅更新（{url}）：新增 {} 变更 {} 删除 {} 失败 {} 远端消失 {} 未加入 {} {}",
         added_out.len(),
@@ -5409,6 +6263,7 @@ async fn update_tvbox_source_inner(
         "ambiguous": diff.ambiguous,
         "removed": diff.removed,
         "deleted": deleted_out,
+        "detached": detached_out,
         "notApplied": not_applied,
         "failed": failed_out,
         "liveAdded": live_refresh.added,
@@ -7968,13 +8823,14 @@ mod task12_subscription {
         std::env::set_var("SOURIN_NO_REMOTE_AUTOSTART", "1");
         let sink = super::task5_ab_restart::start_sink(super::task5_ab_restart::SHARE_PLAIN);
         let api = fake_api(&sink);
+        let api2 = format!("{}/api2/vod", sink.url());
         let dir = super::task5_ab_restart::unique_tmp_dir("t12a");
         std::fs::create_dir_all(&dir).expect("建临时目录失败");
 
         let cfg = format!(
             "{{\"sites\":[\
                {{\"key\":\"k1\",\"name\":\"甲站\",\"type\":1,\"api\":\"{api}\"}},\
-               {{\"key\":\"k2\",\"name\":\"乙站\",\"type\":1,\"api\":\"{api}\"}}\
+               {{\"key\":\"k2\",\"name\":\"乙站\",\"type\":1,\"api\":\"{api2}\"}}\
              ]}}"
         );
 
@@ -8133,6 +8989,7 @@ mod task12_subscription {
         std::env::set_var("SOURIN_NO_REMOTE_AUTOSTART", "1");
         let sink = super::task5_ab_restart::start_sink(super::task5_ab_restart::SHARE_PLAIN);
         let api = fake_api(&sink);
+        let api2 = format!("{}/api2/vod", sink.url());
         let dir = super::task5_ab_restart::unique_tmp_dir("t12b");
         std::fs::create_dir_all(&dir).expect("建临时目录失败");
         let st = AppState::bootstrap(dir.clone()).await.expect("bootstrap 失败");
@@ -8141,7 +8998,7 @@ mod task12_subscription {
         let cfg_local = format!(
             "{{\"sites\":[\
                {{\"key\":\"k1\",\"name\":\"甲站\",\"type\":1,\"api\":\"{api}\"}},\
-               {{\"key\":\"k2\",\"name\":\"乙站\",\"type\":1,\"api\":\"{api}\"}}\
+               {{\"key\":\"k2\",\"name\":\"乙站\",\"type\":1,\"api\":\"{api2}\"}}\
              ]}}"
         );
         let res = import_tvbox_config(&st, &cfg_local).await.expect("导入失败");
@@ -8161,7 +9018,7 @@ mod task12_subscription {
                 source_url: Some(sub_url.clone()),
                 site_key: if i == 0 { "k1".to_string() } else { "k2".to_string() },
                 site_name: if i == 0 { "甲站".to_string() } else { "乙站".to_string() },
-                api: api.clone(),
+                api: if i == 0 { api.clone() } else { api2.clone() },
                 installed_at: now_secs(),
                 ..Default::default()
             };
@@ -10370,10 +11227,11 @@ mod t1042_contract_fixes {
         async fn update_produces_no_js_files() {
             let dir = tmp8b("update-nojs");
             let (sub_url, _api) = spawn_fake_site(|api| {
+                let api_b = api.replace("/api.php/provide/vod", "/api2.php/provide/vod");
                 format!(
                     r#"{{"sites":[
                   {{"key":"a1","name":"直连站","type":1,"api":"{api}"}},
-                  {{"key":"b1","name":"新来的","type":1,"api":"{api}"}}
+                  {{"key":"b1","name":"新来的","type":1,"api":"{api_b}"}}
                 ]}}"#
                 )
             });
@@ -11486,6 +12344,296 @@ mod t_ext_import {
                 .await
                 .unwrap();
             assert!(upd["added"].as_array().unwrap().is_empty(), "{upd}");
+
+            server.abort();
+            drop(state);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn canonical_site_fingerprint_covers_all_protocol_branches() {
+            // 1. 豆瓣固定收敛
+            assert_eq!(
+                super::canonical_site_fingerprint("csp_Douban", None, None),
+                "csp|Douban"
+            );
+            assert_eq!(
+                super::canonical_site_fingerprint("csp_Douban", Some("{\"tag\":\"hot\"}"), None),
+                "csp|Douban"
+            );
+
+            // 2. 苹果 CMS：scheme/host 小写、去默认端口、去 query/fragment 与尾斜杠
+            let cms1 = super::canonical_site_fingerprint(
+                "HTTPS://Vod.Example.COM:443/api.php/provide/vod/?ac=list#top",
+                None,
+                None,
+            );
+            let cms2 = super::canonical_site_fingerprint(
+                "https://vod.example.com/api.php/provide/vod",
+                None,
+                None,
+            );
+            assert_eq!(cms1, cms2);
+            assert_eq!(cms1, "apple_cms|https://vod.example.com/api.php/provide/vod");
+            let cms_http = super::canonical_site_fingerprint(
+                "HTTP://Vod.Example.COM:80/api.php/provide/vod/",
+                None,
+                None,
+            );
+            assert_eq!(cms_http, "apple_cms|http://vod.example.com/api.php/provide/vod");
+            let cms_other_path = super::canonical_site_fingerprint(
+                "https://vod.example.com/api2.php/provide/vod",
+                None,
+                None,
+            );
+            assert_ne!(cms1, cms_other_path);
+
+            // 3. 规则驱动型 CSP（csp_XBPQ）：rule_url 与 inline 严格区分，rule_url 保留 query 去 fragment
+            let xbpq_url1 = super::canonical_site_fingerprint(
+                "csp_XBPQ",
+                Some("{\"主页url\":\"https://a.test\"}"),
+                Some("HTTPS://Rules.Example.COM:443/r/site.json?v=1#sec"),
+            );
+            let xbpq_url2 = super::canonical_site_fingerprint(
+                "csp_XBPQ",
+                Some("{\"主页url\":\"https://other.test\"}"),
+                Some("https://rules.example.com/r/site.json?v=1"),
+            );
+            let xbpq_url_diff_q = super::canonical_site_fingerprint(
+                "csp_XBPQ",
+                None,
+                Some("https://rules.example.com/r/site.json?v=2"),
+            );
+            let xbpq_inline1 = super::canonical_site_fingerprint(
+                "csp_XBPQ",
+                Some("{\"b\":2,\"a\":1}"),
+                None,
+            );
+            let xbpq_inline2 = super::canonical_site_fingerprint(
+                "csp_XBPQ",
+                Some("{\"a\":1,\"b\":2}"),
+                None,
+            );
+            assert_eq!(xbpq_url1, xbpq_url2);
+            assert!(xbpq_url1.starts_with("csp_rule_url|XBPQ|"));
+            assert_ne!(xbpq_url1, xbpq_url_diff_q);
+            assert_eq!(xbpq_inline1, xbpq_inline2);
+            assert!(xbpq_inline1.starts_with("csp_inline|XBPQ|"));
+            assert_ne!(xbpq_url1, xbpq_inline1);
+
+            // 4. ext 站点驱动型 CSP：JSON 键序无关 + 内部 URL 规范化
+            let ext_a = super::canonical_site_fingerprint(
+                "csp_AppGet",
+                Some(r#"{"token":"t1","url":"HTTPS://Api.Test:443/app/"}"#),
+                None,
+            );
+            let ext_b = super::canonical_site_fingerprint(
+                "csp_AppGet",
+                Some(r#"{"url":"https://api.test/app","token":"t1"}"#),
+                None,
+            );
+            let ext_c = super::canonical_site_fingerprint(
+                "csp_AppGet",
+                Some(r#"{"url":"https://api2.test/app","token":"t1"}"#),
+                None,
+            );
+            assert_eq!(ext_a, ext_b);
+            assert!(ext_a.starts_with("csp_ext|AppGet|"));
+            assert_ne!(ext_a, ext_c);
+
+            // 5. 固定后端型 CSP：区分可选 ext
+            let fixed_no_ext = super::canonical_site_fingerprint("csp_Wogg", None, None);
+            let fixed_with_ext = super::canonical_site_fingerprint("csp_Wogg", Some("https://wogg.test/"), None);
+            assert_eq!(fixed_no_ext, "csp|Wogg");
+            assert_ne!(fixed_no_ext, fixed_with_ext);
+        }
+
+        #[tokio::test]
+        async fn dedupe_single_config_and_cross_subscription_lifecycle() {
+            use axum::{routing::get, Router};
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            std::env::set_var("SOURIN_NO_REMOTE_AUTOSTART", "1");
+            let sub2_phase = std::sync::Arc::new(AtomicUsize::new(0));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let b1 = base.clone();
+            let b2 = base.clone();
+            let phase = sub2_phase.clone();
+            let app = Router::new()
+                .route(
+                    "/sub1.json",
+                    get(move || {
+                        let b = b1.clone();
+                        async move {
+                            serde_json::json!({
+                                "sites": [
+                                    {"key": "s1", "name": "共享主站", "type": 1, "api": format!("{b}/vod/shared")},
+                                    {"key": "s1_dup", "name": "同源重复站", "type": 1, "api": format!("{b}/vod/shared/?ac=list")},
+                                    {"key": "s1_only", "name": "甲独享站", "type": 1, "api": format!("{b}/vod/only1")}
+                                ]
+                            })
+                            .to_string()
+                        }
+                    }),
+                )
+                .route(
+                    "/sub2.json",
+                    get(move || {
+                        let b = b2.clone();
+                        let p = phase.load(Ordering::SeqCst);
+                        async move {
+                            match p {
+                                // 初次导入：包含共享站（不同 key/名）+ 乙独享站
+                                0 => serde_json::json!({
+                                    "sites": [
+                                        {"key": "s2_alias", "name": "共享站别名", "type": 1, "api": format!("{b}/vod/shared/")},
+                                        {"key": "s2_only", "name": "乙独享站", "type": 1, "api": format!("{b}/vod/only2")}
+                                    ]
+                                }),
+                                // 更新阶段 1：乙把共享站改成新地址（指纹裂变）+ 新增命中甲独享站（复用）
+                                1 => serde_json::json!({
+                                    "sites": [
+                                        {"key": "s2_alias", "name": "共享站改址", "type": 1, "api": format!("{b}/vod/forked")},
+                                        {"key": "s2_only", "name": "乙独享站", "type": 1, "api": format!("{b}/vod/only2")},
+                                        {"key": "s2_reuse", "name": "复用甲独享", "type": 1, "api": format!("{b}/vod/only1")}
+                                    ]
+                                }),
+                                // 更新阶段 2：远端移除 s2_reuse（配合 deleteMissing=true 仅解绑不删甲独享）
+                                _ => serde_json::json!({
+                                    "sites": [
+                                        {"key": "s2_alias", "name": "共享站改址", "type": 1, "api": format!("{b}/vod/forked")},
+                                        {"key": "s2_only", "name": "乙独享站", "type": 1, "api": format!("{b}/vod/only2")}
+                                    ]
+                                }),
+                            }
+                            .to_string()
+                        }
+                    }),
+                )
+                .route("/vod/shared", get(|| async { r#"{"code":1,"class":[{"type_id":1,"type_name":"电影"}],"list":[{"vod_id":1,"vod_name":"影片"}],"total":1}"# }))
+                .route("/vod/only1", get(|| async { r#"{"code":1,"class":[{"type_id":1,"type_name":"电影"}],"list":[{"vod_id":2,"vod_name":"影片"}],"total":1}"# }))
+                .route("/vod/only2", get(|| async { r#"{"code":1,"class":[{"type_id":1,"type_name":"电影"}],"list":[{"vod_id":3,"vod_name":"影片"}],"total":1}"# }))
+                .route("/vod/forked", get(|| async { r#"{"code":1,"class":[{"type_id":1,"type_name":"电影"}],"list":[{"vod_id":4,"vod_name":"影片"}],"total":1}"# }));
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+
+            let dir = std::env::temp_dir().join(format!(
+                "sourin-cross-dedup-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let state = crate::state::AppState::bootstrap(dir.clone()).await.unwrap();
+
+            // 1. 单聚合源内部去重
+            let r1 = super::import_tvbox_config(&state, &format!("{base}/sub1.json"))
+                .await
+                .unwrap();
+            assert_eq!(r1["imported"].as_array().unwrap().len(), 2, "{r1}");
+            assert_eq!(r1["skipped"].as_array().unwrap().len(), 1, "{r1}");
+            assert_eq!(r1["skipped"][0]["stage"], "duplicate");
+            let shared_id = r1["imported"][0]["id"].as_str().unwrap().to_string();
+            let only1_id = r1["imported"][1]["id"].as_str().unwrap().to_string();
+            let origin1_id = r1["originId"].as_str().unwrap().to_string();
+
+            // 手动停用共享主站并保存排序，验证跨订阅复用不会覆盖用户状态与顺序
+            crate::commands_provider::set_enabled_persisted(&state, &shared_id, false).unwrap();
+            crate::commands::save_order(&dir, &[only1_id.clone(), shared_id.clone()]).unwrap();
+            let name_before = state.registry.get(&shared_id).unwrap().manifest().name.clone();
+
+            // 2. 跨聚合源导入：共享站命中复用（reusedExisting=true），不新建 -2，不改启用态/名/序
+            let r2 = super::import_tvbox_config(&state, &format!("{base}/sub2.json"))
+                .await
+                .unwrap();
+            let origin2_id = r2["originId"].as_str().unwrap().to_string();
+            assert_eq!(r2["imported"].as_array().unwrap().len(), 2, "{r2}");
+            assert_eq!(r2["imported"][0]["id"], shared_id);
+            assert_eq!(r2["imported"][0]["reusedExisting"], serde_json::json!(true));
+            assert_eq!(r2["imported"][1]["reusedExisting"], serde_json::json!(false));
+            let only2_id = r2["imported"][1]["id"].as_str().unwrap().to_string();
+            assert!(!crate::commands::get_provider_enabled(&state, &shared_id).unwrap());
+            assert_eq!(state.registry.get(&shared_id).unwrap().manifest().name, name_before);
+            assert_eq!(
+                crate::commands::load_order(&dir),
+                vec![only1_id.clone(), shared_id.clone()]
+            );
+
+            let shared_meta = super::read_tvbox_meta(&dir, &shared_id).unwrap();
+            assert_eq!(shared_meta.origin_memberships.len(), 2);
+            let cat = crate::source_catalog::catalog(&state).unwrap();
+            let o2 = cat.origins.iter().find(|o| o.id == origin2_id).unwrap();
+            assert!(o2.related_provider_ids.contains(&shared_id));
+            assert!(o2.provider_ids.contains(&only2_id));
+
+            // 3. 订阅 2 更新：共享站指纹变化 -> 解绑裂变不影响订阅 1；新增站命中甲独享 -> 复用
+            sub2_phase.store(1, Ordering::SeqCst);
+            let upd1 = super::update_tvbox_source(&state, &origin2_id, true, false)
+                .await
+                .unwrap();
+            assert_eq!(upd1["added"].as_array().unwrap().len(), 1, "{upd1}");
+            assert_eq!(upd1["added"][0]["id"], only1_id);
+            assert_eq!(upd1["added"][0]["reusedExisting"], serde_json::json!(true));
+            assert_eq!(upd1["changed"].as_array().unwrap().len(), 1, "{upd1}");
+            let forked_id = upd1["changed"][0]["id"].as_str().unwrap().to_string();
+            assert_ne!(forked_id, shared_id, "共享站指纹变化应裂变为独立新源");
+            // 原 shared_id 仍在订阅 1 且 API 未被订阅 2 覆盖
+            assert_eq!(
+                super::read_tvbox_meta(&dir, &shared_id).unwrap().api,
+                format!("{base}/vod/shared")
+            );
+            let cat_after_fork = crate::source_catalog::catalog(&state).unwrap();
+            let o2_after_fork = cat_after_fork.origins.iter().find(|o| o.id == origin2_id).unwrap();
+            assert!(!o2_after_fork.related_provider_ids.contains(&shared_id));
+            assert!(o2_after_fork.provider_ids.contains(&forked_id));
+            assert!(o2_after_fork.related_provider_ids.contains(&only1_id));
+
+            // 4. 订阅 2 移除 s2_reuse + deleteMissing=true：仅解绑，不删除甲独享站
+            sub2_phase.store(2, Ordering::SeqCst);
+            let upd2 = super::update_tvbox_source(&state, &origin2_id, true, true)
+                .await
+                .unwrap();
+            assert!(upd2["deleted"].as_array().unwrap().is_empty(), "{upd2}");
+            assert!(state.registry.get(&only1_id).is_some(), "仍有订阅 1 归属不得卸载");
+
+            // 5. 再次让订阅 2 共享 only1_id 后删除订阅 1：主归属自动转移到订阅 2，shared_id 归零卸载
+            sub2_phase.store(1, Ordering::SeqCst);
+            let _ = super::update_tvbox_source(&state, &origin2_id, true, false)
+                .await
+                .unwrap();
+            let rm1 = super::detach_or_remove_tvbox_origin(&state, &origin1_id).unwrap();
+            let deleted_ids: Vec<String> = rm1["deleted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            let retained_ids: Vec<String> = rm1["retained"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            assert!(deleted_ids.contains(&shared_id), "{rm1}");
+            assert!(retained_ids.contains(&only1_id), "{rm1}");
+            assert!(state.registry.get(&shared_id).is_none());
+            assert!(state.registry.get(&only1_id).is_some());
+            let cat_after_rm1 = crate::source_catalog::catalog(&state).unwrap();
+            assert!(cat_after_rm1.origins.iter().all(|o| o.id != origin1_id));
+            let o2_promoted = cat_after_rm1.origins.iter().find(|o| o.id == origin2_id).unwrap();
+            assert!(o2_promoted.provider_ids.contains(&only1_id), "主归属应已转移到订阅 2");
+            assert!(!o2_promoted.related_provider_ids.contains(&only1_id));
+            let only1_meta = super::read_tvbox_meta(&dir, &only1_id).unwrap();
+            assert_eq!(only1_meta.source_url.as_deref(), Some(format!("{base}/sub2.json").as_str()));
+
+            // 6. 删除最后一个父订阅 2：所有剩余子源归零并卸载
+            let rm2 = super::detach_or_remove_tvbox_origin(&state, &origin2_id).unwrap();
+            assert!(rm2["retained"].as_array().unwrap().is_empty(), "{rm2}");
+            assert!(state.registry.get(&only1_id).is_none());
+            assert!(state.registry.get(&only2_id).is_none());
+            assert!(state.registry.get(&forked_id).is_none());
 
             server.abort();
             drop(state);

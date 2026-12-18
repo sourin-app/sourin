@@ -57,9 +57,33 @@ void main() {
       expect(isDemoProvider('  demo  '), isTrue);
       expect(isDemoProvider('csp-juying'), isFalse);
 
+      expect(isDoubanProviderId('csp-douban'), isTrue);
+      expect(isDoubanProviderId('douban'), isTrue);
+      expect(isDoubanProviderId('csp_douban'), isTrue);
+      expect(isDoubanProviderId('csp-douban-1a2b3c'), isTrue);
+      expect(isDoubanProviderId('CSP-DOUBAN-99'), isTrue);
+      expect(isDoubanProviderId('site_douban_hot'), isTrue);
+      expect(isDoubanProviderId(null), isFalse);
+      expect(isDoubanProviderId('  '), isFalse);
+      expect(isDoubanProviderId('csp-juying'), isFalse);
+
       const douban = ProviderManifest(id: 'csp-douban', name: '豆瓣推荐');
+      const doubanVariant = ProviderManifest(
+        id: 'csp-douban-8899',
+        name: '榜单聚合',
+      );
+      const doubanByName = ProviderManifest(
+        id: 'custom-rank',
+        name: '豆瓣热榜',
+      );
       const normal = ProviderManifest(id: 'csp-juying', name: '聚影资源');
+      expect(isDoubanCatalogProvider(null), isFalse);
+      expect(isDoubanCatalogProvider(douban), isTrue);
+      expect(isDoubanCatalogProvider(doubanVariant), isTrue);
+      expect(isDoubanCatalogProvider(doubanByName), isTrue);
+      expect(isDoubanCatalogProvider(normal), isFalse);
       expect(isCatalogOnlyProvider(douban), isTrue);
+      expect(isCatalogOnlyProvider(doubanVariant), isTrue);
       expect(isCatalogOnlyProvider(normal), isFalse);
     });
   });
@@ -458,6 +482,49 @@ void main() {
         originB,
       ]);
       expect(liveRelated.map((e) => e.originId), ['tvbox-origin-alpha']);
+    });
+
+    test('places primary origin before shared related origins and formats combined label', () {
+      const sharedOriginFirst = SourceOrigin(
+        id: 'origin-shared',
+        name: '订阅乙',
+        kind: 'tvbox',
+        primaryUrl: 'https://beta.example.com/sub.json',
+        providerIds: ['other-vod'],
+        relatedProviderIds: ['shared-vod'],
+      );
+      const primaryOriginSecond = SourceOrigin(
+        id: 'origin-primary',
+        name: '订阅甲',
+        kind: 'tvbox',
+        primaryUrl: 'https://alpha.example.com/sub.json',
+        providerIds: ['shared-vod'],
+        relatedProviderIds: ['shared-vod'],
+      );
+
+      final origins = aggregateOriginsForProvider('shared-vod', const [
+        sharedOriginFirst,
+        primaryOriginSecond,
+      ]);
+      expect(origins.map((e) => e.originId), [
+        'origin-primary',
+        'origin-shared',
+      ]);
+      expect(formatProviderOriginsLabel(origins), '来自 订阅甲、订阅乙');
+      expect(formatProviderOriginsLabel(const []), '');
+      expect(formatProviderOriginsLabel([origins.first]), '来自 订阅甲');
+
+      SourceOriginRegistry.debugSetCatalog(
+        const SourceCatalog(origins: [sharedOriginFirst, primaryOriginSecond]),
+      );
+      expect(
+        SourceOriginRegistry.originsOf('shared-vod').map((e) => e.originId),
+        ['origin-primary', 'origin-shared'],
+      );
+      expect(
+        SourceOriginRegistry.primaryOriginOf('shared-vod')?.originId,
+        'origin-primary',
+      );
     });
 
     test('refreshes, caches, notifies revision, and indexes related providers', () async {

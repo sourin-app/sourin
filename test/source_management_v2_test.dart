@@ -967,4 +967,100 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'shared tvbox providers display all parent origins, count related references, and confirm before removal',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 900);
+      addTearDown(tester.view.reset);
+
+      final removedIds = <String>[];
+      SourinCore.debugCallAsyncTransport = (command, args) async {
+        switch (command) {
+          case 'list_providers':
+            return [
+              _provider('shared-vod', '共享站点', 'tvbox', enabled: true),
+              _provider('only-b', '乙独享站', 'tvbox', enabled: true),
+            ];
+          case 'source_catalog_get':
+            return {
+              'origins': [
+                {
+                  'id': 'origin-a',
+                  'name': '订阅甲',
+                  'kind': 'tvbox',
+                  'primaryUrl': 'https://alpha.test/sub.json',
+                  'providerIds': ['shared-vod'],
+                  'relatedProviderIds': <String>[],
+                },
+                {
+                  'id': 'origin-b',
+                  'name': '订阅乙',
+                  'kind': 'tvbox',
+                  'primaryUrl': 'https://beta.test/sub.json',
+                  'providerIds': ['only-b'],
+                  'relatedProviderIds': ['shared-vod', 'only-b'],
+                },
+              ],
+              'groups': <Object>[],
+            };
+          case 'source_discovery_status':
+            return <String, dynamic>{};
+          default:
+            throw StateError(command);
+        }
+      };
+
+      await tester.pumpWidget(
+        _host(
+          SourceManagerPage(
+            onSourcesChanged: () {},
+            onImportTvbox: () async {},
+            onPasteJs: () async {},
+            onEditProvider: (_) async {},
+            onConfigureProvider: (_) async {},
+            onRemoveProvider: (p) async => removedIds.add(p.id),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 共享子源副标题展示全部父订阅名。
+      final sharedCard = find.byKey(const ValueKey('managed-source-shared-vod'));
+      expect(sharedCard, findsOneWidget);
+      expect(
+        find.descendant(
+          of: sharedCard,
+          matching: find.text('来自 订阅甲、订阅乙 · 已启用'),
+        ),
+        findsOneWidget,
+      );
+
+      // 聚合订阅概览统计去重计入 relatedProviderIds（订阅乙含 only-b + shared-vod 共 2 个）。
+      expect(find.text('订阅甲 · 1 个子源'), findsOneWidget);
+      expect(find.text('订阅乙 · 2 个子源'), findsOneWidget);
+
+      // 移除多订阅共享子源前弹出确认弹窗并列出所有共享订阅名，取消不触发删除。
+      await tester.tap(find.byKey(const ValueKey('source-more-shared-vod')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('移除源'));
+      await tester.pumpAndSettle();
+      expect(find.text('移除共享子源'), findsOneWidget);
+      expect(find.textContaining('被 订阅甲、订阅乙 共享引用'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(removedIds, isEmpty);
+
+      // 确认移除后回调被触发。
+      await tester.tap(find.byKey(const ValueKey('source-more-shared-vod')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('移除源'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认移除'));
+      await tester.pumpAndSettle();
+      expect(removedIds, ['shared-vod']);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

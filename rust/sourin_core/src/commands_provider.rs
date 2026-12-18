@@ -105,7 +105,14 @@ pub fn get_provider_config(
         .third_party
         .read()
         .map_err(|_| "第三方源列表被污染".to_string())?;
-    Ok(list.iter().find(|x| x.id() == id).cloned())
+    if let Some(found) = list.iter().find(|x| x.id() == id) {
+        return Ok(Some(found.clone()));
+    }
+    let resolved = crate::persist::resolve_provider_alias(&state.data_dir, id);
+    if resolved == id {
+        return Ok(None);
+    }
+    Ok(list.iter().find(|x| x.id() == resolved).cloned())
 }
 
 /// 移除第三方源

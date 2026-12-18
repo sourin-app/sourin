@@ -181,9 +181,16 @@ pub fn layer_path(data_dir: &Path, target_id: &str) -> PathBuf {
 
 /// 读取覆盖层（不存在 ⇒ None；损坏 ⇒ Err 带原因）
 pub fn load_layer(data_dir: &Path, target_id: &str) -> Result<Option<OverrideLayer>, String> {
-    let p = layer_path(data_dir, target_id);
+    let mut p = layer_path(data_dir, target_id);
     if !p.exists() {
-        return Ok(None);
+        let resolved = crate::persist::resolve_provider_alias(data_dir, target_id);
+        if resolved == target_id {
+            return Ok(None);
+        }
+        p = layer_path(data_dir, &resolved);
+        if !p.exists() {
+            return Ok(None);
+        }
     }
     let text = std::fs::read_to_string(&p)
         .map_err(|e| format!("读覆盖层失败（{}）: {e}", p.display()))?;

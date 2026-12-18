@@ -172,7 +172,7 @@ class _HomeSourcePickerDialogState extends State<_HomeSourcePickerDialog> {
   static bool _isExcludedProvider(String providerId) {
     final normalized = providerId.trim().toLowerCase();
     if (normalized.isEmpty) return true;
-    if (isDemoProvider(normalized) || normalized == 'csp-douban') {
+    if (isDemoProvider(normalized) || isDoubanProviderId(normalized)) {
       return true;
     }
     final status = SourceAvailabilityStore.of(providerId)?.status;

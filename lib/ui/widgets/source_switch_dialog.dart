@@ -303,7 +303,7 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
 
   bool _isExcludedProvider(String providerId) {
     final normalized = providerId.trim().toLowerCase();
-    if (isDemoProvider(normalized) || normalized == 'csp-douban') {
+    if (isDemoProvider(normalized) || isDoubanProviderId(normalized)) {
       return true;
     }
     final status = SourceAvailabilityStore.of(providerId)?.status;

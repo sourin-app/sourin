@@ -279,7 +279,7 @@ impl AppState {
          *    所以 HTTP 源仍然走后台 spawn（见 ⑪），并且在里面再套
          *    `tokio::time::timeout` 兜住「服务没起但在黑洞地址上挂着」的情况。
          */
-        let persisted = crate::persist::load_persisted(&data_dir);
+        let mut persisted = crate::persist::load_persisted(&data_dir);
         log::info!("恢复 {} 个持久化的第三方源", persisted.len());
 
         // HTTP 源待重连清单：id / base_url / headers（同步阶段收集，后台阶段使用）
@@ -320,7 +320,10 @@ impl AppState {
                 config @ PersistedProvider::Tvbox { id, api, .. } => {
                     let normalized_api = crate::tvbox::normalize_api_url(api);
                     let is_csp = crate::csp::is_csp(&normalized_api);
-                    if is_csp {
+                    if is_csp
+                        && crate::csp::class_of(&normalized_api)
+                            != Some(crate::csp::douban::Douban::CLASS)
+                    {
                         imported_csp_apis.insert(normalized_api);
                     }
                     match crate::tvbox::build_persisted_site_provider(config, proxy.clone()) {
@@ -461,6 +464,14 @@ impl AppState {
         if builtin_csp > 0 {
             log::info!("已自动暴露 {builtin_csp} 个内置 csp 源（原版行为：类即源）");
         }
+
+        let referenced_providers = db.referenced_providers();
+        crate::provider_migration::run_dedupe_tvbox_v1(
+            &data_dir,
+            &registry,
+            &mut persisted,
+            &referenced_providers,
+        );
 
         /*
          * ⑧ 应用「停用」状态 —— ★ 必须在所有源注册完之后

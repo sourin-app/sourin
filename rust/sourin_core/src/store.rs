@@ -2895,6 +2895,30 @@ impl Db {
             .optional()
             .map_err(|e| e.to_string())
     }
+
+    /// 只读查询收藏/追更/观看历史/观看进度引用的全部 provider ID，用于迁移择主。
+    pub fn referenced_providers(&self) -> std::collections::HashSet<String> {
+        let mut out = std::collections::HashSet::new();
+        let Ok(conn) = self.conn.lock() else {
+            return out;
+        };
+        for sql in [
+            "SELECT DISTINCT provider FROM favorites WHERE deleted = 0",
+            "SELECT DISTINCT provider FROM history",
+            "SELECT DISTINCT provider FROM progress",
+        ] {
+            if let Ok(mut stmt) = conn.prepare(sql) {
+                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                    for id in rows.flatten() {
+                        if !id.is_empty() {
+                            out.insert(id);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// 把 `<provider>:<native_id>` 拆成两半

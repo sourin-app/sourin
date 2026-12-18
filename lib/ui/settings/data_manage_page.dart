@@ -38,7 +38,9 @@ import 'package:material_ui/material_ui.dart';
 import '../widgets/miuix_controls.dart' as ui;
 
 import '../../core/clip_download.dart' show ClipDownloader;
+import '../../core/danmaku_cache.dart';
 import '../../core/playback_disk_cache.dart';
+import '../../core/work_search_cache.dart';
 import '../widgets/app_dialog_shell.dart';
 import '../widgets/settings_kit.dart';
 import '../tokens.dart';
@@ -65,6 +67,8 @@ enum _Cat {
   logs('运行日志', '排障用的历史日志。删掉不影响使用，下次运行会重新生成。'),
   backups('历史备份', '每次导出备份留下的快照。删掉不影响当前数据，但那些时点无法再恢复。'),
   homeCache('首页缓存', '首页内容的本地缓存。删掉后首次打开会重新拉取，稍慢。'),
+  danmakuCache('弹幕缓存', '已加载弹幕的本地缓存，接口异常时可自动兜底。删掉后再次播放会重新拉取。'),
+  searchCache('搜索缓存', '影片聚合搜索的短期本地缓存。删掉后下次搜索会重新拉取。'),
   wal('数据库日志（WAL）', 'SQLite 的预写日志，用于崩溃恢复。「建议只做检查点，不要直接删」。'),
   plugins('用户插件', '你自己安装的插件源码。「这是你的资产，不建议删」。'),
   userData('用户数据', '收藏 / 历史 / 播放进度。「这是你的资产，不提供删除」。'),
@@ -80,7 +84,11 @@ enum _Cat {
   /// ⚠️ plugins / userData 为 false —— 它们是用户资产，不是缓存。
   ///    wal 也 false —— 删 WAL 有丢事务的风险，应走 checkpoint（见页面底部）。
   bool get clearable =>
-      this == _Cat.logs || this == _Cat.backups || this == _Cat.homeCache;
+      this == _Cat.logs ||
+      this == _Cat.backups ||
+      this == _Cat.homeCache ||
+      this == _Cat.danmakuCache ||
+      this == _Cat.searchCache;
 }
 
 /// 扫描结果的一行
@@ -151,8 +159,14 @@ class _DataManagePageState extends State<DataManagePage> {
   static _Cat? _categorize(String name) {
     if (name == 'playback-cache-v1') return _Cat.playbackCache;
     if (name == 'logs') return _Cat.logs;
-    if (name.startsWith('backup-')) return _Cat.backups;
+    if (name.startsWith('backup-') ||
+        name.startsWith('sourin-backup-') ||
+        name.startsWith('dsh-backup-')) {
+      return _Cat.backups;
+    }
     if (name.startsWith('home-cache-')) return _Cat.homeCache;
+    if (name == DanmakuDiskCache.dirName) return _Cat.danmakuCache;
+    if (name.startsWith('search-cache-')) return _Cat.searchCache;
     if (name == 'dsh-media.db-wal' || name == 'dsh-media.db-shm') {
       return _Cat.wal;
     }
@@ -224,6 +238,12 @@ class _DataManagePageState extends State<DataManagePage> {
         await _deletePath(t.path);
         removed++;
       } catch (_) {}
+    }
+    if (cat == _Cat.danmakuCache) {
+      DanmakuDiskCache.clearMemory();
+    }
+    if (cat == _Cat.searchCache) {
+      WorkSearchCache.clearMemory();
     }
     await _scan();
     if (!mounted) return;

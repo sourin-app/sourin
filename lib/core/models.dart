@@ -1631,6 +1631,27 @@ class SearchStreamEvent {
       error: j['error'] as String?,
     );
   }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'kind': switch (kind) {
+          SearchEventKind.hit => 'hit',
+          SearchEventKind.miss => 'miss',
+          SearchEventKind.done => 'done',
+          SearchEventKind.error => 'error',
+        },
+        if (provider.isNotEmpty) 'provider': provider,
+        if (providerName.isNotEmpty) 'provider_name': providerName,
+        if (items.isNotEmpty)
+          'items': <Map<String, dynamic>>[
+            for (final item in items) item.toJson(),
+          ],
+        if (page != 1) 'page': page,
+        if (pageCount != null) 'page_count': pageCount,
+        if (total != null) 'total': total,
+        if (reason != null) 'reason': reason,
+        if (errorKind != null) 'error_kind': errorKind,
+        if (error != null) 'error': error,
+      };
 }
 
 // ═══════════════════════════════════════════════════════════════════════

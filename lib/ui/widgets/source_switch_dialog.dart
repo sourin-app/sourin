@@ -44,6 +44,8 @@ import '../../core/provider_display.dart';
 import '../../core/source_origin_display.dart';
 import '../../core/sourin_api.dart';
 import '../../core/title_match.dart';
+import '../../core/work_search_cache.dart';
+import '../../design/icons/app_icons.dart';
 import '../search_page.dart' show sourceGroupOriginBadge, sourceGroupPanBadge;
 import 'app_dialog_shell.dart';
 import 'overlay_motion.dart';
@@ -100,6 +102,7 @@ void debugSetSwitchSearchRunner(
   f,
 ) {
   debugSwitchSearchRunner = f;
+  WorkSearchCache.clear(removeDisk: false);
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -284,6 +287,7 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
   int _searchRevision = 0;
   int _settled = 0;
   int _totalProviders = 0;
+  DateTime? _cachedAt;
 
   final List<SwitchCandidate> _candidates = [];
   final List<({String provider, String reason})> _misses = [];
@@ -327,7 +331,7 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
     _searchRevision++;
   }
 
-  Future<void> _run() async {
+  Future<void> _run({bool forceRefresh = false}) async {
     if (!mounted) {
       return;
     }
@@ -337,24 +341,43 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
       setState(() {
         _searching = false;
         _submittedTitle = '';
+        _cachedAt = null;
         _candidates.clear();
         _misses.clear();
       });
       return;
     }
+    final sameCachedQuery =
+        _cachedAt != null &&
+        WorkSearchCache.normalizeKey(_submittedTitle) ==
+            WorkSearchCache.normalizeKey(kw);
+    final bypassCache = forceRefresh || sameCachedQuery;
     final revision = ++_searchRevision;
     bool isCurrent() => mounted && revision == _searchRevision;
+    final collector = SearchCacheWriteCollector();
+    var aborted = false;
     bool onEvent(SearchStreamEvent event) {
       if (!isCurrent()) {
+        aborted = true;
         return false;
       }
+      if (event.kind == SearchEventKind.error) {
+        aborted = true;
+      } else {
+        collector.record(event);
+      }
       _handleEvent(event);
+      if (!isCurrent()) {
+        aborted = true;
+        return false;
+      }
       return true;
     }
 
     setState(() {
       _submittedTitle = kw;
       _searching = true;
+      _cachedAt = null;
       _settled = 0;
       _totalProviders = 0;
       _candidates.clear();
@@ -369,14 +392,55 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
        */
       final injected = debugSwitchSearchRunner;
       if (injected != null) {
+        final sourceFingerprint =
+            await WorkSearchCache.resolveSourceFingerprint();
+        if (!isCurrent()) {
+          aborted = true;
+          return;
+        }
+        final sourceRevision = WorkSearchCache.sourceRevision;
+        if (!bypassCache && sourceFingerprint != null) {
+          final cached = await WorkSearchCache.get(
+            kw,
+            sourceFingerprint: sourceFingerprint,
+          );
+          if (!isCurrent()) {
+            aborted = true;
+            return;
+          }
+          if (cached != null) {
+            for (final ev in cached.events) {
+              if (!isCurrent()) return;
+              _handleEvent(ev);
+            }
+            if (isCurrent()) {
+              setState(() => _cachedAt = cached.cachedAt);
+            }
+            return;
+          }
+        }
         await injected(kw, onEvent);
+        final completedNormally = !aborted && isCurrent();
+        if (completedNormally &&
+            sourceFingerprint != null &&
+            collector.shouldCache(cancelled: false)) {
+          WorkSearchCache.put(
+            kw,
+            collector.hitEvents,
+            sourceFingerprint: sourceFingerprint,
+            expectedSourceRevision: sourceRevision,
+          );
+        }
         return;
       }
 
       final providers = await SourinApi.listProviders();
       if (!isCurrent()) {
+        aborted = true;
         return;
       }
+      final sourceFingerprint = WorkSearchCache.observeProviders(providers);
+      final sourceRevision = WorkSearchCache.sourceRevision;
       setState(
         () => _totalProviders = providers
             .where(
@@ -388,8 +452,39 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
             .length,
       );
 
+      if (!bypassCache) {
+        final cached = await WorkSearchCache.get(
+          kw,
+          sourceFingerprint: sourceFingerprint,
+        );
+        if (!isCurrent()) {
+          aborted = true;
+          return;
+        }
+        if (cached != null) {
+          for (final ev in cached.events) {
+            if (!isCurrent()) return;
+            _handleEvent(ev);
+          }
+          if (isCurrent()) {
+            setState(() => _cachedAt = cached.cachedAt);
+          }
+          return;
+        }
+      }
+
       await SourinApi.searchAllStream(kw, onEvent);
+      final completedNormally = !aborted && isCurrent();
+      if (completedNormally && collector.shouldCache(cancelled: false)) {
+        WorkSearchCache.put(
+          kw,
+          collector.hitEvents,
+          sourceFingerprint: sourceFingerprint,
+          expectedSourceRevision: sourceRevision,
+        );
+      }
     } catch (e) {
+      aborted = true;
       if (isCurrent()) {
         debugPrint('[SWITCH] 搜索失败: $e');
       }
@@ -547,6 +642,12 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
           '${widget.currentProviderName ?? widget.currentProvider}'
           ' 是当前源',
       onClose: () => Navigator.pop(context),
+      headerAction: ui.IconButton(
+        key: const ValueKey<String>('source-switch-refresh'),
+        tooltip: '重新检索片源',
+        onPressed: _searching ? null : () => _run(forceRefresh: true),
+        icon: Icon(AppIcons.refresh, size: 18, color: colors.onSurfaceVariant),
+      ),
       // 结果区自己滚（见上），不要外壳再套一层滚动
       scrollable: false,
       child: Column(
@@ -573,7 +674,11 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
                 ),
                 const SizedBox(width: Sp.x2),
                 ui.FilledButton(
-                  onPressed: _searching ? null : _run,
+                  onPressed: _searching
+                      ? null
+                      : () => _run(
+                          forceRefresh: _submittedTitle.isNotEmpty,
+                        ),
                   child: Text(_submittedTitle.isEmpty ? '搜索' : '重搜'),
                 ),
               ],
@@ -606,6 +711,18 @@ class _SourceSwitchDialogState extends State<_SourceSwitchDialog> {
                     ),
                   ),
                 ],
+              ),
+            )
+          else if (_cachedAt != null)
+            Padding(
+              padding: const EdgeInsets.only(top: Sp.x2),
+              child: Text(
+                WorkSearchCache.formatAgeLabel(_cachedAt!),
+                key: const ValueKey<String>('source-switch-cache-age'),
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  color: colors.onSurfaceVariant,
+                ),
               ),
             ),
 

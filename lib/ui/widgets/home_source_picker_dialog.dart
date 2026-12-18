@@ -8,6 +8,7 @@ import '../../core/provider_display.dart';
 import '../../core/source_origin_display.dart';
 import '../../core/sourin_api.dart';
 import '../../core/title_match.dart';
+import '../../core/work_search_cache.dart';
 import '../../design/icons/app_icons.dart';
 import '../home_page.dart' show kTvboxAggregateId;
 import '../search_page.dart' show aggregateChildOf, sourceGroupPanBadge;
@@ -17,12 +18,26 @@ import 'miuix_controls.dart' as ui;
 import 'overlay_motion.dart';
 import 'source_origin_badge.dart';
 
+Future<void> Function(
+  String keyword,
+  bool Function(SearchStreamEvent ev) onEvent,
+)?
+_debugHomeSourcePickerSearchRunner;
+
 @visibleForTesting
 Future<void> Function(
   String keyword,
   bool Function(SearchStreamEvent ev) onEvent,
 )?
-debugHomeSourcePickerSearchRunner;
+get debugHomeSourcePickerSearchRunner => _debugHomeSourcePickerSearchRunner;
+
+@visibleForTesting
+set debugHomeSourcePickerSearchRunner(
+  Future<void> Function(String keyword, bool Function(SearchStreamEvent ev) onEvent)? value,
+) {
+  _debugHomeSourcePickerSearchRunner = value;
+  if (value == null) WorkSearchCache.clear(removeDisk: false);
+}
 
 Future<DoubanAutoPlayMatch?> showHomeSourcePickerDialog(
   BuildContext context, {
@@ -132,6 +147,7 @@ class _HomeSourcePickerDialogState extends State<_HomeSourcePickerDialog> {
   int _searchedSources = 0;
   int _arrivalCounter = 0;
   String _activeQuery = '';
+  DateTime? _cachedAt;
 
   final Map<String, _PickerCandidate> _candidatesByKey =
       <String, _PickerCandidate>{};
@@ -347,10 +363,15 @@ class _HomeSourcePickerDialogState extends State<_HomeSourcePickerDialog> {
     );
   }
 
-  Future<void> _runSearch() async {
+  Future<void> _runSearch({bool forceRefresh = false}) async {
     if (!mounted) return;
     final kw = _kwController.text.trim();
     if (kw.isEmpty) return;
+    final sameCachedQuery =
+        _cachedAt != null &&
+        WorkSearchCache.normalizeKey(_activeQuery) ==
+            WorkSearchCache.normalizeKey(kw);
+    final bypassCache = forceRefresh || sameCachedQuery;
 
     final revision = ++_searchRevision;
     bool isCurrent() => mounted && revision == _searchRevision;
@@ -358,6 +379,7 @@ class _HomeSourcePickerDialogState extends State<_HomeSourcePickerDialog> {
     setState(() {
       _searching = true;
       _activeQuery = kw;
+      _cachedAt = null;
       _searchedSources = 0;
       _arrivalCounter = 0;
       _candidatesByKey.clear();
@@ -369,9 +391,49 @@ class _HomeSourcePickerDialogState extends State<_HomeSourcePickerDialog> {
       }
     });
 
+    final sourceFingerprint = await WorkSearchCache.resolveSourceFingerprint();
+    if (!isCurrent()) return;
+    final sourceRevision = WorkSearchCache.sourceRevision;
+
+    if (!bypassCache && sourceFingerprint != null) {
+      final cached = await WorkSearchCache.get(
+        kw,
+        sourceFingerprint: sourceFingerprint,
+      );
+      if (!isCurrent()) return;
+      if (cached != null) {
+        for (final ev in cached.events) {
+          if (!isCurrent()) return;
+          _handleSearchEvent(ev, kw);
+        }
+        if (isCurrent()) {
+          setState(() {
+            _cachedAt = cached.cachedAt;
+            _searching = false;
+          });
+        }
+        return;
+      }
+    }
+
+    final collector = SearchCacheWriteCollector();
+    var aborted = false;
+    var completedNormally = false;
     bool onEvent(SearchStreamEvent ev) {
-      if (!isCurrent()) return false;
+      if (!isCurrent()) {
+        aborted = true;
+        return false;
+      }
+      if (ev.kind == SearchEventKind.error) {
+        aborted = true;
+      } else {
+        collector.record(ev);
+      }
       _handleSearchEvent(ev, kw);
+      if (!isCurrent()) {
+        aborted = true;
+        return false;
+      }
       return true;
     }
 
@@ -379,8 +441,21 @@ class _HomeSourcePickerDialogState extends State<_HomeSourcePickerDialog> {
       final runner =
           debugHomeSourcePickerSearchRunner ?? SourinApi.searchAllStream;
       await runner(kw, onEvent);
+      if (!aborted && isCurrent()) {
+        completedNormally = true;
+      }
+      if (completedNormally &&
+          sourceFingerprint != null &&
+          collector.shouldCache(cancelled: false)) {
+        WorkSearchCache.put(
+          kw,
+          collector.hitEvents,
+          sourceFingerprint: sourceFingerprint,
+          expectedSourceRevision: sourceRevision,
+        );
+      }
     } catch (_) {
-      // Partial hits stay selectable even if the stream ends with an error.
+      aborted = true;
     } finally {
       if (isCurrent()) {
         setState(() => _searching = false);
@@ -732,6 +807,12 @@ class _HomeSourcePickerDialogState extends State<_HomeSourcePickerDialog> {
       maxHeight: 620,
       scrollable: false,
       onClose: _close,
+      headerAction: ui.IconButton(
+        key: const ValueKey<String>('home-source-picker-refresh'),
+        tooltip: '重新检索播放源',
+        onPressed: _searching ? null : () => _runSearch(forceRefresh: true),
+        icon: Icon(AppIcons.refresh, size: 18, color: colors.onSurfaceVariant),
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -806,6 +887,18 @@ class _HomeSourcePickerDialogState extends State<_HomeSourcePickerDialog> {
                         ),
                       ),
                     ),
+                    if (!_searching && _cachedAt != null) ...[
+                      const SizedBox(width: Sp.x2),
+                      Text(
+                        WorkSearchCache.formatAgeLabel(_cachedAt!),
+                        key: const ValueKey<String>('home-source-picker-cache-age'),
+                        style: TextStyle(
+                          fontSize: FontSizes.cap,
+                          color: colors.onSurfaceVariant,
+                          letterSpacing: 0,
+                        ),
+                      ),
+                    ],
                   ],
                 );
               },

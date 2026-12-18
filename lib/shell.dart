@@ -117,7 +117,9 @@ import 'core/home_failure_retry.dart';
  * （本项目已因"两套 Material"吃过一次命名冲突的苦）。
  */
 import 'core/models.dart' show Episode, MediaItem, Progress, followRemainingByKey;
-import 'core/douban_autoplay_resolver.dart' show DoubanAutoPlayMatch;
+import 'core/douban_autoplay_resolver.dart'
+    show DoubanAutoPlayMatch, DoubanAutoPlayResolver;
+import 'core/work_search_cache.dart' show WorkSearchCache;
 import 'core/home_click_action.dart';
 import 'core/home_mode.dart';
 import 'ui/browse_page.dart';
@@ -5457,6 +5459,8 @@ class _ShellPageState extends State<ShellPage>
               await _homeKey.currentState?.retryFailedSectionsFromSourceCard(provider) ??
               const HomeFailureRetryResult(HomeFailureRetryStatus.unavailable),
           onProvidersChanged: () {
+            WorkSearchCache.invalidateForProvidersChanged();
+            DoubanAutoPlayResolver.invalidateEnabledProvidersCache();
             _searchKey.currentState?.providersChanged();
             // ★ `reason: 'providers-changed'` —— 第三条 `force=true` 来源
             //   （Lead 发现）。不加标记的话，用户"在设置页停用源 → 回首页"

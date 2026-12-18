@@ -49,6 +49,8 @@ import 'json_utils.dart';
 import 'models.dart';
 import 'stream_prepare.dart';
 import 'source_health.dart';
+import 'douban_autoplay_resolver.dart' show DoubanAutoPlayResolver;
+import 'work_search_cache.dart' show WorkSearchCache;
 
 /*
  * ★ 把模型一起 export（2026-09-22）
@@ -447,15 +449,19 @@ class SourinApi {
     String url, {
     String? name,
     List<String> backupUrls = const [],
-  }) async => ProviderManifest.fromJson(
-    jmap(
-      await SourinCore.callAsync('import_live_source', {
-        'url': url,
-        'name': name ?? '',
-        'backupUrls': backupUrls,
-      }),
-    ),
-  );
+  }) async {
+    final manifest = ProviderManifest.fromJson(
+      jmap(
+        await SourinCore.callAsync('import_live_source', {
+          'url': url,
+          'name': name ?? '',
+          'backupUrls': backupUrls,
+        }),
+      ),
+    );
+    _notifyProvidersChanged();
+    return manifest;
+  }
 
   static Future<SourceCatalog> sourceCatalogSetOrigin(
     String id, {
@@ -484,20 +490,25 @@ class SourinApi {
         }
       }
     }
+    _notifyProvidersChanged();
     return catalog;
   }
 
   static Future<SourceCatalog> sourceCatalogSelectProviders(
     String groupId,
     List<String> providerIds,
-  ) async => SourceCatalog.fromJson(
-    jmap(
-      await SourinCore.callAsync('source_catalog_select_providers', {
-        'groupId': groupId,
-        'providerIds': providerIds,
-      }),
-    ),
-  );
+  ) async {
+    final catalog = SourceCatalog.fromJson(
+      jmap(
+        await SourinCore.callAsync('source_catalog_select_providers', {
+          'groupId': groupId,
+          'providerIds': providerIds,
+        }),
+      ),
+    );
+    _notifyProvidersChanged();
+    return catalog;
+  }
 
   /// 保存聚合配置（**部分更新**：只传要改的字段）
   ///
@@ -534,7 +545,11 @@ class SourinApi {
       note: note,
       solo: solo,
     );
-    if (dbg != null) return dbg;
+    if (dbg != null) {
+      final res = await dbg;
+      _notifyProvidersChanged();
+      return res;
+    }
     final r = await SourinCore.callAsync('tvbox_aggregate_set', {
       if (enabledSiteIds != null) 'enabledSiteIds': enabledSiteIds,
       if (note != null) 'note': note,
@@ -545,7 +560,9 @@ class SourinApi {
           if (panPwd != null) 'pwd': panPwd,
         },
     });
-    return TvboxAggregate.fromJson(jmap(r));
+    final aggregate = TvboxAggregate.fromJson(jmap(r));
+    _notifyProvidersChanged();
+    return aggregate;
   }
 
   /// 去重聚合子源（**站名 + api** 都相同才算重复；保留第一个，其余**停用**）
@@ -561,12 +578,18 @@ class SourinApi {
   ///    （比如一个 csp、一个 appleCms）是**两个不同的内容源**，不许合。
   static Future<TvboxDedupeResult> tvboxAggregateDedupeSites() async {
     final f = debugTvboxAggregateDedupe;
-    if (f != null) return f();
+    if (f != null) {
+      final res = await f();
+      _notifyProvidersChanged();
+      return res;
+    }
     final r = await SourinCore.callAsync(
       'tvbox_aggregate_dedupe_sites',
       const {},
     );
-    return TvboxDedupeResult.fromJson(jmap(r));
+    final result = TvboxDedupeResult.fromJson(jmap(r));
+    _notifyProvidersChanged();
+    return result;
   }
 
   /// 配置里的 TVBox site 总数（**只读 sidecar**，毫秒级零网络）
@@ -698,7 +721,9 @@ class SourinApi {
         },
       );
     }
-    return manifests.where((m) => !m.hidden).toList();
+    final visible = manifests.where((m) => !m.hidden).toList();
+    WorkSearchCache.observeProviders(visible);
+    return visible;
   }
 
   /// 源的显示顺序
@@ -726,6 +751,7 @@ class SourinApi {
     final r = await SourinCore.callAsync('save_override_layer', {
       'layer': jsonEncode(layer),
     });
+    _notifyProvidersChanged();
     if (r is Map && r['path'] is String) return r['path'] as String;
     return '';
   }
@@ -733,7 +759,9 @@ class SourinApi {
   /// 删除覆盖层 = 完全回到原行为；返回是否真的删掉了
   static Future<bool> deleteOverrideLayer(String id) async {
     final r = await SourinCore.callAsync('delete_override_layer', {'id': id});
-    return r is Map && r['existed'] == true;
+    final existed = r is Map && r['existed'] == true;
+    if (existed) _notifyProvidersChanged();
+    return existed;
   }
 
   /// 某个源是否启用
@@ -764,11 +792,16 @@ class SourinApi {
   static Future<bool> setProviderEnabled(String id, bool enabled) async {
     // ★ 探针注入点（默认 null ⇒ 生产路径逐字不变）
     final hook = debugProviderEnabledHook;
-    if (hook != null) return hook(id, enabled);
+    if (hook != null) {
+      final res = await hook(id, enabled);
+      _notifyProvidersChanged();
+      return res;
+    }
     final r = await SourinCore.callAsync('set_provider_enabled', {
       'id': id,
       'enabled': enabled,
     });
+    _notifyProvidersChanged();
     return r == true;
   }
 
@@ -778,6 +811,7 @@ class SourinApi {
   /// UI 应该用返回值刷新自己的列表。
   static Future<List<String>> setProviderOrder(List<String> ids) async {
     final r = await SourinCore.callAsync('set_provider_order', {'ids': ids});
+    _notifyProvidersChanged();
     return jstrList(r);
   }
 
@@ -790,6 +824,7 @@ class SourinApi {
   /// 移除第三方源（内存 + 清单都清，否则重启后「幽灵源」复活）
   static Future<bool> removeProvider(String id) async {
     final r = await SourinCore.callAsync('remove_provider', {'id': id});
+    _notifyProvidersChanged();
     return r == true;
   }
 
@@ -1000,7 +1035,14 @@ class SourinApi {
     final r = await SourinCore.callAsync('import_declarative_provider', {
       'json': json,
     });
-    return ProviderManifest.fromJson(jmap(r) ?? {});
+    final manifest = ProviderManifest.fromJson(jmap(r));
+    _notifyProvidersChanged();
+    return manifest;
+  }
+
+  static void _notifyProvidersChanged() {
+    WorkSearchCache.invalidateForProvidersChanged();
+    DoubanAutoPlayResolver.invalidateEnabledProvidersCache();
   }
 
   static void _invalidateProviderHealth(Iterable<String> providerIds) {
@@ -1023,6 +1065,7 @@ class SourinApi {
     });
     final manifest = ProviderManifest.fromJson(jmap(r));
     _invalidateProviderHealth([manifest.id]);
+    _notifyProvidersChanged();
     return manifest;
   }
 
@@ -2281,6 +2324,7 @@ class SourinApi {
     _invalidateProviderHealth(
       previous.where((provider) => provider.kind == 'js').map((p) => p.id),
     );
+    _notifyProvidersChanged();
     return r is int ? r : 0;
   }
 
@@ -2291,8 +2335,10 @@ class SourinApi {
   }
 
   /// 删除插件（同时从 registry 摘掉）
-  static Future<void> removePlugin(String file) =>
-      SourinCore.callAsync('remove_plugin', {'file': file});
+  static Future<void> removePlugin(String file) async {
+    await SourinCore.callAsync('remove_plugin', {'file': file});
+    _notifyProvidersChanged();
+  }
 
   /// 保存插件源码（带元信息 + 语法校验，成功后热重载）
   ///
@@ -2311,6 +2357,7 @@ class SourinApi {
       _searchHealthEpoch++;
       SourceHealthStore.instance.invalidateProvider(providerId);
     }
+    _notifyProvidersChanged();
     return r is int ? r : 0;
   }
 
@@ -2337,6 +2384,7 @@ class SourinApi {
       _searchHealthEpoch++;
       SourceHealthStore.instance.invalidateProvider(result.id);
     }
+    _notifyProvidersChanged();
     return result;
   }
 
@@ -2360,6 +2408,7 @@ class SourinApi {
       _searchHealthEpoch++;
       SourceHealthStore.instance.invalidateProvider(result.id);
     }
+    _notifyProvidersChanged();
     return result;
   }
 
@@ -2377,6 +2426,7 @@ class SourinApi {
       _searchHealthEpoch++;
       SourceHealthStore.instance.invalidateProvider(result.id);
     }
+    _notifyProvidersChanged();
     return result;
   }
 
@@ -2586,6 +2636,7 @@ class SourinApi {
     //    新代码不再跟着抄。
     final result = TvboxImportResult.fromJson(jmap(r));
     _invalidateProviderHealth(result.imported.map((source) => source.id));
+    _notifyProvidersChanged();
     return result;
   }
 
@@ -2595,6 +2646,7 @@ class SourinApi {
     });
     final result = TvboxImportResult.fromJson(jmap(response));
     _invalidateProviderHealth(result.imported.map((source) => source.id));
+    _notifyProvidersChanged();
     return result;
   }
 
@@ -2719,6 +2771,7 @@ class SourinApi {
         ...result.changed.map((source) => source.id),
         ...result.deleted.map((source) => source.id),
       ]);
+      _notifyProvidersChanged();
     }
     return result;
   }
@@ -2730,7 +2783,9 @@ class SourinApi {
   ///    订阅链接（表现为「刚导入的源却显示有更新可查」）。
   static Future<bool> removeTvboxSource(String id) async {
     final r = await SourinCore.callAsync('remove_tvbox_source', {'id': id});
-    return r is Map && r['removed'] == true;
+    final removed = r is Map && r['removed'] == true;
+    if (removed) _notifyProvidersChanged();
+    return removed;
   }
 
   // ── TVBox 订阅定时自动更新（T5）────────────────────────────────────
@@ -2842,7 +2897,10 @@ class SourinApi {
       'id': id,
     });
     final result = PluginUpdateResult.fromJson(jmap(r) ?? {});
-    if (result.updated) _invalidateProviderHealth([id]);
+    if (result.updated) {
+      _invalidateProviderHealth([id]);
+      _notifyProvidersChanged();
+    }
     return result;
   }
 
@@ -2871,7 +2929,10 @@ class SourinApi {
       'version': version,
     });
     final result = PluginUpdateResult.fromJson(jmap(r) ?? {});
-    if (result.rolledBack) _invalidateProviderHealth([id]);
+    if (result.rolledBack) {
+      _invalidateProviderHealth([id]);
+      _notifyProvidersChanged();
+    }
     return result;
   }
 
@@ -2922,7 +2983,10 @@ class SourinApi {
       'values': values,
     });
     final written = r is int ? r : 0;
-    if (written > 0) _invalidateProviderHealth([id]);
+    if (written > 0) {
+      _invalidateProviderHealth([id]);
+      _notifyProvidersChanged();
+    }
     return written;
   }
 
@@ -3307,7 +3371,9 @@ class SourinApi {
       'path': path,
       if (passphrase != null && passphrase.isNotEmpty) 'passphrase': passphrase,
     });
-    return ImportSummary.fromJson(jmap(r) ?? {});
+    final summary = ImportSummary.fromJson(jmap(r));
+    _notifyProvidersChanged();
+    return summary;
   }
 
   /// 抓取平台自带历史并保存为备份镜像（**只读，不回写平台**）
@@ -3454,7 +3520,9 @@ class SourinApi {
   ///   [SyncSummary.note] 必须显示出来，不许只报"同步完成"。
   static Future<List<SyncSummary>> syncNow() async {
     final r = await SourinCore.callAsync('sync_now');
-    return jlist<SyncSummary>(r, SyncSummary.fromJson).toList();
+    final summaries = jlist<SyncSummary>(r, SyncSummary.fromJson).toList();
+    _notifyProvidersChanged();
+    return summaries;
   }
 
   // ── ★ 凭据同步（CS-1，2026-10-19）────────────────────────────────
@@ -4231,6 +4299,7 @@ class TvboxImportedSource {
     this.persisted = true,
     this.kindTag = '',
     this.probeFailed,
+    this.reusedExisting = false,
   });
 
   final String id;
@@ -4268,6 +4337,7 @@ class TvboxImportedSource {
 
   /// 已加入源列表但探测失败。零分类也可能是正常结果。
   final String? probeFailed;
+  final bool reusedExisting;
   bool get hasProbeFailure => probeFailed?.trim().isNotEmpty ?? false;
 
   factory TvboxImportedSource.fromJson(Map<String, dynamic> j) =>
@@ -4282,6 +4352,9 @@ class TvboxImportedSource {
         persisted: j['persisted'] is bool ? j['persisted'] as bool : true,
         kindTag: j['kindTag'] as String? ?? '',
         probeFailed: j['probeFailed'] is String ? j['probeFailed'] as String : null,
+        reusedExisting: j['reusedExisting'] is bool
+            ? j['reusedExisting'] as bool
+            : false,
       );
 }
 
@@ -4299,7 +4372,6 @@ class TvboxSkippedSite {
   /// 配置里的 `type`（type0/1/3/4，可能缺失 → null）
   final int? type;
 
-    this.reusedExisting = false,
   /// `type` = 类型就不支持，没发请求；`probe` = 发了探测请求但失败
   final String stage;
 
@@ -4337,7 +4409,6 @@ class TvboxToolEntry {
 
   factory TvboxToolEntry.fromJson(Map<String, dynamic> json) => TvboxToolEntry(
     name: json['name'] as String? ?? '',
-  final bool reusedExisting;
     action: json['action'] as String? ?? '',
   );
 }
@@ -4352,9 +4423,6 @@ class TvboxToolEntry {
 ///
 /// 如果我们只显示"导入成功 N 个"，用户会以为「我这份配置就该有这么多源」，
 /// 永远不知道自己少了什么、为什么少。所以三份清单**全部**回传，
-        reusedExisting: j['reusedExisting'] is bool
-            ? j['reusedExisting'] as bool
-            : false,
 /// 界面逐条列出原因。
 class TvboxImportResult {
   const TvboxImportResult({
@@ -4642,6 +4710,7 @@ class TvboxRemoteSite {
     this.kindTag = '',
     this.reason,
     this.probeFailed,
+    this.reusedExisting = false,
   });
 
   /// Applied update rows carry the actual local identity; remote-only rows do not.
@@ -4674,6 +4743,7 @@ class TvboxRemoteSite {
   /// fail their availability probe. Neither outcome means the source is ready.
   final String? reason;
   final String? probeFailed;
+  final bool reusedExisting;
 
   factory TvboxRemoteSite.fromJson(Map<String, dynamic> j) => TvboxRemoteSite(
     id: j['id'] as String? ?? '',
@@ -4685,6 +4755,9 @@ class TvboxRemoteSite {
     kindTag: j['kindTag'] as String? ?? '',
     reason: j['reason'] as String?,
     probeFailed: j['probeFailed'] as String?,
+    reusedExisting: j['reusedExisting'] is bool
+        ? j['reusedExisting'] as bool
+        : false,
   );
 }
 
@@ -4710,7 +4783,6 @@ class TvboxLocalSite {
   );
 }
 
-    this.reusedExisting = false,
 /// 一条**变更**（同一个站，接口或名字变了）
 class TvboxSiteChange {
   const TvboxSiteChange({
@@ -4743,7 +4815,6 @@ class TvboxSiteChange {
 }
 
 /// 一条直播订阅归属变化；播放列表地址不是点播站的 api。
-  final bool reusedExisting;
 /// 移除归属的响应可以省略 url；旧核心没有直播字段时保留空默认值。
 class TvboxLiveMembershipChange {
   const TvboxLiveMembershipChange({
@@ -4755,9 +4826,6 @@ class TvboxLiveMembershipChange {
   final String id;
   final String name;
   final String url;
-    reusedExisting: j['reusedExisting'] is bool
-        ? j['reusedExisting'] as bool
-        : false,
 
   factory TvboxLiveMembershipChange.fromJson(Map<String, dynamic> j) =>
       TvboxLiveMembershipChange(
@@ -4935,6 +5003,7 @@ class TvboxSourceUpdate {
     this.changed = const [],
     this.removed = const [],
     this.deleted = const [],
+    this.detached = const [],
     this.notApplied = const [],
     this.failed = const [],
     this.liveAdded = const [],
@@ -4973,6 +5042,9 @@ class TvboxSourceUpdate {
   /// 真正被删掉的（只有 deleteMissing=true 才会有内容）
   final List<TvboxLocalSite> deleted;
 
+  /// 仅解绑当前订阅归属、因仍归属其他聚合订阅而保留的共享源 ID 列表
+  final List<String> detached;
+
   /// 用户没勾「同时加入新增站点」时被跳过的
   final List<TvboxRemoteSite> notApplied;
 
@@ -5003,7 +5075,6 @@ class TvboxSourceUpdate {
       liveNotApplied.isNotEmpty ||
       liveDeleted.isNotEmpty;
 
-    this.detached = const [],
   final int unchanged;
   final int unchangedForeign;
 
@@ -5029,6 +5100,7 @@ class TvboxSourceUpdate {
     changed: jlist(j['changed'], TvboxRemoteSite.fromJson),
     removed: jlist(j['removed'], TvboxLocalSite.fromJson),
     deleted: jlist(j['deleted'], TvboxLocalSite.fromJson),
+    detached: _parseDetachedIds(j['detached']),
     notApplied: jlist(j['notApplied'], TvboxRemoteSite.fromJson),
     failed: jlist(j['failed'], TvboxRemoteSite.fromJson),
     liveAdded: jlist(j['liveAdded'], TvboxLiveMembershipChange.fromJson),
@@ -5042,13 +5114,26 @@ class TvboxSourceUpdate {
     unchanged: (j['unchanged'] as num?)?.toInt() ?? 0,
     unchangedForeign: (j['unchangedForeign'] as num?)?.toInt() ?? 0,
     skippedByType: (j['skippedByType'] as num?)?.toInt() ?? 0,
-  /// 仅解绑当前订阅归属、因仍归属其他聚合订阅而保留的共享源 ID 列表
-  final List<String> detached;
-
     unsupported: jlist(j['unsupported'], TvboxRemoteSite.fromJson),
     needsConfiguration: jlist(j['needsConfiguration'], TvboxRemoteSite.fromJson),
     tools: jlist(j['tools'], TvboxToolEntry.fromJson),
   );
+
+  static List<String> _parseDetachedIds(Object? raw) {
+    if (raw is! List) return const <String>[];
+    final ids = <String>[];
+    for (final item in raw) {
+      if (item is String && item.trim().isNotEmpty) {
+        ids.add(item.trim());
+      } else if (item is Map) {
+        final id = item['id'];
+        if (id is String && id.trim().isNotEmpty) {
+          ids.add(id.trim());
+        }
+      }
+    }
+    return ids;
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -5100,7 +5185,6 @@ class PluginUpdateInfo {
 
   /// 本地当前版本（插件声明的 `@version`）
   final String version;
-    detached: _parseDetachedIds(j['detached']),
 
   /// ★ 没有安装链接 = 无法检测（**不是错误**，是如实的能力缺失）
   final bool needsSource;
@@ -5118,22 +5202,6 @@ class PluginUpdateInfo {
   ///
   /// 与 [hasUpdate] 是**两件事**：作者改了内容但忘了改版本号时
   /// `hasUpdate=false / sameContent=false` —— 我们不提示更新（保守），
-
-  static List<String> _parseDetachedIds(Object? raw) {
-    if (raw is! List) return const <String>[];
-    final ids = <String>[];
-    for (final item in raw) {
-      if (item is String && item.trim().isNotEmpty) {
-        ids.add(item.trim());
-      } else if (item is Map) {
-        final id = item['id'];
-        if (id is String && id.trim().isNotEmpty) {
-          ids.add(id.trim());
-        }
-      }
-    }
-    return ids;
-  }
   /// 但用户至少能从历史弹窗看到差异。
   final bool sameContent;
 

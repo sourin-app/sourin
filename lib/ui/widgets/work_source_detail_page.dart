@@ -13,6 +13,7 @@ import '../../core/provider_display.dart';
 import '../../core/source_origin_display.dart';
 import '../../core/sourin_api.dart';
 import '../../core/title_match.dart';
+import '../../core/work_search_cache.dart';
 import '../../design/icons/app_icons.dart';
 import '../detail_page.dart' show episodeGridColumns;
 import '../tokens.dart';
@@ -196,6 +197,8 @@ class WorkSourceDetailPage extends StatefulWidget {
     debugSetFollowingRunner = null;
     debugProviderNameRunner = null;
     debugPanAuthStatusRunner = null;
+    // ignore: invalid_use_of_visible_for_testing_member
+    WorkSearchCache.debugReset();
   }
 
   final MediaItem item;
@@ -225,10 +228,15 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   final _pendingEpisodes = <(String, String), Future<List<Episode>>>{};
   final Map<String, List<Episode>> _episodesCache = <String, List<Episode>>{};
   final Map<String, String> _resolvedProviderNames = <String, String>{};
+  final Set<String> _invalidatedKeys = <String>{};
   final ScrollController _sourcesScrollController = ScrollController();
 
   List<String> _frozenCandidateOrder = <String>[];
   bool _orderFrozen = false;
+  DateTime? _cachedSearchAt;
+  bool _fromSearchCache = false;
+  String? _activeSourceFingerprint;
+  bool _autoBypassRetried = false;
 
   bool _searching = true;
   int _searchedSources = 0;
@@ -847,7 +855,10 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     }
   }
 
-  Future<void> _startSearch({bool bypassCache = false}) async {
+  Future<void> _startSearch({
+    bool bypassCache = false,
+    bool isAutoRetry = false,
+  }) async {
     final keyword = widget.item.title.trim();
     if (keyword.isEmpty) {
       if (mounted) {
@@ -860,11 +871,45 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     if (bypassCache) {
       _orderFrozen = false;
       _frozenCandidateOrder = <String>[];
+      _detailCache.clear();
+      _episodesCache.clear();
+      _pendingDetails.clear();
+      _pendingEpisodes.clear();
+      _invalidatedKeys.clear();
+      _cachedSearchAt = null;
+      _fromSearchCache = false;
+      if (!isAutoRetry) {
+        _autoBypassRetried = false;
+      }
+      if (isAutoRetry) {
+        _candidatesByKey.clear();
+        _arrivalCounter = 0;
+        _selectedKey = null;
+        _selectedDetail = null;
+        _detailError = null;
+        _lines = const <_LineOption>[];
+        _selectedLineKey = null;
+        _manualLinePickedKey = null;
+        _episodes = const <Episode>[];
+        _extraLineEpisodes = const <String, List<Episode>>{};
+        _seedPreferredCandidate();
+      } else {
+        final currentSelected = _selectedCandidate;
+        if (currentSelected != null) {
+          unawaited(_selectCandidate(currentSelected, forceReload: true));
+        }
+      }
+    } else if (!isAutoRetry) {
+      _autoBypassRetried = false;
     }
     if (mounted) {
       setState(() {
         _searching = true;
         _searchedSources = 0;
+        if (bypassCache) {
+          _cachedSearchAt = null;
+          _fromSearchCache = false;
+        }
       });
     }
 
@@ -953,10 +998,21 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       }
     }
 
-    if (!bypassCache) {
-      final cachedEvents = WorkSearchMemoryCache.get(keyword);
-      if (cachedEvents != null) {
-        for (final ev in cachedEvents) {
+    final sourceFingerprint = await WorkSearchCache.resolveSourceFingerprint();
+    if (_disposed || !mounted || epoch != _searchEpoch) return;
+    final sourceRevision = WorkSearchCache.sourceRevision;
+    _activeSourceFingerprint = sourceFingerprint;
+
+    if (!bypassCache && sourceFingerprint != null) {
+      final cachedSnapshot = await WorkSearchCache.get(
+        keyword,
+        sourceFingerprint: sourceFingerprint,
+      );
+      if (_disposed || !mounted || epoch != _searchEpoch) return;
+      if (cachedSnapshot != null) {
+        _cachedSearchAt = cachedSnapshot.cachedAt;
+        _fromSearchCache = true;
+        for (final ev in cachedSnapshot.events) {
           if (_disposed || !mounted || epoch != _searchEpoch) return;
           handleEvent(ev);
         }
@@ -975,29 +1031,45 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         widget.resolver.searchRunner ??
         SourinApi.searchAllStream;
 
-    final collectedForCache = <SearchStreamEvent>[];
-    var sawDone = false;
+    final collector = SearchCacheWriteCollector();
+    var aborted = false;
+    var completedNormally = false;
     try {
       await runSearch(keyword, (ev) {
-        if (_disposed || !mounted || epoch != _searchEpoch) return false;
+        if (_disposed || !mounted || epoch != _searchEpoch) {
+          aborted = true;
+          return false;
+        }
         if (ev.kind == SearchEventKind.done) {
-          sawDone = true;
           return true;
         }
         if (ev.kind == SearchEventKind.error) {
+          aborted = true;
           return true;
         }
-        if (ev.kind == SearchEventKind.hit && ev.items.isNotEmpty) {
-          collectedForCache.add(ev);
-        }
+        collector.record(ev);
         handleEvent(ev);
-        return !_disposed && mounted && epoch == _searchEpoch;
+        if (_disposed || !mounted || epoch != _searchEpoch) {
+          aborted = true;
+          return false;
+        }
+        return true;
       });
-      if (sawDone && collectedForCache.isNotEmpty) {
-        WorkSearchMemoryCache.put(keyword, collectedForCache);
+      if (!aborted && !_disposed && mounted && epoch == _searchEpoch) {
+        completedNormally = true;
+      }
+      if (completedNormally &&
+          sourceFingerprint != null &&
+          collector.shouldCache(cancelled: false)) {
+        WorkSearchCache.put(
+          keyword,
+          collector.hitEvents,
+          sourceFingerprint: sourceFingerprint,
+          expectedSourceRevision: sourceRevision,
+        );
       }
     } catch (_) {
-      // Keep already collected candidates.
+      aborted = true;
     } finally {
       if (!_disposed && mounted && epoch == _searchEpoch) {
         setState(() {
@@ -1356,39 +1428,65 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     });
 
     MediaDetail detail;
-    final cached = _detailCache[candidate.key];
-    if (cached != null) {
-      detail = cached;
-    } else {
-      try {
-        detail = await _fetchCandidateDetail(candidate);
-        _detailCache[candidate.key] = detail;
-      } catch (_) {
-        if (_disposed || !mounted || epoch != _detailEpoch) return;
-        setState(() {
-          _loadingDetail = false;
-          _detailError = '该播放源详情加载失败，请切换其他可用源';
-        });
-        return;
-      }
+    try {
+      detail = await _fetchCandidateDetail(candidate);
+      _detailCache[candidate.key] = detail;
+    } catch (_) {
+      if (_disposed || !mounted || epoch != _detailEpoch) return;
+      final recovered = _handleInvalidatedCandidate(candidate);
+      if (recovered) return;
+      setState(() {
+        _loadingDetail = false;
+        _detailError = '该播放源详情加载失败，请切换其他可用源';
+      });
+      return;
     }
 
     if (_disposed || !mounted || epoch != _detailEpoch) return;
 
     final lines = _buildLines(detail);
     final firstLine = lines.isEmpty ? null : lines.first;
+    if (lines.isEmpty &&
+        detail.episodes.every((e) => e.id.trim().isEmpty)) {
+      final recovered = _handleInvalidatedCandidate(candidate);
+      if (recovered) return;
+    }
     setState(() {
       _selectedDetail = detail;
       _lines = lines;
       _selectedLineKey = firstLine?.key;
     });
 
-    await _loadLineEpisodes(
+    final resolvedEpisodes = await _loadLineEpisodes(
       candidate: candidate,
       detail: detail,
       line: firstLine,
       epoch: epoch,
+      bypassEpisodesCache: _fromSearchCache || forceReload,
     );
+    if (_disposed || !mounted || epoch != _detailEpoch) return;
+    if (resolvedEpisodes.isEmpty) {
+      var foundAlternateLine = false;
+      for (final altLine in lines.skip(1)) {
+        if (_disposed || !mounted || epoch != _detailEpoch) return;
+        final altEpisodes = await _loadLineEpisodes(
+          candidate: candidate,
+          detail: detail,
+          line: altLine,
+          epoch: epoch,
+          bypassEpisodesCache: _fromSearchCache || forceReload,
+        );
+        if (_disposed || !mounted || epoch != _detailEpoch) return;
+        if (altEpisodes.isNotEmpty) {
+          setState(() => _selectedLineKey = altLine.key);
+          foundAlternateLine = true;
+          break;
+        }
+      }
+      if (!foundAlternateLine && _handleInvalidatedCandidate(candidate)) {
+        return;
+      }
+    }
 
     if (_disposed || !mounted || candidateEpoch != _candidateEpoch) return;
     if (lines.length >= 2) {
@@ -1401,6 +1499,36 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         ),
       );
     }
+  }
+
+  bool _handleInvalidatedCandidate(_DetailSourceCandidate candidate) {
+    final fp = _activeSourceFingerprint;
+    if (fp != null) {
+      WorkSearchCache.evictCandidate(
+        widget.item.title,
+        sourceFingerprint: fp,
+        provider: candidate.provider,
+        mediaId: candidate.mediaId,
+      );
+    }
+    if (!_fromSearchCache) {
+      return false;
+    }
+    _invalidatedKeys.add(candidate.key);
+    EntryQualityCache.recordFailed(candidate.provider, candidate.mediaId);
+    final next = _sortedCandidates
+        .where((c) => c.key != candidate.key && !_invalidatedKeys.contains(c.key))
+        .firstOrNull;
+    if (next != null) {
+      unawaited(_selectCandidate(next, forceReload: true));
+      return true;
+    }
+    if (!_searching && !_autoBypassRetried) {
+      _autoBypassRetried = true;
+      unawaited(_startSearch(bypassCache: true, isAutoRetry: true));
+      return true;
+    }
+    return false;
   }
 
   List<_LineOption> _buildLines(MediaDetail detail) {
@@ -1494,8 +1622,9 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   List<Episode>? _resolveInlineOrCachedEpisodes(
     _DetailSourceCandidate candidate,
     MediaDetail detail,
-    _LineOption? line,
-  ) {
+    _LineOption? line, {
+    bool bypassEpisodesCache = false,
+  }) {
     if (line == null) {
       return detail.episodes
           .where((e) => e.id.trim().isNotEmpty)
@@ -1513,8 +1642,10 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       final code = line.sourceCode!.trim();
       final label = line.label.trim();
       final cacheKey = '${candidate.key}|$code';
-      final cachedEps = _episodesCache[cacheKey];
-      if (cachedEps != null) return cachedEps;
+      if (!bypassEpisodesCache) {
+        final cachedEps = _episodesCache[cacheKey];
+        if (cachedEps != null) return cachedEps;
+      }
       final inlineMatched = detail.episodes
           .where(
             (e) =>
@@ -1704,13 +1835,19 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     unawaited(_selectLine(bestLine, userInitiated: false));
   }
 
-  Future<void> _loadLineEpisodes({
+  Future<List<Episode>> _loadLineEpisodes({
     required _DetailSourceCandidate candidate,
     required MediaDetail detail,
     required _LineOption? line,
     required int epoch,
+    bool bypassEpisodesCache = false,
   }) async {
-    final syncResolved = _resolveInlineOrCachedEpisodes(candidate, detail, line);
+    final syncResolved = _resolveInlineOrCachedEpisodes(
+      candidate,
+      detail,
+      line,
+      bypassEpisodesCache: bypassEpisodesCache,
+    );
     List<Episode> resolvedEpisodes;
     if (syncResolved != null) {
       resolvedEpisodes = syncResolved;
@@ -1727,7 +1864,9 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
           .toList(growable: false);
     }
 
-    if (_disposed || !mounted || epoch != _detailEpoch) return;
+    if (_disposed || !mounted || epoch != _detailEpoch) {
+      return resolvedEpisodes;
+    }
     final mergedExtra = _buildExtraLineEpisodes(candidate, detail, _lines);
     setState(() {
       _episodes = resolvedEpisodes;
@@ -1737,6 +1876,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       _loadingDetail = false;
       _detailError = resolvedEpisodes.isEmpty ? '当前线路暂无可播剧集' : null;
     });
+    return resolvedEpisodes;
   }
 
   Future<void> _selectLine(
@@ -2058,6 +2198,9 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   String get _synopsis => sanitizeWorkSynopsis(_selectedDetail?.description ?? '');
 
   String _statusSubtitleFor(_DetailSourceCandidate candidate) {
+    if (_invalidatedKeys.contains(candidate.key)) {
+      return '已失效';
+    }
     final entryQuality = EntryQualityCache.recordOf(
       candidate.provider,
       candidate.mediaId,
@@ -2651,6 +2794,22 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                 color: colors.onSurfaceVariant,
               ),
             ),
+            if (!_searching && _cachedSearchAt != null) ...[
+              const SizedBox(width: Sp.x2),
+              Flexible(
+                child: Text(
+                  '· ${WorkSearchCache.formatAgeLabel(_cachedSearchAt!)}',
+                  key: const ValueKey<String>('work-detail-cache-age'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: FontSizes.cap,
+                    letterSpacing: 0,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
             if (_searching || _preprobeActiveWorkers > 0) ...[
               const SizedBox(width: Sp.x2),
               SizedBox(

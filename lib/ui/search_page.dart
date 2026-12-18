@@ -61,6 +61,7 @@ import '../core/media_badge_formatter.dart';
 import '../core/source_health.dart';
 import '../core/source_origin_display.dart';
 import '../core/title_match.dart';
+import '../core/work_search_cache.dart';
 // 聚合源的 id 与「子站清单」FFI 契约的唯一所有者都在 home_page（不许在这里再写一遍字面量）
 import 'home_page.dart' show kTvboxAggregateId, TvboxAggChannelApi;
 import 'open_detail.dart';
@@ -549,15 +550,29 @@ class SearchPageState extends State<SearchPage> {
   @visibleForTesting
   static Future<Map<String, String>> Function()? debugAggChannelNamesFetcher;
 
+  static Future<void> Function(String, bool Function(SearchStreamEvent))?
+  _debugSearchStreamRunner;
+
   @visibleForTesting
   static Future<void> Function(String, bool Function(SearchStreamEvent))?
-  debugSearchStreamRunner;
+  get debugSearchStreamRunner => _debugSearchStreamRunner;
+
+  @visibleForTesting
+  static set debugSearchStreamRunner(
+    Future<void> Function(String, bool Function(SearchStreamEvent))? value,
+  ) {
+    _debugSearchStreamRunner = value;
+    if (value == null) WorkSearchCache.clear(removeDisk: false);
+  }
 
   int _providerEpoch = 0;
   int _searchEpoch = 0;
   Set<String>? _enabledProviderIds;
   Map<String, String> _providerNames = const {};
   Set<String> _unavailableProviderIds = const {};
+  String? _sourceFingerprint;
+  DateTime? _cachedAt;
+  bool _forceRefreshNext = false;
   Future<void>? _providerLoad;
 
   static Future<Map<String, String>> _fetchAggChannelNames() async {
@@ -623,6 +638,7 @@ class SearchPageState extends State<SearchPage> {
       if (mounted && epoch == _providerEpoch) {
         // Membership must refresh even when the displayed count is unchanged.
         _enabledProviderIds = enabled.map((p) => p.id).toSet();
+        _sourceFingerprint = WorkSearchCache.computeSourceFingerprint(providers);
         _providerNames = {
           for (final p in enabled)
             p.id: chineseSourceNameFor(p.name, providerId: p.id),
@@ -668,6 +684,7 @@ class SearchPageState extends State<SearchPage> {
   /// changes. Keep the input so the user can repeat the same search.
   Future<void> providersChanged() async {
     if (!mounted) return;
+    WorkSearchCache.invalidateForProvidersChanged();
     _cancelCurrent();
     _providerEpoch++;
     setState(() {
@@ -680,6 +697,9 @@ class SearchPageState extends State<SearchPage> {
       _searched = false;
       _settled = 0;
       _lastKeyword = '';
+      _cachedAt = null;
+      _sourceFingerprint = null;
+      _forceRefreshNext = false;
       _enabledProviderIds = const {};
       _providerNames = const {};
       _unavailableProviderIds = const {};
@@ -692,9 +712,20 @@ class SearchPageState extends State<SearchPage> {
     await Future.wait([_providerLoad!, _loadAggChannelNames()]);
   }
 
+  Future<void> _refreshSearch() {
+    _forceRefreshNext = true;
+    return _doSearch();
+  }
+
   Future<void> _doSearch() async {
     final kw = _controller.text.trim();
     if (kw.isEmpty) return;
+    final sameCachedKeyword =
+        _cachedAt != null &&
+        WorkSearchCache.normalizeKey(_lastKeyword) ==
+            WorkSearchCache.normalizeKey(kw);
+    final forceRefresh = _forceRefreshNext || sameCachedKeyword;
+    _forceRefreshNext = false;
     final providerEpoch = _providerEpoch;
     await _providerLoad;
     if (!mounted ||
@@ -708,11 +739,14 @@ class SearchPageState extends State<SearchPage> {
     _cancelCurrent();
 
     final epoch = _searchEpoch;
+    final sourceFingerprint = _sourceFingerprint;
+    final sourceRevision = WorkSearchCache.sourceRevision;
 
     setState(() {
       _searching = true;
       _searched = true;
       _settled = 0;
+      _cachedAt = null;
       /*
        * ⚠️ 这里**立刻清空**结果，而不是等第一个源回来再清。
        *    否则用户改了关键词后，会先看到**旧关键词的结果**挂在那里，
@@ -732,9 +766,39 @@ class SearchPageState extends State<SearchPage> {
         setState(() => _searching = false);
         return;
       }
+      if (!forceRefresh && sourceFingerprint != null) {
+        final cached = await WorkSearchCache.get(
+          kw,
+          sourceFingerprint: sourceFingerprint,
+        );
+        if (!mounted || epoch != _searchEpoch) return;
+        if (cached != null) {
+          for (final ev in cached.events) {
+            if (!mounted || epoch != _searchEpoch) return;
+            _addHit(kw, ev);
+          }
+          if (mounted && epoch == _searchEpoch) {
+            setState(() {
+              _cachedAt = cached.cachedAt;
+              _searching = false;
+              _currentToken = null;
+            });
+          }
+          return;
+        }
+      }
       final runSearch = debugSearchStreamRunner ?? SourinApi.searchAllStream;
+      final collector = SearchCacheWriteCollector();
+      var aborted = false;
+      var completedNormally = false;
       await runSearch(kw, (ev) {
         if (!mounted || epoch != _searchEpoch) return false;
+
+        if (ev.kind == SearchEventKind.error) {
+          aborted = true;
+        } else {
+          collector.record(ev);
+        }
 
         switch (ev.kind) {
           case SearchEventKind.hit:
@@ -768,6 +832,20 @@ class SearchPageState extends State<SearchPage> {
         }
         return true;
       });
+
+      if (!aborted && mounted && epoch == _searchEpoch) {
+        completedNormally = true;
+      }
+      if (completedNormally &&
+          sourceFingerprint != null &&
+          collector.shouldCache(cancelled: false)) {
+        WorkSearchCache.put(
+          kw,
+          collector.hitEvents,
+          sourceFingerprint: sourceFingerprint,
+          expectedSourceRevision: sourceRevision,
+        );
+      }
 
       if (mounted && epoch == _searchEpoch) {
         setState(() {
@@ -1030,6 +1108,8 @@ class SearchPageState extends State<SearchPage> {
       _searching = false;
       _settled = 0;
       _lastKeyword = '';
+      _cachedAt = null;
+      _forceRefreshNext = false;
     });
   }
 
@@ -1328,6 +1408,8 @@ class SearchPageState extends State<SearchPage> {
                                     setState(() => _viewMode = mode);
                                   }
                                 },
+                                cachedAt: _cachedAt,
+                                onRefresh: _searching ? null : _refreshSearch,
                               ),
                             ),
                             if (_isAggregatedWorkView)
@@ -2033,6 +2115,8 @@ class _SearchResultSummaryBar extends StatelessWidget {
     required this.showViewMode,
     required this.viewMode,
     required this.onViewModeChanged,
+    this.cachedAt,
+    this.onRefresh,
   });
 
   final int sourceCount;
@@ -2042,6 +2126,8 @@ class _SearchResultSummaryBar extends StatelessWidget {
   final bool showViewMode;
   final SearchViewMode viewMode;
   final ValueChanged<SearchViewMode> onViewModeChanged;
+  final DateTime? cachedAt;
+  final VoidCallback? onRefresh;
 
   @override
   Widget build(BuildContext context) {
@@ -2110,11 +2196,41 @@ class _SearchResultSummaryBar extends StatelessWidget {
                 color: colors.onSurfaceVariant,
               ),
             ),
-          if (showViewMode)
-            _ViewModeSegment(
-              key: const ValueKey<String>('search-view-mode-switch'),
-              mode: viewMode,
-              onChanged: onViewModeChanged,
+          if (showViewMode || cachedAt != null)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (cachedAt != null) ...[
+                  Text(
+                    WorkSearchCache.formatAgeLabel(cachedAt!),
+                    key: const ValueKey<String>('search-cache-age'),
+                    style: TextStyle(
+                      fontSize: FontSizes.cap,
+                      letterSpacing: 0,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(width: Sp.x1),
+                  ui.IconButton(
+                    key: const ValueKey<String>('search-cache-refresh'),
+                    tooltip: '重新搜索',
+                    showFocusBorder: false,
+                    onPressed: onRefresh,
+                    icon: Icon(
+                      AppIcons.refresh,
+                      size: 16,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                  if (showViewMode) const SizedBox(width: Sp.x2),
+                ],
+                if (showViewMode)
+                  _ViewModeSegment(
+                    key: const ValueKey<String>('search-view-mode-switch'),
+                    mode: viewMode,
+                    onChanged: onViewModeChanged,
+                  ),
+              ],
             ),
         ],
       ),

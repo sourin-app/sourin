@@ -27,8 +27,14 @@ import 'package:flutter_test/flutter_test.dart';
 ///    而那会为测试破坏封装。改用「本文件断言规则本身」的方式。
 String? categorize(String name) {
   if (name == 'logs') return 'logs';
-  if (name.startsWith('backup-')) return 'backups';
+  if (name.startsWith('backup-') ||
+      name.startsWith('sourin-backup-') ||
+      name.startsWith('dsh-backup-')) {
+    return 'backups';
+  }
   if (name.startsWith('home-cache-')) return 'homeCache';
+  if (name == 'danmaku-cache') return 'danmakuCache';
+  if (name.startsWith('search-cache-')) return 'searchCache';
   if (name == 'dsh-media.db-wal' || name == 'dsh-media.db-shm') return 'wal';
   if (name == 'dsh-media.db') return 'userData';
   if (name == 'plugins') return 'plugins';
@@ -43,14 +49,22 @@ String? categorize(String name) {
 
 /// 哪些分类提供「清理」按钮
 bool clearable(String cat) =>
-    cat == 'logs' || cat == 'backups' || cat == 'homeCache';
+    cat == 'logs' ||
+    cat == 'backups' ||
+    cat == 'homeCache' ||
+    cat == 'danmakuCache' ||
+    cat == 'searchCache';
 
 void main() {
   group('数据管理：分类判定', () {
-    test('★ 日志 / 备份 / 首页缓存 归到各自类', () {
+    test('★ 日志 / 备份 / 首页缓存 / 弹幕缓存 / 搜索缓存 归到各自类', () {
       expect(categorize('logs'), 'logs');
       expect(categorize('backup-20260920-155829'), 'backups');
+      expect(categorize('sourin-backup-dev-20261218-120000.zip'), 'backups');
+      expect(categorize('dsh-backup-dev-20261218-120000.zip'), 'backups');
       expect(categorize('home-cache-anything.json'), 'homeCache');
+      expect(categorize('danmaku-cache'), 'danmakuCache');
+      expect(categorize('search-cache-v1.json'), 'searchCache');
     });
 
     test('★★ 用户资产必须归到不可清理的类', () {
@@ -73,10 +87,12 @@ void main() {
   });
 
   group('数据管理：可清理边界（安全判据）', () {
-    test('★★★ 只有 logs / backups / homeCache 可清理', () {
+    test('★★★ 只有 logs / backups / homeCache / danmakuCache / searchCache 可清理', () {
       expect(clearable('logs'), isTrue);
       expect(clearable('backups'), isTrue);
       expect(clearable('homeCache'), isTrue);
+      expect(clearable('danmakuCache'), isTrue);
+      expect(clearable('searchCache'), isTrue);
 
       // 以下任一为 true 都是事故 —— 删的是用户资产或数据库日志
       expect(clearable('userData'), isFalse,

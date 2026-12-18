@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -10,6 +9,7 @@ import 'provider_display.dart';
 import 'source_origin_display.dart';
 import 'sourin_api.dart';
 import 'title_match.dart';
+import 'work_search_cache.dart';
 
 const String _kTvboxAggregateId = 'tvbox_agg';
 
@@ -361,68 +361,45 @@ MediaDetail ensureDetailCover(
   );
 }
 
-class _CachedSearchEntry {
-  const _CachedSearchEntry({
-    required this.events,
-    required this.cachedAt,
-  });
-
-  final List<SearchStreamEvent> events;
-  final DateTime cachedAt;
-}
-
-/// Lightweight in-process LRU cache for work-title search fan-out results.
+/// Compatibility facade delegating to [WorkSearchCache].
 class WorkSearchMemoryCache {
   WorkSearchMemoryCache._();
 
-  static const Duration ttl = Duration(minutes: 3);
-  static const int maxEntries = 32;
+  static const Duration ttl = WorkSearchCache.ttl;
+  static const int maxEntries = WorkSearchCache.maxEntries;
 
-  static final LinkedHashMap<String, _CachedSearchEntry> _entries =
-      LinkedHashMap<String, _CachedSearchEntry>();
+  static String normalizeKey(String keyword) =>
+      WorkSearchCache.normalizeKey(keyword);
 
-  static String normalizeKey(String keyword) => keyword
-      .replaceAll(RegExp(r'[\s\p{P}\p{S}]+', unicode: true), '')
-      .trim()
-      .toLowerCase();
-
-  static List<SearchStreamEvent>? get(String keyword, {DateTime? now}) {
-    final key = normalizeKey(keyword);
-    if (key.isEmpty) return null;
-    final entry = _entries.remove(key);
-    if (entry == null) return null;
-    final clock = now ?? DateTime.now();
-    if (clock.difference(entry.cachedAt) > ttl) {
-      return null;
-    }
-    _entries[key] = entry;
-    return entry.events;
-  }
+  static List<SearchStreamEvent>? get(
+    String keyword, {
+    String sourceFingerprint = WorkSearchCache.legacyDefaultFingerprint,
+    DateTime? now,
+  }) => WorkSearchCache.getMemory(
+    keyword,
+    sourceFingerprint: sourceFingerprint,
+    now: now,
+  )?.events;
 
   static void put(
     String keyword,
     List<SearchStreamEvent> events, {
+    String sourceFingerprint = WorkSearchCache.legacyDefaultFingerprint,
     DateTime? now,
-  }) {
-    final key = normalizeKey(keyword);
-    if (key.isEmpty || events.isEmpty) return;
-    _entries.remove(key);
-    _entries[key] = _CachedSearchEntry(
-      events: List<SearchStreamEvent>.unmodifiable(events),
-      cachedAt: now ?? DateTime.now(),
-    );
-    while (_entries.length > maxEntries) {
-      _entries.remove(_entries.keys.first);
-    }
-  }
+  }) => WorkSearchCache.put(
+    keyword,
+    events,
+    sourceFingerprint: sourceFingerprint,
+    now: now,
+  );
 
-  static void remove(String keyword) {
-    final key = normalizeKey(keyword);
-    if (key.isEmpty) return;
-    _entries.remove(key);
-  }
+  static void remove(String keyword, {String? sourceFingerprint}) =>
+      WorkSearchCache.invalidateKeyword(
+        keyword,
+        sourceFingerprint: sourceFingerprint,
+      );
 
-  static void clear() => _entries.clear();
+  static void clear() => WorkSearchCache.clear(removeDisk: false);
 }
 
 enum DoubanAutoPlayStage {
@@ -627,7 +604,8 @@ class DoubanAutoPlayResolver {
     debugProbeLineQualitiesRunner = null;
     invalidatePanAuthCache();
     invalidateEnabledProvidersCache();
-    WorkSearchMemoryCache.clear();
+    // ignore: invalid_use_of_visible_for_testing_member
+    WorkSearchCache.debugReset();
   }
 
   final DoubanSearchRunner? searchRunner;
@@ -837,7 +815,6 @@ class DoubanAutoPlayResolver {
           (sim >= bestSim - 0.01 && entry.watchedAt > bestByTitle.watchedAt)) {
         bestByTitle = entry;
         bestSim = sim;
-    if (isAnonymousPlayablePanKind(kind)) return false;
       }
     }
     return bestByTitle;
@@ -860,6 +837,7 @@ class DoubanAutoPlayResolver {
 
   static bool _isUnloggedPanKind(String? kind, Set<String>? loggedInPanKinds) {
     if (kind == null || loggedInPanKinds == null) return false;
+    if (isAnonymousPlayablePanKind(kind)) return false;
     return !loggedInPanKinds.contains(kind);
   }
 
@@ -1458,13 +1436,21 @@ class DoubanAutoPlayResolver {
       }
     }
 
-    final cachedSearchEvents = (useSearchCache && !bypassSearchCache)
-        ? WorkSearchMemoryCache.get(targetTitle)
+    final sourceFingerprint = useSearchCache
+        ? await WorkSearchCache.resolveSourceFingerprint()
+        : null;
+    final sourceRevision = WorkSearchCache.sourceRevision;
+    final cachedSearchSnapshot =
+        (useSearchCache && !bypassSearchCache && sourceFingerprint != null)
+        ? await WorkSearchCache.get(
+            targetTitle,
+            sourceFingerprint: sourceFingerprint,
+          )
         : null;
 
     final searchFuture = () async {
-      if (cachedSearchEvents != null) {
-        for (final ev in cachedSearchEvents) {
+      if (cachedSearchSnapshot != null) {
+        for (final ev in cachedSearchSnapshot.events) {
           if (cancelled()) break;
           ingestSearchEvent(ev);
         }
@@ -1473,29 +1459,46 @@ class DoubanAutoPlayResolver {
         notifyArrival();
         return;
       }
-      final collectedForCache = <SearchStreamEvent>[];
-      var sawDone = false;
+      final collector = SearchCacheWriteCollector();
+      var aborted = false;
+      var completedNormally = false;
       try {
         await runSearch(targetTitle, (ev) {
-          if (cancelled()) return false;
+          if (cancelled() || stopSearch) {
+            aborted = true;
+            return false;
+          }
           if (ev.kind == SearchEventKind.done) {
-            sawDone = true;
             return true;
           }
           if (ev.kind == SearchEventKind.error) {
+            aborted = true;
             return true;
           }
-          if (ev.kind == SearchEventKind.hit && ev.items.isNotEmpty) {
-            collectedForCache.add(ev);
-          }
+          collector.record(ev);
           ingestSearchEvent(ev);
-          return !cancelled();
+          if (cancelled() || stopSearch) {
+            aborted = true;
+            return false;
+          }
+          return true;
         });
-        if (useSearchCache && sawDone && collectedForCache.isNotEmpty) {
-          WorkSearchMemoryCache.put(targetTitle, collectedForCache);
+        if (!aborted && !cancelled() && !stopSearch) {
+          completedNormally = true;
+        }
+        if (useSearchCache &&
+            sourceFingerprint != null &&
+            completedNormally &&
+            collector.shouldCache(cancelled: false)) {
+          WorkSearchCache.put(
+            targetTitle,
+            collector.hitEvents,
+            sourceFingerprint: sourceFingerprint,
+            expectedSourceRevision: sourceRevision,
+          );
         }
       } catch (_) {
-        // Ignore stream errors; partial hits can still be probed.
+        aborted = true;
       } finally {
         searchDone = true;
         notifyReady();
@@ -1575,6 +1578,14 @@ class DoubanAutoPlayResolver {
             notifyPool();
             return;
           }
+          if (cachedSearchSnapshot != null && sourceFingerprint != null) {
+            WorkSearchCache.evictCandidate(
+              targetTitle,
+              sourceFingerprint: sourceFingerprint,
+              provider: candidate.provider,
+              mediaId: candidate.mediaId,
+            );
+          }
           triedAttempts.add(
             DoubanAutoPlayAttempt(
               provider: candidate.provider,
@@ -1589,6 +1600,14 @@ class DoubanAutoPlayResolver {
         }).catchError((Object _) {
           inFlight--;
           if (!winnerFound && !cancelled()) {
+            if (cachedSearchSnapshot != null && sourceFingerprint != null) {
+              WorkSearchCache.evictCandidate(
+                targetTitle,
+                sourceFingerprint: sourceFingerprint,
+                provider: candidate.provider,
+                mediaId: candidate.mediaId,
+              );
+            }
             triedAttempts.add(
               DoubanAutoPlayAttempt(
                 provider: candidate.provider,
@@ -1706,6 +1725,17 @@ class DoubanAutoPlayResolver {
     }
 
     stopSearch = true;
+    if (cachedSearchSnapshot != null && !bypassSearchCache) {
+      return resolve(
+        catalogItem,
+        onProgress: onProgress,
+        isCancelled: isCancelled,
+        preferCurrentSource: false,
+        preferProviderName: preferProviderName,
+        checkHistory: false,
+        bypassSearchCache: true,
+      );
+    }
     final failure = _buildFailureReason(
       targetTitle: targetTitle,
       searchedSources: searchedSources,

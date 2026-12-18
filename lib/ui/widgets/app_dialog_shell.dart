@@ -22,6 +22,7 @@ class AppDialogShell extends StatelessWidget {
     required this.child,
     this.subtitle,
     this.onClose,
+    this.headerAction,
     this.actions,
     this.width = 560,
     this.fill = true,
@@ -45,6 +46,7 @@ class AppDialogShell extends StatelessWidget {
   final String? subtitle;
   final Widget child;
   final VoidCallback? onClose;
+  final Widget? headerAction;
   final Widget? actions;
   final double width;
   final bool fill;
@@ -95,6 +97,7 @@ class AppDialogShell extends StatelessWidget {
                       title: title,
                       subtitle: subtitle,
                       onClose: onClose,
+                      headerAction: headerAction,
                       padding: headerPadding,
                       icon: icon,
                       closeEnabled: closeEnabled,
@@ -180,6 +183,7 @@ class _Header extends StatelessWidget {
     required this.title,
     this.subtitle,
     this.onClose,
+    this.headerAction,
     this.padding,
     this.icon,
     this.closeEnabled = true,
@@ -187,6 +191,7 @@ class _Header extends StatelessWidget {
   final String title;
   final String? subtitle;
   final VoidCallback? onClose;
+  final Widget? headerAction;
   final EdgeInsets? padding;
   final IconData? icon;
   final bool closeEnabled;
@@ -230,6 +235,7 @@ class _Header extends StatelessWidget {
               ],
             ),
           ),
+          if (headerAction != null) headerAction!,
           if (onClose != null)
             ui.IconButton(
               onPressed: closeEnabled ? onClose : null,

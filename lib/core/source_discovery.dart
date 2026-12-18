@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'douban_autoplay_resolver.dart' show DoubanAutoPlayResolver;
 import 'ffi.dart';
+import 'work_search_cache.dart' show WorkSearchCache;
 
 class DiscoveredSource {
   static const unsupportedLabel = '暂不支持自动校验';
@@ -163,7 +165,11 @@ abstract final class SourceDiscoveryService {
   static Future<DiscoverySnapshot> saveToken(String token) =>
       _update('source_discovery_token_save', {'token': token});
   static Future<DiscoverySnapshot> clearToken() => _update('source_discovery_token_clear');
-  static Future<DiscoverySnapshot> enable(String id) =>
-      _update('source_discovery_enable', {'id': id});
+  static Future<DiscoverySnapshot> enable(String id) async {
+    final snapshot = await _update('source_discovery_enable', {'id': id});
+    WorkSearchCache.invalidateForProvidersChanged();
+    DoubanAutoPlayResolver.invalidateEnabledProvidersCache();
+    return snapshot;
+  }
   static Future<DiscoverySnapshot> markRead() => _update('source_discovery_read');
 }

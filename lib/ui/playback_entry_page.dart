@@ -74,9 +74,12 @@ class _LoadingPage extends StatelessWidget {
       return KeyEventResult.ignored;
     },
     child: AppScaffold(
-      header: Padding(
-        padding: Layout.horizontalInsetOf(context),
-        child: AppPageHeader(title: '打开作品', onBack: onCancel),
+      header: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: Layout.horizontalInsetOf(context),
+          child: AppPageHeader(title: '打开作品', onBack: onCancel),
+        ),
       ),
       child: Center(
         child: Padding(

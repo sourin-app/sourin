@@ -319,7 +319,12 @@ class _Header extends StatelessWidget {
     final running = items.where((t) => t.state == DownloadState.running).length;
     final done = items.where((t) => t.state == DownloadState.done).length;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(Sp.x3, Sp.x3, Sp.x2, Sp.x2),
+      padding: EdgeInsets.fromLTRB(
+        Sp.x3,
+        Sp.x3 + MediaQuery.paddingOf(context).top,
+        Sp.x2,
+        Sp.x2,
+      ),
       child: Row(
         children: [
           const Icon(AppIcons.download, size: 18),

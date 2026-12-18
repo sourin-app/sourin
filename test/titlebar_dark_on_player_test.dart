@@ -171,10 +171,9 @@ void main() {
       );
     });
 
-    test('★ 播放页标题栏使用不透明黑色 MiuixSurface 和白色前景', () {
-      // The Miuix implementation shares one surface and chooses its color.
-      // Scope this check to the real build method, without comment anchors or
-      // requiring the previous implementation's separate `if (dark)` branch.
+    test('★ 播放页标题栏透明叠加并使用白色前景', () {
+      // Windows/Linux custom caption bar overlays content transparently and
+      // switches its foreground color via `dark`.
       final code = stripComments(shellSrc);
       final classStart = code.indexOf('class _CustomTitleBar ');
       expect(classStart, greaterThanOrEqualTo(0));
@@ -190,10 +189,10 @@ void main() {
         build,
         matches(
           RegExp(
-            r'miuix\.MiuixSurface\(\s*color:\s*dark\s*\?\s*Colors\.black\s*:\s*colors\.surface\s*,\s*child:\s*_titleBarRow\(foreground,\s*foreground\)',
+            r'child:\s*_titleBarRow\(foreground,\s*foreground\)',
           ),
         ),
-        reason: '播放态的实际表面必须直接使用不透明 Colors.black；普通页面保持主题 surface。',
+        reason: '沉浸式标题栏直接透出下方画面，由共用行统一绘制前景与窗口按钮。',
       );
       expect(
         build,

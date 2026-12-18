@@ -25,6 +25,10 @@
 // 选 ②。
 
 import 'package:flutter/widgets.dart';
+import 'tokens.dart';
+
+/// Total width of the Windows/Linux right-aligned caption controls (3 × 48px).
+const double kWindowsTitleBarControlsWidth = Sp.x12 * 3;
 
 /// 自绘标题栏是否显示
 ///

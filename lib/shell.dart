@@ -199,6 +199,21 @@ final bool kIsDesktop =
 
 const double kMacOsImmersiveTitleBarInset = 28.0;
 
+/// Extra right-side inset when a top-bar row sits inside the overlaid custom
+/// title-bar band (`MediaQuery.padding.top` not consumed yet) so trailing
+/// actions do not collide with the Windows/Linux caption buttons.
+double customTitleBarTrailingInsetFor(
+  BuildContext context, {
+  bool overlayVisible = true,
+  TargetPlatform? platformOverride,
+}) {
+  if (!overlayVisible ||
+      !usesCustomTitleBarForPlatform(platformOverride: platformOverride)) {
+    return 0;
+  }
+  return kWindowsTitleBarControlsWidth;
+}
+
 bool usesImmersiveMacOsTitleBarForPlatform({TargetPlatform? platformOverride}) {
   final override = platformOverride ?? debugDefaultTargetPlatformOverride;
   if (override != null) {
@@ -4895,7 +4910,9 @@ class _ShellPageState extends State<ShellPage>
       child: ValueListenableBuilder<HomeLayoutMode>(
         valueListenable: HomeModeStore.current,
         builder: (context, homeMode, child) => SafeArea(
-          top: !((Device.isTouchOnly || usesImmersiveMacOsTitleBarForPlatform()) &&
+          top: !((Device.isTouchOnly ||
+                  usesImmersiveMacOsTitleBarForPlatform() ||
+                  usesCustomTitleBarForPlatform()) &&
               widget.coreError == null &&
               _tab == AppTab.home &&
               homeMode == HomeLayoutMode.cinema),
@@ -6593,44 +6610,68 @@ class _TitleBarHostState extends State<_TitleBarHost>
      *    `_maximized` 走 `didChangeMetrics`（窗口尺寸变化，罕见），
      *    仍保留 `setState`。
      */
-    final Widget column = Column(
+    final mq = MediaQuery.of(context);
+    final Widget contentChild = ClipRect(child: widget.child);
+    final Widget overlay = Stack(
+      fit: StackFit.expand,
       children: [
-        /*
-         * ★★★ 标题栏本体的重建边界 —— 只包这一支（见上面长注释）。
-         *
-         * ⚠️ 顺序：dark 在**外**、visible 在**内**，与原来的读值顺序一致，
-         *    只是把重建范围收窄到标题栏。
-         */
         ValueListenableBuilder<bool>(
-          valueListenable: titleBarDark,
-          builder: (context, isDark, _) => ValueListenableBuilder<bool>(
-            valueListenable: titleBarVisible,
-            builder: (context, show, _) => AnimatedSize(
-              // ★ 时长走 token（`Motion.medium` = 180ms）—— 本仓规矩
-              //   「动画统一走 token，不许硬编码 Duration」。该 token 保持
-              //   原有的 180ms ⇒ 收展节奏**逐帧不变**（只换写法，不改行为）。
-              duration: MotionPrefs.duration(context, Motion.medium),
-              curve: Curves.easeOutCubic,
-              alignment: Alignment.topCenter,
-              child: show
-                  ? _CustomTitleBar(
-                      maximized: _maximized,
-                      dark: isDark,
-                      onMinimize: () => windowManager.minimize(),
-                      onToggleMaximize: () async {
-                        if (await windowManager.isMaximized()) {
-                          await windowManager.unmaximize();
-                        } else {
-                          await windowManager.maximize();
-                        }
-                        await _syncMaximized();
-                      },
-                      onClose: () => windowManager.close(),
-                    )
-                  : const SizedBox(width: double.infinity),
+          valueListenable: titleBarVisible,
+          child: contentChild,
+          builder: (context, show, child) {
+            final double topInset = show
+                ? (mq.padding.top > AppMetrics.titleBarHeight
+                    ? mq.padding.top
+                    : AppMetrics.titleBarHeight)
+                : mq.padding.top;
+            final double viewTopInset = show
+                ? (mq.viewPadding.top > AppMetrics.titleBarHeight
+                    ? mq.viewPadding.top
+                    : AppMetrics.titleBarHeight)
+                : mq.viewPadding.top;
+            return MediaQuery(
+              data: mq.copyWith(
+                padding: mq.padding.copyWith(top: topInset),
+                viewPadding: mq.viewPadding.copyWith(top: viewTopInset),
+              ),
+              child: child!,
+            );
+          },
+        ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: ValueListenableBuilder<bool>(
+            valueListenable: titleBarDark,
+            builder: (context, isDark, _) => ValueListenableBuilder<bool>(
+              valueListenable: titleBarVisible,
+              builder: (context, show, _) => AnimatedSize(
+                duration: MotionPrefs.duration(context, Motion.medium),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: show
+                    ? _CustomTitleBar(
+                        maximized: _maximized,
+                        dark: isDark,
+                        onMinimize: () => windowManager.minimize(),
+                        onToggleMaximize: () async {
+                          if (await windowManager.isMaximized()) {
+                            await windowManager.unmaximize();
+                          } else {
+                            await windowManager.maximize();
+                          }
+                          await _syncMaximized();
+                        },
+                        onClose: () => windowManager.close(),
+                      )
+                    : const SizedBox(width: double.infinity),
+              ),
             ),
           ),
         ),
+      ],
+    );
         /*
      * ══════════════════════════════════════════════════════════════════
      * ★★★ OPS-20（业主反馈 ①）：整支**自己**钉死默认文字样式
@@ -6718,9 +6759,6 @@ class _TitleBarHostState extends State<_TitleBarHost>
      * ⇒ 用与主题同源的常量：字色 `0xFF0A0A0A` 取自
      *   `ui/app_typeface.dart:50`（亮色档），字族/字号同源同文件。
      */
-        Expanded(child: ClipRect(child: widget.child)),
-      ],
-    );
 
     /*
      * ⚠️ 两个分支都必须走这一层 —— 非桌面在上面就 return 了（:5249），
@@ -6740,7 +6778,7 @@ class _TitleBarHostState extends State<_TitleBarHost>
         decorationColor: Colors.transparent,
         decorationStyle: TextDecorationStyle.solid,
       ),
-      child: column,
+      child: overlay,
     );
   }
 }
@@ -6777,10 +6815,7 @@ class _CustomTitleBar extends StatelessWidget implements PreferredSizeWidget {
     final foreground = dark ? Colors.white : colors.onSurface;
     return SizedBox(
       height: Sp.x10,
-      child: miuix.MiuixSurface(
-        color: dark ? Colors.black : colors.surface,
-        child: _titleBarRow(foreground, foreground),
-      ),
+      child: _titleBarRow(foreground, foreground),
     );
   }
 
@@ -6793,45 +6828,43 @@ class _CustomTitleBar extends StatelessWidget implements PreferredSizeWidget {
   Widget _titleBarRow(Color fg, Color fgStrong) {
     return Row(
       children: [
-        const SizedBox(width: 14),
-        const AppLogo(),
-        const SizedBox(width: 9),
-        Text(
-          '源影',
-          /*
-           * ★ OPS-20（业主反馈 ①）：这里**必须**自己写死 `decoration: none`。
-           *
-           * 只靠外面那层 `DefaultTextStyle`（`_TitleBarHostState.build`）
-           * 也能修好，但这一行是这个缺陷**唯一**被业主看见的地方
-           * （「这个名字下面不要加下划线,太丑了难看」）——
-           * 双保险的成本是 1 行，收益是：哪怕将来有人把这支从
-           * `DefaultTextStyle` 里挪出去（比如搬进某个 Material 页面），
-           * 这个具体症状也不会**复发**。
-           */
-          style: TextStyle(
-            fontSize: FontSizes.cap,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0.3,
-            color: fgStrong,
-            decoration: TextDecoration.none,
-          ),
-        ),
-
-        /*
-         * ★ 拖动区
-         *
-         * 用 `Expanded` 占满剩余空间，让整条标题栏都能拖。
-         * `behavior: HitTestBehavior.opaque` 确保空白处也能接收手势
-         * （否则只有文字/图标上能拖，手感会很差）。
-         *
-         * ⚠️ 深色态（播放页）**必须**同样保留 —— 见 `_titleBarRow` 的说明。
-         */
         Expanded(
           child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
+            key: const ValueKey('windows-immersive-drag-strip'),
+            behavior: HitTestBehavior.translucent,
             onPanStart: (_) => windowManager.startDragging(),
             onDoubleTap: onToggleMaximize,
-            child: const SizedBox.expand(),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(width: 14),
+                  const AppLogo(),
+                  const SizedBox(width: 9),
+                  Text(
+                    '源影',
+                    /*
+                     * ★ OPS-20（业主反馈 ①）：这里**必须**自己写死 `decoration: none`。
+                     *
+                     * 只靠外面那层 `DefaultTextStyle`（`_TitleBarHostState.build`）
+                     * 也能修好，但这一行是这个缺陷**唯一**被业主看见的地方
+                     * （「这个名字下面不要加下划线,太丑了难看」）——
+                     * 双保险的成本是 1 行，收益是：哪怕将来有人把这支从
+                     * `DefaultTextStyle` 里挪出去（比如搬进某个 Material 页面），
+                     * 这个具体症状也不会**复发**。
+                     */
+                    style: TextStyle(
+                      fontSize: FontSizes.cap,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.3,
+                      color: fgStrong,
+                      decoration: TextDecoration.none,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
 

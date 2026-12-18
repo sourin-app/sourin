@@ -28114,7 +28114,7 @@ class _TopBar extends StatelessWidget {
          */
         if (dmInfo != null && onToggleDmInfo != null && dmInfoOpen)
           Positioned(
-            top: 56,
+            top: MediaQuery.paddingOf(context).top + 56,
             right: Sp.x3,
             child: IgnorePointer(
               ignoring: !visible,

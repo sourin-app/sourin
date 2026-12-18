@@ -363,14 +363,14 @@ void main() {
       expect(find.byKey(ValueKey<String>('ambient:${goodFile.path}')), findsOneWidget);
       expect(find.byKey(ValueKey<String>('cover-slot:${goodFile.path}')), findsOneWidget);
 
-      // 验证浅色模式氛围背景 Opacity 提升至 0.44。
+      // 验证浅色模式氛围背景 Opacity 提升至 0.56。
       final backdropFinder = find.byKey(
         const ValueKey<String>('detail-ambient-backdrop'),
       );
       final opacityWidget = tester.widget<Opacity>(
         find.descendant(of: backdropFinder, matching: find.byType(Opacity)).first,
       );
-      expect(opacityWidget.opacity, closeTo(0.44, 0.001));
+      expect(opacityWidget.opacity, closeTo(0.56, 0.001));
     });
   });
 

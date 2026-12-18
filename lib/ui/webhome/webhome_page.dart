@@ -219,7 +219,7 @@ JSON.stringify({
           ),
           // ── 常驻右上角：回原生首页 ──
           Positioned(
-            top: 8,
+            top: MediaQuery.paddingOf(context).top + 8,
             right: 12,
             child: Row(
               mainAxisSize: MainAxisSize.min,

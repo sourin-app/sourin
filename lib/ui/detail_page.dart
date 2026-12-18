@@ -271,7 +271,7 @@ export 'media_session.dart' show PlayRequestData, MediaSession;
 /// ★ 96 的取值理由：信息区（标题 2 行 + 徽章行 + 三个按钮）需要 ≥ 240px
 ///   才不挤；而 `361 − 16 − 240 = 105` ⇒ 96 留了一点余量。
 ///   海报 96×144（2:3）虽小，但**信息区的价值远高于海报**。
-const double kCoverNarrow = 96;
+const double kCoverNarrow = 116;
 
 /// 紧凑档阈值（可用宽 < 300 ⇒ 封面在上、信息在下）
 ///
@@ -3322,7 +3322,7 @@ class _DetailPageState extends State<DetailPage> {
             top: 0,
             left: 0,
             right: 0,
-            height: widget.compactHeader ? 210 : 280,
+            height: widget.compactHeader ? 280 : 340,
             child: _buildAmbientBackdrop(
               context,
               colors: colors,
@@ -3427,7 +3427,7 @@ class _DetailPageState extends State<DetailPage> {
     required String? cover,
   }) {
     final hasCover = cover != null && cover.isNotEmpty;
-    final blurH = widget.compactHeader ? 210.0 : 280.0;
+    final blurH = widget.compactHeader ? 280.0 : 340.0;
 
     return IgnorePointer(
       child: KeyedSubtree(
@@ -3438,7 +3438,7 @@ class _DetailPageState extends State<DetailPage> {
             children: [
               if (hasCover)
                 Opacity(
-                  opacity: isDark ? 0.46 : 0.44,
+                  opacity: isDark ? 0.58 : 0.56,
                   child: ImageFiltered(
                     imageFilter: dart_ui.ImageFilter.blur(
                       sigmaX: 28,
@@ -3498,10 +3498,10 @@ class _DetailPageState extends State<DetailPage> {
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    stops: const [0.0, 0.56, 1.0],
+                      stops: const [0.0, 0.58, 1.0],
                     colors: [
-                      colors.surface.withValues(alpha: isDark ? 0.30 : 0.22),
-                      colors.surface.withValues(alpha: isDark ? 0.72 : 0.62),
+                        colors.surface.withValues(alpha: isDark ? 0.18 : 0.14),
+                        colors.surface.withValues(alpha: isDark ? 0.62 : 0.52),
                       colors.surface,
                     ],
                   ),
@@ -3818,12 +3818,12 @@ class _DetailPageState extends State<DetailPage> {
          */
         if (w < 620) {
           // The short embedded pane must leave room for an episode even after
-          // the resume chip appears. A 64x96 cover keeps the original text size
-          // and all actions while reducing the fixed header's height.
+          // the resume chip appears. A 96x144 cover keeps the original text size
+          // and all actions while preserving cover legibility.
           final coverW = w >= 420
               ? 138.0
               : widget.compactHeader
-                  ? 64.0
+                  ? 96.0
                   : kCoverNarrow;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -4409,8 +4409,8 @@ class _DetailPageState extends State<DetailPage> {
       Padding(
         padding: EdgeInsets.fromLTRB(
           AppMetrics.contentPadding,
-          // ★ embedded（合并页）：标题栏下要留呼吸空间
-          widget.embedded ? Sp.x4 : 0,
+          // ★ embedded（合并页）：避开叠加顶栏并保留呼吸空间
+          widget.embedded ? MediaQuery.paddingOf(context).top + Sp.x4 : 0,
           AppMetrics.contentPadding,
           0,
         ),
@@ -5704,7 +5704,9 @@ class _Info extends StatelessWidget {
             episodeCount > 0 ||
             localCount > 0 ||
             sourceCount > 1 ||
-            providerName != null || panLabel != null)
+            providerName != null ||
+            panLabel != null ||
+            (resume != null && resume!.position > 5))
           Wrap(
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: Sp.x2,
@@ -5750,9 +5752,67 @@ class _Info extends StatelessWidget {
                   brand: true,
                 ),
               if (panLabel != null) SourcePanBadge(label: panLabel),
+              if (resume != null && resume!.position > 5)
+                _buildResumeChip(context, colors),
             ],
           ),
       ],
+    );
+  }
+
+  Widget _buildResumeChip(BuildContext context, ColorScheme colors) {
+    return Container(
+      key: const ValueKey('detail-info-resume'),
+      padding: const EdgeInsets.symmetric(horizontal: Sp.x3, vertical: 5),
+      decoration: BoxDecoration(
+        borderRadius: Radii.rFull,
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          const prefix = '上次看到 ';
+          final style = TextStyle(
+            fontSize: FontSizes.cap,
+            color: colors.onSurfaceVariant,
+          );
+          final em = MediaQuery.textScalerOf(context).scale(FontSizes.cap);
+          final singleLineWidth =
+              14 + Sp.x1 + (prefix.length + resumeRemaining.length + 3) * em;
+          final multiline = constraints.maxWidth < singleLineWidth;
+          final row = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(AppIcons.history, size: 14, color: colors.onSurfaceVariant),
+              const SizedBox(width: Sp.x1),
+              Text(prefix, style: style),
+              Flexible(
+                child: Text(
+                  resumeTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: style.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurface,
+                  ),
+                ),
+              ),
+              if (!multiline) Text(' · $resumeRemaining', style: style),
+            ],
+          );
+          if (!multiline) return row;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              row,
+              Padding(
+                padding: const EdgeInsets.only(left: 14 + Sp.x1),
+                child: Text(resumeRemaining, style: style),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -6012,64 +6072,6 @@ class _Info extends StatelessWidget {
                 onDownloadAll: onDownloadAll,
               ),
             ],
-          ),
-        ],
-
-        // ── 续播提示 ──
-        if (resume != null && resume!.position > 5) ...[
-          const SizedBox(height: Sp.x4),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: Sp.x4, vertical: 7),
-            decoration: BoxDecoration(
-              borderRadius: Radii.rFull,
-              border: Border.all(color: colors.outlineVariant),
-            ),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                const prefix = '上次看到 ';
-                final style = TextStyle(
-                  fontSize: FontSizes.sm,
-                  color: colors.onSurfaceVariant,
-                );
-                final em = MediaQuery.textScalerOf(context).scale(FontSizes.sm);
-                // 单行至少给集名保留三个字的宽度。
-                final singleLineWidth = 15 + Sp.x2 +
-                    (prefix.length + resumeRemaining.length + 6) * em;
-                final multiline = constraints.maxWidth < singleLineWidth;
-                final row = Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(AppIcons.history, size: 15, color: colors.onSurfaceVariant),
-                    const SizedBox(width: Sp.x2),
-                    Text(prefix, style: style),
-                    Flexible(
-                      child: Text(
-                        resumeTitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: style.copyWith(
-                          fontWeight: FontWeight.w600,
-                          color: colors.onSurface,
-                        ),
-                      ),
-                    ),
-                    if (!multiline) Text(' · $resumeRemaining', style: style),
-                  ],
-                );
-                if (!multiline) return row;
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    row,
-                    Padding(
-                      padding: const EdgeInsets.only(left: 15 + Sp.x2),
-                      child: Text(resumeRemaining, style: style),
-                    ),
-                  ],
-                );
-              },
-            ),
           ),
         ],
       ],

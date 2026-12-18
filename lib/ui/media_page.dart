@@ -1702,7 +1702,7 @@ class _MediaPageState extends State<MediaPage> with WindowListener {
     // layout. Use the existing maximum sidebar width to reduce wrapped rows,
     // leaving room for both the resume chip and a complete episode button.
     final compactDetail = !wide ||
-        mq.size.height - AppMetrics.titleBarHeight < 800;
+        mq.size.height - AppMetrics.titleBarHeight < 640;
     final double rawDetailW = (mq.size.width * 0.30).clamp(
       wide && compactDetail
           ? 440.0
@@ -2312,7 +2312,11 @@ class MediaVerticalLayout extends StatelessWidget {
         ),
         Expanded(
           flex: ((size.height - videoH) * 10).round(),
-          child: detailPanel,
+          child: MediaQuery.removePadding(
+            context: context,
+            removeTop: true,
+            child: detailPanel,
+          ),
         ),
       ],
     );

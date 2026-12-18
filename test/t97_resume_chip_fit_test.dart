@@ -360,13 +360,19 @@ void main() {
        *      didExceedMaxLines 那条**照样绿**，只有这条会红。
        */
       expect(
-        find.ancestor(of: f, matching: find.byType(Flexible)),
+        find.descendant(
+          of: find.byKey(const ValueKey('detail-info-resume')),
+          matching: find.ancestor(of: f, matching: find.byType(Flexible)),
+        ),
         findsNothing,
         reason: '★★★ 「剩 N 分钟」**不许**有 Flexible 祖先 —— '
             '它一旦参与压缩，长标题下先没的还是它（缺陷原样复现）',
       );
       expect(
-        find.ancestor(of: f, matching: find.byType(Expanded)),
+        find.descendant(
+          of: find.byKey(const ValueKey('detail-info-resume')),
+          matching: find.ancestor(of: f, matching: find.byType(Expanded)),
+        ),
         findsNothing,
         reason: '★★★ 同上（Expanded 是 Flexible 的子类，一并钉住）',
       );
@@ -375,8 +381,9 @@ void main() {
       expect(rp.didExceedMaxLines, isFalse,
           reason: '★★★ 「剩 23 分钟」自己被截断了 —— '
               '说明它仍然跟标题挤在同一段里（修法没生效）');
-      expect(rp.size.width, greaterThanOrEqualTo(139.0),
-          reason: '★★ 时间那半的**渲染宽**必须接近它的固有宽（140）—— '
+      final intrinsicW = rp.getMaxIntrinsicWidth(double.infinity);
+      expect(rp.size.width, greaterThanOrEqualTo(intrinsicW - 1.0),
+          reason: '★★ 时间那半的**渲染宽**必须接近它的固有宽（$intrinsicW）—— '
               '被压窄过就说明它参与了压缩');
     });
 

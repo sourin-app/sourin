@@ -38,7 +38,7 @@ import 'package:flutter/widgets.dart';
 void installImeFallbackChannel() {
   if (_installed) return;
   _installed = true;
-  final commits = _ImeCommits();
+  final commits = _commits ??= _ImeCommits();
   _channel.setMethodCallHandler((call) async {
     if (call.method != 'commit') return null;
     final text = call.arguments;
@@ -48,7 +48,16 @@ void installImeFallbackChannel() {
   });
 }
 
+@visibleForTesting
+void debugResetImeFallbackForTest() {
+  _channel.setMethodCallHandler(null);
+  _installed = false;
+  _commits?.reset();
+  _commits = null;
+}
+
 bool _installed = false;
+_ImeCommits? _commits;
 const MethodChannel _channel = MethodChannel('sourin/ime');
 
 /// 把 [text] 插进当前焦点所在的 `EditableText`。
@@ -64,44 +73,182 @@ const MethodChannel _channel = MethodChannel('sourin/ime');
 /// ```
 class _ImeCommits {
   EditableTextState? _target;
-  TextEditingValue? _initial;
+  TextEditingController? _controller;
+  String _beforeText = '';
+  String _baseText = '';
+  int _replaceStart = 0;
+  int _replaceEnd = 0;
+  TextRange _initialComposing = TextRange.empty;
   String _pending = '';
+  int _epoch = 0;
+
+  void reset() {
+    _epoch++;
+    _target = null;
+    _controller = null;
+    _beforeText = '';
+    _baseText = '';
+    _replaceStart = 0;
+    _replaceEnd = 0;
+    _initialComposing = TextRange.empty;
+    _pending = '';
+  }
 
   void enqueue(String text) {
     final target = _focusedEditable();
     if (target == null) return;
     final controller = target.widget.controller;
-    final before = controller.value;
-    if (before.composing.isValid && !before.composing.isCollapsed) return;
-    if (_target == target && _initial == before) {
+    if (_target == target && _controller == controller && _pending.isNotEmpty) {
       _pending += text;
       return;
     }
+
+    final before = target.currentTextEditingValue;
+    final hasComposing = before.composing.isValid && !before.composing.isCollapsed;
+    final beforeLen = before.text.length;
+    final int replaceStart;
+    final int replaceEnd;
+    final String baseText;
+    final TextRange initialComposing;
+
+    if (hasComposing) {
+      final compStart = before.composing.start.clamp(0, beforeLen);
+      final compEnd = before.composing.end.clamp(compStart, beforeLen);
+      replaceStart = compStart;
+      replaceEnd = compStart;
+      baseText = before.text.replaceRange(compStart, compEnd, '');
+      initialComposing = TextRange(start: compStart, end: compEnd);
+    } else {
+      final sel = before.selection;
+      final rawStart = sel.isValid ? sel.start : beforeLen;
+      final rawEnd = sel.isValid ? sel.end : beforeLen;
+      final s = rawStart.clamp(0, beforeLen);
+      final e = rawEnd.clamp(0, beforeLen);
+      replaceStart = s <= e ? s : e;
+      replaceEnd = s <= e ? e : s;
+      baseText = before.text;
+      initialComposing = TextRange.empty;
+    }
+
+    final epoch = ++_epoch;
     _target = target;
-    _initial = before;
+    _controller = controller;
+    _beforeText = before.text;
+    _baseText = baseText;
+    _replaceStart = replaceStart;
+    _replaceEnd = replaceEnd;
+    _initialComposing = initialComposing;
     _pending = text;
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_target != target || _initial != before) return;
+      if (_epoch != epoch || _target != target) return;
       final commit = _pending;
+      final beforeText = _beforeText;
+      final baseText = _baseText;
+      final replaceStart = _replaceStart;
+      final replaceEnd = _replaceEnd;
+      final initialComposing = _initialComposing;
       _target = null;
-      _initial = null;
+      _controller = null;
+      _beforeText = '';
+      _baseText = '';
+      _replaceStart = 0;
+      _replaceEnd = 0;
+      _initialComposing = TextRange.empty;
       _pending = '';
-      if (!target.mounted ||
+
+      if (commit.isEmpty ||
+          !target.mounted ||
           target.widget.controller != controller ||
           target != _focusedEditable()) {
         return;
       }
-      // 原生引擎若已提交，保留它写入的值，避免再次插入。
-      if (controller.text != before.text) return;
+
+      final current = target.currentTextEditingValue;
+      // 下一帧仍存在展开态 composing 说明原生引擎正接管新一轮合成，跳过兜底。
+      if (current.composing.isValid && !current.composing.isCollapsed) {
+        return;
+      }
+
+      final expectedText = baseText.replaceRange(replaceStart, replaceEnd, commit);
+      if (_nativeEngineAlreadyCommitted(
+        currentText: current.text,
+        beforeText: beforeText,
+        baseText: baseText,
+        expectedText: expectedText,
+        commit: commit,
+      )) {
+        return;
+      }
+
+      // 引擎在提交瞬间把原有文本清成空串或截短时，恢复基线文本再插入 commit。
+      if (baseText.isNotEmpty && current.text.length < baseText.length) {
+        _applyCommittedValue(
+          target,
+          text: expectedText,
+          caretOffset: replaceStart + commit.length,
+        );
+        return;
+      }
+
+      // 引擎仅收起 composing 却残留原拼音文本时，直接按预期结果替换拼音区间。
+      if (initialComposing.isValid &&
+          !initialComposing.isCollapsed &&
+          current.text == beforeText) {
+        _applyCommittedValue(
+          target,
+          text: expectedText,
+          caretOffset: replaceStart + commit.length,
+        );
+        return;
+      }
+
       _insertNow(commit, target);
     });
     SchedulerBinding.instance.ensureVisualUpdate();
+  }
+
+  static bool _nativeEngineAlreadyCommitted({
+    required String currentText,
+    required String beforeText,
+    required String baseText,
+    required String expectedText,
+    required String commit,
+  }) {
+    if (currentText == expectedText) return true;
+    if (currentText == beforeText || currentText == baseText) return false;
+    final minBaseLen = baseText.length;
+    return currentText.length >= minBaseLen + commit.length &&
+        currentText.contains(commit);
   }
 }
 
 /// 同步插入（测试与"下一帧插入"共用同一份实现）。
 @visibleForTesting
 bool insertIntoFocusedEditableNow(String text) => _insertNow(text, _focusedEditable());
+
+/// 推到下一帧插入当前焦点输入框（供测试及内部调用）。
+@visibleForTesting
+void insertIntoFocusedEditable(String text) {
+  if (text.isEmpty) return;
+  (_commits ??= _ImeCommits()).enqueue(text);
+}
+
+void _applyCommittedValue(
+  EditableTextState state, {
+  required String text,
+  required int caretOffset,
+}) {
+  state.userUpdateTextEditingValue(
+    TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: caretOffset),
+      // 合成区间必须清空：这段字已经"提交"了，不是还在拼的预览
+      composing: TextRange.empty,
+    ),
+    SelectionChangedCause.keyboard,
+  );
+}
 
 bool _insertNow(String text, EditableTextState? state) {
   if (text.isEmpty || state == null) return false;
@@ -117,18 +264,15 @@ bool _insertNow(String text, EditableTextState? state) {
     return false;
   }
   final sel = value.selection;
-  final start = sel.isValid ? sel.start : value.text.length;
-  final end = sel.isValid ? sel.end : value.text.length;
+  final textLen = value.text.length;
+  final rawStart = sel.isValid ? sel.start : textLen;
+  final rawEnd = sel.isValid ? sel.end : textLen;
+  final s = rawStart.clamp(0, textLen);
+  final e = rawEnd.clamp(0, textLen);
+  final start = s <= e ? s : e;
+  final end = s <= e ? e : s;
   final next = value.text.replaceRange(start, end, text);
-  state.userUpdateTextEditingValue(
-    TextEditingValue(
-      text: next,
-      selection: TextSelection.collapsed(offset: start + text.length),
-      // 合成区间必须清空：这段字已经"提交"了，不是还在拼的预览
-      composing: TextRange.empty,
-    ),
-    SelectionChangedCause.keyboard,
-  );
+  _applyCommittedValue(state, text: next, caretOffset: start + text.length);
   return true;
 }
 

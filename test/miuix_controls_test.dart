@@ -883,4 +883,72 @@ void main() {
     expect(commits, 0);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'MiuixPressable wrapping TextField yields Enter/NumpadEnter/Space to EditableText while keeping own activation',
+    (tester) async {
+      var cardActivations = 0;
+      final cardFocus = FocusNode();
+      final fieldFocus = FocusNode();
+      final controller = TextEditingController();
+      addTearDown(cardFocus.dispose);
+      addTearDown(fieldFocus.dispose);
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        host(
+          miuix.MiuixPressable(
+            focusNode: cardFocus,
+            onPressed: () => cardActivations++,
+            child: ui.TextField(
+              controller: controller,
+              focusNode: fieldFocus,
+            ),
+          ),
+        ),
+      );
+
+      // 外层 MiuixPressable 自身获焦时，Enter/NumpadEnter/Space 仍正常触发 onPressed
+      cardFocus.requestFocus();
+      await tester.pump();
+      expect(cardFocus.hasPrimaryFocus, isTrue);
+      for (final key in const [
+        LogicalKeyboardKey.enter,
+        LogicalKeyboardKey.numpadEnter,
+        LogicalKeyboardKey.space,
+      ]) {
+        await tester.sendKeyEvent(key);
+        await tester.pump();
+      }
+      expect(cardActivations, 3);
+
+      // 后代 EditableText 获焦时，MiuixPressable 不触发 onPressed 且不消费按键
+      fieldFocus.requestFocus();
+      await tester.pump();
+      expect(fieldFocus.hasPrimaryFocus, isTrue);
+      for (final (logical, physical) in const [
+        (LogicalKeyboardKey.enter, PhysicalKeyboardKey.enter),
+        (LogicalKeyboardKey.numpadEnter, PhysicalKeyboardKey.numpadEnter),
+        (LogicalKeyboardKey.space, PhysicalKeyboardKey.space),
+      ]) {
+        final handled = HardwareKeyboard.instance.handleKeyEvent(
+          KeyDownEvent(
+            physicalKey: physical,
+            logicalKey: logical,
+            timeStamp: Duration.zero,
+          ),
+        );
+        expect(handled, isFalse, reason: '$logical 不应被外层 MiuixPressable 吞掉');
+        HardwareKeyboard.instance.handleKeyEvent(
+          KeyUpEvent(
+            physicalKey: physical,
+            logicalKey: logical,
+            timeStamp: const Duration(milliseconds: 10),
+          ),
+        );
+      }
+      expect(cardActivations, 3);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

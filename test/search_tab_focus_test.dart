@@ -1,6 +1,9 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/device.dart';
+import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/design/icons/app_icons.dart';
 import 'package:sourin_spike/shell.dart';
@@ -15,6 +18,9 @@ void main() {
   tearDown(() {
     Device.overrideKind(null);
     UiPrefs.debugResetForTest();
+    SourinCore.debugCallAsyncTransport = null;
+    SearchPageState.debugAggChannelNamesFetcher = null;
+    SearchPageState.debugSearchStreamRunner = null;
   });
 
   for (final device in [DeviceKind.desktop, DeviceKind.touchOnly]) {
@@ -74,4 +80,108 @@ void main() {
       await t.pump(const Duration(seconds: 5));
     });
   }
+
+  testWidgets('搜索框聚焦后不吞 Enter/NumpadEnter/Space，点放大镜不失焦且回车可触发搜索', (t) async {
+    Device.overrideKind(DeviceKind.desktop);
+    await t.binding.setSurfaceSize(const Size(1280, 820));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    SourinCore.debugCallAsyncTransport = (cmd, args) async {
+      if (cmd == 'list_providers') {
+        return [
+          {
+            'id': 'isolated-search',
+            'name': '隔离搜索源',
+            'kind': 'js',
+            'enabled': true,
+            'capabilities': {'search': true},
+          },
+        ];
+      }
+      throw StateError('Unexpected command $cmd');
+    };
+    SearchPageState.debugAggChannelNamesFetcher = () async => {};
+    final queries = <String>[];
+    SearchPageState.debugSearchStreamRunner = (keyword, onEvent) async {
+      queries.add(keyword);
+    };
+
+    final theme = AppTheme.themeFor(Brightness.light);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        builder: (context, child) => AppThemeHost(data: theme, child: child!),
+        home: const Scaffold(body: SearchPage()),
+      ),
+    );
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 100));
+
+    final page = find.byType(SearchPage);
+    final field = find.descendant(of: page, matching: find.byType(EditableText));
+    final searchIcon = find
+        .descendant(of: page, matching: find.byIcon(AppIcons.search))
+        .first;
+    final node = t.widget<EditableText>(field).focusNode;
+
+    // 搜索框外层不再包裹 MiuixPressable
+    expect(
+      find.ancestor(of: field, matching: find.byType(miuix.MiuixPressable)),
+      findsNothing,
+    );
+
+    // 未聚焦时点击放大镜可聚焦
+    expect(node.hasPrimaryFocus, isFalse);
+    await t.tap(searchIcon);
+    await t.pump();
+    expect(node.hasPrimaryFocus, isTrue);
+
+    // 已聚焦状态下再次点击放大镜，不触发 onTapOutside 失焦
+    var lostFocusCount = 0;
+    void trackFocus() {
+      if (!node.hasFocus) lostFocusCount++;
+    }
+
+    node.addListener(trackFocus);
+    addTearDown(() => node.removeListener(trackFocus));
+    await t.tap(searchIcon);
+    await t.pump();
+    expect(node.hasPrimaryFocus, isTrue);
+    expect(lostFocusCount, 0);
+
+    // 真实 KeyDownEvent 下，FocusManager 不得消费 Enter / NumpadEnter / Space
+    final keys = <(LogicalKeyboardKey, PhysicalKeyboardKey)>[
+      (LogicalKeyboardKey.enter, PhysicalKeyboardKey.enter),
+      (LogicalKeyboardKey.numpadEnter, PhysicalKeyboardKey.numpadEnter),
+      (LogicalKeyboardKey.space, PhysicalKeyboardKey.space),
+    ];
+    for (final (logical, physical) in keys) {
+      final handled = HardwareKeyboard.instance.handleKeyEvent(
+        KeyDownEvent(
+          physicalKey: physical,
+          logicalKey: logical,
+          timeStamp: Duration.zero,
+        ),
+      );
+      expect(handled, isFalse, reason: '输入框聚焦时 $logical 不应被 FocusManager 拦截');
+      HardwareKeyboard.instance.handleKeyEvent(
+        KeyUpEvent(
+          physicalKey: physical,
+          logicalKey: logical,
+          timeStamp: const Duration(milliseconds: 10),
+        ),
+      );
+    }
+
+    // 输入关键词后平台动作 TextInputAction.search 稳定触发搜索
+    await t.enterText(field, '三体');
+    await t.pump();
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 100));
+    expect(queries, ['三体']);
+
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.pump();
+  });
 }

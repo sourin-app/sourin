@@ -1571,83 +1571,89 @@ class SearchPageState extends State<SearchPage> {
                       background: colors.surface,
                       child: Padding(
                         padding: Layout.contentInsetOf(context),
-                        child: miuix.MiuixCard(
-                          key: _searchBoxKey,
-                          onPressed: focusInput,
-                          cornerRadius: Radii.lg,
-                          colors: miuix.MiuixCardColors(
-                            color: miuixColors.surface,
-                            contentColor: miuixColors.onSurface,
-                          ),
-                          insideMargin: const EdgeInsets.symmetric(
-                            horizontal: Sp.x3,
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                AppIcons.search,
-                                size: 18,
-                                color: colors.onSurfaceVariant,
+                        child: TextFieldTapRegion(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            excludeFromSemantics: true,
+                            onTap: focusInput,
+                            child: miuix.MiuixCard(
+                              key: _searchBoxKey,
+                              cornerRadius: Radii.lg,
+                              colors: miuix.MiuixCardColors(
+                                color: miuixColors.surface,
+                                contentColor: miuixColors.onSurface,
                               ),
-                              const SizedBox(width: Sp.x2),
-                              Expanded(
-                                child: ui.TextField(
-                                  controller: _controller,
-                                  semanticLabel: '搜索关键词',
-                                  focusNode: _focusNode,
-                                  cursorColor: colors.primary,
-                                  textInputAction: TextInputAction.search,
-                                  onSubmitted: (_) => _doSearch(),
-                                  onChanged: (_) => _onSearchChanged(),
-                                  decoration: InputDecoration(
-                                    isDense: true,
-                                    hintText: '输入片名、剧名或关键词…',
-                                    border: InputBorder.none,
-                                    focusedBorder: InputBorder.none,
-                                    fillColor: miuixColors.surface,
-                                  ),
-                                  style: const TextStyle(
-                                    fontSize: FontSizes.base,
-                                  ),
-                                ),
+                              insideMargin: const EdgeInsets.symmetric(
+                                horizontal: Sp.x3,
                               ),
-                              if (_controller.text.isNotEmpty)
-                                ui.IconButton(
-                                  onPressed: _clear,
-                                  icon: const Icon(AppIcons.close, size: 16),
-                                  tooltip: '清空',
-                                ),
-                              const SizedBox(width: Sp.x1),
-                              SizedBox(
-                                width:
-                                    MediaQuery.textScalerOf(context)
-                                        .scale(FontSizes.base) *
-                                    5,
-                                height: barHeight - 10,
-                                child: ui.FilledButton(
-                                  style: ui.FilledButton.styleFrom(
-                                    padding: EdgeInsets.zero,
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    AppIcons.search,
+                                    size: 18,
+                                    color: colors.onSurfaceVariant,
                                   ),
-                                  onPressed:
-                                      (_searching ||
-                                          _providerLoading ||
-                                          _providerLoadFailed ||
-                                          _totalProviders == 0 ||
-                                          _controller.text.trim().isEmpty)
-                                      ? null
-                                      : _doSearch,
-                                  child: Center(
-                                    child: Text(
-                                      _searching ? '搜索中…' : '搜索',
-                                      semanticsLabel:
-                                          _searching ? '正在搜索' : '开始搜索',
-                                      textAlign: TextAlign.center,
-                                      maxLines: 1,
+                                  const SizedBox(width: Sp.x2),
+                                  Expanded(
+                                    child: ui.TextField(
+                                      controller: _controller,
+                                      semanticLabel: '搜索关键词',
+                                      focusNode: _focusNode,
+                                      cursorColor: colors.primary,
+                                      textInputAction: TextInputAction.search,
+                                      onSubmitted: (_) => _doSearch(),
+                                      onChanged: (_) => _onSearchChanged(),
+                                      decoration: InputDecoration(
+                                        isDense: true,
+                                        hintText: '输入片名、剧名或关键词…',
+                                        border: InputBorder.none,
+                                        focusedBorder: InputBorder.none,
+                                        fillColor: miuixColors.surface,
+                                      ),
+                                      style: const TextStyle(
+                                        fontSize: FontSizes.base,
+                                      ),
                                     ),
                                   ),
-                                ),
+                                  if (_controller.text.isNotEmpty)
+                                    ui.IconButton(
+                                      onPressed: _clear,
+                                      icon: const Icon(AppIcons.close, size: 16),
+                                      tooltip: '清空',
+                                    ),
+                                  const SizedBox(width: Sp.x1),
+                                  SizedBox(
+                                    width:
+                                        MediaQuery.textScalerOf(context)
+                                            .scale(FontSizes.base) *
+                                        5,
+                                    height: barHeight - 10,
+                                    child: ui.FilledButton(
+                                      style: ui.FilledButton.styleFrom(
+                                        padding: EdgeInsets.zero,
+                                      ),
+                                      onPressed:
+                                          (_searching ||
+                                              _providerLoading ||
+                                              _providerLoadFailed ||
+                                              _totalProviders == 0 ||
+                                              _controller.text.trim().isEmpty)
+                                          ? null
+                                          : _doSearch,
+                                      child: Center(
+                                        child: Text(
+                                          _searching ? '搜索中…' : '搜索',
+                                          semanticsLabel:
+                                              _searching ? '正在搜索' : '开始搜索',
+                                          textAlign: TextAlign.center,
+                                          maxLines: 1,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ],
+                            ),
                           ),
                         ),
                       ),

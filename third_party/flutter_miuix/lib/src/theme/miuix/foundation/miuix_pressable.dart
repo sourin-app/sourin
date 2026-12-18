@@ -122,6 +122,7 @@ class _MiuixPressableState extends State<MiuixPressable>
   bool _isPressed = false;
   bool _isHovered = false;
   bool _isFocused = false;
+  FocusNode? _internalFocusNode;
 
   // 遮罩 alpha 的 spring 动画。
   late final AnimationController _overlayController;
@@ -143,6 +144,9 @@ class _MiuixPressableState extends State<MiuixPressable>
   double _tiltYTarget = 0.0;
   Alignment _tiltOrigin = Alignment.center;
 
+  FocusNode get _effectiveFocusNode =>
+      widget.focusNode ?? (_internalFocusNode ??= FocusNode());
+
   @override
   void initState() {
     super.initState();
@@ -151,6 +155,7 @@ class _MiuixPressableState extends State<MiuixPressable>
 
   @override
   void dispose() {
+    _internalFocusNode?.dispose();
     _overlayController.dispose();
     _sink?.dispose();
     _tiltX?.dispose();
@@ -171,6 +176,10 @@ class _MiuixPressableState extends State<MiuixPressable>
   @override
   void didUpdateWidget(MiuixPressable oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.focusNode != null && _internalFocusNode != null) {
+      _internalFocusNode!.dispose();
+      _internalFocusNode = null;
+    }
     if (oldWidget.heldDown != widget.heldDown) {
       // heldDown 变化时按对应方向重放遮罩与反馈动画。
       _animateOverlay(
@@ -376,7 +385,7 @@ class _MiuixPressableState extends State<MiuixPressable>
         child: FocusableActionDetector(
           enabled: enabled,
           autofocus: widget.autofocus,
-          focusNode: widget.focusNode,
+          focusNode: _effectiveFocusNode,
           onShowFocusHighlight: enabled ? _setFocused : null,
           shortcuts: const <ShortcutActivator, Intent>{
             SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
@@ -384,11 +393,10 @@ class _MiuixPressableState extends State<MiuixPressable>
             SingleActivator(LogicalKeyboardKey.numpadEnter): ActivateIntent(),
           },
           actions: <Type, Action<Intent>>{
-            ActivateIntent: CallbackAction<ActivateIntent>(
-              onInvoke: (_) {
-                handleActivate();
-                return null;
-              },
+            ActivateIntent: _MiuixPressableActivateAction(
+              ownerFocusNode: _effectiveFocusNode,
+              isActive: () => enabled,
+              onActivate: handleActivate,
             ),
           },
           child: content,
@@ -403,6 +411,42 @@ class _MiuixPressableState extends State<MiuixPressable>
       onTap: enabled ? handleActivate : null,
       child: content,
     );
+  }
+}
+
+/// 当主焦点位于后代 [EditableText] 内时让位，防止外层 [MiuixPressable] /
+/// [MiuixCard] 吞掉输入框的 Enter / NumpadEnter / Space 按键。
+class _MiuixPressableActivateAction extends Action<ActivateIntent> {
+  _MiuixPressableActivateAction({
+    required this.ownerFocusNode,
+    required this.isActive,
+    required this.onActivate,
+  });
+
+  final FocusNode ownerFocusNode;
+  final bool Function() isActive;
+  final VoidCallback onActivate;
+
+  bool _isPrimaryFocusInDescendantEditable() {
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary == null || identical(primary, ownerFocusNode)) return false;
+    final ctx = primary.context;
+    if (ctx == null || !ctx.mounted) return false;
+    final editable = ctx.findAncestorStateOfType<EditableTextState>();
+    return editable != null && identical(editable.widget.focusNode, primary);
+  }
+
+  @override
+  bool isEnabled(ActivateIntent intent) =>
+      isActive() && !_isPrimaryFocusInDescendantEditable();
+
+  @override
+  bool consumesKey(ActivateIntent intent) => isEnabled(intent);
+
+  @override
+  Object? invoke(ActivateIntent intent) {
+    onActivate();
+    return null;
   }
 }
 

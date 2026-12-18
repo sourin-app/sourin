@@ -25,6 +25,8 @@ Widget _host(TextEditingController c, FocusNode f) => MaterialApp(
     );
 
 void main() {
+  tearDown(debugResetImeFallbackForTest);
+
   Future<void> commit(WidgetTester t, String text) async {
     await t.binding.defaultBinaryMessenger.handlePlatformMessage(
       'sourin/ime',
@@ -157,5 +159,148 @@ void main() {
     expect(insertIntoFocusedEditableNow(''), isFalse);
     await t.pump();
     expect(c.text, 'keep', reason: '★★ 空串会清空用户已经打好的字 —— 必须直接丢');
+  });
+
+  testWidgets('⑤ 已有文本时收到 commit 且引擎发空更新：保留原文本并正确插入中文', (t) async {
+    installImeFallbackChannel();
+    final c = TextEditingController(text: 'abc');
+    final f = FocusNode();
+    addTearDown(c.dispose);
+    addTearDown(f.dispose);
+    await t.pumpWidget(_host(c, f));
+    await t.pumpAndSettle();
+    c.selection = const TextSelection.collapsed(offset: 3);
+
+    await commit(t, '你好');
+    // 模拟 Windows 引擎在 WM_IME_COMPOSITION 发出 len=0 空更新把框清空
+    t.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '',
+        selection: TextSelection.collapsed(offset: 0),
+        composing: TextRange.empty,
+      ),
+    );
+    await t.pump();
+
+    expect(c.text, 'abc你好');
+    expect(c.selection, const TextSelection.collapsed(offset: 5));
+    expect(c.value.composing, TextRange.empty);
+  });
+
+  testWidgets('⑥ enqueue 时刻 composing 展开且引擎结束合成未写汉字：下一帧替换为中文', (t) async {
+    installImeFallbackChannel();
+    final c = TextEditingController(text: '前nihao后');
+    final f = FocusNode();
+    addTearDown(c.dispose);
+    addTearDown(f.dispose);
+    await t.pumpWidget(_host(c, f));
+    await t.pumpAndSettle();
+
+    // 情况 A：引擎收到 WM_IME_ENDCOMPOSITION 后仅清除拼音区间回到基线文本
+    t.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '前nihao后',
+        selection: TextSelection.collapsed(offset: 6),
+        composing: TextRange(start: 1, end: 6),
+      ),
+    );
+    await commit(t, '你好');
+    t.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '前后',
+        selection: TextSelection.collapsed(offset: 1),
+        composing: TextRange.empty,
+      ),
+    );
+    await t.pump();
+
+    expect(c.text, '前你好后');
+    expect(c.selection, const TextSelection.collapsed(offset: 3));
+    expect(c.value.composing, TextRange.empty);
+
+    // 情况 B：引擎仅收起 composing 却残留拼音文本
+    t.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'nihao',
+        selection: TextSelection.collapsed(offset: 5),
+        composing: TextRange(start: 0, end: 5),
+      ),
+    );
+    await commit(t, '你好');
+    t.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'nihao',
+        selection: TextSelection.collapsed(offset: 5),
+        composing: TextRange.empty,
+      ),
+    );
+    await t.pump();
+
+    expect(c.text, '你好');
+    expect(c.selection, const TextSelection.collapsed(offset: 2));
+    expect(c.value.composing, TextRange.empty);
+  });
+
+  testWidgets('⑦ 同帧连续两次 commit 期间 selection/composing 变化：合并提交不丢字', (t) async {
+    installImeFallbackChannel();
+    final c = TextEditingController();
+    final f = FocusNode();
+    addTearDown(c.dispose);
+    addTearDown(f.dispose);
+    await t.pumpWidget(_host(c, f));
+    await t.pumpAndSettle();
+
+    t.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'ni',
+        selection: TextSelection.collapsed(offset: 2),
+        composing: TextRange(start: 0, end: 2),
+      ),
+    );
+    await commit(t, '你');
+    // 两次 commit 之间引擎改变 selection 与 composing
+    t.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '',
+        selection: TextSelection.collapsed(offset: 0),
+        composing: TextRange.empty,
+      ),
+    );
+    await commit(t, '好');
+    await t.pump();
+
+    expect(c.text, '你好');
+    expect(c.selection, const TextSelection.collapsed(offset: 2));
+    expect(c.value.composing, TextRange.empty);
+  });
+
+  testWidgets('⑧ 原生引擎已正常提交中文时不重复双插', (t) async {
+    installImeFallbackChannel();
+    final c = TextEditingController(text: '搜索');
+    final f = FocusNode();
+    addTearDown(c.dispose);
+    addTearDown(f.dispose);
+    await t.pumpWidget(_host(c, f));
+    await t.pumpAndSettle();
+
+    t.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '搜索santi',
+        selection: TextSelection.collapsed(offset: 7),
+        composing: TextRange(start: 2, end: 7),
+      ),
+    );
+    await commit(t, '三体');
+    t.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '搜索三体',
+        selection: TextSelection.collapsed(offset: 4),
+        composing: TextRange.empty,
+      ),
+    );
+    await t.pump();
+
+    expect(c.text, '搜索三体');
+    expect(c.selection, const TextSelection.collapsed(offset: 4));
   });
 }

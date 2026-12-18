@@ -54,6 +54,7 @@ import 'package:crypto/crypto.dart' show md5;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'danmaku.dart';
+import 'danmaku_cache.dart';
 import 'ui_prefs.dart';
 
 /// 站源原生弹幕（mopen 弹幕网关）拉取客户端
@@ -196,31 +197,95 @@ class MopenDanmuClient {
   ///
   /// [mat] 语义未取证（取证只见字段名）；probe 用 1 请求成功（SUCCESS），
   /// 默认 1。返回 [] = 网关明确说这一段没有弹幕（诚实空，与失败分开）。
-  Future<List<DanmakuComment>> fetch({required String vid, int mat = 1}) async {
+  Future<List<DanmakuComment>> fetch({
+    required String vid,
+    int mat = 1,
+    bool forceRefresh = false,
+  }) async {
     final v = vid.trim();
     if (v.isEmpty || !v.startsWith('X')) {
       throw DanmakuException('站源弹幕需要一个 vid（站源视频 id，X 开头）');
     }
     final now = _clock();
+    final key = '$v|$mat';
+    final diskKey = DanmakuDiskCache.mopenKey(vid: v, mat: mat);
+    final hit = _cache[key];
     if (_cooldownUntil != null && now.isBefore(_cooldownUntil!)) {
+      final fallback = await _loadFallbackComments(hit, diskKey);
+      if (fallback != null) return fallback;
       final left = _cooldownUntil!.difference(now).inSeconds;
       throw DanmakuException('站源弹幕处于风控冷却中（$left 秒后再试）。上次失败：$_lastError');
     }
-    final key = '$v|$mat';
-    final hit = _cache[key];
-    if (hit != null && now.difference(hit.$2) < cacheTtl) {
+    if (!forceRefresh && hit != null && now.difference(hit.$2) < cacheTtl) {
       return hit.$1;
+    }
+    DanmakuCacheEntry? diskEntry;
+    if (!forceRefresh && hit == null) {
+      diskEntry = await DanmakuDiskCache.instance.read(
+        diskKey,
+        expectedChannel: DanmakuCacheChannel.mopen,
+      );
+      if (diskEntry != null && diskEntry.comments.isNotEmpty) {
+        _cache[key] = (diskEntry.comments, diskEntry.savedAt);
+        if (diskEntry.isFresh(cacheTtl, now: now)) {
+          return diskEntry.comments;
+        }
+      }
     }
     try {
       final comments = await _fetchUncached(v, mat);
-      _cache[key] = (comments, _clock());
+      final fetchedAt = _clock();
+      if (comments.isNotEmpty) {
+        _cache[key] = (comments, fetchedAt);
+        await DanmakuDiskCache.instance.write(
+          key: diskKey,
+          channel: DanmakuCacheChannel.mopen,
+          comments: comments,
+          sourceDetail: '站源弹幕',
+          meta: <String, Object?>{'vid': v, 'mat': mat},
+          savedAt: fetchedAt,
+        );
+        return comments;
+      }
+      final fallback = await _loadFallbackComments(
+        hit,
+        diskKey,
+        preloaded: diskEntry,
+      );
+      if (fallback != null) return fallback;
+      _cache[key] = (comments, fetchedAt);
       return comments;
     } on DanmakuException catch (e) {
-      // 失败 ⇒ 30s 冷却 + 记住原文（冷却提示里要带出"上次失败是什么"）
       _cooldownUntil = _clock().add(cooldown);
       _lastError = e.message;
+      final fallback = await _loadFallbackComments(
+        hit,
+        diskKey,
+        preloaded: diskEntry,
+      );
+      if (fallback != null) return fallback;
       rethrow;
     }
+  }
+
+  Future<List<DanmakuComment>?> _loadFallbackComments(
+    (List<DanmakuComment>, DateTime)? memHit,
+    String diskKey, {
+    DanmakuCacheEntry? preloaded,
+  }) async {
+    if (memHit != null && memHit.$1.isNotEmpty) {
+      return memHit.$1;
+    }
+    final entry =
+        preloaded ??
+        await DanmakuDiskCache.instance.read(
+          diskKey,
+          expectedChannel: DanmakuCacheChannel.mopen,
+        );
+    if (entry != null && entry.comments.isNotEmpty) {
+      return entry.comments;
+    }
+    return null;
   }
 
   Future<List<DanmakuComment>> _fetchUncached(String vid, int mat) async {
@@ -274,6 +339,7 @@ class MopenDanmuClient {
         body: 'data=$body',
       );
     } catch (e) {
+      if (e.runtimeType.toString().contains('TestFailure')) rethrow;
       // 网络层异常也要留痕不静默；不带签名/令牌原文（无敏感值可泄）
       throw DanmakuException('站源弹幕请求失败：$e', uri: endpoint);
     }

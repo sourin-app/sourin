@@ -41,6 +41,7 @@
 import 'dart:async';
 
 import '../danmaku.dart';
+import '../danmaku_cache.dart';
 import '../ui_prefs.dart';
 import 'bili_api.dart';
 import 'bili_bind.dart';
@@ -146,13 +147,33 @@ class BiliDanmakuStore {
   }
 
   /// 把一批弹幕塞进缓存（直接替换）。
-  static void put(int cid, List<DanmakuComment> comments) {
-    final e = _CacheEntry(List<DanmakuComment>.of(comments), DateTime.now());
+  static void put(
+    int cid,
+    List<DanmakuComment> comments, {
+    DateTime? fetchedAt,
+  }) {
+    if (comments.isEmpty) return;
+    final e = _CacheEntry(
+      List<DanmakuComment>.of(comments),
+      fetchedAt ?? DateTime.now(),
+    );
     for (final c in comments) {
       e.byId[c.cid] = c;
     }
     _cache[cid] = e;
     _evictIfNeeded();
+  }
+
+  static Future<_CacheEntry?> _loadOrHydrate(int cid) async {
+    final mem = _cache[cid];
+    if (mem != null) return mem;
+    final disk = await DanmakuDiskCache.instance.read(
+      DanmakuDiskCache.biliCidKey(cid),
+      expectedChannel: DanmakuCacheChannel.bili,
+    );
+    if (disk == null || disk.comments.isEmpty) return null;
+    put(cid, disk.comments, fetchedAt: disk.savedAt);
+    return _cache[cid];
   }
 
   /// 已有的 id 集合（增量比对用）。
@@ -189,7 +210,7 @@ Future<BiliUpdateResult> updateDanmaku({
   bool force = false,
   int intervalMinutes = defaultIntervalMinutes,
 }) async {
-  final cached = BiliDanmakuStore._cache[cid];
+  final cached = await BiliDanmakuStore._loadOrHydrate(cid);
 
   if (!force &&
       cached != null &&
@@ -210,22 +231,57 @@ Future<BiliUpdateResult> updateDanmaku({
     fresh = await api.danmaku(cid);
   } catch (e) {
     final old = cached;
+    final hasOld = old != null && old.comments.isNotEmpty;
     return BiliUpdateResult(
       cid: cid,
-      total: old == null ? 0 : old.comments.length,
+      total: hasOld ? old.comments.length : 0,
       added: 0,
       removed: 0,
-      fromCache: old != null,
+      fromCache: hasOld,
       changed: false,
-      comments: old == null
-          ? const <DanmakuComment>[]
-          : List<DanmakuComment>.unmodifiable(old.comments),
+      comments: hasOld
+          ? List<DanmakuComment>.unmodifiable(old.comments)
+          : const <DanmakuComment>[],
       error: e.toString(),
     );
   }
 
+  if (fresh.isEmpty) {
+    if (cached != null && cached.comments.isNotEmpty) {
+      return BiliUpdateResult(
+        cid: cid,
+        total: cached.comments.length,
+        added: 0,
+        removed: 0,
+        fromCache: true,
+        changed: false,
+        comments: List<DanmakuComment>.unmodifiable(cached.comments),
+      );
+    }
+    return BiliUpdateResult(
+      cid: cid,
+      total: 0,
+      added: 0,
+      removed: 0,
+      fromCache: false,
+      changed: false,
+      comments: const <DanmakuComment>[],
+    );
+  }
+
+  final savedAt = DateTime.now();
   if (cached == null) {
-    BiliDanmakuStore.put(cid, fresh);
+    BiliDanmakuStore.put(cid, fresh, fetchedAt: savedAt);
+    unawaited(
+      DanmakuDiskCache.instance.write(
+        key: DanmakuDiskCache.biliCidKey(cid),
+        channel: DanmakuCacheChannel.bili,
+        comments: fresh,
+        sourceDetail: '外部视频站',
+        meta: <String, Object?>{'cid': cid},
+        savedAt: savedAt,
+      ),
+    );
     return BiliUpdateResult(
       cid: cid,
       total: fresh.length,
@@ -253,7 +309,17 @@ Future<BiliUpdateResult> updateDanmaku({
     if (!newIds.contains(id)) removed++;
   }
 
-  BiliDanmakuStore.put(cid, fresh);
+  BiliDanmakuStore.put(cid, fresh, fetchedAt: savedAt);
+  unawaited(
+    DanmakuDiskCache.instance.write(
+      key: DanmakuDiskCache.biliCidKey(cid),
+      channel: DanmakuCacheChannel.bili,
+      comments: fresh,
+      sourceDetail: '外部视频站',
+      meta: <String, Object?>{'cid': cid},
+      savedAt: savedAt,
+    ),
+  );
 
   return BiliUpdateResult(
     cid: cid,

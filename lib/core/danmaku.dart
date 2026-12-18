@@ -1965,6 +1965,8 @@ class DanmakuFetchResult {
     this.match,
     this.matchedBy = '',
     this.matchMode = '',
+    this.fromCache = false,
+    this.cachedAt,
   });
 
   final List<DanmakuComment> comments;
@@ -1976,6 +1978,10 @@ class DanmakuFetchResult {
   final String matchedBy;
 
   final String matchMode;
+
+  final bool fromCache;
+
+  final DateTime? cachedAt;
 
   bool get isEmpty => comments.isEmpty;
 
@@ -2476,6 +2482,23 @@ class DanmakuEndpoint {
       'DanmakuEndpoint($display${token.isEmpty ? '' : ' +token'})';
 }
 
+String danmakuEndpointScope({
+  DanmakuEndpoint? endpoint,
+  bool unsignedLocal = false,
+  bool usingBuiltinPublic = false,
+}) {
+  if (usingBuiltinPublic) return 'builtin-public';
+  if (endpoint != null && endpoint.isUsable) {
+    final host = endpoint.host.trim().toLowerCase();
+    if (endpoint.hasPort && endpoint.port > 0) {
+      return '$host:${endpoint.port}';
+    }
+    return host;
+  }
+  if (unsignedLocal) return 'local-2080';
+  return 'official';
+}
+
 class ExternalDanmakuClient {
   ExternalDanmakuClient({
     DanmakuTransport? transport,
@@ -2624,6 +2647,12 @@ class ExternalDanmakuClient {
       DanmakuConfig.danmakuEndpoint == null &&
       !_unsignedLocal &&
       DanmakuConfig.publicInstanceEndpoint != null;
+
+  String get endpointScope => danmakuEndpointScope(
+    endpoint: _endpoint,
+    unsignedLocal: _unsignedLocal,
+    usingBuiltinPublic: usingBuiltinPublicInstance,
+  );
 
   bool get isConfigured => _appId.isNotEmpty && _appSecret.isNotEmpty;
 

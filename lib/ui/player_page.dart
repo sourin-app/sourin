@@ -124,6 +124,7 @@ import '../core/app_player.dart';
 import '../core/clip_download.dart';
 import '../core/batch_bind.dart';
 import '../core/danmaku.dart';
+import '../core/danmaku_cache.dart';
 import '../core/danmaku_binding_controls.dart';
 import '../core/device.dart';
 import '../core/live_quality.dart';
@@ -3212,6 +3213,7 @@ class _PlayerPageState extends State<PlayerPage>
     _biliCid = 0;
     _pinnedEpisodeId = null;
     _pinnedEpisodeGeneration = -1;
+    _danmakuCachedAt = null;
     _setDanmakuInfo(
       source: DanmakuInfoSource.none,
       match: DanmakuInfoMatch.none,
@@ -3988,6 +3990,8 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 上一次取弹幕的结果摘要（给面板与角标显示）
   String _danmakuStatus = '';
+  DateTime? _danmakuCachedAt;
+  bool _danmakuForceRefreshNext = false;
 
   /*
    * ★★ 2026-10-17（task-32 ② / Owner：「在播放页面右侧显示加载了哪些弹幕,
@@ -4618,6 +4622,7 @@ class _PlayerPageState extends State<PlayerPage>
       final at = BiliDanmakuStore.fetchedAt(_biliCid);
       if (at != null) return at;
     }
+    if (_danmakuCachedAt != null) return _danmakuCachedAt;
     // ② 粗：上次全量刷新（0 = 从没刷过 ⇒ 没有这个事实）
     final ms = biliLastSyncAt();
     if (ms > 0) return DateTime.fromMillisecondsSinceEpoch(ms);
@@ -11258,6 +11263,454 @@ class _PlayerPageState extends State<PlayerPage>
   /// 起播后取一次弹幕（不阻塞播放）
   Future<void> _loadDanmaku() => _loadDanmakuNamed(_danmakuFileName);
 
+  String get _danmakuEpisodeCacheKey {
+    final id = currentEpisodeId?.trim() ?? '';
+    return id.isNotEmpty ? id : '$_epIndex';
+  }
+
+  bool _isDanmakuRequestAlive(int generation, int token) =>
+      mounted && generation == _playSessionGen && token == _danmakuFetchToken;
+
+  static String _withCacheDetail(String base) =>
+      base.isEmpty ? '缓存' : '$base · 缓存';
+
+  static bool _matchesEndpointScope(
+    DanmakuCacheEntry? entry,
+    String endpointScope,
+  ) {
+    if (entry == null || entry.comments.isEmpty) return false;
+    return entry.meta['endpointScope']?.toString() == endpointScope;
+  }
+
+  static DanmakuFetchResult _cachedDanApiResult(DanmakuCacheEntry entry) =>
+      DanmakuFetchResult(
+        comments: entry.comments,
+        match: DanmakuDiskCache.matchFromMeta(entry.meta['match']),
+        matchedBy: entry.meta['matchedBy']?.toString() ?? 'cache',
+        matchMode: entry.meta['matchMode']?.toString() ?? '',
+        fromCache: true,
+        cachedAt: entry.savedAt,
+      );
+
+  Future<({DanmakuFeedInput? input, DateTime? cachedAt, bool cancelled})>
+  _loadPluginDanmakuWithCache({
+    required String pluginId,
+    required int generation,
+    required int token,
+    required bool forceRefresh,
+  }) async {
+    final episodeKey = _danmakuEpisodeCacheKey;
+    final cacheKey = DanmakuDiskCache.pluginKey(
+      pluginId: pluginId,
+      contentId: _contentId,
+      episodeKey: episodeKey,
+    );
+    DanmakuCacheEntry? preloaded;
+    if (!forceRefresh) {
+      preloaded = await DanmakuDiskCache.instance.read(
+        cacheKey,
+        expectedChannel: DanmakuCacheChannel.plugin,
+      );
+      if (!_isDanmakuRequestAlive(generation, token)) {
+        return (input: null, cachedAt: null, cancelled: true);
+      }
+      if (preloaded != null &&
+          preloaded.comments.isNotEmpty &&
+          preloaded.isFresh(kDanmakuFreshTtl)) {
+        final detail = _withCacheDetail(
+          preloaded.sourceDetail.isNotEmpty ? preloaded.sourceDetail : pluginId,
+        );
+        return (
+          input: DanmakuFeedInput(
+            kind: DanmakuSourceChannel.plugin,
+            comments: preloaded.comments,
+            detail: detail,
+          ),
+          cachedAt: preloaded.savedAt,
+          cancelled: false,
+        );
+      }
+    }
+
+    Future<DanmakuCacheEntry?> fallbackEntry() async {
+      if (preloaded != null && preloaded.comments.isNotEmpty) return preloaded;
+      return DanmakuDiskCache.instance.read(
+        cacheKey,
+        expectedChannel: DanmakuCacheChannel.plugin,
+      );
+    }
+
+    try {
+      final bundle = await SourinApi.providerDanmakuList(
+        pluginId,
+        mediaId: _contentId,
+        episodeId: '$_epIndex',
+        title: _danmakuFileName,
+        duration: _duration.inSeconds > 0 ? _duration.inSeconds : null,
+      );
+      if (!_isDanmakuRequestAlive(generation, token)) {
+        return (input: null, cachedAt: null, cancelled: true);
+      }
+      final parsed = <DanmakuComment>[];
+      for (var i = 0; i < bundle.items.length; i++) {
+        final w = bundle.items[i];
+        final j = w.toWireJson();
+        j['cid'] ??= i + 1;
+        final c = DanmakuComment.fromJson(j);
+        if (c != null) parsed.add(c);
+      }
+      final detail = bundle.source.isNotEmpty ? bundle.source : pluginId;
+      if (parsed.isNotEmpty) {
+        unawaited(
+          DanmakuDiskCache.instance.write(
+            key: cacheKey,
+            channel: DanmakuCacheChannel.plugin,
+            comments: parsed,
+            sourceDetail: detail,
+            meta: <String, Object?>{
+              'pluginId': pluginId,
+              'contentId': _contentId,
+              'episodeKey': episodeKey,
+            },
+          ),
+        );
+        return (
+          input: DanmakuFeedInput(
+            kind: DanmakuSourceChannel.plugin,
+            comments: parsed,
+            detail: detail,
+          ),
+          cachedAt: null,
+          cancelled: false,
+        );
+      }
+      final hit = await fallbackEntry();
+      if (!_isDanmakuRequestAlive(generation, token)) {
+        return (input: null, cachedAt: null, cancelled: true);
+      }
+      if (hit != null && hit.comments.isNotEmpty) {
+        final cachedDetail = _withCacheDetail(
+          hit.sourceDetail.isNotEmpty ? hit.sourceDetail : pluginId,
+        );
+        return (
+          input: DanmakuFeedInput(
+            kind: DanmakuSourceChannel.plugin,
+            comments: hit.comments,
+            detail: cachedDetail,
+          ),
+          cachedAt: hit.savedAt,
+          cancelled: false,
+        );
+      }
+      return (
+        input: DanmakuFeedInput(
+          kind: DanmakuSourceChannel.plugin,
+          comments: parsed,
+          detail: detail,
+        ),
+        cachedAt: null,
+        cancelled: false,
+      );
+    } on SourinCoreException catch (e) {
+      if (!_isDanmakuRequestAlive(generation, token)) {
+        return (input: null, cachedAt: null, cancelled: true);
+      }
+      final raw = e.message.trim();
+      final unsupported =
+          raw.startsWith('unsupported:') ||
+          raw.contains('不支持') ||
+          raw.contains('未声明');
+      if (unsupported) {
+        return (
+          input: DanmakuFeedInput.skipped(
+            kind: DanmakuSourceChannel.plugin,
+            detail: raw.isEmpty ? '这个源没有声明弹幕能力' : raw,
+          ),
+          cachedAt: null,
+          cancelled: false,
+        );
+      }
+      final hit = await fallbackEntry();
+      if (!_isDanmakuRequestAlive(generation, token)) {
+        return (input: null, cachedAt: null, cancelled: true);
+      }
+      if (hit != null && hit.comments.isNotEmpty) {
+        final cachedDetail = _withCacheDetail(
+          hit.sourceDetail.isNotEmpty ? hit.sourceDetail : pluginId,
+        );
+        return (
+          input: DanmakuFeedInput(
+            kind: DanmakuSourceChannel.plugin,
+            comments: hit.comments,
+            detail: cachedDetail,
+          ),
+          cachedAt: hit.savedAt,
+          cancelled: false,
+        );
+      }
+      return (
+        input: DanmakuFeedInput.failed(
+          kind: DanmakuSourceChannel.plugin,
+          error: raw.isEmpty ? e.kind : raw,
+          detail: pluginId,
+        ),
+        cachedAt: null,
+        cancelled: false,
+      );
+    } catch (e) {
+      if (!_isDanmakuRequestAlive(generation, token)) {
+        return (input: null, cachedAt: null, cancelled: true);
+      }
+      final hit = await fallbackEntry();
+      if (!_isDanmakuRequestAlive(generation, token)) {
+        return (input: null, cachedAt: null, cancelled: true);
+      }
+      if (hit != null && hit.comments.isNotEmpty) {
+        final cachedDetail = _withCacheDetail(
+          hit.sourceDetail.isNotEmpty ? hit.sourceDetail : pluginId,
+        );
+        return (
+          input: DanmakuFeedInput(
+            kind: DanmakuSourceChannel.plugin,
+            comments: hit.comments,
+            detail: cachedDetail,
+          ),
+          cachedAt: hit.savedAt,
+          cancelled: false,
+        );
+      }
+      return (
+        input: DanmakuFeedInput.failed(
+          kind: DanmakuSourceChannel.plugin,
+          error: '$e',
+          detail: pluginId,
+        ),
+        cachedAt: null,
+        cancelled: false,
+      );
+    }
+  }
+
+  Future<({List<DanmakuComment> comments, bool fromCache, DateTime? cachedAt})>
+  _fetchPinnedDanmakuWithCache({
+    required ExternalDanmakuClient client,
+    required int episodeId,
+    required int generation,
+    required int token,
+    required bool forceRefresh,
+  }) async {
+    final endpointScope = client.endpointScope;
+    final epKey = DanmakuDiskCache.danApiEpisodeKey(
+      endpointScope: endpointScope,
+      episodeId: episodeId,
+    );
+    DanmakuCacheEntry? preloaded;
+    if (!forceRefresh) {
+      preloaded = await DanmakuDiskCache.instance.read(
+        epKey,
+        expectedChannel: DanmakuCacheChannel.danApi,
+      );
+      if (!_isDanmakuRequestAlive(generation, token)) {
+        return (
+          comments: const <DanmakuComment>[],
+          fromCache: false,
+          cachedAt: null,
+        );
+      }
+      if (preloaded != null &&
+          preloaded.comments.isNotEmpty &&
+          preloaded.isFresh(kDanmakuFreshTtl)) {
+        return (
+          comments: preloaded.comments,
+          fromCache: true,
+          cachedAt: preloaded.savedAt,
+        );
+      }
+    }
+
+    Future<DanmakuCacheEntry?> fallbackEntry() async {
+      if (preloaded != null && preloaded.comments.isNotEmpty) return preloaded;
+      return DanmakuDiskCache.instance.read(
+        epKey,
+        expectedChannel: DanmakuCacheChannel.danApi,
+      );
+    }
+
+    try {
+      final cs = await client.fetchComments(episodeId);
+      if (!_isDanmakuRequestAlive(generation, token)) {
+        return (
+          comments: const <DanmakuComment>[],
+          fromCache: false,
+          cachedAt: null,
+        );
+      }
+      if (cs.isNotEmpty) {
+        unawaited(
+          DanmakuDiskCache.instance.write(
+            key: epKey,
+            channel: DanmakuCacheChannel.danApi,
+            comments: cs,
+            sourceDetail: '弹幕库 #$episodeId',
+            meta: <String, Object?>{
+              'endpointScope': endpointScope,
+              'episodeId': episodeId,
+            },
+          ),
+        );
+        return (comments: cs, fromCache: false, cachedAt: null);
+      }
+      final hit = await fallbackEntry();
+      if (!_isDanmakuRequestAlive(generation, token)) {
+        return (
+          comments: const <DanmakuComment>[],
+          fromCache: false,
+          cachedAt: null,
+        );
+      }
+      if (hit != null && hit.comments.isNotEmpty) {
+        return (comments: hit.comments, fromCache: true, cachedAt: hit.savedAt);
+      }
+      return (comments: cs, fromCache: false, cachedAt: null);
+    } catch (_) {
+      if (!_isDanmakuRequestAlive(generation, token)) {
+        return (
+          comments: const <DanmakuComment>[],
+          fromCache: false,
+          cachedAt: null,
+        );
+      }
+      final hit = await fallbackEntry();
+      if (!_isDanmakuRequestAlive(generation, token)) {
+        return (
+          comments: const <DanmakuComment>[],
+          fromCache: false,
+          cachedAt: null,
+        );
+      }
+      if (hit != null && hit.comments.isNotEmpty) {
+        return (comments: hit.comments, fromCache: true, cachedAt: hit.savedAt);
+      }
+      rethrow;
+    }
+  }
+
+  Future<DanmakuFetchResult?> _loadDanApiWithCache({
+    required ExternalDanmakuClient client,
+    required String fileName,
+    required String primaryDetail,
+    required int generation,
+    required int token,
+    required bool forceRefresh,
+  }) async {
+    final endpointScope = client.endpointScope;
+    final episodeKey = _danmakuEpisodeCacheKey;
+    final autoKey = DanmakuDiskCache.danApiAutoKey(
+      provider: _provider,
+      contentId: _contentId,
+      episodeKey: episodeKey,
+      fileName: fileName,
+    );
+    DanmakuCacheEntry? preloaded;
+    if (!forceRefresh) {
+      preloaded = await DanmakuDiskCache.instance.read(
+        autoKey,
+        expectedChannel: DanmakuCacheChannel.danApi,
+      );
+      if (!_isDanmakuRequestAlive(generation, token)) return null;
+      if (_matchesEndpointScope(preloaded, endpointScope) &&
+          preloaded!.isFresh(kDanmakuFreshTtl)) {
+        return _cachedDanApiResult(preloaded);
+      }
+    }
+
+    Future<DanmakuCacheEntry?> fallbackEntry({int? episodeId}) async {
+      if (_matchesEndpointScope(preloaded, endpointScope)) return preloaded;
+      final autoHit = await DanmakuDiskCache.instance.read(
+        autoKey,
+        expectedChannel: DanmakuCacheChannel.danApi,
+      );
+      if (_matchesEndpointScope(autoHit, endpointScope)) return autoHit;
+      if (episodeId != null && episodeId > 0) {
+        final epHit = await DanmakuDiskCache.instance.read(
+          DanmakuDiskCache.danApiEpisodeKey(
+            endpointScope: endpointScope,
+            episodeId: episodeId,
+          ),
+          expectedChannel: DanmakuCacheChannel.danApi,
+        );
+        if (epHit != null && epHit.comments.isNotEmpty) return epHit;
+      }
+      return null;
+    }
+
+    try {
+      final res = await client.loadFor(
+        fileName: fileName,
+        videoDuration: _duration.inSeconds,
+        anime: fileName,
+      );
+      if (!_isDanmakuRequestAlive(generation, token)) return null;
+      if (res.comments.isNotEmpty) {
+        final savedAt = DateTime.now();
+        final match = res.match;
+        final meta = <String, Object?>{
+          'endpointScope': endpointScope,
+          'matchedBy': res.matchedBy,
+          'matchMode': res.matchMode,
+          if (match != null) 'match': DanmakuDiskCache.matchToMeta(match),
+        };
+        unawaited(
+          DanmakuDiskCache.instance.write(
+            key: autoKey,
+            channel: DanmakuCacheChannel.danApi,
+            comments: res.comments,
+            sourceDetail: primaryDetail,
+            meta: meta,
+            savedAt: savedAt,
+          ),
+        );
+        if (match != null && match.episodeId > 0) {
+          unawaited(
+            DanmakuDiskCache.instance.write(
+              key: DanmakuDiskCache.danApiEpisodeKey(
+                endpointScope: endpointScope,
+                episodeId: match.episodeId,
+              ),
+              channel: DanmakuCacheChannel.danApi,
+              comments: res.comments,
+              sourceDetail: primaryDetail,
+              meta: meta,
+              savedAt: savedAt,
+            ),
+          );
+        }
+        return res;
+      }
+      final hit = await fallbackEntry(episodeId: res.match?.episodeId);
+      if (!_isDanmakuRequestAlive(generation, token)) return null;
+      if (hit != null && hit.comments.isNotEmpty) {
+        return DanmakuFetchResult(
+          comments: hit.comments,
+          match: DanmakuDiskCache.matchFromMeta(hit.meta['match']) ?? res.match,
+          matchedBy: hit.meta['matchedBy']?.toString() ?? res.matchedBy,
+          matchMode: hit.meta['matchMode']?.toString() ?? res.matchMode,
+          fromCache: true,
+          cachedAt: hit.savedAt,
+        );
+      }
+      return res;
+    } catch (_) {
+      if (!_isDanmakuRequestAlive(generation, token)) return null;
+      final hit = await fallbackEntry();
+      if (!_isDanmakuRequestAlive(generation, token)) return null;
+      if (hit != null && hit.comments.isNotEmpty) {
+        return _cachedDanApiResult(hit);
+      }
+      rethrow;
+    }
+  }
+
   /// 按指定文件名取一次弹幕
   ///
   /// ⚠️ **没配凭证也照发**：本地短路会把 danmaku-service 的
@@ -11306,6 +11759,8 @@ class _PlayerPageState extends State<PlayerPage>
     required int token,
     DanmakuBindingIdentity? bindingIdentity,
     String? primaryError,
+    bool forceRefresh = false,
+    void Function(DateTime savedAt)? onPluginCachedAt,
   }) async {
     final generation = _playSessionGen;
     final inputs = <DanmakuFeedInput>[
@@ -11342,95 +11797,26 @@ class _PlayerPageState extends State<PlayerPage>
         ),
       );
     } else {
-      try {
-        final bundle = await SourinApi.providerDanmakuList(
-          pluginId,
-          mediaId: _contentId,
-          episodeId: '$_epIndex',
-          title: _danmakuFileName,
-          duration: _duration.inSeconds > 0 ? _duration.inSeconds : null,
-        );
-        /*
-         * ★ token 变了 ⇒ 这次结果作废（用户已经切集）。
-         *   返回**只有主源**的聚合 —— 调用方紧接着还会再比一次 token，
-         *   所以这里返回什么都不会被画上去；返回主源是为了不抛。
-         */
-        if (!mounted ||
-            token != _danmakuFetchToken ||
-            generation != _playSessionGen) {
-          return DanmakuAggregator.merge(<DanmakuFeedInput>[
-            DanmakuFeedInput(
-              kind: primaryKind,
-              comments: primary,
-              detail: primaryDetail,
-            ),
-          ]);
-        }
-        /*
-         * 契约里 `items` 是 `PluginWireComment`（p/m 两段串）⇒ 走
-         * `DanmakuComment.fromJson`（与 Rust 桥接层同一个解析器）。
-         * ⚠️ `fromJson` 在 cid 缺失时**整条丢弃**；桥接层已补位，
-         *    这里再兜一次（同 PluginDanmakuBundle 的纪律）。
-         */
-        final parsed = <DanmakuComment>[];
-        for (var i = 0; i < bundle.items.length; i++) {
-          final w = bundle.items[i];
-          final j = w.toWireJson();
-          j['cid'] ??= i + 1;
-          final c = DanmakuComment.fromJson(j);
-          if (c != null) parsed.add(c);
-        }
-        inputs.add(
+      final pluginRes = await _loadPluginDanmakuWithCache(
+        pluginId: pluginId,
+        generation: generation,
+        token: token,
+        forceRefresh: forceRefresh,
+      );
+      if (pluginRes.cancelled) {
+        return DanmakuAggregator.merge(<DanmakuFeedInput>[
           DanmakuFeedInput(
-            kind: DanmakuSourceChannel.plugin,
-            comments: parsed,
-            detail: bundle.source.isNotEmpty ? bundle.source : pluginId,
+            kind: primaryKind,
+            comments: primary,
+            detail: primaryDetail,
           ),
-        );
-        debugPrint(
-          '[DMK] 插件 $pluginId 给了 ${parsed.length} 条弹幕'
-          '${bundle.truncated ? "（上游已截断）" : ""}',
-        );
-      } on SourinCoreException catch (e) {
-        /*
-         * ★ 不支持的源 ⇒ `loaded:false`（"没试"而不是"失败"）；
-         *   其它错误 ⇒ 真失败，原文照透。
-         *
-         * ⚠️ 两类必须分开：用户看到「插件提供：未提供」会去查插件配没配，
-         *    看到「插件提供：失败 · HTTP 500」会去查网络 —— 两件事。
-         */
-        final raw = e.message.trim();
-        final unsupported =
-            raw.startsWith('unsupported:') ||
-            raw.contains('不支持') ||
-            raw.contains('未声明');
-        if (unsupported) {
-          inputs.add(
-            DanmakuFeedInput.skipped(
-              kind: DanmakuSourceChannel.plugin,
-              detail: raw.isEmpty ? '这个源没有声明弹幕能力' : raw,
-            ),
-          );
-        } else {
-          inputs.add(
-            DanmakuFeedInput.failed(
-              kind: DanmakuSourceChannel.plugin,
-              error: raw.isEmpty ? e.kind : raw,
-              detail: pluginId,
-            ),
-          );
-        }
-        debugPrint('[DMK] 插件 $pluginId 取弹幕失败: $e');
-      } catch (e) {
-        // 非 SourinCoreException（解析/类型）—— 同样如实记，不吞
-        inputs.add(
-          DanmakuFeedInput.failed(
-            kind: DanmakuSourceChannel.plugin,
-            error: '$e',
-            detail: pluginId,
-          ),
-        );
-        debugPrint('[DMK] 插件 $pluginId 取弹幕异常: $e');
+        ]);
+      }
+      if (pluginRes.cachedAt != null) {
+        onPluginCachedAt?.call(pluginRes.cachedAt!);
+      }
+      if (pluginRes.input != null) {
+        inputs.add(pluginRes.input!);
       }
     }
 
@@ -11524,6 +11910,7 @@ class _PlayerPageState extends State<PlayerPage>
     required bool usingLocal,
     required DanmakuLocalStatus localStatus,
     required String primaryError,
+    bool forceRefresh = false,
   }) async {
     final pluginId = providerNameLookupId(
       provider: _provider,
@@ -11538,6 +11925,7 @@ class _PlayerPageState extends State<PlayerPage>
               ? DanmakuInfoSource.selfHosted
               : DanmakuInfoSource.localDanmaku)
         : DanmakuInfoSource.service;
+    DateTime? pluginCachedAt;
     final agg = await _aggregateDanmaku(
       primary: const <DanmakuComment>[],
       primaryKind: DanmakuSourceChannel.imported,
@@ -11545,6 +11933,8 @@ class _PlayerPageState extends State<PlayerPage>
       primarySource: primarySource,
       primaryError: primaryError,
       token: token,
+      forceRefresh: forceRefresh,
+      onPluginCachedAt: (at) => pluginCachedAt = at,
     );
     if (!mounted ||
         generation != _playSessionGen ||
@@ -11554,7 +11944,9 @@ class _PlayerPageState extends State<PlayerPage>
     if (agg.comments.isEmpty) return false;
     setState(() {
       _danmakuComments = agg.comments;
-      _danmakuStatus = '插件弹幕 · ${agg.comments.length} 条';
+      _danmakuCachedAt = pluginCachedAt;
+      _danmakuStatus =
+          '插件弹幕 · ${agg.comments.length} 条${pluginCachedAt != null ? '（缓存）' : ''}';
       _danmakuError = null;
       _danmakuErrorAt = null;
       _danmakuEmptyExpired = false;
@@ -11626,6 +12018,8 @@ class _PlayerPageState extends State<PlayerPage>
     //   设置面板、手动搜索四条路一起被关掉，直播间不会有任何
     //   `/api/v2/match` 出网。见 `_toggleDanmaku` 的同一条守卫。
     if (_isLive) return;
+    final forceRefresh = _danmakuForceRefreshNext;
+    _danmakuForceRefreshNext = false;
     final dmBind = loadDanmakuBind(_provider, _contentId);
     final boundId = dmBind?.episodes[_epIndex] ?? 0;
     if (boundId > 0) {
@@ -11706,7 +12100,7 @@ class _PlayerPageState extends State<PlayerPage>
       episodeIndex: _epIndex,
     );
     if (biliAutoCid > 0) {
-      await _loadBiliDanmaku(biliAutoCid);
+      await _loadBiliDanmaku(biliAutoCid, forceRefresh: forceRefresh);
       return;
     }
 
@@ -11889,12 +12283,19 @@ class _PlayerPageState extends State<PlayerPage>
       final pinned = _pinnedEpisodeId;
       if (pinned != null) {
         try {
-          final cs = await client.fetchComments(pinned);
+          final fetched = await _fetchPinnedDanmakuWithCache(
+            client: client,
+            episodeId: pinned,
+            generation: generation,
+            token: token,
+            forceRefresh: forceRefresh,
+          );
           if (!mounted ||
               generation != _playSessionGen ||
               token != _danmakuFetchToken) {
             return;
           }
+          DateTime? pluginCachedAt;
           /*
            * ★★★ 2026-10-17（Owner 第 9 条）：**聚合**
            *
@@ -11902,15 +12303,19 @@ class _PlayerPageState extends State<PlayerPage>
            * [_aggregateDanmaku] 的说明（改前这两条路是**互斥**的）。
            */
           final agg = await _aggregateDanmaku(
-            primary: cs,
+            primary: fetched.comments,
             primaryKind: DanmakuSourceChannel.imported,
-            primaryDetail: '弹幕库 #$pinned',
+            primaryDetail: fetched.fromCache
+                ? _withCacheDetail('弹幕库 #$pinned')
+                : '弹幕库 #$pinned',
             primarySource: DanmakuInfoSource.library,
             bindingIdentity: _bindingIdentity(
               DanmakuBindChannel.danApi,
               pinned,
             ),
             token: token,
+            forceRefresh: forceRefresh,
+            onPluginCachedAt: (at) => pluginCachedAt = at,
           );
           if (!mounted ||
               generation != _playSessionGen ||
@@ -11920,12 +12325,13 @@ class _PlayerPageState extends State<PlayerPage>
           setState(() {
             _pinnedEpisodeId = null;
             _danmakuComments = agg.comments;
+            _danmakuCachedAt = fetched.cachedAt ?? pluginCachedAt;
             _danmakuError = null;
             _danmakuErrorAt = null;
             _danmakuLoading = false;
             _danmakuStatus =
                 '已载入「$fileName」（弹幕库 #$pinned · '
-                '${agg.comments.length} 条）';
+                '${agg.comments.length} 条）${fetched.fromCache ? '（缓存）' : ''}';
             _setDanmakuInfo(
               source: DanmakuInfoSource.library,
               detail: fileName,
@@ -11955,16 +12361,24 @@ class _PlayerPageState extends State<PlayerPage>
         }
       }
 
-      final res = await client.loadFor(
+      final primaryDetailBase = _danmakuUsingLocal
+          ? (_danmakuLocalStatus?.endpoint != null ? '自建服务' : '本机服务')
+          : 'dan-api';
+      final res = await _loadDanApiWithCache(
+        client: client,
         fileName: fileName,
-        videoDuration: _duration.inSeconds,
-        anime: fileName,
+        primaryDetail: primaryDetailBase,
+        generation: generation,
+        token: token,
+        forceRefresh: forceRefresh,
       );
-      if (!mounted ||
+      if (res == null ||
+          !mounted ||
           generation != _playSessionGen ||
           token != _danmakuFetchToken) {
         return;
       }
+      DateTime? pluginCachedAt;
       /*
        * ★★★ 2026-10-17（Owner 第 9 条）：**聚合**
        *
@@ -11974,9 +12388,9 @@ class _PlayerPageState extends State<PlayerPage>
       final agg = await _aggregateDanmaku(
         primary: res.comments,
         primaryKind: DanmakuSourceChannel.imported,
-        primaryDetail: _danmakuUsingLocal
-            ? (_danmakuLocalStatus?.endpoint != null ? '自建服务' : '本机服务')
-            : 'dan-api',
+        primaryDetail: res.fromCache
+            ? _withCacheDetail(primaryDetailBase)
+            : primaryDetailBase,
         primarySource: _danmakuUsingLocal
             ? (_danmakuLocalStatus?.endpoint != null
                   ? DanmakuInfoSource.selfHosted
@@ -11986,6 +12400,8 @@ class _PlayerPageState extends State<PlayerPage>
             ? _bindingIdentity(DanmakuBindChannel.danApi, res.match!.episodeId)
             : null,
         token: token,
+        forceRefresh: forceRefresh,
+        onPluginCachedAt: (at) => pluginCachedAt = at,
       );
       if (!mounted ||
           generation != _playSessionGen ||
@@ -11994,6 +12410,7 @@ class _PlayerPageState extends State<PlayerPage>
       }
       setState(() {
         _danmakuComments = agg.comments;
+        _danmakuCachedAt = res.cachedAt ?? pluginCachedAt;
         /*
          * ★ OPS-10 B：「在 UI 上如实反映实际用的是哪个源的弹幕」
          *
@@ -12032,6 +12449,9 @@ class _PlayerPageState extends State<PlayerPage>
          *      匹配源码的，注释里写一遍就等于凭空多出一份（实测 t27_w5 红）
          */
         _danmakuStatus = 'danmaku-service · ${res.summary}';
+        if (res.fromCache) {
+          _danmakuStatus = '$_danmakuStatus（缓存）';
+        }
         if (agg.feeds.length > 1) {
           _danmakuStatus = '${_danmakuStatus} · ${agg.summary}';
         }
@@ -12081,6 +12501,7 @@ class _PlayerPageState extends State<PlayerPage>
         primaryError: e is DanmakuNoMatch
             ? '未找到匹配弹幕'
             : (e.xErrorMessage.isNotEmpty ? e.xErrorMessage : e.message),
+        forceRefresh: forceRefresh,
       );
       if (fallbackOk ||
           !mounted ||
@@ -12234,6 +12655,7 @@ class _PlayerPageState extends State<PlayerPage>
         usingLocal: usingLocal,
         localStatus: localStatus,
         primaryError: friendly,
+        forceRefresh: forceRefresh,
       );
       if (fallbackOk ||
           !mounted ||
@@ -12748,6 +13170,7 @@ class _PlayerPageState extends State<PlayerPage>
      */
     _pinnedEpisodeId = m.episodeId;
     _pinnedEpisodeGeneration = _playSessionGen;
+    _danmakuForceRefreshNext = true;
     /*
      * ★ 载入成功与否都**关掉面板**：用户点了一条 = 他要看结果
      *   （同 `_openBiliSheet` 的语义 —— 动作落地就收起遮罩）。
@@ -12942,6 +13365,7 @@ class _PlayerPageState extends State<PlayerPage>
      * 里的 外部视频站/搜索退路会一直盯着旧 id。
      */
     _biliCid = 0;
+    _danmakuForceRefreshNext = true;
     if (!_danmakuEnabled) {
       // 面板里直接点「重新取一次」= 用户就是想要弹幕 ⇒ 顺手开开关
       _setDanmakuEnabled(true);
@@ -13447,7 +13871,7 @@ class _PlayerPageState extends State<PlayerPage>
     }
   }
 
-  Future<void> _loadBiliDanmaku(int cid) async {
+  Future<void> _loadBiliDanmaku(int cid, {bool forceRefresh = false}) async {
     final generation = _playSessionGen;
     final token = ++_danmakuFetchToken;
     if (mounted) {
@@ -13463,7 +13887,7 @@ class _PlayerPageState extends State<PlayerPage>
     final r = await updateDanmaku(
       api: _ensureBiliApi(),
       cid: cid,
-      force: true,
+      force: forceRefresh,
       intervalMinutes: biliAutoUpdateInterval(),
     );
     if (!mounted ||
@@ -13472,37 +13896,39 @@ class _PlayerPageState extends State<PlayerPage>
       return;
     }
     if (!r.ok) {
-      final e = DanmakuException(r.error);
-      setState(() {
-        _danmakuComments = r.comments;
-        _danmakuStatus = '';
-        _danmakuError = e;
-        /*
-         * ★★★ OPS-10 现象 A（Owner 逐字：「弹幕失败：Missing Authentication
-         *     Headers ｜ 弹幕服务没收到凭证 …【这个失败提示一直不消失】」）
-         *
-         * # 改前这一支**没有**这两行
-         * ```text
-         * `_danmakuBadge` 的失败寿命判据是 `_danmakuErrorAt` 的差值
-         * （player_page.dart:4932-4936），而这里只写了 `_danmakuError`、
-         * 没写 `_danmakuErrorAt`、也没起计时器 ⇒ 判据恒为 false ⇒
-         * 角标**永远**画着。danmaku-service 那一支（:4659/:4673）早就写了，
-         * 只有 外部视频站这一支漏了 —— 这正是用户看到「常驻」的那一条。
-         * ```
-         */
-        _danmakuErrorAt = DateTime.now();
-        _danmakuLoading = false;
-        // ★ 失败也要如实登记来源（面板要显示"谁失败了"+ 原文原因）
-        _setDanmakuInfo(source: DanmakuInfoSource.bili);
-        _danmakuSettings = _danmakuSettings.copyWith(
-          loading: false,
-          error: e,
-          status: '',
-        );
-      });
-      _armDanmakuBadgeExpiry();
-      _flash('弹幕失败：${r.error}');
-      return;
+      if (r.comments.isEmpty) {
+        final e = DanmakuException(r.error);
+        setState(() {
+          _danmakuComments = r.comments;
+          _danmakuStatus = '';
+          _danmakuError = e;
+          /*
+           * ★★★ OPS-10 现象 A（Owner 逐字：「弹幕失败：Missing Authentication
+           *     Headers ｜ 弹幕服务没收到凭证 …【这个失败提示一直不消失】」）
+           *
+           * # 改前这一支**没有**这两行
+           * ```text
+           * `_danmakuBadge` 的失败寿命判据是 `_danmakuErrorAt` 的差值
+           * （player_page.dart:4932-4936），而这里只写了 `_danmakuError`、
+           * 没写 `_danmakuErrorAt`、也没起计时器 ⇒ 判据恒为 false ⇒
+           * 角标**永远**画着。danmaku-service 那一支（:4659/:4673）早就写了，
+           * 只有 外部视频站这一支漏了 —— 这正是用户看到「常驻」的那一条。
+           * ```
+           */
+          _danmakuErrorAt = DateTime.now();
+          _danmakuLoading = false;
+          // ★ 失败也要如实登记来源（面板要显示"谁失败了"+ 原文原因）
+          _setDanmakuInfo(source: DanmakuInfoSource.bili);
+          _danmakuSettings = _danmakuSettings.copyWith(
+            loading: false,
+            error: e,
+            status: '',
+          );
+        });
+        _armDanmakuBadgeExpiry();
+        _flash('弹幕失败：${r.error}');
+        return;
+      }
     }
     /*
      * ★★★ 2026-10-18（task-66 轨道 I / Owner 第 11 条）：**手动绑定之后也要聚合**
@@ -13531,15 +13957,18 @@ class _PlayerPageState extends State<PlayerPage>
      * 这次结果作废。不查的话会把上一集的聚合结果画到新一集上。
      * ```
      */
+    DateTime? pluginCachedAt;
     final agg = await _aggregateDanmaku(
       primary: r.comments,
       primaryKind: DanmakuSourceChannel.imported,
-      primaryDetail: '外部视频站',
+      primaryDetail: r.fromCache ? '外部视频站 · 缓存' : '外部视频站',
       primarySource: DanmakuInfoSource.bili,
       bindingIdentity: r.cid > 0
           ? _bindingIdentity(DanmakuBindChannel.bili, r.cid)
           : null,
       token: token,
+      forceRefresh: forceRefresh,
+      onPluginCachedAt: (at) => pluginCachedAt = at,
     );
     if (!mounted ||
         token != _danmakuFetchToken ||
@@ -13548,6 +13977,7 @@ class _PlayerPageState extends State<PlayerPage>
     }
     setState(() {
       _danmakuComments = agg.comments;
+      _danmakuCachedAt = BiliDanmakuStore.fetchedAt(cid) ?? pluginCachedAt;
       // ★ OPS-10 B：UI 如实反映来源（见 _loadDanmakuNamed 里那段说明）
       _danmakuStatus = '外部视频站 · ${r.summary}';
       _danmakuError = null;
@@ -13580,7 +14010,7 @@ class _PlayerPageState extends State<PlayerPage>
       );
     });
     _biliCid = cid;
-    markBiliSynced();
+    if (r.ok) markBiliSynced();
   }
 
   /// 把一次更新的结果落到渲染层
@@ -13606,7 +14036,7 @@ class _PlayerPageState extends State<PlayerPage>
     BiliUpdateResult r, {
     int? mutationSerial,
   }) async {
-    if (!r.ok) {
+    if (!r.ok && r.comments.isEmpty) {
       _flash('弹幕失败：${r.error}');
       return;
     }
@@ -13624,15 +14054,17 @@ class _PlayerPageState extends State<PlayerPage>
     if (mutationSerial != null && mutationSerial == _biliMutationSerial) {
       _biliMutationFetchToken = token;
     }
+    DateTime? pluginCachedAt;
     final agg = await _aggregateDanmaku(
       primary: r.comments,
       primaryKind: DanmakuSourceChannel.imported,
-      primaryDetail: '外部视频站',
+      primaryDetail: r.fromCache ? '外部视频站 · 缓存' : '外部视频站',
       primarySource: DanmakuInfoSource.bili,
       bindingIdentity: r.cid > 0
           ? _bindingIdentity(DanmakuBindChannel.bili, r.cid)
           : null,
       token: token,
+      onPluginCachedAt: (at) => pluginCachedAt = at,
     );
     if (!mounted ||
         token != _danmakuFetchToken ||
@@ -13641,6 +14073,7 @@ class _PlayerPageState extends State<PlayerPage>
     }
     setState(() {
       _danmakuComments = agg.comments;
+      _danmakuCachedAt = BiliDanmakuStore.fetchedAt(r.cid) ?? pluginCachedAt;
       // ★ OPS-10 B：UI 如实反映来源（见 _loadDanmakuNamed 里那段说明）
       _danmakuStatus = '外部视频站 · ${r.summary}';
       _danmakuError = null;
@@ -13681,9 +14114,11 @@ class _PlayerPageState extends State<PlayerPage>
       );
     });
     _biliCid = r.cid;
-    markBiliSynced();
-    // ★ OPS-10 ⑤：成功也必须**说一句**（改前这条路上一个字都没有）
-    _flash('外部视频站弹幕已导入：这一集 ${r.total} 条（新增 ${r.added} 条）');
+    if (r.ok) {
+      markBiliSynced();
+      // ★ OPS-10 ⑤：成功也必须**说一句**（改前这条路上一个字都没有）
+      _flash('外部视频站弹幕已导入：这一集 ${r.total} 条（新增 ${r.added} 条）');
+    }
   }
 
   /// 自动刷新（切集 / 集列表变了时调用）

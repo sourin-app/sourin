@@ -198,6 +198,7 @@ pub mod a_list;
 pub mod pan115;
 pub mod pan_xunlei;
 pub mod pan_guangya;
+pub mod pan_139;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -239,6 +240,25 @@ pub fn class_of(api: &str) -> Option<&str> {
 /// 是不是一个 `csp_Xxx` 接口（只看前缀形态，不看有没有实现）
 pub fn is_csp(api: &str) -> bool {
     class_of(api).is_some()
+}
+
+/// 是否为个人网盘（「我的网盘」）CSP 类。
+/// 仅覆盖直接访问用户个人网盘的 10 家网盘适配器，不包含网盘分享资源站（如 PanWebShare / PanShare / PanSou）。
+pub fn is_personal_pan_class(class: &str) -> bool {
+    matches!(
+        class,
+        pan_drive::PanQuark::CLASS
+            | pan_drive::PanUc::CLASS
+            | pan_baidu::PanBaidu::CLASS
+            | pan_ali::PanAli::CLASS
+            | pan115::Pan115::CLASS
+            | pan123::Pan123::CLASS
+            | pan_tianyi::PanTianyi::CLASS
+            | pan_guangya::PanGuangya::CLASS
+            | pan_xunlei::PanXunlei::CLASS
+            | pan_139::Pan139::CLASS
+            | pan_139::PanCaiyun::CLASS
+    )
 }
 
 /// 「这一类我们还没写」的**唯一**文案

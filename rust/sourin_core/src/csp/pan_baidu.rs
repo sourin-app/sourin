@@ -272,7 +272,8 @@ impl PanBaidu {
 impl CspSite for PanBaidu {
     fn class(&self) -> &'static str { Self::CLASS }
     fn needs_ext(&self) -> bool { true }
-    fn supports_search(&self) -> bool { false }
+    fn supports_search(&self) -> bool { true }
+    fn supports_configured_search(&self, ext: &str) -> bool { configured_root(ext).is_ok() }
     fn accepts_selected_episode_id(&self, id: &str) -> bool { file_id(id).is_some() }
     fn detail_owns_episode_catalogue(&self) -> bool { true }
     fn validate_config(&self, ext: &str) -> Result<(), String> { Self::check_subscription_config(ext) }
@@ -305,8 +306,98 @@ impl CspSite for PanBaidu {
         Ok(CspList { items, page, page_count: Some(page.saturating_add(u32::from(has_next))), total: None })
     }
 
-    async fn search(&self, _kw: &str, _page: u32, _ext: &str) -> Result<CspList, String> {
-        Err("百度个人网盘源仅按已授权目录浏览".into())
+    async fn search(&self, kw: &str, page: u32, ext: &str) -> Result<CspList, String> {
+        let root = configured_root(ext)?;
+        let page = page.max(1);
+        let keyword = kw.trim();
+        if keyword.is_empty() {
+            return Ok(CspList { items: Vec::new(), page, page_count: Some(1), total: Some(0) });
+        }
+        let Ok(token) = load_token() else {
+            return Ok(CspList { items: Vec::new(), page, page_count: Some(1), total: Some(0) });
+        };
+        let page_str = page.to_string();
+        let limit_str = PAGE_SIZE.to_string();
+        match self.query(&token, "file", "搜索", &[
+            ("method", "search"),
+            ("key", keyword),
+            ("recursion", "1"),
+            ("dir", &root),
+            ("page", &page_str),
+            ("num", &limit_str),
+        ]).await {
+            Ok(found) => {
+                let has_next = found.len() == PAGE_SIZE;
+                let items = found.into_iter().filter_map(|entry| {
+                    if !in_root(&entry.path, &root) || entry.path == root { return None; }
+                    let (id, subtitle) = if entry.folder() {
+                        (format!("bd-dir:{}", entry.path), Some("文件夹".into()))
+                    } else if entry.video() {
+                        (Self::episode(&entry).id, None)
+                    } else {
+                        return None;
+                    };
+                    Some(CspItem { id, title: entry.name().into(), cover: entry.cover(), subtitle })
+                }).collect();
+                Ok(CspList {
+                    items,
+                    page,
+                    page_count: Some(page.saturating_add(u32::from(has_next))),
+                    total: None,
+                })
+            }
+            Err(err) if err.starts_with("unauthorized:") || page > 1 => {
+                if err.starts_with("unauthorized:") {
+                    Ok(CspList { items: Vec::new(), page, page_count: Some(1), total: Some(0) })
+                } else {
+                    Err(err)
+                }
+            }
+            Err(_) => {
+                // 回退有界 BFS 目录扫描（最多 15 个目录）
+                let needle = keyword.to_lowercase();
+                let mut queue = VecDeque::from([root.clone()]);
+                let mut visited = HashSet::from([root.clone()]);
+                let mut seen_ids = HashSet::new();
+                let mut items = Vec::new();
+                for _ in 0..15 {
+                    let Some(dir) = queue.pop_front() else { break };
+                    let Ok(entries) = self.directory_page(&token, &dir, 0).await else { continue };
+                    for entry in entries {
+                        if !in_root(&entry.path, &dir) || entry.path == dir { continue; }
+                        let matched = entry.name().to_lowercase().contains(&needle);
+                        if entry.folder() {
+                            if matched {
+                                let id = format!("bd-dir:{}", entry.path);
+                                if seen_ids.insert(id.clone()) {
+                                    items.push(CspItem {
+                                        id,
+                                        title: entry.name().into(),
+                                        cover: entry.cover(),
+                                        subtitle: Some("文件夹".into()),
+                                    });
+                                }
+                            }
+                            if visited.insert(entry.path.clone()) {
+                                queue.push_back(entry.path);
+                            }
+                        } else if matched && entry.video() {
+                            let id = Self::episode(&entry).id;
+                            if seen_ids.insert(id.clone()) {
+                                items.push(CspItem {
+                                    id,
+                                    title: entry.name().into(),
+                                    cover: entry.cover(),
+                                    subtitle: None,
+                                });
+                            }
+                        }
+                    }
+                }
+                let total = items.len() as u64;
+                Ok(CspList { items, page: 1, page_count: Some(1), total: Some(total) })
+            }
+        }
     }
 
     async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {

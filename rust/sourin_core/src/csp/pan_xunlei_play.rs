@@ -65,9 +65,15 @@ impl Default for XunleiEndpoints {
 }
 
 /// web 客户端（pan.xunlei.com 档）的 client_id（配置表逐字）
-const CLIENT_ID: &str = "Xqp0kJBXWhwaTpB6";
+pub(crate) const CLIENT_ID: &str = "Xqp0kJBXWhwaTpB6";
 /// hp0 的 client_version（T2 取证逐字；x-client-version 头用）
-const CLIENT_VERSION: &str = "1.10.0.2633";
+pub(crate) const CLIENT_VERSION: &str = "1.10.0.2633";
+const TEMP_DIR_NAME: &str = "sourin-temp";
+const TEMP_PLAY_PREFIX: &str = "sourin-play-";
+pub const QUOTA_FULL_HINT: &str =
+    "迅雷云盘剩余空间不足以转存该文件，请清理网盘空间（含回收站）或切换其他免转存播放源";
+static STARTUP_TEMP_SWEPT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// 桌面 Chrome UA（与 PanDrive 同形）
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
@@ -84,7 +90,7 @@ const SHARE_LIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(60
 ///
 /// web 客户端取的是设备指纹（浏览器环境）；我们无设备 ⇒ 生成一次、
 /// 进程内稳定（同一进程所有请求同值，服务端只要求非空一致）。
-fn device_id() -> &'static str {
+pub(crate) fn device_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
         let nanos = std::time::SystemTime::now()
@@ -109,7 +115,7 @@ fn device_id() -> &'static str {
 /// 从钥匙串凭据里取 access_token（`access_token=<…>; refresh_token=<…>`）
 ///
 /// 键名是 pan_login_device 的约定（`token_credential_string`），这里只读。
-fn access_token_of(credential: &str) -> Option<String> {
+pub(crate) fn access_token_of(credential: &str) -> Option<String> {
     for pair in credential.split(';') {
         let pair = pair.trim();
         if let Some(v) = pair.strip_prefix("access_token=") {
@@ -183,6 +189,33 @@ fn is_size_limit_error(text: &str) -> bool {
         .any(|k| lower.contains(k))
 }
 
+pub fn is_storage_quota_error(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "space_not_enough",
+        "no_space",
+        "insufficient_space",
+        "insufficient storage",
+        "insufficient space",
+        "out of space",
+        "space is full",
+        "space full",
+        "storage_full",
+        "storage full",
+        "quota_exceeded",
+        "quota exceeded",
+        "quotaexhausted",
+        "storage quota",
+        "空间不足",
+        "容量不足",
+        "存储空间",
+        "空间已满",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+        || (lower.contains("quota") && !lower.contains("file size"))
+}
+
 /// 转存响应的三种结局
 enum RestoreOutcome {
     /// restore_status = RESTORE_COMPLETE（同步完成）
@@ -211,7 +244,10 @@ fn parse_restore(v: &serde_json::Value) -> RestoreOutcome {
     {
         return RestoreOutcome::Task(tid.to_string());
     }
-    RestoreOutcome::Failed(if is_size_limit_error(&v.to_string()) {
+    let raw = v.to_string();
+    RestoreOutcome::Failed(if is_storage_quota_error(&raw) {
+        "迅雷空间不足（storage quota）".to_string()
+    } else if is_size_limit_error(&raw) {
         "文件大小或账号配额限制（size limit），请检查迅雷账号配额".to_string()
     } else {
         "服务端未确认转存完成，请稍后重试".to_string()
@@ -415,7 +451,11 @@ pub async fn resolve_selected(
     spec: &super::pan_episode_select::EpisodeSpec,
 ) -> Result<CspPlay, String> {
     let credential = crate::pan_auth::load(PanKind::Xunlei).map(|c| c.cookie);
-    resolve_selected_with(&XunleiEndpoints::default(), credential.as_deref(), share_id, passcode, fid, spec).await
+    let ep = XunleiEndpoints::default();
+    if let Some(token) = credential.as_deref().and_then(access_token_of) {
+        ensure_startup_temp_swept(&http_client(), &ep, &token).await;
+    }
+    resolve_selected_with(&ep, credential.as_deref(), share_id, passcode, fid, spec).await
 }
 
 pub async fn resolve_selected_with(
@@ -444,7 +484,25 @@ pub async fn resolve_selected_with(
     purge_previous(&client, ep, &token, &pan_playback_guard::current_owner()).await;
     pan_playback_guard::check_current()?;
     let cand = &list.files[selected];
-    let mut play = attempt(&client, ep, &token, share_id, &list.pass_code_token, cand).await?;
+    let mut play = match attempt(&client, ep, &token, share_id, &list.pass_code_token, cand).await {
+        Ok(play) => play,
+        Err(err) if is_storage_quota_error(&err) => {
+            crate::applog::write_file_log(
+                "PAN",
+                "[XL-PLAY] 转存触发空间不足，启动紧急清理 sourin-temp 及历史临时目录后重试 1 次",
+            );
+            sweep_temp_residuals(&client, ep, &token).await;
+            pan_playback_guard::check_current()?;
+            match attempt(&client, ep, &token, share_id, &list.pass_code_token, cand).await {
+                Ok(play) => play,
+                Err(retry_err) if is_storage_quota_error(&retry_err) => {
+                    return Err(QUOTA_FULL_HINT.to_string());
+                }
+                Err(retry_err) => return Err(retry_err),
+            }
+        }
+        Err(err) => return Err(err),
+    };
     play.label = Some(format!("迅雷云盘 · {}", cand.name));
     pan_playback_guard::check_current()?;
     Ok(play)
@@ -480,7 +538,9 @@ async fn post_json(
     let body = resp.text().await.map_err(|e| format!("读迅雷响应失败：{}", e.without_url()))?;
     if let Some(err) = login_expired_error(status, &body) { return Err(err); }
     if !(200..300).contains(&status) {
-        return Err(if is_size_limit_error(&body) {
+        return Err(if is_storage_quota_error(&body) {
+            format!("迅雷返回 HTTP {status}：存储空间不足（storage quota）")
+        } else if is_size_limit_error(&body) {
             format!("迅雷返回 HTTP {status}：文件大小或账号配额限制（size limit）")
         } else {
             format!("迅雷返回 HTTP {status}，请求被拒绝，请检查登录态或验证码要求")
@@ -662,11 +722,119 @@ async fn purge_previous(
     }
 }
 
+async fn ensure_startup_temp_swept(
+    client: &reqwest::Client,
+    ep: &XunleiEndpoints,
+    token: &str,
+) {
+    if !STARTUP_TEMP_SWEPT.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let _guard = pan_playback_guard::mutation_lock("xunlei").await;
+        sweep_temp_residuals(client, ep, token).await;
+    }
+}
+
+/// 扫描并彻底删除网盘上残留的 `sourin-temp` 目录内全部条目以及 `sourin-play-*` 孤儿临时目录。
+/// 仅触碰专用隔离命名的临时目录，绝不触碰用户任何其他网盘文件或私人回收站。
+pub(crate) async fn sweep_temp_residuals(
+    client: &reqwest::Client,
+    ep: &XunleiEndpoints,
+    token: &str,
+) -> usize {
+    let active_fids: std::collections::HashSet<String> = {
+        let cur_owner = pan_playback_guard::current_owner();
+        temp_saved()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|s| {
+                s.base == ep.base
+                    && s.account == account_key(token)
+                    && s.owner.is_some()
+                    && s.owner != cur_owner
+            })
+            .map(|s| s.fid.clone())
+            .collect()
+    };
+
+    let Ok(mut root_url) = reqwest::Url::parse(&format!("{}/files", ep.base)) else {
+        return 0;
+    };
+    root_url
+        .query_pairs_mut()
+        .append_pair("parent_id", "")
+        .append_pair("limit", "100")
+        .append_pair("filters", r#"{"trashed":{"eq":false}}"#);
+
+    let Ok(v) = get_json_optional(client, Some(token), root_url.as_str()).await else {
+        return 0;
+    };
+    let Ok(entries) = parse_entries(&v) else {
+        return 0;
+    };
+
+    let mut targets: Vec<String> = Vec::new();
+    for entry in entries {
+        if entry.kind != "drive#folder" {
+            continue;
+        }
+        if entry.name == TEMP_DIR_NAME {
+            if let Ok(mut sub_url) = reqwest::Url::parse(&format!("{}/files", ep.base)) {
+                sub_url
+                    .query_pairs_mut()
+                    .append_pair("parent_id", &entry.id)
+                    .append_pair("limit", "100");
+                if let Ok(sub_v) = get_json_optional(client, Some(token), sub_url.as_str()).await {
+                    if let Ok(sub_entries) = parse_entries(&sub_v) {
+                        for sub in sub_entries {
+                            if !active_fids.contains(&sub.id) {
+                                targets.push(sub.id);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if entry.name.starts_with(TEMP_PLAY_PREFIX) && !active_fids.contains(&entry.id) {
+            targets.push(entry.id);
+        }
+    }
+
+    let mut cleaned = 0usize;
+    for fid in targets {
+        let del_url = format!("{}/files/{}?space=", ep.base, urlencode(&fid));
+        let ok = client
+            .delete(&del_url)
+            .bearer_auth(token)
+            .header("x-device-id", device_id())
+            .header("x-client-id", CLIENT_ID)
+            .header("Referer", "https://pan.xunlei.com/")
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success() || matches!(r.status().as_u16(), 404 | 410));
+        if ok {
+            cleaned += 1;
+            temp_saved()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|s| !(s.base == ep.base && s.account == account_key(token) && s.fid == fid));
+        }
+    }
+    if cleaned > 0 {
+        crate::applog::write_file_log(
+            "PAN",
+            &format!("[XL-PLAY] 已彻底清理 {cleaned} 个迅雷历史临时转存残留条目"),
+        );
+    }
+    cleaned
+}
+
 pub async fn purge_for_owner(target: Option<PlaybackOwner>) {
     let credential = crate::pan_auth::load(PanKind::Xunlei).map(|c| c.cookie);
     let Some(token) = credential.as_deref().and_then(access_token_of) else { return };
+    let client = http_client();
+    let ep = XunleiEndpoints::default();
+    ensure_startup_temp_swept(&client, &ep, &token).await;
     let _mutation = pan_playback_guard::mutation_lock("xunlei").await;
-    purge_previous(&http_client(), &XunleiEndpoints::default(), &token, &target).await;
+    purge_previous(&client, &ep, &token, &target).await;
 }
 
 /// token 过期/无效的响应形态（HTTP 401，或响应体里的 unauthenticated 族）
@@ -1483,5 +1651,60 @@ mod tests {
         let ep = XunleiEndpoints { base: srv.base.clone() };
         let err = resolve_with(&ep, Some("access_token=TESTTOK"), "share", "").await.expect_err("不可用");
         assert!(!err.contains("DO_NOT_EXPOSE_SENTINEL"));
+    }
+
+    #[tokio::test]
+    async fn quota_error_sweeps_temp_residuals_and_retries_once_or_reports_friendly_hint() {
+        assert!(is_storage_quota_error("insufficient_space: no space left"));
+        assert!(is_storage_quota_error("云盘空间不足"));
+        assert!(!is_storage_quota_error("file size limit exceeded"));
+
+        // 1. 首次转存报空间不足 -> 自动扫盘清空 sourin-temp 与历史 sourin-play-* -> 重试成功
+        let srv = spawn_replay(Arc::new(vec![
+            ("GET".into(), "/drive/v1/share?".into(), 200,
+                r#"{"share_status_text":"OK","pass_code_token":"pctok","files":[{"id":"f1","name":"movie.mkv","size":123,"kind":"drive#file"}]}"#.into()),
+            ("POST".into(), "/drive/v1/files".into(), 200,
+                r#"{"file":{"id":"owned-dir-1","kind":"drive#folder"}}"#.into()),
+            ("POST".into(), "/drive/v1/files".into(), 200,
+                r#"{"file":{"id":"owned-dir-2","kind":"drive#folder"}}"#.into()),
+            ("POST".into(), "/drive/v1/share/restore".into(), 400,
+                r#"{"error":"space_not_enough","error_description":"空间不足"}"#.into()),
+            ("POST".into(), "/drive/v1/share/restore".into(), 200,
+                r#"{"restore_status":"RESTORE_COMPLETE"}"#.into()),
+            ("GET".into(), "/drive/v1/files?parent_id=&".into(), 200,
+                r#"{"files":[{"id":"temp-root","name":"sourin-temp","kind":"drive#folder"},{"id":"orphan-play","name":"sourin-play-old-0","kind":"drive#folder"},{"id":"user-keep","name":"私人资料","kind":"drive#folder"}]}"#.into()),
+            ("GET".into(), "/drive/v1/files?parent_id=temp-root".into(), 200,
+                r#"{"files":[{"id":"stale-inside-temp","name":"old.mkv","kind":"drive#file"}]}"#.into()),
+            ("DELETE".into(), "/drive/v1/files/".into(), 200, "{}".into()),
+            ("GET".into(), "/drive/v1/files?parent_id=owned-dir-2".into(), 200,
+                r#"{"files":[{"id":"xf1","name":"movie.mkv","size":123,"kind":"drive#file","web_content_link":"http://127.0.0.1:9/recovered.mkv"}]}"#.into()),
+        ]));
+        let ep = XunleiEndpoints { base: srv.base.clone() };
+        let spec = super::super::pan_episode_select::EpisodeSpec { title: "movie".into(), order: Some(1) };
+        let play = resolve_selected_with(&ep, Some("access_token=TESTTOK"), "share", "", Some("f1"), &spec)
+            .await
+            .expect("清空临时目录后重试应成功");
+        assert_eq!(play.url, "http://127.0.0.1:9/recovered.mkv");
+        let deletes: Vec<_> = srv.requests().into_iter().filter(|r| r.method == "DELETE").collect();
+        assert_eq!(deletes.len(), 2, "只允许删除 sourin-temp 内部条目与 sourin-play-* 孤儿目录");
+        assert!(deletes.iter().any(|r| r.target.contains("stale-inside-temp")));
+        assert!(deletes.iter().any(|r| r.target.contains("orphan-play")));
+        assert!(deletes.iter().all(|r| !r.target.contains("user-keep")));
+
+        // 2. 重试后依然空间不足 -> 返回清晰中文提示
+        let srv_full = spawn_replay(Arc::new(vec![
+            ("GET".into(), "/drive/v1/share?".into(), 200,
+                r#"{"share_status_text":"OK","pass_code_token":"pctok","files":[{"id":"f1","name":"huge.mkv","size":999,"kind":"drive#file"}]}"#.into()),
+            ("POST".into(), "/drive/v1/files".into(), 200,
+                r#"{"file":{"id":"owned-1","kind":"drive#folder"}}"#.into()),
+            ("POST".into(), "/drive/v1/share/restore".into(), 400,
+                r#"{"error":"insufficient_space","error_description":"存储空间不足"}"#.into()),
+            ("GET".into(), "/drive/v1/files?".into(), 200, r#"{"files":[]}"#.into()),
+        ]));
+        let ep_full = XunleiEndpoints { base: srv_full.base.clone() };
+        let err = resolve_selected_with(&ep_full, Some("access_token=TESTTOK"), "share", "", Some("f1"), &spec)
+            .await
+            .expect_err("空间彻底不足必须失败");
+        assert_eq!(err, QUOTA_FULL_HINT);
     }
 }

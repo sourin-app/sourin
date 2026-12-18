@@ -20,6 +20,8 @@ const _driveKinds = {
   'PanTianyi': 'tianyi',
   'PanGuangya': 'guangya',
   'PanXunlei': 'xunlei',
+  'Pan139': 'caiyun',
+  'PanCaiyun': 'caiyun',
 };
 const _shareSources = {
   'PanShare',
@@ -187,8 +189,9 @@ String? linePanLabel(String id, {String? checkedKind}) {
       if (data['url'] is! String ||
           data['code'] is! String ||
           data['title'] is! String ||
-          data['index'] is! int)
+          data['index'] is! int) {
         return null;
+      }
       value = data['url'] as String;
     } on FormatException {
       return null;

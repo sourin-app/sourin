@@ -214,6 +214,76 @@ fn human_size(b: u64) -> String {
     }
 }
 
+const GY_DIR_PREFIX: &str = "gydir~!~";
+const GY_SEP: &str = "~!~";
+const GY_BFS_MAX_DEPTH: usize = 2;
+const GY_BFS_MAX_DIRS: usize = 15;
+
+fn encode_gy_dir(id: &str, name: &str) -> String {
+    format!("{GY_DIR_PREFIX}{id}{GY_SEP}{name}")
+}
+
+fn decode_gy_dir(raw: &str) -> Option<(String, String)> {
+    let rest = raw.trim().strip_prefix(GY_DIR_PREFIX)?;
+    match rest.split_once(GY_SEP) {
+        Some((id, name)) if !id.trim().is_empty() => {
+            Some((id.trim().to_string(), name.trim().to_string()))
+        }
+        None if !rest.trim().is_empty() => Some((rest.trim().to_string(), String::new())),
+        _ => None,
+    }
+}
+
+fn extract_guangya_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") && !trimmed.contains(';') {
+        let tok = trimmed[7..].trim();
+        if !tok.is_empty() {
+            return Some(tok.to_string());
+        }
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if let Some(tok) = v
+                .get("access_token")
+                .or_else(|| v.get("token"))
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(tok.to_string());
+            }
+        }
+    }
+    for part in trimmed.split(';') {
+        let part = part.trim();
+        if let Some((k, v)) = part.split_once('=') {
+            let key = k.trim();
+            if key.eq_ignore_ascii_case("access_token")
+                || key.eq_ignore_ascii_case("token")
+                || key.eq_ignore_ascii_case("authorization")
+            {
+                let val = v.trim().trim_matches('"').trim();
+                let stripped = val
+                    .strip_prefix("Bearer ")
+                    .or_else(|| val.strip_prefix("bearer "))
+                    .unwrap_or(val)
+                    .trim();
+                if !stripped.is_empty() {
+                    return Some(stripped.to_string());
+                }
+            }
+        }
+    }
+    if !trimmed.contains('=') && !trimmed.contains(';') && !trimmed.chars().any(char::is_whitespace) {
+        return Some(trimmed.to_string());
+    }
+    None
+}
+
 /// csp_PanGuangya
 pub struct PanGuangya {
     client: super::http_context::CspHttpContext,
@@ -233,33 +303,115 @@ impl PanGuangya {
     }
 
     fn cookie(&self) -> Option<String> {
-        crate::pan_auth::load(PanKind::Guangya).map(|c| c.cookie)
+        crate::pan_auth::load(PanKind::Guangya)
+            .map(|c| c.cookie)
+            .filter(|s| !s.trim().is_empty())
     }
 
-    /// POST 一个 JSON 体并做信封判定
+    fn effective_url_list(&self) -> String {
+        self.test_base_override()
+            .map(|b| format!("{}/userres/v1/file/get_file_list", b.trim_end_matches('/')))
+            .unwrap_or_else(|| URL_LIST.to_string())
+    }
+
+    fn effective_url_signed(&self) -> String {
+        self.test_base_override()
+            .map(|b| format!("{}/userres/v1/get_res_download_url", b.trim_end_matches('/')))
+            .unwrap_or_else(|| URL_SIGNED.to_string())
+    }
+
+    /// POST 一个 JSON 体并做信封判定。
+    /// 始终保留 `Cookie` 头以兼容 Cookie 会话及代理配方门禁；当凭据来自设备码登录（`access_token=...`）
+    /// 或 Bearer token 时，同时附带 `Authorization: Bearer <token>` 与 `token: <token>`。
     async fn post_json(
         &self,
         cookie: &str,
         url: &str,
         body: &str,
     ) -> Result<serde_json::Value, String> {
-        let resp = self
+        let mut req = self
             .client
             .client()?
             .post(url)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/plain, */*")
-            .header("Cookie", cookie)
+            .header("Cookie", cookie);
+        if let Some(tok) = extract_guangya_token(cookie) {
+            req = req
+                .header("Authorization", format!("Bearer {tok}"))
+                .header("token", tok);
+        }
+        let resp = req
             .body(body.to_string())
             .send()
             .await
-            .map_err(|e| format!("光鸭请求失败：{e}"))?;
+            .map_err(|e| format!("光鸭请求失败：{}", e.without_url()))?;
         let status = resp.status();
-        let text = resp.text().await.map_err(|e| format!("读响应失败：{e}"))?;
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| format!("读响应失败：{}", e.without_url()))?;
         let v: serde_json::Value = serde_json::from_str(&text)
             .map_err(|e| format!("光鸭返回的不是 JSON（{e}）：{}", brief(&text)))?;
         check(&v, status.as_u16())?;
         Ok(v)
+    }
+
+    async fn expand_folder_episodes(
+        &self,
+        cookie: &str,
+        folder_id: &str,
+    ) -> Result<Vec<CspEpisode>, String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(12);
+        let list_ep = self.effective_url_list();
+        let mut queue = std::collections::VecDeque::from([(folder_id.to_string(), String::new(), 0usize)]);
+        let mut visited = std::collections::HashSet::from([folder_id.to_string()]);
+        let mut episodes = Vec::new();
+        let mut scanned = 0usize;
+
+        while let Some((pid, prefix, depth)) = queue.pop_front() {
+            if std::time::Instant::now() >= deadline || scanned >= GY_BFS_MAX_DIRS {
+                break;
+            }
+            scanned += 1;
+            let entries = match self.post_json(cookie, &list_ep, &list_body(&pid, 1)).await {
+                Ok(v) => parse_list(&v),
+                Err(e) if episodes.is_empty() && scanned == 1 => return Err(e),
+                Err(_) => continue,
+            };
+            for entry in entries {
+                if entry.is_dir {
+                    if depth < GY_BFS_MAX_DEPTH && visited.insert(entry.id.clone()) {
+                        let next_prefix = if prefix.is_empty() {
+                            entry.name
+                        } else {
+                            format!("{prefix}/{}", entry.name)
+                        };
+                        queue.push_back((entry.id, next_prefix, depth + 1));
+                    }
+                } else if super::pan_drive::is_video_name(&entry.name) {
+                    let title = if prefix.is_empty() {
+                        entry.name
+                    } else {
+                        format!("{prefix}/{}", entry.name)
+                    };
+                    episodes.push(CspEpisode {
+                        id: entry.id,
+                        title,
+                        flag: "光鸭网盘".to_string(),
+                    });
+                }
+            }
+        }
+        episodes.sort_by(|a, b| {
+            super::pan_episode_select::episode_number(&a.title)
+                .cmp(&super::pan_episode_select::episode_number(&b.title))
+                .then_with(|| a.title.cmp(&b.title))
+        });
+        if episodes.is_empty() {
+            return Err("该光鸭网盘目录内没有可播放的视频文件".to_string());
+        }
+        Ok(episodes)
     }
 }
 
@@ -279,6 +431,15 @@ impl CspSite for PanGuangya {
         Self::CLASS
     }
 
+    fn detail_owns_episode_catalogue(&self) -> bool {
+        true
+    }
+
+    fn accepts_selected_episode_id(&self, id: &str) -> bool {
+        let t = id.trim();
+        !t.is_empty() && !t.starts_with(GY_DIR_PREFIX)
+    }
+
     /// 首页 = 一格（DEX `[b]`）⇒ 不发网络
     async fn home(&self, _ext: &str) -> Result<CspHome, String> {
         Ok(CspHome {
@@ -294,13 +455,17 @@ impl CspSite for PanGuangya {
         let Some(cookie) = self.cookie() else {
             return Err(LOGIN_HINT.to_string());
         };
-        let parent = if tid.trim().is_empty() || tid.trim() == "0" {
+        let decoded_dir = decode_gy_dir(tid).map(|(id, _)| id);
+        let parent = if let Some(ref dir_id) = decoded_dir {
+            dir_id.as_str()
+        } else if tid.trim().is_empty() || tid.trim() == "0" {
             ""
         } else {
             tid.trim()
         };
+        let url_list = self.effective_url_list();
         let v = self
-            .post_json(&cookie, URL_LIST, &list_body(parent, page))
+            .post_json(&cookie, &url_list, &list_body(parent, page))
             .await?;
         let files = parse_list(&v);
         if files.is_empty() {
@@ -309,10 +474,16 @@ impl CspSite for PanGuangya {
                  或响应形状改了（不是「这个目录是空的」）"
             ));
         }
+        let n = files.len();
+        let eff_page = if page == 0 { 1 } else { page };
         let items = files
             .into_iter()
             .map(|f| CspItem {
-                id: f.id,
+                id: if f.is_dir {
+                    encode_gy_dir(&f.id, &f.name)
+                } else {
+                    f.id
+                },
                 title: f.name,
                 cover: None,
                 subtitle: Some(if f.is_dir {
@@ -324,8 +495,8 @@ impl CspSite for PanGuangya {
             .collect();
         Ok(CspList {
             items,
-            page: if page == 0 { 1 } else { page },
-            page_count: None,
+            page: eff_page,
+            page_count: if n < PAGE_SIZE as usize { Some(eff_page) } else { None },
             total: None,
         })
     }
@@ -335,8 +506,22 @@ impl CspSite for PanGuangya {
         if id.is_empty() {
             return Err("条目 id 为空".to_string());
         }
-        if self.cookie().is_none() {
+        let Some(cookie) = self.cookie() else {
             return Err(LOGIN_HINT.to_string());
+        };
+        if let Some((folder_id, folder_name)) = decode_gy_dir(id) {
+            let episodes = self.expand_folder_episodes(&cookie, &folder_id).await?;
+            return Ok(CspDetail {
+                id: id.to_string(),
+                title: if folder_name.is_empty() {
+                    ROOT_NAME.to_string()
+                } else {
+                    folder_name
+                },
+                cover: None,
+                description: None,
+                episodes,
+            });
         }
         Ok(CspDetail {
             id: id.to_string(),
@@ -352,19 +537,85 @@ impl CspSite for PanGuangya {
     }
 
     fn supports_search(&self) -> bool {
-        false
+        true
     }
-    /// ★ 2026-10-28（Owner：「要逐类标注」）：本类**不填 ext 不能用**
-    ///
-    /// 依据：未登录必然 Err（真网读数：401 code=117 无效 token）
-    /// ⇒ 默认不自动暴露（用户导入带 ext 的站点时照常出现）。
+
     fn needs_ext(&self) -> bool {
         true
     }
 
+    async fn search(&self, kw: &str, page: u32, _ext: &str) -> Result<CspList, String> {
+        let page = page.max(1);
+        let needle = kw.trim().to_lowercase();
+        if needle.is_empty() || page > 1 {
+            return Ok(CspList {
+                items: Vec::new(),
+                page,
+                page_count: Some(1),
+                total: Some(0),
+            });
+        }
+        let Some(cookie) = self.cookie() else {
+            return Ok(CspList {
+                items: Vec::new(),
+                page: 1,
+                page_count: Some(1),
+                total: Some(0),
+            });
+        };
 
-    async fn search(&self, _kw: &str, _page: u32, _ext: &str) -> Result<CspList, String> {
-        Err("光鸭网盘不支持搜索（它只列你自己的网盘目录）".to_string())
+        let deadline = std::time::Instant::now() + Duration::from_secs(12);
+        let list_ep = self.effective_url_list();
+        let mut queue = std::collections::VecDeque::from([(String::new(), 0usize)]);
+        let mut visited = std::collections::HashSet::from([String::new()]);
+        let mut items = Vec::new();
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut scanned = 0usize;
+
+        while let Some((pid, depth)) = queue.pop_front() {
+            if std::time::Instant::now() >= deadline || scanned >= GY_BFS_MAX_DIRS {
+                break;
+            }
+            scanned += 1;
+            let Ok(v) = self.post_json(&cookie, &list_ep, &list_body(&pid, 1)).await else {
+                continue;
+            };
+            for entry in parse_list(&v) {
+                let matched = entry.name.to_lowercase().contains(&needle);
+                if entry.is_dir {
+                    if matched {
+                        let item_id = encode_gy_dir(&entry.id, &entry.name);
+                        if seen_ids.insert(item_id.clone()) {
+                            items.push(CspItem {
+                                id: item_id,
+                                title: entry.name.clone(),
+                                cover: None,
+                                subtitle: Some("目录".to_string()),
+                            });
+                        }
+                    }
+                    if depth < GY_BFS_MAX_DEPTH && visited.insert(entry.id.clone()) {
+                        queue.push_back((entry.id, depth + 1));
+                    }
+                } else if matched && super::pan_drive::is_video_name(&entry.name) {
+                    if seen_ids.insert(entry.id.clone()) {
+                        items.push(CspItem {
+                            id: entry.id,
+                            title: entry.name,
+                            cover: None,
+                            subtitle: Some(human_size(entry.size)),
+                        });
+                    }
+                }
+            }
+        }
+        let total = items.len() as u64;
+        Ok(CspList {
+            items,
+            page: 1,
+            page_count: Some(1),
+            total: Some(total),
+        })
     }
 
     /// 取流：`get_res_download_url` ⇒ `data.signedURL`
@@ -376,7 +627,8 @@ impl CspSite for PanGuangya {
         let Some(cookie) = self.cookie() else {
             return Err(LOGIN_HINT.to_string());
         };
-        match self.post_json(&cookie, URL_SIGNED, &signed_body(id)).await {
+        let url_signed = self.effective_url_signed();
+        match self.post_json(&cookie, &url_signed, &signed_body(id)).await {
             Err(e) => Err(format!("{PLAY_FAIL}：{e}")),
             Ok(v) => match parse_signed(&v) {
                 Some(url) => Ok(vec![CspPlay {
@@ -398,6 +650,27 @@ impl CspSite for PanGuangya {
 }
 
 crate::csp::register_site!(PanGuangya);
+
+#[cfg(not(test))]
+impl PanGuangya {
+    fn test_base_override(&self) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_GY_BASE: std::cell::RefCell<Option<String>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(test)]
+impl PanGuangya {
+    fn test_base_override(&self) -> Option<String> {
+        TEST_GY_BASE.with(|slot| slot.borrow().clone())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -534,13 +807,103 @@ mod tests {
             crate::csp::implemented_classes().contains(&"PanGuangya"),
             "★ 已自注册 ⇒ 注册表里必须有它"
         );
-        assert!(!PanGuangya::new().supports_search());
+        assert!(PanGuangya::new().supports_search());
     }
 
     #[tokio::test]
-    async fn search_is_an_explicit_error() {
-        let e = PanGuangya::new().search("x", 1, "").await.expect_err("必须 Err");
-        assert!(e.contains("不支持搜索"), "{e}");
+    async fn device_token_headers_folder_detail_and_bounded_search() {
+        use axum::{body::to_bytes, extract::Request, http::StatusCode, response::IntoResponse, Router};
+
+        let _empty = crate::pan_auth::debug_override_credentials(vec![]);
+        let site = PanGuangya::new();
+        let empty = site.search("合集", 1, "").await.expect("未登录搜索必须静默返回空");
+        assert!(empty.items.is_empty());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().fallback(|req: Request| async move {
+            let auth = req
+                .headers()
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let tok = req
+                .headers()
+                .get("token")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            if auth != "Bearer GY_DEV_TOK" || tok != "GY_DEV_TOK" {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    r#"{"code":117,"msg":"无效token"}"#,
+                )
+                    .into_response();
+            }
+            let path = req.uri().path().to_string();
+            let bytes = to_bytes(req.into_body(), 65536).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            if path == "/userres/v1/file/get_file_list" {
+                let pid = body["parentId"].as_str().unwrap_or("");
+                if pid.is_empty() {
+                    (
+                        StatusCode::OK,
+                        r#"{"success":true,"data":{"list":[
+                            {"fileId":"D_S1","fileName":"三体第一季","resType":"folder","fileSize":0},
+                            {"fileId":"F_DOC","fileName":"readme.txt","resType":"file","fileSize":12}
+                        ]}}"#,
+                    )
+                        .into_response()
+                } else if pid == "D_S1" {
+                    (
+                        StatusCode::OK,
+                        r#"{"success":true,"data":{"list":[
+                            {"fileId":"GY_EP2","fileName":"三体E02.mp4","resType":"file","fileSize":2000},
+                            {"fileId":"GY_EP1","fileName":"三体E01.mp4","resType":"file","fileSize":1900}
+                        ]}}"#,
+                    )
+                        .into_response()
+                } else {
+                    (StatusCode::OK, r#"{"success":true,"data":{"list":[]}}"#).into_response()
+                }
+            } else if path == "/userres/v1/get_res_download_url" {
+                (
+                    StatusCode::OK,
+                    r#"{"success":true,"data":{"signedURL":"https://cdn.guangya.invalid/e01.mp4"}}"#,
+                )
+                    .into_response()
+            } else {
+                (StatusCode::NOT_FOUND, "{}").into_response()
+            }
+        });
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        TEST_GY_BASE.with(|slot| *slot.borrow_mut() = Some(base));
+        let _cred = crate::pan_auth::debug_override_credentials(vec![crate::pan_auth::PanCredential {
+            kind: PanKind::Guangya,
+            account: "gy-test".to_string(),
+            cookie: "access_token=GY_DEV_TOK; refresh_token=GY_RT".to_string(),
+            saved_at: 1,
+            expires_at: None,
+        }]);
+
+        let list = site.list("0", 1, "").await.unwrap();
+        assert_eq!(list.items.len(), 2);
+        let detail = site.detail(&list.items[0].id, "").await.unwrap();
+        assert_eq!(detail.episodes.len(), 2);
+        assert_eq!(detail.episodes[0].id, "GY_EP1");
+        let plays = site.play("", "GY_EP1", "").await.unwrap();
+        assert_eq!(plays[0].url, "https://cdn.guangya.invalid/e01.mp4");
+
+        let searched = site.search("E02", 1, "").await.unwrap();
+        assert_eq!(searched.items.len(), 1);
+        assert_eq!(searched.items[0].id, "GY_EP2");
+
+        TEST_GY_BASE.with(|slot| *slot.borrow_mut() = None);
+        server.abort();
     }
 }
 

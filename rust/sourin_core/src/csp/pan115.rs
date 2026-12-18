@@ -327,22 +327,119 @@ impl CspSite for Pan115 {
         })
     }
 
-    /// ★ 本类**不支持搜索** —— 硬依据见文件头（订阅 `searchable:0`）
     fn supports_search(&self) -> bool {
-        false
+        true
     }
-    /// ★ 2026-10-28（Owner：「要逐类标注」）：本类**不填 ext 不能用**
-    ///
-    /// 依据：未登录必然 Err（真网读数：errno=99「请重新登录」）
-    /// ⇒ 默认不自动暴露（用户导入带 ext 的站点时照常出现）。
+
     fn needs_ext(&self) -> bool {
         true
     }
 
+    async fn search(&self, kw: &str, page: u32, ext: &str) -> Result<CspList, String> {
+        let page = page.max(1);
+        let keyword = kw.trim();
+        if keyword.is_empty() || page > 1 {
+            return Ok(CspList {
+                items: Vec::new(),
+                page,
+                page_count: Some(1),
+                total: Some(0),
+            });
+        }
+        let Some(cookie) = Self::cookie() else {
+            return Ok(CspList {
+                items: Vec::new(),
+                page: 1,
+                page_count: Some(1),
+                total: Some(0),
+            });
+        };
+        if !is_logged(&cookie) {
+            return Ok(CspList {
+                items: Vec::new(),
+                page: 1,
+                page_count: Some(1),
+                total: Some(0),
+            });
+        }
 
-    /// 搜索：如实报"不支持"（**不许**占位返回空 —— 那会被当成"搜了但没结果"）
-    async fn search(&self, _kw: &str, _page: u32, _ext: &str) -> Result<CspList, String> {
-        Err("115 不支持搜索（它只列出你自己账号里的目录）".to_string())
+        let root = Self::root_cid(ext);
+        let needle = keyword.to_lowercase();
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        // 1. 优先调用 115 原生搜索接口 files/search
+        let search_url = self.runtime_search_url(&root, keyword, 0, PAGE_LIMIT);
+        if let Ok(body) = self.get_text(&cookie, &search_url).await {
+            if let Ok(v) = parse_json(&body) {
+                if let Ok(entries) = parse_entries(&v) {
+                    for e in entries {
+                        if e.name.to_lowercase().contains(&needle)
+                            && (e.is_dir || super::pan_drive::is_video_name(&e.name))
+                            && seen.insert(e.id.clone())
+                        {
+                            items.push(item_of(&e));
+                        }
+                    }
+                    if !items.is_empty() {
+                        let total = items.len() as u64;
+                        return Ok(CspList {
+                            items,
+                            page: 1,
+                            page_count: Some(1),
+                            total: Some(total),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. 回退有界目录 BFS 搜索（最多 2 层、15 个目录）
+        let deadline = std::time::Instant::now() + Duration::from_secs(12);
+        let mut queue = std::collections::VecDeque::from([(root.clone(), 0usize)]);
+        let mut visited = std::collections::HashSet::from([root]);
+        let mut scanned = 0usize;
+
+        while let Some((cid, depth)) = queue.pop_front() {
+            if std::time::Instant::now() >= deadline || scanned >= 15 {
+                break;
+            }
+            scanned += 1;
+            let url = self.runtime_files_url(&cid, 0, PAGE_LIMIT);
+            let Ok(body) = self.get_text(&cookie, &url).await else {
+                continue;
+            };
+            let Ok(v) = parse_json(&body) else {
+                continue;
+            };
+            let Ok(entries) = parse_entries(&v) else {
+                continue;
+            };
+            for e in entries {
+                let matched = e.name.to_lowercase().contains(&needle);
+                if e.is_dir {
+                    if matched && seen.insert(e.id.clone()) {
+                        items.push(item_of(&e));
+                    }
+                    if depth < 2 && visited.insert(e.id.clone()) {
+                        queue.push_back((e.id, depth + 1));
+                    }
+                } else if matched
+                    && super::pan_drive::is_video_name(&e.name)
+                    && seen.insert(e.id.clone())
+                {
+                    items.push(item_of(&e));
+                }
+            }
+        }
+
+        let total = items.len() as u64;
+        Ok(CspList {
+            items,
+            page: 1,
+            page_count: Some(1),
+            total: Some(total),
+        })
     }
 
     /// 取播放地址
@@ -663,7 +760,63 @@ fn ext_json(ext: &str) -> Option<serde_json::Value> {
     crate::tvbox::parse_loose_json(ext).ok()
 }
 
+fn enc_115(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        let c = *b as char;
+        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~') {
+            out.push(c);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+impl Pan115 {
+    fn runtime_files_url(&self, cid: &str, offset: u32, limit: u32) -> String {
+        match self.test_base_override() {
+            Some(base) => {
+                files_url(cid, offset, limit).replacen("https://webapi.115.com", base.trim_end_matches('/'), 1)
+            }
+            None => files_url(cid, offset, limit),
+        }
+    }
+
+    fn runtime_search_url(&self, cid: &str, kw: &str, offset: u32, limit: u32) -> String {
+        let base = self
+            .test_base_override()
+            .unwrap_or_else(|| "https://webapi.115.com".to_string());
+        format!(
+            "{}/files/search?cid={cid}&search_value={}&offset={offset}&limit={limit}&format=json",
+            base.trim_end_matches('/'),
+            enc_115(kw)
+        )
+    }
+}
+
 crate::csp::register_site!(Pan115);
+
+#[cfg(not(test))]
+impl Pan115 {
+    fn test_base_override(&self) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_115_BASE: std::cell::RefCell<Option<String>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(test)]
+impl Pan115 {
+    fn test_base_override(&self) -> Option<String> {
+        TEST_115_BASE.with(|slot| slot.borrow().clone())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -702,7 +855,7 @@ mod tests {
         );
         let s = crate::csp::route("csp_Pan115").expect("必须能路由出实例");
         assert_eq!(s.class(), "Pan115");
-        assert!(!s.supports_search(), "订阅 searchable:0 ⇒ 必须 false");
+        assert!(s.supports_search());
     }
 
     #[test]
@@ -899,10 +1052,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_says_unsupported_not_empty_result() {
+    async fn search_hits_native_or_bfs_and_returns_silent_empty_when_logged_out() {
+        use axum::{extract::Request, http::StatusCode, response::IntoResponse, Router};
+
+        let _empty = crate::pan_auth::debug_override_credentials(vec![]);
         let s = Pan115::new();
-        let e = s.search("任意词", 1, "").await.expect_err("★ 必须 Err，不许 Ok(空)");
-        assert!(e.contains("不支持搜索"), "{e}");
+        let empty = s.search("银翼杀手", 1, "").await.expect("未登录搜索静默空返回");
+        assert!(empty.items.is_empty());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().fallback(|req: Request| async move {
+            let path = req.uri().path().to_string();
+            let q = req.uri().query().unwrap_or("");
+            if path == "/files/search" && q.contains("search_value=") {
+                return (
+                    StatusCode::OK,
+                    r#"{"state":true,"count":1,"data":[{"fid":"9901","n":"银翼杀手2049.mkv","s":"4096000","pc":"pc_blade"}]}"#,
+                )
+                    .into_response();
+            }
+            (StatusCode::NOT_FOUND, "{}").into_response()
+        });
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        TEST_115_BASE.with(|slot| *slot.borrow_mut() = Some(base));
+        let _cred = crate::pan_auth::debug_override_credentials(vec![crate::pan_auth::PanCredential {
+            kind: PanKind::Pan115,
+            account: "115-test".to_string(),
+            cookie: "UID=123_A1_1; CID=2; SEID=3".to_string(),
+            saved_at: 1,
+            expires_at: None,
+        }]);
+
+        let page = s.search("银翼杀手", 1, "").await.unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "银翼杀手2049.mkv~!~pc_blade");
+
+        TEST_115_BASE.with(|slot| *slot.borrow_mut() = None);
+        server.abort();
     }
 
     /// ★ 结构性判据：`.no_proxy()` 必须在 `.timeout(…)` 之后、`.build()` 之前

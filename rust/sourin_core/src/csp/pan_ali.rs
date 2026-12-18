@@ -134,9 +134,31 @@ pub struct Entry {
     pub updated_at: String,
 }
 
+const OPENAPI_BASE: &str = "https://openapi.alipan.com";
+const ALI_DIR_PREFIX: &str = "alidir~!~";
+const ALI_SEP: &str = "~!~";
+const ALI_BFS_MAX_DEPTH: usize = 2;
+const ALI_BFS_MAX_DIRS: usize = 15;
+
+fn encode_ali_dir(file_id: &str, name: &str) -> String {
+    format!("{ALI_DIR_PREFIX}{file_id}{ALI_SEP}{name}")
+}
+
+fn decode_ali_dir(raw: &str) -> Option<(String, String)> {
+    let rest = raw.trim().strip_prefix(ALI_DIR_PREFIX)?;
+    match rest.split_once(ALI_SEP) {
+        Some((id, name)) if !id.trim().is_empty() => {
+            Some((id.trim().to_string(), name.trim().to_string()))
+        }
+        None if !rest.trim().is_empty() => Some((rest.trim().to_string(), String::new())),
+        _ => None,
+    }
+}
+
 /// `csp_PanAli`
 pub struct PanAli {
     client: reqwest::Client,
+    http: super::http_context::CspHttpContext,
 }
 
 impl PanAli {
@@ -151,7 +173,18 @@ impl PanAli {
             .no_proxy()
             .build()
             .expect("build pan_ali http client");
-        Self { client }
+        let http = super::http_context::CspHttpContext::new(|| {
+            reqwest::Client::builder()
+                .user_agent(UA)
+                .timeout(HTTP_TIMEOUT)
+                .no_proxy()
+        });
+        Self { client, http }
+    }
+
+    fn credential() -> Option<crate::pan_auth::PanCredential> {
+        crate::pan_auth::load(PanKind::Aliyun)
+            .filter(|c| super::pan_ali_play::parse_credential(&c.cookie).is_some())
     }
 
     /// 账号 access token（解析 `access_token=...; refresh_token=...`，兼容裸 token）
@@ -169,7 +202,7 @@ impl PanAli {
         }
     }
 
-    /// `drive_id`：**只能**从 ext 取（本类字面量里没有值）
+    /// `drive_id`：从 ext 解析显式配置；为空时在运行期通过 `user/get` 自动读取并缓存。
     pub fn drive_id(ext: &str) -> String {
         ext_json(ext)
             .and_then(|j| {
@@ -195,6 +228,15 @@ impl PanAli {
             .unwrap_or_else(|| ROOT_FOLDER.to_string())
     }
 
+    fn effective_openapi_base(&self) -> String {
+        self.test_openapi_override()
+            .unwrap_or_else(|| OPENAPI_BASE.to_string())
+    }
+
+    fn active_client(&self) -> Result<reqwest::Client, String> {
+        self.http.client()
+    }
+
     /// POST 一次并返回原文（JSON 解析交给纯函数）
     async fn post_text(&self, token: &str, body: &serde_json::Value) -> Result<String, String> {
         let resp = self
@@ -217,17 +259,203 @@ impl PanAli {
         }
         Ok(text)
     }
+
+    async fn post_endpoint_json(
+        &self,
+        token: &str,
+        url: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let client = self.active_client()?;
+        let resp = client
+            .post(url)
+            .header("Authorization", Self::auth_header(token))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Referer", "https://www.alipan.com/")
+            .header("Origin", "https://www.alipan.com")
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| format!("阿里 请求失败：{}", e.without_url()))?;
+        let status = resp.status();
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| format!("读响应失败：{}", e.without_url()))?;
+        ensure_json_body(&text, status.as_u16())?;
+        if !status.is_success() {
+            return Err(format!("阿里 返回 HTTP {status}：{}", business_reason(&text)));
+        }
+        parse_json(&text)
+    }
+
+    async fn resolve_token_and_drive(
+        &self,
+        ext: &str,
+    ) -> Result<(crate::pan_auth::PanCredential, String, String), String> {
+        let Some(cred) = Self::credential() else {
+            return Err(LOGIN_HINT.to_string());
+        };
+        let explicit = Self::drive_id(ext);
+        let client = self.active_client()?;
+        let ep = super::pan_ali_play::AliyunEndpoints::default();
+        let openapi = self.effective_openapi_base();
+        if !explicit.is_empty() {
+            if let Some(tok) = super::pan_ali_play::access_token_of(&cred.cookie) {
+                return Ok((cred, tok, explicit));
+            }
+        }
+        let (tok, resolved_drive) = super::pan_ali_play::resolve_personal_drive_id_with(
+            &client,
+            &ep,
+            &openapi,
+            cred.clone(),
+            !cfg!(test),
+        )
+        .await?;
+        let final_drive = if explicit.is_empty() {
+            resolved_drive
+        } else {
+            explicit
+        };
+        Ok((cred, tok, final_drive))
+    }
+
+    async fn list_directory_entries(
+        &self,
+        token: &str,
+        drive_id: &str,
+        parent: &str,
+    ) -> Result<Vec<Entry>, String> {
+        let ep = super::pan_ali_play::AliyunEndpoints::default();
+        let openapi = self.effective_openapi_base();
+        // 1. 优先请求不限 category 的列表以同时获取子文件夹与视频文件（Web PDS -> OpenAPI -> 兼容 list_body）
+        let web_url = format!("{}/adrive/v3/file/list", ep.api.trim_end_matches('/'));
+        let web_body = serde_json::json!({
+            "drive_id": drive_id,
+            "parent_file_id": parent,
+            "limit": PAGE_LIMIT,
+            "order_by": "name",
+            "order_direction": "ASC",
+            "marker": "",
+        });
+        if let Ok(v) = self.post_endpoint_json(token, &web_url, &web_body).await {
+            if let Ok(entries) = parse_entries(&v) {
+                return Ok(entries);
+            }
+        }
+
+        let open_url = if openapi == OPENAPI_BASE {
+            LIST_ENDPOINT.to_string()
+        } else {
+            format!("{}/adrive/v1.0/openFile/list", openapi.trim_end_matches('/'))
+        };
+        let open_all_body = serde_json::json!({
+            "drive_id": drive_id,
+            "limit": PAGE_LIMIT,
+            "parent_file_id": parent,
+            "order_by": "name_enhanced",
+            "order_direction": "ASC",
+            "marker": "",
+        });
+        if let Ok(v) = self.post_endpoint_json(token, &open_url, &open_all_body).await {
+            if let Ok(entries) = parse_entries(&v) {
+                return Ok(entries);
+            }
+        }
+
+        let fallback_body = list_body(drive_id, parent, PAGE_LIMIT, "");
+        if open_url == LIST_ENDPOINT {
+            let text = self.post_text(token, &fallback_body).await?;
+            let v = parse_json(&text)?;
+            parse_entries(&v)
+        } else {
+            let v = self.post_endpoint_json(token, &open_url, &fallback_body).await?;
+            parse_entries(&v)
+        }
+    }
+
+    async fn expand_folder_episodes(
+        &self,
+        token: &str,
+        drive_id: &str,
+        folder_id: &str,
+    ) -> Result<Vec<CspEpisode>, String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(12);
+        let mut queue = std::collections::VecDeque::from([(folder_id.to_string(), String::new(), 0usize)]);
+        let mut visited = std::collections::HashSet::from([folder_id.to_string()]);
+        let mut episodes = Vec::new();
+        let mut scanned = 0usize;
+
+        while let Some((pid, prefix, depth)) = queue.pop_front() {
+            if std::time::Instant::now() >= deadline || scanned >= ALI_BFS_MAX_DIRS {
+                break;
+            }
+            scanned += 1;
+            let entries = match self.list_directory_entries(token, drive_id, &pid).await {
+                Ok(list) => list,
+                Err(e) if episodes.is_empty() && scanned == 1 => return Err(e),
+                Err(_) => continue,
+            };
+            for entry in entries {
+                if entry.is_dir {
+                    if depth < ALI_BFS_MAX_DEPTH && visited.insert(entry.file_id.clone()) {
+                        let next_prefix = if prefix.is_empty() {
+                            entry.name
+                        } else {
+                            format!("{prefix}/{}", entry.name)
+                        };
+                        queue.push_back((entry.file_id, next_prefix, depth + 1));
+                    }
+                } else if super::pan_drive::is_video_name(&entry.name) {
+                    let title = if prefix.is_empty() {
+                        entry.name
+                    } else {
+                        format!("{prefix}/{}", entry.name)
+                    };
+                    episodes.push(CspEpisode {
+                        id: entry.file_id,
+                        title,
+                        flag: "阿里云盘".to_string(),
+                    });
+                }
+            }
+        }
+        episodes.sort_by(|a, b| {
+            super::pan_episode_select::episode_number(&a.title)
+                .cmp(&super::pan_episode_select::episode_number(&b.title))
+                .then_with(|| a.title.cmp(&b.title))
+        });
+        if episodes.is_empty() {
+            return Err("该阿里云盘目录内没有可播放的视频文件".to_string());
+        }
+        Ok(episodes)
+    }
 }
 
 #[async_trait]
 impl CspSite for PanAli {
+    fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
+        self.http.set_proxy(proxy, provider);
+    }
+
     fn class(&self) -> &'static str {
         Self::CLASS
     }
 
+    fn detail_owns_episode_catalogue(&self) -> bool {
+        true
+    }
+
+    fn accepts_selected_episode_id(&self, id: &str) -> bool {
+        let t = id.trim();
+        !t.is_empty() && !t.starts_with(ALI_DIR_PREFIX)
+    }
+
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
-        if Self::token().is_none() {
-            // ★ 无 token ⇒ 如实报登录，**不返回空首页**
+        if Self::credential().is_none() {
+            // ★ 无凭据 ⇒ 如实报登录，**不返回空首页**
             return Err(LOGIN_HINT.to_string());
         }
         Ok(CspHome {
@@ -241,45 +469,74 @@ impl CspSite for PanAli {
 
     /// 列表：`tid` = 目录 id（空 ⇒ 根）
     async fn list(&self, tid: &str, page: u32, ext: &str) -> Result<CspList, String> {
-        let Some(token) = Self::token() else {
+        if Self::credential().is_none() {
             return Err(LOGIN_HINT.to_string());
-        };
-        let parent = if tid.trim().is_empty() {
-            Self::root_folder(ext)
-        } else {
-            tid.trim().to_string()
-        };
+        }
         let page = if page == 0 { 1 } else { page };
         if page > 1 {
-            // ★ 不假装能翻页：marker 是不透明游标，没有上一页的 next_marker 就取不到。
-            //   若这里把第一页再返一次，用户会"翻页翻不动但看不出来"（静默错）。
             return Err(format!(
                 "阿里 的列表用 marker 游标分页，第 {page} 页需要上一页返回的 next_marker；\
                  本实现只取第一页（未接通增量）⇒ 不重复返回第一页冒充第二页"
             ));
         }
-        let body = list_body(&Self::drive_id(ext), &parent, PAGE_LIMIT, "");
-        let text = self.post_text(&token, &body).await?;
-        let v = parse_json(&text)?;
-        let entries = parse_entries(&v)?;
+        let parent = if let Some((dir_id, _)) = decode_ali_dir(tid) {
+            dir_id
+        } else if tid.trim().is_empty() || tid.trim() == "0" {
+            Self::root_folder(ext)
+        } else {
+            tid.trim().to_string()
+        };
+        let (_, token, drive_id) = self.resolve_token_and_drive(ext).await?;
+        let entries = self.list_directory_entries(&token, &drive_id, &parent).await?;
         let n = entries.len();
-        let items = entries.iter().map(item_of).collect();
+        let items = entries
+            .into_iter()
+            .filter(|e| e.is_dir || super::pan_drive::is_video_name(&e.name))
+            .map(|e| {
+                if e.is_dir {
+                    CspItem {
+                        id: encode_ali_dir(&e.file_id, &e.name),
+                        title: e.name,
+                        cover: None,
+                        subtitle: Some("目录".to_string()),
+                    }
+                } else {
+                    item_of(&e)
+                }
+            })
+            .collect();
         Ok(CspList {
             items,
             page,
-            // 不满一页 ⇒ 明确"只有一页"，UI 不必来要第二页（否则会撞上面那条 Err）
             page_count: if n < PAGE_LIMIT as usize { Some(1) } else { None },
             total: None,
         })
     }
 
-    async fn detail(&self, id: &str, _ext: &str) -> Result<CspDetail, String> {
+    async fn detail(&self, id: &str, ext: &str) -> Result<CspDetail, String> {
         let id = id.trim();
         if id.is_empty() {
             return Err("条目 id 为空".to_string());
         }
-        if Self::token().is_none() {
+        if Self::credential().is_none() {
             return Err(LOGIN_HINT.to_string());
+        }
+        if let Some((folder_id, folder_name)) = decode_ali_dir(id) {
+            let (_, token, drive_id) = self.resolve_token_and_drive(ext).await?;
+            let episodes = self
+                .expand_folder_episodes(&token, &drive_id, &folder_id)
+                .await?;
+            return Ok(CspDetail {
+                id: id.to_string(),
+                title: if folder_name.is_empty() {
+                    SHELF_NAME.to_string()
+                } else {
+                    folder_name
+                },
+                cover: None,
+                description: None,
+                episodes,
+            });
         }
         Ok(CspDetail {
             id: id.to_string(),
@@ -295,37 +552,176 @@ impl CspSite for PanAli {
     }
 
     fn supports_search(&self) -> bool {
-        false
+        true
     }
-    /// ★ 2026-10-28（Owner：「要逐类标注」）：本类**不填 ext 不能用**
-    ///
-    /// 依据：未登录必然 Err（真网读数：401 AccessTokenInvalid）
-    /// ⇒ 默认不自动暴露（用户导入带 ext 的站点时照常出现）。
+
     fn needs_ext(&self) -> bool {
         true
     }
 
+    async fn search(&self, kw: &str, page: u32, ext: &str) -> Result<CspList, String> {
+        let page = page.max(1);
+        let trimmed_kw = kw.trim();
+        if trimmed_kw.is_empty() || page > 1 {
+            return Ok(CspList {
+                items: Vec::new(),
+                page,
+                page_count: Some(1),
+                total: Some(0),
+            });
+        }
+        if Self::credential().is_none() {
+            // 未登录静默返回空结果，不抛异常污染全局聚合搜索
+            return Ok(CspList {
+                items: Vec::new(),
+                page: 1,
+                page_count: Some(1),
+                total: Some(0),
+            });
+        }
+        let Ok((_, token, drive_id)) = self.resolve_token_and_drive(ext).await else {
+            return Ok(CspList {
+                items: Vec::new(),
+                page: 1,
+                page_count: Some(1),
+                total: Some(0),
+            });
+        };
 
-    async fn search(&self, _kw: &str, _page: u32, _ext: &str) -> Result<CspList, String> {
-        Err("阿里 不支持搜索（它只列出你自己账号里的目录）".to_string())
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let escaped = trimmed_kw.replace('\\', "\\\\").replace('"', "\\\"").replace('\'', "\\'");
+        let ep = super::pan_ali_play::AliyunEndpoints::default();
+        let openapi = self.effective_openapi_base();
+
+        // 1. 优先尝试原生搜索接口（Web PDS file/search & OpenAPI openFile/search）
+        let search_endpoints = [
+            (
+                format!("{}/adrive/v3/file/search", ep.api.trim_end_matches('/')),
+                serde_json::json!({
+                    "drive_id": drive_id,
+                    "limit": PAGE_LIMIT,
+                    "query": format!("name match \"{escaped}\""),
+                    "order_by": "name ASC",
+                }),
+            ),
+            (
+                format!("{}/adrive/v1.0/openFile/search", openapi.trim_end_matches('/')),
+                serde_json::json!({
+                    "drive_id": drive_id,
+                    "limit": PAGE_LIMIT,
+                    "query": format!("name match '{escaped}'"),
+                    "order_by": "name ASC",
+                }),
+            ),
+        ];
+
+        for (url, body) in search_endpoints {
+            if let Ok(v) = self.post_endpoint_json(&token, &url, &body).await {
+                if let Ok(entries) = parse_entries(&v) {
+                    for e in entries {
+                        if e.is_dir {
+                            let id = encode_ali_dir(&e.file_id, &e.name);
+                            if seen.insert(id.clone()) {
+                                items.push(CspItem {
+                                    id,
+                                    title: e.name,
+                                    cover: None,
+                                    subtitle: Some("目录".to_string()),
+                                });
+                            }
+                        } else if super::pan_drive::is_video_name(&e.name)
+                            && seen.insert(e.file_id.clone())
+                        {
+                            items.push(item_of(&e));
+                        }
+                    }
+                    if !items.is_empty() {
+                        let total = items.len() as u64;
+                        return Ok(CspList {
+                            items,
+                            page: 1,
+                            page_count: Some(1),
+                            total: Some(total),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. 回退有界 BFS 目录扫描（最多 15 个目录）
+        let needle = trimmed_kw.to_lowercase();
+        let root = Self::root_folder(ext);
+        let deadline = std::time::Instant::now() + Duration::from_secs(12);
+        let mut queue = std::collections::VecDeque::from([(root.clone(), 0usize)]);
+        let mut visited = std::collections::HashSet::from([root]);
+        let mut scanned = 0usize;
+
+        while let Some((pid, depth)) = queue.pop_front() {
+            if std::time::Instant::now() >= deadline || scanned >= ALI_BFS_MAX_DIRS {
+                break;
+            }
+            scanned += 1;
+            let Ok(entries) = self.list_directory_entries(&token, &drive_id, &pid).await else {
+                continue;
+            };
+            for e in entries {
+                let matched = e.name.to_lowercase().contains(&needle);
+                if e.is_dir {
+                    if matched {
+                        let id = encode_ali_dir(&e.file_id, &e.name);
+                        if seen.insert(id.clone()) {
+                            items.push(CspItem {
+                                id,
+                                title: e.name.clone(),
+                                cover: None,
+                                subtitle: Some("目录".to_string()),
+                            });
+                        }
+                    }
+                    if depth < ALI_BFS_MAX_DEPTH && visited.insert(e.file_id.clone()) {
+                        queue.push_back((e.file_id, depth + 1));
+                    }
+                } else if matched
+                    && super::pan_drive::is_video_name(&e.name)
+                    && seen.insert(e.file_id.clone())
+                {
+                    items.push(item_of(&e));
+                }
+            }
+        }
+
+        let total = items.len() as u64;
+        Ok(CspList {
+            items,
+            page: 1,
+            page_count: Some(1),
+            total: Some(total),
+        })
     }
 
-    /// 取播放地址 —— **本类没有取址端点**，如实报未接通
-    ///
-    /// ```text
-    /// 本类字面量里只有列目录端点；取址端点在同 jar 的**别的类**里
-    /// （`openFile/getDownloadUrl`），且它的响应形状没有取证到
-    ///   ⇒ 按"不猜协议"的纪律：**不接、不伪造地址**。
-    /// ★ 为什么不"顺手拼一个直链"：拼错不会报错，只会让用户点进去 404
-    ///   （比"明确说没接通"更糟：它看起来像"这个文件坏了"）。
-    /// ```
-    async fn play(&self, _flag: &str, _id: &str, _ext: &str) -> Result<Vec<CspPlay>, String> {
-        if Self::token().is_none() {
-            return Err(LOGIN_HINT.to_string());
+    async fn play(&self, _flag: &str, id: &str, ext: &str) -> Result<Vec<CspPlay>, String> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err("条目 id 为空".to_string());
         }
-        Err("阿里 的取流链路尚未接通：本类里只有列目录端点，取址端点（openFile/getDownloadUrl）\
-             在参考实现的相邻类里且响应形状未取证 ⇒ 不猜协议、不伪造地址"
-            .to_string())
+        let Some(cred) = Self::credential() else {
+            return Err(LOGIN_HINT.to_string());
+        };
+        let client = self.active_client()?;
+        let ep = super::pan_ali_play::AliyunEndpoints::default();
+        let openapi = self.effective_openapi_base();
+        let explicit_drive = Self::drive_id(ext);
+        super::pan_ali_play::play_personal_file_with(
+            &client,
+            &ep,
+            &openapi,
+            cred,
+            &explicit_drive,
+            id,
+            !cfg!(test),
+        )
+        .await
     }
 }
 
@@ -525,6 +921,27 @@ fn ext_json(ext: &str) -> Option<serde_json::Value> {
 
 crate::csp::register_site!(PanAli);
 
+#[cfg(not(test))]
+impl PanAli {
+    fn test_openapi_override(&self) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_ALI_OPENAPI: std::cell::RefCell<Option<String>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(test)]
+impl PanAli {
+    fn test_openapi_override(&self) -> Option<String> {
+        TEST_ALI_OPENAPI.with(|slot| slot.borrow().clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -557,7 +974,7 @@ mod tests {
         );
         let s = crate::csp::route("csp_PanAli").expect("必须能路由出实例");
         assert_eq!(s.class(), "PanAli");
-        assert!(!s.supports_search());
+        assert!(s.supports_search());
     }
 
     #[test]
@@ -712,10 +1129,141 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_says_unsupported_not_empty_result() {
+    async fn auto_drive_id_folder_episodes_direct_play_and_search() {
+        use axum::{body::to_bytes, extract::Request, http::StatusCode, response::IntoResponse, Router};
+        use serde_json::{json, Value};
+
+        let _empty = crate::pan_auth::debug_override_credentials(vec![]);
         let s = PanAli::new();
-        let e = s.search("任意词", 1, "").await.expect_err("★ 必须 Err");
-        assert!(e.contains("不支持搜索"), "{e}");
+        let empty = s.search("电影", 1, "").await.expect("未登录搜索必须静默返回空");
+        assert!(empty.items.is_empty());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+
+        let app = Router::new().fallback(|req: Request| async move {
+            let auth = req
+                .headers()
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            assert_eq!(auth, "Bearer ali-test-tok");
+            let path = req.uri().path().to_string();
+            let bytes = to_bytes(req.into_body(), 65536).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+
+            match path.as_str() {
+                "/v2/user/get" => (
+                    StatusCode::OK,
+                    json!({"default_drive_id": "drv_auto_88"}).to_string(),
+                )
+                    .into_response(),
+                "/adrive/v3/file/list" => {
+                    assert_eq!(body["drive_id"], "drv_auto_88");
+                    let pid = body["parent_file_id"].as_str().unwrap_or("");
+                    if pid == "root" {
+                        (
+                            StatusCode::OK,
+                            json!({
+                                "items": [
+                                    {"file_id": "dir_s1", "name": "漫长的季节", "type": "folder"},
+                                    {"file_id": "file_r1", "name": "预告.mp4", "type": "file", "size": 1024}
+                                ]
+                            })
+                            .to_string(),
+                        )
+                            .into_response()
+                    } else if pid == "dir_s1" {
+                        (
+                            StatusCode::OK,
+                            json!({
+                                "items": [
+                                    {"file_id": "ali_ep2", "name": "第02集.mkv", "type": "file", "size": 2048},
+                                    {"file_id": "ali_ep1", "name": "第01集.mkv", "type": "file", "size": 1900}
+                                ]
+                            })
+                            .to_string(),
+                        )
+                            .into_response()
+                    } else {
+                        (StatusCode::NOT_FOUND, "{}").into_response()
+                    }
+                }
+                "/adrive/v3/file/search" => {
+                    assert_eq!(body["drive_id"], "drv_auto_88");
+                    (
+                        StatusCode::OK,
+                        json!({
+                            "items": [
+                                {"file_id": "ali_ep2", "name": "第02集.mkv", "type": "file", "size": 2048}
+                            ]
+                        })
+                        .to_string(),
+                    )
+                        .into_response()
+                }
+                "/v2/file/get_download_url" => {
+                    assert_eq!(body["drive_id"], "drv_auto_88");
+                    assert_eq!(body["file_id"], "ali_ep1");
+                    (
+                        StatusCode::OK,
+                        json!({"url": "https://cdn.alipan.invalid/ep1_raw.mkv"}).to_string(),
+                    )
+                        .into_response()
+                }
+                "/v2/file/get_video_preview_play_info" => (
+                    StatusCode::OK,
+                    json!({
+                        "video_preview_play_info": {
+                            "live_transcoding_task_list": [
+                                {"template_id": "FHD", "status": "finished", "url": "https://cdn.alipan.invalid/ep1_1080.m3u8"}
+                            ]
+                        }
+                    })
+                    .to_string(),
+                )
+                    .into_response(),
+                _ => (StatusCode::NOT_FOUND, "{}").into_response(),
+            }
+        });
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let _ep = super::super::pan_ali_play::debug_override_endpoints(
+            super::super::pan_ali_play::AliyunEndpoints::with_base(base.clone()),
+        );
+        TEST_ALI_OPENAPI.with(|slot| *slot.borrow_mut() = Some(base));
+        let _cred = crate::pan_auth::debug_override_credentials(vec![crate::pan_auth::PanCredential {
+            kind: PanKind::Aliyun,
+            account: "ali-test".to_string(),
+            cookie: r#"{"access_token":"ali-test-tok","refresh_token":"ali-ref-tok"}"#.to_string(),
+            saved_at: 1,
+            expires_at: None,
+        }]);
+
+        // ext 为空时自动获取 drive_id 并列出目录+文件
+        let list = s.list("", 1, "").await.unwrap();
+        assert_eq!(list.items.len(), 2);
+        let detail = s.detail(&list.items[0].id, "").await.unwrap();
+        assert_eq!(detail.episodes.len(), 2);
+        assert_eq!(detail.episodes[0].id, "ali_ep1");
+
+        // 直接播放个人网盘文件：原画置顶 + 转码 HLS 并列
+        let plays = s.play("", "ali_ep1", "").await.unwrap();
+        assert_eq!(plays.len(), 2);
+        assert_eq!(plays[0].label.as_deref(), Some("原画"));
+        assert_eq!(plays[0].url, "https://cdn.alipan.invalid/ep1_raw.mkv");
+        assert_eq!(plays[1].label.as_deref(), Some("1080P"));
+
+        // 原生搜索命中
+        let searched = s.search("第02集", 1, "").await.unwrap();
+        assert_eq!(searched.items.len(), 1);
+        assert_eq!(searched.items[0].id, "ali_ep2");
+
+        TEST_ALI_OPENAPI.with(|slot| *slot.borrow_mut() = None);
+        server.abort();
     }
 
     #[test]

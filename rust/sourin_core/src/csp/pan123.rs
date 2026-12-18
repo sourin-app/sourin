@@ -277,16 +277,57 @@ impl CspSite for Pan123 {
         })
     }
 
-    /// 详情：单个文件 ⇒ "1 集"
+    fn detail_owns_episode_catalogue(&self) -> bool {
+        true
+    }
+
+    fn accepts_selected_episode_id(&self, id: &str) -> bool {
+        PlayParam::parse(id.trim()).is_complete()
+    }
+
+    /// 详情：目录展开其下视频文件作为选集；单个文件包装为 "1 集"
     async fn detail(&self, id: &str, _ext: &str) -> Result<CspDetail, String> {
         let id = id.trim();
         if id.is_empty() {
             return Err("条目 id 为空".to_string());
         }
-        if Self::token().is_none() {
+        let Some(token) = Self::token() else {
             return Err(LOGIN_HINT.to_string());
-        }
+        };
         let p = PlayParam::parse(id);
+        if !p.is_complete() && !id.contains(SEP) && id.bytes().all(|b| b.is_ascii_digit()) {
+            let ep_base = self.effective_list_endpoint();
+            let url = list_search_url(&ep_base, id, "", 1, PAGE_LIMIT);
+            if let Ok(body) = self.get_text(&token, &url).await {
+                if let Ok(v) = parse_json(&body) {
+                    if let Ok(entries) = parse_entries(&v) {
+                        let mut episodes: Vec<CspEpisode> = entries
+                            .into_iter()
+                            .filter(|e| e.kind == Kind::File && super::pan_drive::is_video_name(&e.name))
+                            .map(|e| CspEpisode {
+                                id: PlayParam::encode(&e),
+                                title: e.name,
+                                flag: LINE_ORIGINAL.to_string(),
+                            })
+                            .collect();
+                        episodes.sort_by(|a, b| {
+                            super::pan_episode_select::episode_number(&a.title)
+                                .cmp(&super::pan_episode_select::episode_number(&b.title))
+                                .then_with(|| a.title.cmp(&b.title))
+                        });
+                        if !episodes.is_empty() {
+                            return Ok(CspDetail {
+                                id: id.to_string(),
+                                title: SHELF_NAME.to_string(),
+                                cover: None,
+                                description: None,
+                                episodes,
+                            });
+                        }
+                    }
+                }
+            }
+        }
         Ok(CspDetail {
             id: id.to_string(),
             title: if p.name.is_empty() {
@@ -305,19 +346,120 @@ impl CspSite for Pan123 {
     }
 
     fn supports_search(&self) -> bool {
-        false
+        true
     }
-    /// ★ 2026-10-28（Owner：「要逐类标注」）：本类**不填 ext 不能用**
-    ///
-    /// 依据：未登录必然 Err（真网读数：code=20101「未登录」）
-    /// ⇒ 默认不自动暴露（用户导入带 ext 的站点时照常出现）。
+
     fn needs_ext(&self) -> bool {
         true
     }
 
+    async fn search(&self, kw: &str, page: u32, ext: &str) -> Result<CspList, String> {
+        let page = page.max(1);
+        let keyword = kw.trim();
+        if keyword.is_empty() {
+            return Ok(CspList {
+                items: Vec::new(),
+                page,
+                page_count: Some(1),
+                total: Some(0),
+            });
+        }
+        let Some(token) = Self::token() else {
+            return Ok(CspList {
+                items: Vec::new(),
+                page,
+                page_count: Some(1),
+                total: Some(0),
+            });
+        };
 
-    async fn search(&self, _kw: &str, _page: u32, _ext: &str) -> Result<CspList, String> {
-        Err("123 不支持搜索（它只列出你自己账号里的目录）".to_string())
+        let ep_base = self.effective_list_endpoint();
+        let root = Self::root_parent(ext);
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        // 1. 优先使用 123 原生 SearchData 参数搜索
+        let search_url = list_search_url(&ep_base, &root, keyword, page, PAGE_LIMIT);
+        if let Ok(body) = self.get_text(&token, &search_url).await {
+            if let Ok(v) = parse_json(&body) {
+                if let Ok(entries) = parse_entries(&v) {
+                    for e in entries {
+                        if (e.kind == Kind::Dir
+                            || (e.kind == Kind::File && super::pan_drive::is_video_name(&e.name)))
+                            && seen.insert(e.file_id.clone())
+                        {
+                            items.push(item_of(&e));
+                        }
+                    }
+                    if !items.is_empty() {
+                        return Ok(CspList {
+                            items,
+                            page,
+                            page_count: None,
+                            total: None,
+                        });
+                    }
+                }
+            }
+        }
+
+        if page > 1 {
+            return Ok(CspList {
+                items: Vec::new(),
+                page,
+                page_count: Some(1),
+                total: Some(0),
+            });
+        }
+
+        // 2. 回退根目录有界 BFS 遍历（最多 2 层、15 个目录）
+        let needle = keyword.to_lowercase();
+        let deadline = std::time::Instant::now() + Duration::from_secs(12);
+        let mut queue = std::collections::VecDeque::from([(root.clone(), 0usize)]);
+        let mut visited = std::collections::HashSet::from([root]);
+        let mut scanned = 0usize;
+
+        while let Some((pid, depth)) = queue.pop_front() {
+            if std::time::Instant::now() >= deadline || scanned >= 15 {
+                break;
+            }
+            scanned += 1;
+            let url = list_search_url(&ep_base, &pid, "", 1, PAGE_LIMIT);
+            let Ok(body) = self.get_text(&token, &url).await else {
+                continue;
+            };
+            let Ok(v) = parse_json(&body) else {
+                continue;
+            };
+            let Ok(entries) = parse_entries(&v) else {
+                continue;
+            };
+            for e in entries {
+                let matched = e.name.to_lowercase().contains(&needle);
+                if e.kind == Kind::Dir {
+                    if matched && seen.insert(e.file_id.clone()) {
+                        items.push(item_of(&e));
+                    }
+                    if depth < 2 && visited.insert(e.file_id.clone()) {
+                        queue.push_back((e.file_id, depth + 1));
+                    }
+                } else if e.kind == Kind::File
+                    && matched
+                    && super::pan_drive::is_video_name(&e.name)
+                    && seen.insert(e.file_id.clone())
+                {
+                    items.push(item_of(&e));
+                }
+            }
+        }
+
+        let total = items.len() as u64;
+        Ok(CspList {
+            items,
+            page: 1,
+            page_count: Some(1),
+            total: Some(total),
+        })
     }
 
     /// 取播放地址
@@ -426,11 +568,16 @@ impl PlayParam {
 
 /// 拼"列目录"URL（**纯函数**，为了能断言逐字顺序）
 fn list_url(parent: &str, page: u32, limit: u32) -> String {
+    list_search_url(LIST_ENDPOINT, parent, "", page, limit)
+}
+
+fn list_search_url(endpoint: &str, parent: &str, search_data: &str, page: u32, limit: u32) -> String {
     format!(
-        "{LIST_ENDPOINT}?driveId=0&limit={limit}\
+        "{endpoint}?driveId=0&limit={limit}\
          &next=0&orderBy=file_name&orderDirection=asc\
          &parentFileId={parent}\
-         &trashed=false&SearchData=&Page={page}&OnlyLookAbnormalFile=0"
+         &trashed=false&SearchData={}&Page={page}&OnlyLookAbnormalFile=0",
+        enc(search_data)
     )
 }
 
@@ -693,7 +840,35 @@ fn ext_json(ext: &str) -> Option<serde_json::Value> {
     crate::tvbox::parse_loose_json(ext).ok()
 }
 
+impl Pan123 {
+    fn effective_list_endpoint(&self) -> String {
+        self.test_list_ep_override()
+            .unwrap_or_else(|| LIST_ENDPOINT.to_string())
+    }
+}
+
 crate::csp::register_site!(Pan123);
+
+#[cfg(not(test))]
+impl Pan123 {
+    fn test_list_ep_override(&self) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_123_LIST_EP: std::cell::RefCell<Option<String>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(test)]
+impl Pan123 {
+    fn test_list_ep_override(&self) -> Option<String> {
+        TEST_123_LIST_EP.with(|slot| slot.borrow().clone())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -732,7 +907,7 @@ mod tests {
         );
         let s = crate::csp::route("csp_Pan123").expect("必须能路由出实例");
         assert_eq!(s.class(), "Pan123");
-        assert!(!s.supports_search(), "订阅 searchable:0 ⇒ 必须 false");
+        assert!(s.supports_search());
     }
 
     #[test]
@@ -903,10 +1078,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_says_unsupported_not_empty_result() {
+    async fn search_uses_search_data_and_returns_silent_empty_without_login() {
+        use axum::{extract::Request, http::StatusCode, response::IntoResponse, Router};
+
+        let _empty = crate::pan_auth::debug_override_credentials(vec![]);
         let s = Pan123::new();
-        let e = s.search("任意词", 1, "").await.expect_err("★ 必须 Err");
-        assert!(e.contains("不支持搜索"), "{e}");
+        let empty = s.search("沙丘", 1, "").await.expect("未登录搜索静默空返回");
+        assert!(empty.items.is_empty());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ep = format!("http://{}/b/api/file/list/new", listener.local_addr().unwrap());
+        let app = Router::new().fallback(|req: Request| async move {
+            let auth = req.headers().get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+            assert_eq!(auth, "Bearer TOK_123");
+            let q = req.uri().query().unwrap_or("");
+            assert!(q.contains("SearchData=%E6%B2%99%E4%B8%98"));
+            (
+                StatusCode::OK,
+                r#"{"code":0,"message":"ok","data":{"InfoList":[
+                    {"FileId":501,"FileName":"沙丘2.mkv","Type":1,"Size":1024000,"Etag":"e5","S3KeyFlag":"s5"}
+                ]}}"#,
+            )
+                .into_response()
+        });
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        TEST_123_LIST_EP.with(|slot| *slot.borrow_mut() = Some(ep));
+        let _cred = crate::pan_auth::debug_override_credentials(vec![crate::pan_auth::PanCredential {
+            kind: PanKind::Pan123,
+            account: "123-test".to_string(),
+            cookie: "TOK_123".to_string(),
+            saved_at: 1,
+            expires_at: None,
+        }]);
+
+        let page = s.search("沙丘", 1, "").await.unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].title, "沙丘2.mkv");
+        assert!(PlayParam::parse(&page.items[0].id).is_complete());
+
+        TEST_123_LIST_EP.with(|slot| *slot.borrow_mut() = None);
+        server.abort();
     }
 
     /// ★ 结构性判据：no_proxy 的位置（写漏**不会**编译错，只会让开代理的机器全失败）

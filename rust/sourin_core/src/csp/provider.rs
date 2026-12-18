@@ -223,9 +223,15 @@ impl CspProvider {
     }
 
     pub fn with_searchable(mut self, searchable: Option<i64>) -> Self {
+        let remote_allowed = if crate::csp::is_personal_pan_class(self.site.class()) {
+            // TVBox 订阅常将个人网盘写死为 searchable: 0；个人网盘启用后应允许搜索用户自己的网盘内容
+            matches!(searchable, None | Some(0) | Some(1))
+        } else {
+            crate::tvbox::search_allowed(searchable)
+        };
         self.manifest.capabilities.search = self.site.supports_configured_search(&self.ext)
             && self.site.validate_config(&self.ext).is_ok()
-            && crate::tvbox::search_allowed(searchable);
+            && remote_allowed;
         self
     }
 
@@ -529,6 +535,7 @@ fn login_kind_of_class(class: &str) -> Option<&'static str> {
         "PanGuangya" => Some("guangya"),
         "PanUC" => Some("uc"),
         "PanQuark" => Some("quark"),
+        "Pan139" | "PanCaiyun" => Some("caiyun"),
         "Juying" => Some("site:juying"),
         "Wn4k" => Some("site:wn4k"),
         "RenRen" => Some("site:renren"),
@@ -764,11 +771,23 @@ impl MediaProvider for CspProvider {
             return Err(ProviderError::unsupported("订阅配置不允许此源参与搜索"));
         }
         let page = if page == 0 { 1 } else { page };
-        let mut out = self
-            .site
-            .search(keyword, page, &self.ext)
-            .await
-            .map_err(|e| classify_err(self.site.class(), e))?;
+        let mut out = match self.site.search(keyword, page, &self.ext).await {
+            Ok(out) => out,
+            Err(e) => {
+                let err = classify_err(self.site.class(), e);
+                if crate::csp::is_personal_pan_class(self.site.class())
+                    && err.kind == ErrorKind::Unauthorized
+                {
+                    return Ok(self.page_of(CspList {
+                        items: Vec::new(),
+                        page,
+                        page_count: Some(1),
+                        total: Some(0),
+                    }));
+                }
+                return Err(err);
+            }
+        };
         let share_urls: Vec<String> = out
             .items
             .iter()

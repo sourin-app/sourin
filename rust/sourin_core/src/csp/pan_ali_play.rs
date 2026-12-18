@@ -19,6 +19,10 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 const REFERER: &str = "https://www.alipan.com/";
 const ORIGIN: &str = "https://www.alipan.com";
 const TEMP_DIR_NAME: &str = "sourin-temp";
+pub const QUOTA_FULL_HINT: &str =
+    "阿里云盘剩余空间不足以转存该文件，请清理网盘空间（含回收站）或切换其他免转存播放源";
+static STARTUP_TEMP_SWEPT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 const SHARE_MAX_DEPTH: usize = 4;
 const SHARE_MAX_REQUESTS: usize = 128;
@@ -78,6 +82,28 @@ pub(crate) fn parse_credential(raw: &str) -> Option<AliyunTokens> {
     let raw = raw.trim();
     if raw.is_empty() {
         return None;
+    }
+    if raw.starts_with('{') {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(raw) {
+            let at = json
+                .get("access_token")
+                .and_then(|v| v.as_str())
+                .map(strip_bearer)
+                .unwrap_or("");
+            let rt = json
+                .get("refresh_token")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string);
+            if !at.is_empty() {
+                return Some(AliyunTokens {
+                    access_token: at.to_string(),
+                    refresh_token: rt,
+                });
+            }
+            return None;
+        }
     }
     let mut access_token = String::new();
     let mut refresh_token: Option<String> = None;
@@ -518,6 +544,13 @@ fn format_api_error(status: u16, value: Option<&Value>) -> String {
     {
         return "阿里云盘分享链接失效或不存在".to_string();
     }
+    if is_storage_quota_error(code, &combined) {
+        return format!(
+            "阿里云盘存储空间不足（HTTP {status}{}）{}",
+            if code.is_empty() { String::new() } else { format!(" / {code}") },
+            if msg.is_empty() { String::new() } else { format!("：{msg}") }
+        );
+    }
     if !code.is_empty() && !msg.is_empty() {
         format!("阿里云盘接口失败（HTTP {status} / {code}）：{msg}")
     } else if !code.is_empty() {
@@ -525,6 +558,31 @@ fn format_api_error(status: u16, value: Option<&Value>) -> String {
     } else {
         format!("阿里云盘返回 HTTP {status}，请稍后重试")
     }
+}
+
+pub fn is_storage_quota_error(code: &str, text: &str) -> bool {
+    let c = code.trim().to_ascii_lowercase();
+    let t = text.to_lowercase();
+    c.contains("quotaexhausted")
+        || c.contains("drivespacefull")
+        || c.contains("exceedcapacity")
+        || c.contains("insufficientstorage")
+        || [
+            "quotaexhausted",
+            "drivespacefull",
+            "drive space is full",
+            "exceedcapacity",
+            "insufficient storage",
+            "insufficient space",
+            "no enough space",
+            "空间不足",
+            "容量不足",
+            "存储空间",
+            "空间已满",
+            "容量已满",
+        ]
+        .iter()
+        .any(|k| t.contains(k))
 }
 
 async fn resolve_drive_id(
@@ -1008,6 +1066,7 @@ async fn purge_previous(
     }
 
     let trash_url = format!("{}/v2/recyclebin/trash", ep.api.trim_end_matches('/'));
+    let hard_delete_url = format!("{}/v3/file/delete", ep.api.trim_end_matches('/'));
     for saved in entries {
         let req_result = post_authed_json(
             client,
@@ -1018,6 +1077,21 @@ async fn purge_previous(
             &json!({
                 "drive_id": saved.drive_id,
                 "file_id": saved.file_id,
+            }),
+        )
+        .await;
+
+        // 定向彻底销毁该临时转存副本（不占回收站配额，绝不触碰用户回收站其他私人文件；测试未配路由时静默忽略）
+        let _ = post_authed_json(
+            client,
+            ep,
+            session,
+            &hard_delete_url,
+            None,
+            &json!({
+                "drive_id": saved.drive_id,
+                "file_id": saved.file_id,
+                "permanently": true,
             }),
         )
         .await;
@@ -1044,7 +1118,7 @@ async fn purge_previous(
                 });
             crate::applog::write_file_log(
                 "PAN",
-                &format!("[ALI-PLAY] 已清理上次临时转存 file_id={}", saved.file_id),
+                &format!("[ALI-PLAY] 已彻底清理上次临时转存 file_id={}", saved.file_id),
             );
         } else if let Err(err) = req_result {
             crate::applog::write_file_log(
@@ -1056,6 +1130,289 @@ async fn purge_previous(
             );
         }
     }
+}
+
+/// 列出并彻底删除 `sourin-temp` 专用目录内的全部残留条目（排除其他活跃播放会话）。
+pub(crate) async fn sweep_temp_dir_all(
+    client: &reqwest::Client,
+    ep: &AliyunEndpoints,
+    session: &mut AuthSession,
+    drive_id: &str,
+    temp_dir_id: &str,
+) -> usize {
+    if temp_dir_id.trim().is_empty() || temp_dir_id == "root" {
+        return 0;
+    }
+    let active_fids: HashSet<String> = {
+        let cur_owner = pan_playback_guard::current_owner();
+        temp_saved()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|s| {
+                s.api_base == ep.api
+                    && s.account == session.account_id
+                    && s.owner.is_some()
+                    && s.owner != cur_owner
+            })
+            .map(|s| s.file_id.clone())
+            .collect()
+    };
+
+    let list_url = format!("{}/adrive/v3/file/list", ep.api.trim_end_matches('/'));
+    let Ok(v) = post_authed_json(
+        client,
+        ep,
+        session,
+        &list_url,
+        None,
+        &json!({
+            "drive_id": drive_id,
+            "parent_file_id": temp_dir_id,
+            "limit": 100,
+            "order_by": "name",
+            "order_direction": "ASC",
+            "marker": "",
+        }),
+    )
+    .await
+    else {
+        return 0;
+    };
+    let Some(items) = v.get("items").and_then(Value::as_array) else {
+        return 0;
+    };
+    let trash_url = format!("{}/v2/recyclebin/trash", ep.api.trim_end_matches('/'));
+    let hard_delete_url = format!("{}/v3/file/delete", ep.api.trim_end_matches('/'));
+    let mut cleaned = 0usize;
+
+    for item in items {
+        let Some(fid) = item
+            .get("file_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != temp_dir_id)
+        else {
+            continue;
+        };
+        if active_fids.contains(fid) {
+            continue;
+        }
+        let tr = post_authed_json(
+            client,
+            ep,
+            session,
+            &trash_url,
+            None,
+            &json!({"drive_id": drive_id, "file_id": fid}),
+        )
+        .await;
+        let hd = post_authed_json(
+            client,
+            ep,
+            session,
+            &hard_delete_url,
+            None,
+            &json!({"drive_id": drive_id, "file_id": fid, "permanently": true}),
+        )
+        .await;
+        if tr.is_ok() || hd.is_ok() {
+            cleaned += 1;
+            temp_saved()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|s| !(s.api_base == ep.api && s.account == session.account_id && s.file_id == fid));
+        }
+    }
+    if cleaned > 0 {
+        crate::applog::write_file_log(
+            "PAN",
+            &format!("[ALI-PLAY] 已彻底清空 sourin-temp 中 {cleaned} 个历史残留临时文件"),
+        );
+    }
+    cleaned
+}
+
+/// 供 `PanAli` 个人网盘使用：自动解析并缓存 `default_drive_id` / `resource_drive_id`（兼容 Web PDS 与 OpenAPI）。
+pub(crate) async fn resolve_personal_drive_id_with(
+    client: &reqwest::Client,
+    ep: &AliyunEndpoints,
+    openapi_base: &str,
+    cred: PanCredential,
+    persist_refresh: bool,
+) -> Result<(String, String), String> {
+    let mut session = AuthSession::from_credential(cred, persist_refresh)?;
+    session.ensure_fresh(client, ep).await?;
+
+    if let Some(cached) = get_cached_drive_id(&ep.user, &session.tokens.access_token)
+        .or_else(|| get_cached_drive_id(openapi_base, &session.tokens.access_token))
+    {
+        return Ok((session.tokens.access_token, cached));
+    }
+
+    // 1. Web PDS user/get（账号中心扫码登录产出的 Bearer token 标准端点）
+    for url in [
+        format!("{}/v2/user/get", ep.user.trim_end_matches('/')),
+        format!("{}/adrive/v2/user/get", ep.api.trim_end_matches('/')),
+        format!("{}/adrive/v1.0/user/get", openapi_base.trim_end_matches('/')),
+    ] {
+        if let Ok(v) = post_authed_json(client, ep, &mut session, &url, None, &json!({})).await {
+            if let Some(drive_id) = extract_drive_id(&v) {
+                put_cached_drive_id(&ep.user, &session.tokens.access_token, &drive_id);
+                put_cached_drive_id(openapi_base, &session.tokens.access_token, &drive_id);
+                return Ok((session.tokens.access_token, drive_id));
+            }
+        }
+    }
+
+    Err("阿里云盘用户信息缺少 drive_id，请检查登录态或在源配置中提供 drive_id".to_string())
+}
+
+/// 供 `PanAli` 个人网盘使用：直接播放个人网盘文件（原画直链置顶 + 多档转码 HLS 回退/并列，兼容 Web PDS 与 OpenAPI）。
+pub(crate) async fn play_personal_file_with(
+    client: &reqwest::Client,
+    ep: &AliyunEndpoints,
+    openapi_base: &str,
+    cred: PanCredential,
+    explicit_drive_id: &str,
+    file_id: &str,
+    persist_refresh: bool,
+) -> Result<Vec<CspPlay>, String> {
+    let mut session = AuthSession::from_credential(cred.clone(), persist_refresh)?;
+    let drive_id = if !explicit_drive_id.trim().is_empty() {
+        session.ensure_fresh(client, ep).await?;
+        explicit_drive_id.trim().to_string()
+    } else {
+        let (tok, did) =
+            resolve_personal_drive_id_with(client, ep, openapi_base, cred, persist_refresh).await?;
+        session.tokens.access_token = tok;
+        did
+    };
+
+    // 1. 优先尝试 Web PDS 播放链（get_download_url + get_video_preview_play_info）
+    if let Ok(plays) = fetch_play_candidates(client, ep, &mut session, &drive_id, file_id).await {
+        if !plays.is_empty() {
+            return Ok(plays);
+        }
+    }
+
+    // 2. 兼容 OpenAPI 端点（openFile/getDownloadUrl + openFile/getVideoPreviewPlayInfo）
+    let mut candidates: Vec<(u8, CspPlay)> = Vec::new();
+    let mut seen_urls = HashSet::new();
+    let mut last_err = None;
+    let base = openapi_base.trim_end_matches('/');
+
+    let dl_ep = format!("{base}/adrive/v1.0/openFile/getDownloadUrl");
+    match post_authed_json(
+        client,
+        ep,
+        &mut session,
+        &dl_ep,
+        None,
+        &json!({"drive_id": drive_id, "file_id": file_id}),
+    )
+    .await
+    {
+        Ok(v) => {
+            if let Some(url) = v
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|u| is_valid_media_url(u))
+            {
+                if seen_urls.insert(url.to_string()) {
+                    candidates.push((
+                        0,
+                        CspPlay {
+                            url: url.to_string(),
+                            headers: playback_headers(),
+                            label: Some("原画".to_string()),
+                        },
+                    ));
+                }
+            }
+        }
+        Err(e) => {
+            if e.starts_with("NEED_LOGIN:") {
+                return Err(e);
+            }
+            last_err = Some(e);
+        }
+    }
+
+    let pv_ep = format!("{base}/adrive/v1.0/openFile/getVideoPreviewPlayInfo");
+    match post_authed_json(
+        client,
+        ep,
+        &mut session,
+        &pv_ep,
+        None,
+        &json!({
+            "drive_id": drive_id,
+            "file_id": file_id,
+            "category": "live_transcoding",
+            "template_id": "",
+            "get_subtitle_info": true,
+        }),
+    )
+    .await
+    {
+        Ok(v) => {
+            if let Some(tasks) = v
+                .get("video_preview_play_info")
+                .and_then(|p| p.get("live_transcoding_task_list"))
+                .and_then(Value::as_array)
+            {
+                for task in tasks {
+                    let status_ok = task
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .is_none_or(|s| s.eq_ignore_ascii_case("finished"));
+                    if !status_ok {
+                        continue;
+                    }
+                    let Some(url) = task
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|u| is_valid_media_url(u))
+                    else {
+                        continue;
+                    };
+                    if !seen_urls.insert(url.to_string()) {
+                        continue;
+                    }
+                    let tpl = task.get("template_id").and_then(Value::as_str).unwrap_or("");
+                    let (rank, label) = transcode_rank_and_label(tpl);
+                    candidates.push((
+                        rank,
+                        CspPlay {
+                            url: url.to_string(),
+                            headers: playback_headers(),
+                            label: Some(label),
+                        },
+                    ));
+                }
+            }
+        }
+        Err(e) => {
+            if candidates.is_empty() && e.starts_with("NEED_LOGIN:") {
+                return Err(e);
+            }
+            if last_err.is_none() {
+                last_err = Some(e);
+            }
+        }
+    }
+
+    candidates.sort_by_key(|(rank, _)| *rank);
+    let plays: Vec<CspPlay> = candidates.into_iter().map(|(_, p)| p).collect();
+    if plays.is_empty() {
+        return Err(last_err.unwrap_or_else(|| {
+            "阿里云盘未返回可用播放地址（可能正在转码或账号受限），请稍后重试".to_string()
+        }));
+    }
+    Ok(plays)
 }
 
 pub async fn purge_for_owner(target: Option<PlaybackOwner>) {
@@ -1112,7 +1469,10 @@ pub async fn resolve_selected_with(
     pan_playback_guard::check_current()?;
 
     let temp_dir_id = ensure_temp_dir(&client, ep, &mut session, &drive_id).await?;
-    let (copied_drive_id, copied_file_id) = copy_share_file(
+    if !STARTUP_TEMP_SWEPT.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        sweep_temp_dir_all(&client, ep, &mut session, &drive_id, &temp_dir_id).await;
+    }
+    let (copied_drive_id, copied_file_id) = match copy_share_file(
         &client,
         ep,
         &mut session,
@@ -1122,7 +1482,37 @@ pub async fn resolve_selected_with(
         &drive_id,
         &temp_dir_id,
     )
-    .await?;
+    .await
+    {
+        Ok(copied) => copied,
+        Err(err) if is_storage_quota_error("", &err) => {
+            crate::applog::write_file_log(
+                "PAN",
+                "[ALI-PLAY] 转存触发空间不足，启动紧急清空 sourin-temp 历史残留并重试 1 次",
+            );
+            sweep_temp_dir_all(&client, ep, &mut session, &drive_id, &temp_dir_id).await;
+            pan_playback_guard::check_current()?;
+            match copy_share_file(
+                &client,
+                ep,
+                &mut session,
+                share_id.trim(),
+                &listing.share_token,
+                &selected.fid,
+                &drive_id,
+                &temp_dir_id,
+            )
+            .await
+            {
+                Ok(copied) => copied,
+                Err(retry_err) if is_storage_quota_error("", &retry_err) => {
+                    return Err(QUOTA_FULL_HINT.to_string());
+                }
+                Err(retry_err) => return Err(retry_err),
+            }
+        }
+        Err(err) => return Err(err),
+    };
 
     let plays = fetch_play_candidates(&client, ep, &mut session, &copied_drive_id, &copied_file_id)
         .await?;
@@ -1529,6 +1919,126 @@ mod tests {
         assert_eq!(plays.len(), 1);
         assert_eq!(plays[0].label.as_deref(), Some("1080P"));
         assert_eq!(plays[0].url, "https://cdn.alipan.example/only_1080p.m3u8");
+
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn quota_exhausted_sweeps_sourin_temp_and_retries_once_or_reports_friendly_hint() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        assert!(is_storage_quota_error("QuotaExhausted.Drive", ""));
+        assert!(is_storage_quota_error("DriveSpaceFull", ""));
+        assert!(is_storage_quota_error("", "网盘容量不足"));
+        assert!(!is_storage_quota_error("NotFound", "file not found"));
+
+        let copy_calls = Arc::new(AtomicUsize::new(0));
+        let hard_deleted: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let copy_srv = copy_calls.clone();
+        let del_srv = hard_deleted.clone();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+
+        let app = Router::new().fallback(move |req: Request| {
+            let copy_srv = copy_srv.clone();
+            let del_srv = del_srv.clone();
+            async move {
+                let path = req.uri().path().to_string();
+                let bytes = to_bytes(req.into_body(), 65536).await.unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                match path.as_str() {
+                    "/v2/share_link/get_share_token" => {
+                        (StatusCode::OK, json!({"share_token": "ST_Q"}).to_string()).into_response()
+                    }
+                    "/adrive/v2/file/list_by_share" => (
+                        StatusCode::OK,
+                        json!({
+                            "items": [{"file_id": "v_q", "name": "4k.mkv", "type": "file", "size": 9000}],
+                            "next_marker": ""
+                        })
+                        .to_string(),
+                    )
+                        .into_response(),
+                    "/v2/user/get" => {
+                        (StatusCode::OK, json!({"resource_drive_id": "drv_q"}).to_string()).into_response()
+                    }
+                    "/adrive/v2/file/createWithFolders" => {
+                        (StatusCode::OK, json!({"file_id": "tmp_q"}).to_string()).into_response()
+                    }
+                    "/adrive/v3/file/list" => {
+                        assert_eq!(body["parent_file_id"], "tmp_q");
+                        (
+                            StatusCode::OK,
+                            json!({
+                                "items": [
+                                    {"file_id": "stale_old_1", "name": "old1.mkv", "type": "file"},
+                                    {"file_id": "stale_old_2", "name": "old2.mkv", "type": "file"}
+                                ]
+                            })
+                            .to_string(),
+                        )
+                            .into_response()
+                    }
+                    "/v2/recyclebin/trash" => (StatusCode::NO_CONTENT, "").into_response(),
+                    "/v3/file/delete" => {
+                        if let Some(fid) = body["file_id"].as_str() {
+                            del_srv.lock().unwrap().push(fid.to_string());
+                        }
+                        (StatusCode::NO_CONTENT, "").into_response()
+                    }
+                    "/adrive/v2/file/copy" => {
+                        let n = copy_srv.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            (
+                                StatusCode::FORBIDDEN,
+                                json!({"code": "QuotaExhausted.Drive", "message": "The drive space is full"})
+                                    .to_string(),
+                            )
+                                .into_response()
+                        } else {
+                            (
+                                StatusCode::OK,
+                                json!({"drive_id": "drv_q", "file_id": "copied_after_sweep"}).to_string(),
+                            )
+                                .into_response()
+                        }
+                    }
+                    "/v2/file/get_download_url" => (
+                        StatusCode::OK,
+                        json!({"url": "https://cdn.alipan.example/recovered.mkv"}).to_string(),
+                    )
+                        .into_response(),
+                    "/v2/file/get_video_preview_play_info" => (StatusCode::OK, "{}").into_response(),
+                    _ => (StatusCode::NOT_FOUND, "{}").into_response(),
+                }
+            }
+        });
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        // 预先置为 true，专门检验 copy 报 QuotaExhausted.Drive 时的紧急腾挪重试分支
+        STARTUP_TEMP_SWEPT.store(true, std::sync::atomic::Ordering::SeqCst);
+        let ep = AliyunEndpoints::with_base(base);
+        let plays = resolve_selected_with(
+            &ep,
+            Some(test_cred("access_token=TOK_Q", None)),
+            "share_q",
+            "",
+            None,
+            &EpisodeSpec::default(),
+            false,
+        )
+        .await
+        .expect("空间不足清空 sourin-temp 后自动重试应成功");
+
+        assert_eq!(plays[0].url, "https://cdn.alipan.example/recovered.mkv");
+        assert_eq!(copy_calls.load(Ordering::SeqCst), 2);
+        let deleted = hard_deleted.lock().unwrap().clone();
+        assert!(deleted.contains(&"stale_old_1".to_string()));
+        assert!(deleted.contains(&"stale_old_2".to_string()));
 
         server.abort();
         let _ = server.await;

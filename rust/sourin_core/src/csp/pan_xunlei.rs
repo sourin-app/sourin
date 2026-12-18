@@ -253,53 +253,194 @@ fn human_size(b: u64) -> String {
     }
 }
 
+const XL_DIR_PREFIX: &str = "xldir~!~";
+const XL_SEP: &str = "~!~";
+const XL_BFS_MAX_DEPTH: usize = 2;
+const XL_BFS_MAX_DIRS: usize = 15;
+
+fn encode_xl_dir(id: &str, name: &str) -> String {
+    format!("{XL_DIR_PREFIX}{id}{XL_SEP}{name}")
+}
+
+fn decode_xl_dir(raw: &str) -> Option<(String, String)> {
+    let rest = raw.trim().strip_prefix(XL_DIR_PREFIX)?;
+    match rest.split_once(XL_SEP) {
+        Some((id, name)) if !id.trim().is_empty() => {
+            Some((id.trim().to_string(), name.trim().to_string()))
+        }
+        None if !rest.trim().is_empty() => Some((rest.trim().to_string(), String::new())),
+        _ => None,
+    }
+}
+
+fn extract_xunlei_bearer(credential: &str) -> Option<String> {
+    let trimmed = credential.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(tok) = super::pan_xunlei_play::access_token_of(trimmed) {
+        let stripped = tok
+            .strip_prefix("Bearer ")
+            .or_else(|| tok.strip_prefix("bearer "))
+            .unwrap_or(&tok)
+            .trim();
+        if !stripped.is_empty() {
+            return Some(stripped.to_string());
+        }
+    }
+    if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") && !trimmed.contains(';') {
+        let tok = trimmed[7..].trim();
+        if !tok.is_empty() {
+            return Some(tok.to_string());
+        }
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if let Some(tok) = v
+                .get("access_token")
+                .or_else(|| v.get("accessToken"))
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(tok.to_string());
+            }
+        }
+    }
+    if let Some(tok) = cookie_value(trimmed, &["authorization", "token"]) {
+        let stripped = tok
+            .strip_prefix("Bearer ")
+            .or_else(|| tok.strip_prefix("bearer "))
+            .unwrap_or(&tok)
+            .trim();
+        if !stripped.is_empty() {
+            return Some(stripped.to_string());
+        }
+    }
+    if !trimmed.contains('=') && !trimmed.contains(';') && !trimmed.chars().any(char::is_whitespace) {
+        return Some(trimmed.to_string());
+    }
+    None
+}
+
+fn parse_play_candidates(v: &serde_json::Value) -> Vec<(String, Option<String>)> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(url) = parse_link(v) {
+        if seen.insert(url.clone()) {
+            out.push((url, Some("迅雷云盘 · 原画".to_string())));
+        }
+    }
+    let medias = v
+        .get("medias")
+        .and_then(|m| m.as_array())
+        .or_else(|| v.get("data").and_then(|d| d.get("medias")).and_then(|m| m.as_array()));
+    if let Some(arr) = medias {
+        for m in arr {
+            let link = m
+                .pointer("/link/url")
+                .or_else(|| m.get("url"))
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            if (link.starts_with("http://") || link.starts_with("https://"))
+                && seen.insert(link.to_string())
+            {
+                let name = m
+                    .get("media_name")
+                    .or_else(|| m.get("name"))
+                    .and_then(|x| x.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!("迅雷云盘 · {s}"))
+                    .or_else(|| Some("迅雷云盘".to_string()));
+                out.push((link.to_string(), name));
+            }
+        }
+    }
+    out
+}
+
 /// csp_PanXunlei
 pub struct PanXunlei {
-    client: reqwest::Client,
+    http: super::http_context::CspHttpContext,
 }
 
 impl PanXunlei {
     pub const CLASS: &'static str = "PanXunlei";
 
     pub fn new() -> Self {
-        // 与全仓同一条纪律：`.timeout()` 之后、`.build()` 之前关代理
-        // （门禁 `tests/zz_r3i_no_proxy_consistency.rs` 会扫）。
-        let client = reqwest::Client::builder()
-            .user_agent(UA)
-            .timeout(HTTP_TIMEOUT)
-            .no_proxy()
-            .build()
-            .expect("HTTP client 构建失败（TLS 后端不可用）—— 不许退回无 no_proxy 的兜底");
-        Self { client }
+        let http = super::http_context::CspHttpContext::new(|| {
+            reqwest::Client::builder()
+                .user_agent(UA)
+                .timeout(HTTP_TIMEOUT)
+                .no_proxy()
+        });
+        Self { http }
+    }
+
+    fn effective_api(&self) -> String {
+        self.test_api_override().unwrap_or_else(|| API.to_string())
+    }
+
+    fn runtime_list_url(&self, parent_id: &str, page_token: &str) -> String {
+        list_url(parent_id, page_token).replacen(API, &self.effective_api(), 1)
+    }
+
+    fn runtime_link_url(&self, file_id: &str) -> String {
+        link_url(file_id).replacen(API, &self.effective_api(), 1)
+    }
+
+    fn runtime_consume_url(&self, file_id: &str) -> String {
+        format!("{}/{file_id}?space=&usage=CONSUME", self.effective_api())
     }
 
     /// 凭据（每次现读：扫码/device-code 完成后立刻生效，不必重启）
     fn cookie(&self) -> Option<String> {
-        crate::pan_auth::load(PanKind::Xunlei).map(|c| c.cookie)
+        crate::pan_auth::load(PanKind::Xunlei)
+            .map(|c| c.cookie)
+            .filter(|s| !s.trim().is_empty())
     }
 
-    /// 带认证头发一次 GET
-    async fn get_json(&self, cookie: &str, url: &str) -> Result<serde_json::Value, String> {
-        let mut req = self
-            .client
+    /// 带认证头发一次 GET（对齐 `pan_xunlei_play` 的 Bearer + x-device-id + x-client-id，同时兼容纯 Cookie）
+    async fn get_json(&self, credential: &str, url: &str) -> Result<serde_json::Value, String> {
+        let client = self.http.client()?;
+        let dev_id = cookie_value(credential, &["deviceid", "device_id"])
+            .unwrap_or_else(|| super::pan_xunlei_play::device_id().to_string());
+        let mut req = client
             .get(url)
-            .header("Cookie", cookie)
             .header("Accept", "application/json, text/plain, */*")
-            .header("Referer", "https://pan.xunlei.com/");
-        // ★ 这两个头**只在凭据里有值时**才发；没有就让它缺着，
-        //   上游会明确回 `device_id is empty` / `captcha_token is empty`（实测）。
-        if let Some(d) = cookie_value(cookie, &["deviceid", "device_id"]) {
-            req = req.header("x-device-id", d);
+            .header("Origin", "https://pan.xunlei.com")
+            .header("Referer", "https://pan.xunlei.com/")
+            .header("x-device-id", dev_id)
+            .header("x-client-id", super::pan_xunlei_play::CLIENT_ID)
+            .header("x-client-version", super::pan_xunlei_play::CLIENT_VERSION);
+        if let Some(bearer) = extract_xunlei_bearer(credential) {
+            req = req.bearer_auth(bearer);
+        } else {
+            req = req.header("Cookie", credential);
         }
-        if let Some(t) = cookie_value(cookie, &["x-captcha-token", "captcha_token"]) {
+        if let Some(t) = cookie_value(credential, &["x-captcha-token", "captcha_token"]) {
             req = req.header("x-captcha-token", t);
         }
         let resp = req
             .send()
             .await
-            .map_err(|e| format!("迅雷云盘请求失败：{e}"))?;
+            .map_err(|e| format!("迅雷云盘请求失败：{}", e.without_url()))?;
         let status = resp.status();
-        let body = resp.text().await.map_err(|e| format!("读响应失败：{e}"))?;
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("读响应失败：{}", e.without_url()))?;
+        if status.as_u16() == 401
+            || body.to_ascii_lowercase().contains("unauthenticated")
+            || body.to_ascii_lowercase().contains("token expired")
+        {
+            return Err(format!(
+                "NEED_LOGIN:{}|迅雷登录态已过期，请到【账号中心】重新扫码登录",
+                PanKind::Xunlei.code()
+            ));
+        }
         let v: serde_json::Value = serde_json::from_str(&body)
             .map_err(|e| format!("迅雷云盘返回的不是 JSON（{e}）：{}", brief(&body)))?;
         if let Some(e) = upstream_error(&v) {
@@ -309,6 +450,89 @@ impl PanXunlei {
             return Err(format!("迅雷云盘返回 HTTP {status}：{}", brief(&body)));
         }
         Ok(v)
+    }
+
+    async fn list_folder_all_pages(
+        &self,
+        credential: &str,
+        parent_id: &str,
+        max_pages: usize,
+    ) -> Result<Vec<PanFile>, String> {
+        let mut out = Vec::new();
+        let mut page_token = String::new();
+        let mut seen_tokens = std::collections::HashSet::new();
+        for _ in 0..max_pages {
+            let v = self
+                .get_json(credential, &self.runtime_list_url(parent_id, &page_token))
+                .await?;
+            out.extend(parse_files(&v));
+            let next = v
+                .get("next_page_token")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim();
+            if next.is_empty() || !seen_tokens.insert(next.to_string()) {
+                break;
+            }
+            page_token = next.to_string();
+        }
+        Ok(out)
+    }
+
+    async fn expand_folder_episodes(
+        &self,
+        credential: &str,
+        folder_id: &str,
+    ) -> Result<Vec<CspEpisode>, String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(12);
+        let mut queue = std::collections::VecDeque::from([(folder_id.to_string(), String::new(), 0usize)]);
+        let mut visited = std::collections::HashSet::from([folder_id.to_string()]);
+        let mut episodes = Vec::new();
+        let mut scanned = 0usize;
+
+        while let Some((dir_id, prefix, depth)) = queue.pop_front() {
+            if std::time::Instant::now() >= deadline || scanned >= XL_BFS_MAX_DIRS {
+                break;
+            }
+            scanned += 1;
+            let entries = match self.list_folder_all_pages(credential, &dir_id, 4).await {
+                Ok(list) => list,
+                Err(e) if episodes.is_empty() && scanned == 1 => return Err(e),
+                Err(_) => continue,
+            };
+            for entry in entries {
+                if entry.is_dir {
+                    if depth < XL_BFS_MAX_DEPTH && visited.insert(entry.id.clone()) {
+                        let next_prefix = if prefix.is_empty() {
+                            entry.name
+                        } else {
+                            format!("{prefix}/{}", entry.name)
+                        };
+                        queue.push_back((entry.id, next_prefix, depth + 1));
+                    }
+                } else if super::pan_drive::is_video_name(&entry.name) {
+                    let title = if prefix.is_empty() {
+                        entry.name
+                    } else {
+                        format!("{prefix}/{}", entry.name)
+                    };
+                    episodes.push(CspEpisode {
+                        id: entry.id,
+                        title,
+                        flag: "迅雷云盘".to_string(),
+                    });
+                }
+            }
+        }
+        episodes.sort_by(|a, b| {
+            super::pan_episode_select::episode_number(&a.title)
+                .cmp(&super::pan_episode_select::episode_number(&b.title))
+                .then_with(|| a.title.cmp(&b.title))
+        });
+        if episodes.is_empty() {
+            return Err("该迅雷云盘目录内没有可播放的视频文件".to_string());
+        }
+        Ok(episodes)
     }
 }
 
@@ -320,18 +544,24 @@ impl Default for PanXunlei {
 
 #[async_trait]
 impl CspSite for PanXunlei {
+    fn set_http_context(&self, proxy: std::sync::Arc<crate::proxy::ProxyStore>, provider: &str) {
+        self.http.set_proxy(proxy, provider);
+    }
+
     fn class(&self) -> &'static str {
         Self::CLASS
     }
 
+    fn detail_owns_episode_catalogue(&self) -> bool {
+        true
+    }
+
+    fn accepts_selected_episode_id(&self, id: &str) -> bool {
+        let t = id.trim();
+        !t.is_empty() && !t.starts_with(XL_DIR_PREFIX)
+    }
+
     /// 首页 = **一格**（DEX `[k]` 只有"我的迅雷云盘"一个名字）⇒ 不发网络
-    ///
-    /// # 为什么这里不报"未登录"
-    /// ```text
-    /// 分类表是**常量**（原版 homeContent 就返回这一格）。
-    /// 若首页直接报错，用户连"这个源存在"都看不到；
-    /// 而原版的行为是"进得去、点开才说要登录"。
-    /// ```
     async fn home(&self, _ext: &str) -> Result<CspHome, String> {
         Ok(CspHome {
             categories: vec![CspCategory {
@@ -347,20 +577,21 @@ impl CspSite for PanXunlei {
         let Some(cookie) = self.cookie() else {
             return Err(LOGIN_HINT.to_string());
         };
-        let parent = if tid.trim().is_empty() || tid.trim() == "0" {
+        let decoded_dir = decode_xl_dir(tid).map(|(id, _)| id);
+        let parent = if let Some(ref dir_id) = decoded_dir {
+            dir_id.as_str()
+        } else if tid.trim().is_empty() || tid.trim() == "0" {
             ""
         } else {
             tid.trim()
         };
-        // 分页：接口用 `page_token`（不是页码）⇒ 第 1 页给空串；
-        // 更深页需要上一页返回的 token，本实现没把它带到 tid 里 ⇒ 如实只取第一页。
         if page > 1 {
             return Err(format!(
                 "迅雷云盘的翻页要用上一页返回的 page_token（不是页码）⇒ 目前只取第 1 页，\
                  第 {page} 页取不到"
             ));
         }
-        let v = self.get_json(&cookie, &list_url(parent, "")).await?;
+        let v = self.get_json(&cookie, &self.runtime_list_url(parent, "")).await?;
         let files = parse_files(&v);
         if files.is_empty() {
             return Err(format!(
@@ -368,10 +599,18 @@ impl CspSite for PanXunlei {
                  或响应形状改了（不是「这个目录是空的」）"
             ));
         }
+        let has_more = v
+            .get("next_page_token")
+            .and_then(|x| x.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
         let items = files
             .into_iter()
             .map(|f| CspItem {
-                id: f.id,
+                id: if f.is_dir {
+                    encode_xl_dir(&f.id, &f.name)
+                } else {
+                    f.id
+                },
                 title: f.name,
                 cover: None,
                 subtitle: Some(if f.is_dir {
@@ -384,19 +623,33 @@ impl CspSite for PanXunlei {
         Ok(CspList {
             items,
             page: 1,
-            page_count: None,
+            page_count: if has_more { None } else { Some(1) },
             total: None,
         })
     }
 
-    /// 详情：云盘条目没有剧集概念 ⇒ 包成 1 集
+    /// 详情：目录自动展开其下视频剧集；单个文件包装为 1 集
     async fn detail(&self, id: &str, _ext: &str) -> Result<CspDetail, String> {
         let id = id.trim();
         if id.is_empty() {
             return Err("条目 id 为空".to_string());
         }
-        if self.cookie().is_none() {
+        let Some(cookie) = self.cookie() else {
             return Err(LOGIN_HINT.to_string());
+        };
+        if let Some((folder_id, folder_name)) = decode_xl_dir(id) {
+            let episodes = self.expand_folder_episodes(&cookie, &folder_id).await?;
+            return Ok(CspDetail {
+                id: id.to_string(),
+                title: if folder_name.is_empty() {
+                    ROOT_NAME.to_string()
+                } else {
+                    folder_name
+                },
+                cover: None,
+                description: None,
+                episodes,
+            });
         }
         Ok(CspDetail {
             id: id.to_string(),
@@ -411,30 +664,89 @@ impl CspSite for PanXunlei {
         })
     }
 
-    /// ★ 不支持搜索（原版该类没有搜索入口，只有"我的网盘"一棵树）
     fn supports_search(&self) -> bool {
-        false
+        true
     }
-    /// ★ 2026-10-28（Owner：「要逐类标注」）：本类**不填 ext 不能用**
-    ///
-    /// 依据：未登录必然 Err（真网读数：device_id / captcha_token 缺失）
-    /// ⇒ 默认不自动暴露（用户导入带 ext 的站点时照常出现）。
+
     fn needs_ext(&self) -> bool {
         true
     }
 
+    async fn search(&self, kw: &str, page: u32, _ext: &str) -> Result<CspList, String> {
+        let page = page.max(1);
+        let needle = kw.trim().to_lowercase();
+        if needle.is_empty() || page > 1 {
+            return Ok(CspList {
+                items: Vec::new(),
+                page,
+                page_count: Some(1),
+                total: Some(0),
+            });
+        }
+        let Some(cookie) = self.cookie() else {
+            // 未登录时静默返回空结果，不污染全局聚合搜索报错
+            return Ok(CspList {
+                items: Vec::new(),
+                page: 1,
+                page_count: Some(1),
+                total: Some(0),
+            });
+        };
 
-    async fn search(&self, _kw: &str, _page: u32, _ext: &str) -> Result<CspList, String> {
-        Err("迅雷云盘不支持搜索（它只列你自己的网盘目录）".to_string())
+        let deadline = std::time::Instant::now() + Duration::from_secs(12);
+        let mut queue = std::collections::VecDeque::from([(String::new(), 0usize)]);
+        let mut visited = std::collections::HashSet::from([String::new()]);
+        let mut items = Vec::new();
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut scanned = 0usize;
+
+        while let Some((dir_id, depth)) = queue.pop_front() {
+            if std::time::Instant::now() >= deadline || scanned >= XL_BFS_MAX_DIRS {
+                break;
+            }
+            scanned += 1;
+            let Ok(entries) = self.list_folder_all_pages(&cookie, &dir_id, 2).await else {
+                continue;
+            };
+            for entry in entries {
+                let matched = entry.name.to_lowercase().contains(&needle);
+                if entry.is_dir {
+                    if matched {
+                        let item_id = encode_xl_dir(&entry.id, &entry.name);
+                        if seen_ids.insert(item_id.clone()) {
+                            items.push(CspItem {
+                                id: item_id,
+                                title: entry.name.clone(),
+                                cover: None,
+                                subtitle: Some("目录".to_string()),
+                            });
+                        }
+                    }
+                    if depth < XL_BFS_MAX_DEPTH && visited.insert(entry.id.clone()) {
+                        queue.push_back((entry.id, depth + 1));
+                    }
+                } else if matched && super::pan_drive::is_video_name(&entry.name) {
+                    if seen_ids.insert(entry.id.clone()) {
+                        items.push(CspItem {
+                            id: entry.id,
+                            title: entry.name,
+                            cover: None,
+                            subtitle: Some(human_size(entry.size)),
+                        });
+                    }
+                }
+            }
+        }
+        let total = items.len() as u64;
+        Ok(CspList {
+            items,
+            page: 1,
+            page_count: Some(1),
+            total: Some(total),
+        })
     }
 
-    /// 取流：`GET /drive/v1/files/<id>?space=&usage=PLAY…` ⇒ `web_content_link`
-    ///
-    /// # 无账号时的语义（本仓硬约束：不许把"没拿到"说成"没内容"）
-    /// ```text
-    /// 先撞登录闸 ⇒ 逐字原版文案。有凭据但取不到 ⇒ 逐字 `获取播放地址失败` + 上游原因。
-    /// **绝不**返回一个分享页/m3u8 冒充地址（那只会让用户点进去 404）。
-    /// ```
+    /// 取流：`GET /drive/v1/files/<id>?space=&usage=PLAY…` ⇒ `web_content_link` / `medias[]`，缺失时回退 `usage=CONSUME`
     async fn play(&self, _flag: &str, id: &str, _ext: &str) -> Result<Vec<CspPlay>, String> {
         let id = id.trim();
         if id.is_empty() {
@@ -443,28 +755,65 @@ impl CspSite for PanXunlei {
         let Some(cookie) = self.cookie() else {
             return Err(LOGIN_HINT.to_string());
         };
-        match self.get_json(&cookie, &link_url(id)).await {
-            Err(e) => Err(format!("{PLAY_FAIL}：{e}")),
-            Ok(v) => match parse_link(&v) {
-                Some(url) => Ok(vec![CspPlay {
-                    url,
-                    // 迅雷的直链绑 UA/Referer 一族，缺了常见 403 ⇒ 一并交给播放器
-                    headers: vec![
-                        ("User-Agent".to_string(), UA.to_string()),
-                        ("Referer".to_string(), "https://pan.xunlei.com/".to_string()),
-                    ],
-                    label: Some("迅雷云盘".to_string()),
-                }]),
-                None => Err(format!(
-                    "{PLAY_FAIL}：响应里没有 web_content_link（{}）",
-                    brief(&v.to_string())
-                )),
-            },
+        let headers = vec![
+            ("User-Agent".to_string(), UA.to_string()),
+            ("Referer".to_string(), "https://pan.xunlei.com/".to_string()),
+        ];
+        match self.get_json(&cookie, &self.runtime_link_url(id)).await {
+            Err(e) => {
+                if e.starts_with("NEED_LOGIN:") {
+                    return Err(e);
+                }
+                Err(format!("{PLAY_FAIL}：{e}"))
+            }
+            Ok(v) => {
+                let mut cands = parse_play_candidates(&v);
+                if cands.is_empty() {
+                    if let Ok(cv) = self.get_json(&cookie, &self.runtime_consume_url(id)).await {
+                        cands = parse_play_candidates(&cv);
+                    }
+                }
+                if cands.is_empty() {
+                    return Err(format!(
+                        "{PLAY_FAIL}：响应里没有 web_content_link 或可用媒体流（{}）",
+                        brief(&v.to_string())
+                    ));
+                }
+                Ok(cands
+                    .into_iter()
+                    .map(|(url, label)| CspPlay {
+                        url,
+                        headers: headers.clone(),
+                        label,
+                    })
+                    .collect())
+            }
         }
     }
 }
 
 crate::csp::register_site!(PanXunlei);
+
+#[cfg(not(test))]
+impl PanXunlei {
+    fn test_api_override(&self) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_XL_API: std::cell::RefCell<Option<String>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(test)]
+impl PanXunlei {
+    fn test_api_override(&self) -> Option<String> {
+        TEST_XL_API.with(|slot| slot.borrow().clone())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -637,12 +986,104 @@ mod tests {
             crate::csp::implemented_classes().contains(&"PanXunlei"),
             "★ 本类已自注册 ⇒ 注册表里必须有它（否则用户看不到这个源）"
         );
-        assert!(!PanXunlei::new().supports_search());
+        assert!(PanXunlei::new().supports_search());
     }
 
     #[tokio::test]
-    async fn search_is_an_explicit_error() {
-        let e = PanXunlei::new().search("x", 1, "").await.expect_err("必须 Err");
-        assert!(e.contains("不支持搜索"), "{e}");
+    async fn unauthenticated_search_returns_silent_empty_and_bearer_auth_drives_folder_play_and_search() {
+        use axum::{extract::Request, http::StatusCode, response::IntoResponse, Router};
+
+        let _empty_cred = crate::pan_auth::debug_override_credentials(vec![]);
+        let site = PanXunlei::new();
+        let empty = site.search("电影", 1, "").await.expect("未登录搜索必须静默返回空");
+        assert!(empty.items.is_empty());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/drive/v1/files", listener.local_addr().unwrap());
+        let app = Router::new().fallback(|req: Request| async move {
+            let auth = req
+                .headers()
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let dev = req
+                .headers()
+                .get("x-device-id")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let client_id = req
+                .headers()
+                .get("x-client-id")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if auth != "Bearer XL_DEV_TOK" || dev.is_empty() || client_id != super::super::pan_xunlei_play::CLIENT_ID {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    r#"{"error":"unauthenticated","error_description":"invalid token"}"#,
+                )
+                    .into_response();
+            }
+            let path = req.uri().path().to_string();
+            let q = req.uri().query().unwrap_or("");
+            if path == "/drive/v1/files" {
+                if q.contains("parent_id=D_DRAMA") {
+                    (
+                        StatusCode::OK,
+                        r#"{"files":[
+                            {"id":"F_EP2","name":"异形第02集.mkv","kind":"drive#file","size":2048},
+                            {"id":"F_EP1","name":"异形第01集.mkv","kind":"drive#file","size":1024}
+                        ]}"#,
+                    )
+                        .into_response()
+                } else {
+                    (
+                        StatusCode::OK,
+                        r#"{"files":[
+                            {"id":"D_DRAMA","name":"异形全集","kind":"drive#folder"},
+                            {"id":"F_ROOT","name":"纪录片.mp4","kind":"drive#file","size":4096}
+                        ]}"#,
+                    )
+                        .into_response()
+                }
+            } else if path == "/drive/v1/files/F_EP1" && q.contains("usage=PLAY") {
+                (
+                    StatusCode::OK,
+                    r#"{"web_content_link":"https://cdn.xunlei.invalid/ep1.mkv","medias":[{"media_name":"1080P","link":{"url":"https://cdn.xunlei.invalid/ep1_1080.m3u8"}}]}"#,
+                )
+                    .into_response()
+            } else {
+                (StatusCode::NOT_FOUND, "{}").into_response()
+            }
+        });
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        TEST_XL_API.with(|slot| *slot.borrow_mut() = Some(base));
+        let _cred = crate::pan_auth::debug_override_credentials(vec![crate::pan_auth::PanCredential {
+            kind: PanKind::Xunlei,
+            account: "xl-test".to_string(),
+            cookie: "access_token=XL_DEV_TOK; refresh_token=XL_RT".to_string(),
+            saved_at: 1,
+            expires_at: None,
+        }]);
+
+        let list = site.list("0", 1, "").await.unwrap();
+        assert_eq!(list.items.len(), 2);
+        let detail = site.detail(&list.items[0].id, "").await.unwrap();
+        assert_eq!(detail.episodes.len(), 2);
+        assert_eq!(detail.episodes[0].id, "F_EP1");
+
+        let plays = site.play("", "F_EP1", "").await.unwrap();
+        assert_eq!(plays.len(), 2);
+        assert_eq!(plays[0].url, "https://cdn.xunlei.invalid/ep1.mkv");
+        assert_eq!(plays[1].url, "https://cdn.xunlei.invalid/ep1_1080.m3u8");
+
+        let searched = site.search("第02集", 1, "").await.unwrap();
+        assert_eq!(searched.items.len(), 1);
+        assert_eq!(searched.items[0].id, "F_EP2");
+
+        TEST_XL_API.with(|slot| *slot.borrow_mut() = None);
+        server.abort();
     }
 }

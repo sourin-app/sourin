@@ -1810,7 +1810,8 @@ pub fn keep_ext_on_probe_failure(job: &SiteJob) -> bool {
     job.csp.is_some()
         && job.csp.as_deref() != Some(crate::csp::local_file::LocalFile::CLASS)
         && (!job.ext.trim().is_empty()
-            || job.csp.as_deref() == Some(crate::csp::yuetingba::Yuetingba::CLASS))
+            || job.csp.as_deref() == Some(crate::csp::yuetingba::Yuetingba::CLASS)
+            || job.csp.as_deref().is_some_and(crate::csp::is_personal_pan_class))
 }
 
 /// 按站点类型建 Provider（苹果CMS / csp 的 Rust 实现）
@@ -1872,7 +1873,12 @@ pub(crate) fn build_persisted_site_provider(
         let provider = crate::csp::provider::CspProvider::new(
             id.clone(), name.clone(), &api, ext, categories.clone(), true, true,
         )?.with_proxy(proxy).with_parsers(parsers.clone()).with_searchable(*searchable);
-        let tag = crate::health_config::tvbox_vod_tag(id, &api, categories, Some(ext), parsers, search_allowed(*searchable))?;
+        let searchable_tag = if crate::csp::class_of(&api).is_some_and(crate::csp::is_personal_pan_class) {
+            provider.manifest().capabilities.search
+        } else {
+            search_allowed(*searchable)
+        };
+        let tag = crate::health_config::tvbox_vod_tag(id, &api, categories, Some(ext), parsers, searchable_tag)?;
         (Arc::new(provider), tag)
     } else {
         let provider = TvboxAppleCmsProvider::new(id.clone(), name.clone(), &api, categories.clone())?
@@ -2935,6 +2941,15 @@ async fn import_tvbox_inner(
     let old_metas = load_tvbox_metas(&state.data_dir);
     let discovery_provider_ids = crate::source_discovery::reserved_provider_ids(state)?;
     let previously_registered = used.clone();
+    let prior_persisted_ids: HashSet<String> = state
+        .third_party
+        .read()
+        .map_err(|_| "第三方源列表被污染".to_string())?
+        .iter()
+        .map(|p| p.id().to_string())
+        .collect();
+    let prior_aggregate = crate::tvbox_aggregate::load(&state.data_dir);
+    let mut newly_disabled_personal_pans: Vec<String> = Vec::new();
     let subscription_url = if starts_http(trimmed) { trimmed } else { "" };
     let source_catalog = crate::source_catalog::load(&state.data_dir);
     // A subscription may also be another subscription's declared backup.
@@ -3254,16 +3269,30 @@ async fn import_tvbox_inner(
             continue;
             }
         }
+        let had_resolved_existing = resolved_existing.is_some();
         let id = if let Some(existing) = resolved_existing { existing } else {
             unique_id(&id_base_for(job), &mut used)
         };
+        let is_brand_new_personal_pan = !had_resolved_existing
+            && !previously_registered.contains(&id)
+            && !prior_persisted_ids.contains(&id)
+            && !old_metas.contains_key(&id)
+            && !prior_aggregate.enabled_site_ids.contains(&id)
+            && job.csp.as_deref().is_some_and(crate::csp::is_personal_pan_class);
+        if is_brand_new_personal_pan && !newly_disabled_personal_pans.contains(&id) {
+            newly_disabled_personal_pans.push(id.clone());
+        }
         claimed_import_ids.insert(id.clone());
         global_fp_index.entry(job_fp).or_insert_with(|| id.clone());
         let config = persisted_site_config(&id, job, &ok, collect_parsers(&cfg));
         let (provider, tag) = build_persisted_site_provider(&config, state.proxy.clone())
             .map_err(|e| format!("生成源「{}」失败：{e}", job.name))?;
         let manifest = provider.manifest().clone();
-        state.registry.register_with_default_enabled_and_health(provider, true, Some(tag));
+        state.registry.register_with_default_enabled_and_health(
+            provider,
+            !is_brand_new_personal_pan,
+            Some(tag),
+        );
         to_persist.push(config);
         imported.push(serde_json::json!({
             "id": id,
@@ -3412,10 +3441,27 @@ async fn import_tvbox_inner(
         }
     }
 
+    if !newly_disabled_personal_pans.is_empty() {
+        let mut disabled = crate::commands::load_disabled(&state.data_dir);
+        let mut changed_disabled = false;
+        for pid in &newly_disabled_personal_pans {
+            if !disabled.contains(pid) {
+                disabled.push(pid.clone());
+                changed_disabled = true;
+            }
+            state.registry.set_enabled(pid, false);
+        }
+        if changed_disabled {
+            crate::commands::save_disabled(&state.data_dir, &disabled)?;
+        }
+    }
     let mut aggregate = crate::tvbox_aggregate::load(&state.data_dir);
     if aggregate.site_selection_explicit || !aggregate.enabled_site_ids.is_empty() {
         for (id, _) in &meta_rows {
-            if !previously_registered.contains(id) && !aggregate.enabled_site_ids.contains(id) {
+            if !previously_registered.contains(id)
+                && !newly_disabled_personal_pans.iter().any(|p| p == id)
+                && !aggregate.enabled_site_ids.contains(id)
+            {
                 aggregate.enabled_site_ids.push(id.clone());
             }
         }
@@ -6099,10 +6145,27 @@ async fn update_tvbox_source_inner(
                 crate::model::PersistedProvider::Tvbox { categories, .. } => categories.len(),
                 _ => unreachable!("source update constructs a TVBox provider"),
             };
+            let prior_agg_for_update = crate::tvbox_aggregate::load(&state.data_dir);
+            let is_new_personal_pan = is_new
+                && !persisted.iter().any(|p| p.id() == sid)
+                && !metas.contains_key(&sid)
+                && !prior_agg_for_update.enabled_site_ids.contains(&sid)
+                && job.csp.as_deref().is_some_and(crate::csp::is_personal_pan_class);
+            if is_new_personal_pan {
+                let mut disabled = crate::commands::load_disabled(&state.data_dir);
+                if !disabled.contains(&sid) {
+                    disabled.push(sid.clone());
+                    crate::commands::save_disabled(&state.data_dir, &disabled)?;
+                }
+            }
             let (provider, tag) = build_persisted_site_provider(&config, state.proxy.clone())
                 .map_err(|e| format!("生成源「{}」失败：{e}", job.name))?;
             let manifest = provider.manifest().clone();
-            state.registry.register_with_default_enabled_and_health(provider, true, Some(tag));
+            state.registry.register_with_default_enabled_and_health(
+                provider,
+                !is_new_personal_pan,
+                Some(tag),
+            );
             to_persist.push(config);
             let mut memberships = if forked_from_shared || is_new {
                 Vec::new()
@@ -12634,6 +12697,93 @@ mod t_ext_import {
             assert!(state.registry.get(&only1_id).is_none());
             assert!(state.registry.get(&only2_id).is_none());
             assert!(state.registry.get(&forked_id).is_none());
+
+            server.abort();
+            drop(state);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[tokio::test]
+        async fn personal_pan_sites_import_disabled_by_default_and_preserve_user_toggle_on_reimport() {
+            use axum::{routing::get, Json, Router};
+            use std::time::{SystemTime, UNIX_EPOCH};
+
+            for cls in [
+                "PanQuark", "PanUC", "PanBaidu", "PanAli", "Pan115", "Pan123",
+                "PanTianyi", "PanGuangya", "PanXunlei", "Pan139", "PanCaiyun",
+            ] {
+                assert!(crate::csp::is_personal_pan_class(cls), "{cls} 应识别为个人网盘类");
+            }
+            for non_personal in ["PanShare", "PanWebShare", "PanSou", "Wogg", "AList", "WebDAV"] {
+                assert!(!crate::csp::is_personal_pan_class(non_personal), "{non_personal} 绝不能算作个人网盘类");
+            }
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let base_cfg = base.clone();
+            let app = Router::new()
+                .route(
+                    "/vod",
+                    get(|| async {
+                        Json(serde_json::json!({
+                            "code": 1,
+                            "class": [{"type_id": "1", "type_name": "电影"}],
+                            "list": [{"vod_id": "1", "vod_name": "样本", "vod_play_url": "正片$https://cdn.invalid/a.m3u8"}],
+                            "total": 1
+                        }))
+                    }),
+                )
+                .route(
+                    "/sub.json",
+                    get(move || {
+                        let b = base_cfg.clone();
+                        async move {
+                            Json(serde_json::json!({
+                                "sites": [
+                                    {"key": "cms_normal", "name": "普通影视站", "type": 1, "api": format!("{b}/vod"), "searchable": 1},
+                                    {"key": "my_xunlei", "name": "我的迅雷", "type": 3, "api": "csp_PanXunlei", "searchable": 0},
+                                    {"key": "my_139", "name": "我的移动", "type": 3, "api": "csp_Pan139", "searchable": 0}
+                                ]
+                            }))
+                        }
+                    }),
+                );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+
+            let dir = std::env::temp_dir().join(format!(
+                "sourin-personal-pan-import-{}-{}",
+                std::process::id(),
+                SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            ));
+            let _cred = crate::pan_auth::debug_override_credentials(vec![]);
+            let state = crate::state::AppState::bootstrap(dir.clone()).await.unwrap();
+
+            let r1 = super::import_tvbox_config(&state, &format!("{base}/sub.json")).await.unwrap();
+            let imported = r1["imported"].as_array().unwrap();
+            assert_eq!(imported.len(), 3, "{r1}");
+            let cms_id = imported.iter().find(|v| v["name"] == "普通影视站").unwrap()["id"].as_str().unwrap().to_string();
+            let xl_id = imported.iter().find(|v| v["name"] == "我的迅雷").unwrap()["id"].as_str().unwrap().to_string();
+            let c139_id = imported.iter().find(|v| v["name"] == "我的移动").unwrap()["id"].as_str().unwrap().to_string();
+
+            // 普通站点默认启用，个人网盘首次导入默认停用，且个人网盘搜索能力不受 searchable:0 封死
+            assert!(crate::commands::get_provider_enabled(&state, &cms_id).unwrap());
+            assert!(!crate::commands::get_provider_enabled(&state, &xl_id).unwrap());
+            assert!(!crate::commands::get_provider_enabled(&state, &c139_id).unwrap());
+            assert!(crate::commands::load_disabled(&dir).contains(&xl_id));
+            assert!(crate::commands::load_disabled(&dir).contains(&c139_id));
+            assert!(state.registry.get(&xl_id).unwrap().manifest().capabilities.search);
+            assert!(state.registry.get(&c139_id).unwrap().manifest().capabilities.search);
+
+            // 用户手动启用「我的迅雷」，保留「我的移动」停用，重复导入同一订阅必须保持用户既有选择不变
+            crate::commands_provider::set_enabled_persisted(&state, &xl_id, true).unwrap();
+            assert!(crate::commands::get_provider_enabled(&state, &xl_id).unwrap());
+
+            let r2 = super::import_tvbox_config(&state, &format!("{base}/sub.json")).await.unwrap();
+            assert_eq!(r2["imported"].as_array().unwrap().len(), 3, "{r2}");
+            assert!(crate::commands::get_provider_enabled(&state, &xl_id).unwrap(), "用户已手动启用的个人网盘不得在重导后被重置停用");
+            assert!(!crate::commands::get_provider_enabled(&state, &c139_id).unwrap(), "停用的个人网盘重导后保持停用");
 
             server.abort();
             drop(state);

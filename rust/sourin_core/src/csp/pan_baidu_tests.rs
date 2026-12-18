@@ -39,6 +39,14 @@ async fn private_directory_pagination_details_and_selected_download() {
             }
             ("/file", Some("/授权目录"), Some("100")) => vec![json!({"fs_id":42,"path":"/授权目录/样本.mkv"})],
             ("/file", Some("/授权目录/第 1 季 + &"), Some("0")) => vec![entry(31,"01.mp4"), entry(32,"02.mp4")],
+            ("/file", Some("/授权目录"), None) if params.get("method").map(|s| s.as_ref()) == Some("search") => {
+                assert_eq!(params["key"], "02");
+                assert_eq!(params["recursion"], "1");
+                vec![
+                    entry(32, "02.mp4"),
+                    json!({"fs_id": 999, "path": "/外部目录/02.mp4", "filename": "02.mp4", "isdir": 0}),
+                ]
+            }
             ("/multimedia", None, None) => {
                 assert_eq!(params["fsids"], "[32]");
                 assert_eq!(params["method"], "filemetas");
@@ -65,6 +73,9 @@ async fn private_directory_pagination_details_and_selected_download() {
     let second = site.list(&home.categories[0].id, 2, ext).await.unwrap();
     assert_eq!(second.page_count, Some(2));
     assert_eq!(second.items[0].id, "bd-file:42");
+    let searched = site.search("02", 1, ext).await.unwrap();
+    assert_eq!(searched.items.len(), 1, "搜索应仅保留授权根目录内的命中项");
+    assert_eq!(searched.items[0].id, "bd-file:32");
     let folder = site.detail(&first.items[0].id, ext).await.unwrap();
     assert_eq!(folder.episodes.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["bd-file:31", "bd-file:32"]);
     let file = site.detail(&folder.episodes[1].id, ext).await.unwrap();
@@ -120,6 +131,6 @@ fn reference_import_is_configured_locally_and_keeps_subscription_identity() {
     assert!(skipped.is_empty());
     assert_eq!(jobs[0].key, "bd");
     assert!(jobs[0].ext.is_empty());
-    assert!(!crate::csp::route("csp_PanBaidu").unwrap().supports_search());
+    assert!(crate::csp::route("csp_PanBaidu").unwrap().supports_search());
     assert!(configured_root(r#"{"access_token":"not-a-config-field"}"#).is_err());
 }

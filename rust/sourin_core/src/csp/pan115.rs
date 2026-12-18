@@ -97,7 +97,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const UA_API: &str = "Mozilla/5.0 115disk/30.1.0";
 
 /// 无登录态时的提示 —— **逐字**取参考实现（用户可见文案属行为层，不该被我们改写）
-const LOGIN_HINT: &str = "还未登录115账号,请前往【配置中心】登录";
+const LOGIN_HINT: &str = "还未登录115账号,请前往【账号中心】登录";
 
 /// 首页那个货架的名字 —— **逐字**取参考实现 `[b]`
 const SHELF_NAME: &str = "我的115网盘";
@@ -708,7 +708,7 @@ mod tests {
     #[test]
     fn login_hint_matches_reference_wording() {
         // ★ 用户可见文案属行为层，与参考实现逐字一致（用户看到的话不该被我们改写）
-        assert_eq!(LOGIN_HINT, "还未登录115账号,请前往【配置中心】登录");
+        assert_eq!(LOGIN_HINT, "还未登录115账号,请前往【账号中心】登录");
         assert_eq!(SHELF_NAME, "我的115网盘");
     }
 

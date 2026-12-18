@@ -75,7 +75,7 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                   (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
 
 /// 无登录态时的提示 —— **逐字**取参考实现
-const LOGIN_HINT: &str = "还未登录天翼账号,请前往【配置中心】登录";
+const LOGIN_HINT: &str = "还未登录天翼账号,请前往【账号中心】登录";
 
 /// 首页货架名 —— **逐字**取参考实现 `[f0]`
 const SHELF_NAME: &str = "我的天翼云盘";
@@ -384,7 +384,7 @@ fn business_reason(body: &str) -> String {
         (true, true) => short(body),
     };
     if need_login && !txt.contains("重新登录") {
-        format!("{txt} ⇒ 会话失效，请在【配置中心】重新登录")
+        format!("{txt} ⇒ 会话失效，请在【账号中心】重新登录")
     } else {
         txt
     }
@@ -581,7 +581,7 @@ mod tests {
 
     #[test]
     fn visible_wording_matches_reference() {
-        assert_eq!(LOGIN_HINT, "还未登录天翼账号,请前往【配置中心】登录");
+        assert_eq!(LOGIN_HINT, "还未登录天翼账号,请前往【账号中心】登录");
         assert_eq!(SHELF_NAME, "我的天翼云盘");
         assert_eq!(PLAY_FAIL, "获取播放地址失败");
         for s in [LOGIN_HINT, SHELF_NAME, PLAY_FAIL] {

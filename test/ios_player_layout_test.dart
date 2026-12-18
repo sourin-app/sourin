@@ -1,7 +1,10 @@
+import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/device.dart';
+import 'package:sourin_spike/core/ffi.dart';
 import 'package:sourin_spike/core/models.dart' show Episode, MediaDetail;
+import 'package:sourin_spike/core/sourin_api.dart' show PlaybackErrorText;
 import 'package:sourin_spike/design/icons/app_icons.dart';
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
@@ -296,4 +299,90 @@ void main() {
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
   }
+
+  testWidgets('iOS 竖屏分栏错误态顶栏不重叠且紧凑按钮高度收敛可点', (t) async {
+    Device.overrideKind(DeviceKind.touchOnly);
+    addTearDown(() => Device.overrideKind(null));
+    t.view.devicePixelRatio = 3;
+    t.view.physicalSize = const Size(1206, 2622);
+    t.view.padding = const FakeViewPadding(top: 186, bottom: 102);
+    t.view.viewPadding = t.view.padding;
+    addTearDown(t.view.reset);
+
+    final theme = AppTheme.themeFor(Brightness.dark);
+    final tapped = <String>[];
+    final failure = PlaybackErrorText.classify(
+      SourinCoreException(
+        '还未登录迅雷云盘账号，请前往【账号中心】登录',
+        'unauthorized',
+        loginKind: 'xunlei',
+      ),
+    );
+
+    await t.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        builder: (_, child) => AppThemeHost(data: theme, child: child!),
+        home: AppScaffold(
+          child: MediaVerticalLayout(
+            touchOnly: true,
+            player: Stack(
+              fit: StackFit.expand,
+              children: [
+                PlayerErrorCardForProbe(
+                  failure: failure,
+                  touchOnly: true,
+                  reserveTopBar: true,
+                  contextLabel: 'Iris 花间 · 第2集 · 迅雷',
+                  onLogin: () => tapped.add('登录'),
+                  onSource: () => tapped.add('换源'),
+                  onCopyDiagnostics: () => tapped.add('复制诊断日志'),
+                  onBack: () => tapped.add('返回'),
+                  onRetry: () => tapped.add('重试'),
+                ),
+                playerTopBarForTest(
+                  touchOnly: true,
+                  title: 'Iris 花间',
+                  episodeTitle: '第2集',
+                  providerName: '迅雷',
+                  resolutionLabel: '',
+                  speedLabel: '',
+                  onBack: () => tapped.add('顶栏返回'),
+                ),
+              ],
+            ),
+            detailPanel: const SizedBox.expand(key: Key('detail')),
+          ),
+        ),
+      ),
+    );
+    await t.pump();
+    expect(t.takeException(), isNull);
+
+    final topBarBack = find.byIcon(AppIcons.arrow_back);
+    final topBarTitle = find.text('Iris 花间 · 第2集');
+    final topBarBottom = t.getRect(topBarBack).bottom > t.getRect(topBarTitle).bottom
+        ? t.getRect(topBarBack).bottom
+        : t.getRect(topBarTitle).bottom;
+    final headlineRect = t.getRect(find.text('请先登录网盘账号'));
+    expect(headlineRect.top, greaterThanOrEqualTo(topBarBottom));
+
+    const actions = ['登录', '换源', '复制诊断日志', '返回'];
+    for (final label in actions) {
+      final btn = find.ancestor(
+        of: find.text(label),
+        matching: find.byType(miuix.MiuixButton),
+      );
+      expect(btn, findsOneWidget, reason: label);
+      expect(t.getRect(btn).height, lessThanOrEqualTo(36), reason: label);
+      await t.ensureVisible(btn);
+      await t.pump();
+      await t.tap(btn);
+      await t.pump();
+    }
+    await t.tap(topBarBack);
+    await t.pump();
+    expect(tapped, [...actions, '顶栏返回']);
+    expect(t.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 }

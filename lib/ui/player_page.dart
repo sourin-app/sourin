@@ -22423,82 +22423,97 @@ class _PlayerPageState extends State<PlayerPage>
 
                     // ── 错误 ──
                     if (_error != null)
-                      _ErrorOverlay(
-                        episodeUpdated: _cacheEpisodeUpdated,
-                        selectEpisode: _needsEpisodeSelection,
-                        message: _error!,
-                        phaseHeadline: _attempt.timeout?.headline,
-                        contextLabel: _attempt.contextLabel,
-                        onSource: _isLive || _isLocalSession
-                            ? null : _openSwitchSource,
-                        onLiveChannels: _isLive && widget.onLiveChannels != null
-                            ? _toggleLiveChannels : null,
-                        onCopyDiagnostics: () => unawaited(_copyDiagnosticLog()),
-                        onRetry: _retryCurrentAttempt,
-                        onBack: _onErrorBack,
-                        onLines: _needsEpisodeSelection ? null
-                            : _streams.where((s) => s.isPlayable).length > 1
-                            ? _openStreamSheet
-                            : _flagsOf(_episodes).length > 1
-                                ? _openEpisodeSelection : null,
-                        /*
-                     * ★ 只有**确实是登录问题**时才给登录按钮（用户要求）
-                     *
-                     * 用户原话：
-                     * > 我要求在这个页面也要显示出来 登录 按钮，
-                     * > 点击可以进行直接登录
-                     *
-                     * 判据用 `_isAuthError`：看错误文案里有没有
-                     * `unauthorized` / `登录已失效`。**不能无条件显示** ——
-                     * 「该内容没有可播放的地址」「所有线路都不可播」这类
-                     * 失败跟登录毫无关系，摆个登录按钮只会误导用户
-                     * 去重登一个本来好好的账号。
-                     */
-                        onLogin: _isAuthError
-                            ? () => unawaited(_loginAndRetry())
-                            : null,
-                        /*
-                     * ★★★ Owner 第 6 条：把失败**归类**，并只显示插件原文
-                     *
-                     * # 改前（Owner 给的两张截图）
-                     * ```text
-                     * 图 1  Failed to open http://127.0.0.1:57209/s/18df.../
-                     *       ↑ 内部代理地址直接抛给用户，判断不了是源还是软件
-                     * 图 2  SourinCoreException(other): 插件报错: 该内容需要大会员…
-                     *       ↑ 两个前缀都是宿主加的噪声
-                     * ```
-                     *
-                     * # 改后
-                     * ```text
-                     * 标题   按类别给一句人话（这个源没有返回可播放地址 / 内置代理没起来 / …）
-                     * 正文   PlaybackErrorText 净化后的原文（插件说了什么就显示什么）
-                     * 下一步 能照着做的一句话
-                     * ```
-                     *
-                     * ⚠️ 归类在 core（`PlaybackErrorText.classify`）里做，是**纯函数**、
-                     *    有独立门禁 —— 这里只负责显示，不再各自写一份 if。
-                     */
-                        failure: _attempt.timeout != null
-                            ? null
-                            : PlaybackErrorText.classify(
-                                _error,
-                                kindHint: _errorKind,
-                                loginKind: _errorLoginKind,
-                                hadCandidates: _streams.isNotEmpty,
-                                /*
-                           * ★★★ 缺陷⑧（2026-10-25）：把**播放器自己测到的耗时**
-                           * 一起交给归因。
-                           *
-                           * mpv 的 `Failed to open …` 原文里没有时间 ⇒ 只靠文案
-                           * 永远区分不了"等不及（超时）"与"真打不开"。
-                           * 这个值只在**起播失败**路径写（见 `_handleStreamError`），
-                           * 拿到 `null` 时归因退回保守的 proxy 判断 —— 不猜。
-                           */
-                                elapsed: _startFailureElapsed,
-                                networkTimeoutSeconds: _networkTimeoutSeconds,
-                                proxyFailure: _startFailureProxyDiagnostic,
-                                streamOrigin: _current?.streamOrigin,
-                              ),
+                      ListenableBuilder(
+                        listenable: _controlsLive,
+                        builder: (context, _) {
+                          final topBarVisible = _chromeVisible || _canUseTopBarBack;
+                          final topBarCompact = PlayerBottomBar.compactPortrait(
+                            context,
+                            widget.isTouchOnly,
+                            _fullscreen,
+                          );
+                          return _ErrorOverlay(
+                            episodeUpdated: _cacheEpisodeUpdated,
+                            selectEpisode: _needsEpisodeSelection,
+                            message: _error!,
+                            phaseHeadline: _attempt.timeout?.headline,
+                            contextLabel: _attempt.contextLabel,
+                            touchOnly: widget.isTouchOnly,
+                            topBarInset: topBarVisible
+                                ? _TopBar.clearanceHeight(compact: topBarCompact)
+                                : 0,
+                            onSource: _isLive || _isLocalSession
+                                ? null : _openSwitchSource,
+                            onLiveChannels: _isLive && widget.onLiveChannels != null
+                                ? _toggleLiveChannels : null,
+                            onCopyDiagnostics: () => unawaited(_copyDiagnosticLog()),
+                            onRetry: _retryCurrentAttempt,
+                            onBack: _onErrorBack,
+                            onLines: _needsEpisodeSelection ? null
+                                : _streams.where((s) => s.isPlayable).length > 1
+                                ? _openStreamSheet
+                                : _flagsOf(_episodes).length > 1
+                                    ? _openEpisodeSelection : null,
+                            /*
+                         * ★ 只有**确实是登录问题**时才给登录按钮（用户要求）
+                         *
+                         * 用户原话：
+                         * > 我要求在这个页面也要显示出来 登录 按钮，
+                         * > 点击可以进行直接登录
+                         *
+                         * 判据用 `_isAuthError`：看错误文案里有没有
+                         * `unauthorized` / `登录已失效`。**不能无条件显示** ——
+                         * 「该内容没有可播放的地址」「所有线路都不可播」这类
+                         * 失败跟登录毫无关系，摆个登录按钮只会误导用户
+                         * 去重登一个本来好好的账号。
+                         */
+                            onLogin: _isAuthError
+                                ? () => unawaited(_loginAndRetry())
+                                : null,
+                            /*
+                         * ★★★ Owner 第 6 条：把失败**归类**，并只显示插件原文
+                         *
+                         * # 改前（Owner 给的两张截图）
+                         * ```text
+                         * 图 1  Failed to open http://127.0.0.1:57209/s/18df.../
+                         *       ↑ 内部代理地址直接抛给用户，判断不了是源还是软件
+                         * 图 2  SourinCoreException(other): 插件报错: 该内容需要大会员…
+                         *       ↑ 两个前缀都是宿主加的噪声
+                         * ```
+                         *
+                         * # 改后
+                         * ```text
+                         * 标题   按类别给一句人话（这个源没有返回可播放地址 / 内置代理没起来 / …）
+                         * 正文   PlaybackErrorText 净化后的原文（插件说了什么就显示什么）
+                         * 下一步 能照着做的一句话
+                         * ```
+                         *
+                         * ⚠️ 归类在 core（`PlaybackErrorText.classify`）里做，是**纯函数**、
+                         *    有独立门禁 —— 这里只负责显示，不再各自写一份 if。
+                         */
+                            failure: _attempt.timeout != null
+                                ? null
+                                : PlaybackErrorText.classify(
+                                    _error,
+                                    kindHint: _errorKind,
+                                    loginKind: _errorLoginKind,
+                                    hadCandidates: _streams.isNotEmpty,
+                                    /*
+                               * ★★★ 缺陷⑧（2026-10-25）：把**播放器自己测到的耗时**
+                               * 一起交给归因。
+                               *
+                               * mpv 的 `Failed to open …` 原文里没有时间 ⇒ 只靠文案
+                               * 永远区分不了"等不及（超时）"与"真打不开"。
+                               * 这个值只在**起播失败**路径写（见 `_handleStreamError`），
+                               * 拿到 `null` 时归因退回保守的 proxy 判断 —— 不猜。
+                               */
+                                    elapsed: _startFailureElapsed,
+                                    networkTimeoutSeconds: _networkTimeoutSeconds,
+                                    proxyFailure: _startFailureProxyDiagnostic,
+                                    streamOrigin: _current?.streamOrigin,
+                                  ),
+                          );
+                        },
                       ),
 
                     // ── 顶部栏 ──
@@ -23688,7 +23703,10 @@ class _PlayerPageState extends State<PlayerPage>
                            *   · 「重新获取弹幕」= _loadDanmaku（与底栏重新获取同一实现）
                            *   · 「改用本机外部弹幕」= _useLocalDanmakuSource
                            */
-                          onReload: () => unawaited(_loadDanmaku()),
+                          onReload: () {
+                            _danmakuForceRefreshNext = true;
+                            unawaited(_loadDanmaku());
+                          },
                           onOpenLocal: _useLocalDanmakuSource,
                           onBack: () {
                             setState(() {
@@ -24426,6 +24444,8 @@ class _ErrorOverlay extends StatelessWidget {
     String? phaseHeadline,
     this.contextLabel,
     PlaybackFailure? failure,
+    this.touchOnly = false,
+    this.topBarInset = 0,
   }) : message = selectEpisode ? '无法确认原线路上的剧集，请重新选集。'
            : episodeUpdated ? '请重新选择剧集或重试。' : message,
        phaseHeadline = episodeUpdated ? '剧集信息已更新' : phaseHeadline,
@@ -24441,6 +24461,8 @@ class _ErrorOverlay extends StatelessWidget {
   final VoidCallback? onCopyDiagnostics;
   final String? phaseHeadline;
   final String? contextLabel;
+  final bool touchOnly;
+  final double topBarInset;
 
   /// ★ 非 null = 这次失败**确实是登录问题**，显示「登录」按钮
   ///
@@ -24480,27 +24502,32 @@ class _ErrorOverlay extends StatelessWidget {
   Widget build(BuildContext context) => ColoredBox(
     color: Colors.black87,
     child: SafeArea(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final compact = constraints.maxHeight < 320;
-          return Center(
-            child: SingleChildScrollView(
-              primary: false,
-              padding: compact
-                  ? const EdgeInsets.symmetric(
-                      horizontal: Sp.x3,
-                      vertical: Sp.x1,
-                    )
-                  : const EdgeInsets.all(Sp.x4),
-              child: _content(compact),
-            ),
-          );
-        },
+      child: Padding(
+        padding: EdgeInsets.only(top: topBarInset),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxHeight < 320;
+            final compactActions =
+                compact || (touchOnly && constraints.maxWidth < 600);
+            return Center(
+              child: SingleChildScrollView(
+                primary: false,
+                padding: compact
+                    ? const EdgeInsets.symmetric(
+                        horizontal: Sp.x3,
+                        vertical: Sp.x1,
+                      )
+                    : const EdgeInsets.all(Sp.x4),
+                child: _content(compact, compactActions: compactActions),
+              ),
+            );
+          },
+        ),
       ),
     ),
   );
 
-  Widget _content(bool compact) => Column(
+  Widget _content(bool compact, {required bool compactActions}) => Column(
     mainAxisSize: MainAxisSize.min,
     children: [
       if (!compact) ...[
@@ -24579,89 +24606,129 @@ class _ErrorOverlay extends StatelessWidget {
         ),
       ],
       SizedBox(height: compact ? Sp.x2 : Sp.x6),
-      _actions(),
+      _actions(compactActions),
     ],
   );
 
-  Widget _actions() => Wrap(
-    alignment: WrapAlignment.center,
-    spacing: Sp.x2,
-    runSpacing: Sp.x2,
-    children: [
-      /*
-             * ★ 「登录」按钮（2026-09-24 用户要求）
-             *
-             * 放在「重试」**左边**、用 FilledButton 与「重试」同级：
-             * 用户的处境是「登录失效了，重试多少次都一样」，
-             * 所以登录才是那个真正能解决问题的动作，不该被藏起来。
-             *
-             * ⚠️ 只在 `onLogin != null` 时渲染 —— 无条件显示会让
-             *    「该内容没有可播放的地址」这类用户也看到一个登录按钮。
-             */
-      if (onLogin != null)
-        ui.FilledButton.icon(
-          onPressed: onLogin,
-          icon: const Icon(AppIcons.login, size: 18),
-          label: const Text('登录'),
-        ),
-      if (onSource != null)
-        ui.OutlinedButton.icon(
-          onPressed: onSource,
-          icon: const Icon(AppIcons.swap_horiz, size: 18),
-          label: const Text('换源'),
-        ),
-      if (onLiveChannels != null)
-        ui.OutlinedButton.icon(
-          onPressed: onLiveChannels,
-          icon: const Icon(AppIcons.live_tv, size: 18),
-          label: const Text('所有直播'),
-        ),
-      if (onLines != null)
-        Focus(
-          canRequestFocus: false,
-          skipTraversal: true,
-          // This entry is under the video shortcut Focus until it opens.
-          onKeyEvent: (_, event) {
-            if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
-              return KeyEventResult.ignored;
-            }
-            final key = event.logicalKey;
-            if (key != LogicalKeyboardKey.enter &&
-                key != LogicalKeyboardKey.select &&
-                key != LogicalKeyboardKey.gameButtonA &&
-                key != LogicalKeyboardKey.space) {
-              return KeyEventResult.ignored;
-            }
-            if (event is KeyDownEvent) onLines!();
-            return KeyEventResult.handled;
-          },
-          child: ui.OutlinedButton.icon(
-            onPressed: onLines,
-            icon: const Icon(AppIcons.swap_horiz, size: 18),
-            label: const Text('线路'),
+  Widget _actions(bool compact) {
+    final outlinedStyle = compact
+        ? ui.OutlinedButton.styleFrom(
+            minimumSize: const Size(0, 32),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: const TextStyle(
+              fontSize: FontSizes.cap,
+              fontWeight: FontWeight.w500,
+              height: 1.1,
+            ),
+          )
+        : null;
+    final filledStyle = compact
+        ? ui.FilledButton.styleFrom(
+            minimumSize: const Size(0, 32),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: const TextStyle(
+              fontSize: FontSizes.cap,
+              fontWeight: FontWeight.w500,
+              height: 1.1,
+            ),
+          )
+        : null;
+    final iconSize = compact ? 15.0 : 18.0;
+    return Wrap(
+      alignment: WrapAlignment.center,
+      spacing: compact ? 6 : Sp.x2,
+      runSpacing: compact ? 6 : Sp.x2,
+      children: [
+        /*
+               * ★ 「登录」按钮（2026-09-24 用户要求）
+               *
+               * 放在「重试」**左边**、用 FilledButton 与「重试」同级：
+               * 用户的处境是「登录失效了，重试多少次都一样」，
+               * 所以登录才是那个真正能解决问题的动作，不该被藏起来。
+               *
+               * ⚠️ 只在 `onLogin != null` 时渲染 —— 无条件显示会让
+               *    「该内容没有可播放的地址」这类用户也看到一个登录按钮。
+               */
+        if (onLogin != null)
+          ui.FilledButton.icon(
+            onPressed: onLogin,
+            style: filledStyle,
+            icon: Icon(AppIcons.login, size: iconSize),
+            label: const Text('登录'),
           ),
+        if (onSource != null)
+          ui.OutlinedButton.icon(
+            onPressed: onSource,
+            style: outlinedStyle,
+            icon: Icon(AppIcons.swap_horiz, size: iconSize),
+            label: const Text('换源'),
+          ),
+        if (onLiveChannels != null)
+          ui.OutlinedButton.icon(
+            onPressed: onLiveChannels,
+            style: outlinedStyle,
+            icon: Icon(AppIcons.live_tv, size: iconSize),
+            label: const Text('所有直播'),
+          ),
+        if (onLines != null)
+          Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            // This entry is under the video shortcut Focus until it opens.
+            onKeyEvent: (_, event) {
+              if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+                return KeyEventResult.ignored;
+              }
+              final key = event.logicalKey;
+              if (key != LogicalKeyboardKey.enter &&
+                  key != LogicalKeyboardKey.select &&
+                  key != LogicalKeyboardKey.gameButtonA &&
+                  key != LogicalKeyboardKey.space) {
+                return KeyEventResult.ignored;
+              }
+              if (event is KeyDownEvent) onLines!();
+              return KeyEventResult.handled;
+            },
+            child: ui.OutlinedButton.icon(
+              onPressed: onLines,
+              style: outlinedStyle,
+              icon: Icon(AppIcons.swap_horiz, size: iconSize),
+              label: const Text('线路'),
+            ),
+          ),
+        if (onCopyDiagnostics != null)
+          ui.OutlinedButton.icon(
+            onPressed: onCopyDiagnostics,
+            style: outlinedStyle,
+            icon: Icon(AppIcons.copy_all, size: iconSize),
+            label: const Text('复制诊断日志'),
+          ),
+        ui.OutlinedButton(
+          onPressed: onBack,
+          style: outlinedStyle,
+          child: const Text('返回'),
         ),
-      if (onCopyDiagnostics != null)
-        ui.OutlinedButton.icon(
-          onPressed: onCopyDiagnostics,
-          icon: const Icon(AppIcons.copy_all, size: 18),
-          label: const Text('复制诊断日志'),
-        ),
-      ui.OutlinedButton(onPressed: onBack, child: const Text('返回')),
-      /*
-             * ★ 重试按钮按类别决定给不给（Owner 第 6 条）
-             *
-             * 源站权限问题（大会员 / 地区）重试一万次都一样 ——
-             * 给一颗点了必然失败的按钮，等于把用户困在原地打转。
-             * 这不是「少给一个功能」，是**诚实**：没有出路就别画假出口。
-             *
-             * ⚠️ 没归类（failure == null）时**照旧给**重试 ——
-             *    老路径的行为一个字都不改。
-             */
-      if (failure?.canRetry ?? true)
-        ui.FilledButton(onPressed: onRetry, child: Text(selectEpisode ? '重新选集' : '重试')),
-    ],
-  );
+        /*
+               * ★ 重试按钮按类别决定给不给（Owner 第 6 条）
+               *
+               * 源站权限问题（大会员 / 地区）重试一万次都一样 ——
+               * 给一颗点了必然失败的按钮，等于把用户困在原地打转。
+               * 这不是「少给一个功能」，是**诚实**：没有出路就别画假出口。
+               *
+               * ⚠️ 没归类（failure == null）时**照旧给**重试 ——
+               *    老路径的行为一个字都不改。
+               */
+        if (failure?.canRetry ?? true)
+          ui.FilledButton(
+            onPressed: onRetry,
+            style: filledStyle,
+            child: Text(selectEpisode ? '重新选集' : '重试'),
+          ),
+      ],
+    );
+  }
 }
 
 /// 交付取证用：把**产线上的那个错误卡片**暴露成可构造的公开 Widget
@@ -24693,6 +24760,9 @@ class PlayerErrorCardForProbe extends StatelessWidget {
     this.selectEpisode = false,
     this.rawOnly,
     this.contextLabel,
+    this.touchOnly = false,
+    this.reserveTopBar = false,
+    this.fullscreen = false,
     required this.onRetry,
     required this.onBack,
     this.onLogin,
@@ -24709,6 +24779,9 @@ class PlayerErrorCardForProbe extends StatelessWidget {
   /// 改前对照：把这条原文**原样**上屏（不归类、不净化）
   final String? rawOnly;
   final String? contextLabel;
+  final bool touchOnly;
+  final bool reserveTopBar;
+  final bool fullscreen;
 
   final VoidCallback onRetry;
   final VoidCallback onBack;
@@ -24730,12 +24803,21 @@ class PlayerErrorCardForProbe extends StatelessWidget {
        */
       return _BeforeErrorCard(message: raw, onBack: onBack);
     }
+    final topBarCompact = PlayerBottomBar.compactPortrait(
+      context,
+      touchOnly,
+      fullscreen,
+    );
     return _ErrorOverlay(
       episodeUpdated: episodeUpdated,
       selectEpisode: selectEpisode,
       message: failure?.detail ?? '',
       failure: failure,
       contextLabel: contextLabel,
+      touchOnly: touchOnly,
+      topBarInset: reserveTopBar
+          ? _TopBar.clearanceHeight(compact: topBarCompact)
+          : 0,
       onRetry: onRetry,
       onBack: onBack,
       onLogin: onLogin,
@@ -28223,6 +28305,9 @@ class _TopBar extends StatelessWidget {
   /// 180 是实测值：最长站名（「外部弹幕」5 字 ≈ 70px + padding ≈ 100px）
   /// 留了一倍余量，同时不至于在窄窗口下喧宾夺主。
   static const double _kNameMaxW = 180;
+
+  // Height occupied by _TopBar below MediaQuery.padding.top (40px IconButton + vertical padding).
+  static double clearanceHeight({required bool compact}) => compact ? 50 : 68;
 
   @override
   Widget build(BuildContext context) {

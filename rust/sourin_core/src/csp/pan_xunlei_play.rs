@@ -427,7 +427,7 @@ pub async fn resolve_selected_with(
     spec: &super::pan_episode_select::EpisodeSpec,
 ) -> Result<CspPlay, String> {
     let token = credential.and_then(access_token_of).ok_or_else(|| {
-        "NEED_LOGIN:xunlei|还未登录迅雷云盘账号，请前往【配置中心】登录".to_string()
+        "NEED_LOGIN:xunlei|还未登录迅雷云盘账号，请前往【账号中心】登录".to_string()
     })?;
     let client = http_client();
     // Listing proves that the selected file still belongs to this live share.
@@ -681,7 +681,7 @@ fn login_expired_error(status: u16, body: &str) -> Option<String> {
         || lower.contains("invalid token")
     {
         return Some(format!(
-            "NEED_LOGIN:{}|迅雷登录态已过期，请到【配置中心】重新扫码登录",
+            "NEED_LOGIN:{}|迅雷登录态已过期，请到【账号中心】重新扫码登录",
             PanKind::Xunlei.code()
         ));
     }

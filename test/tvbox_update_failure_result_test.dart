@@ -255,7 +255,7 @@ void main() {
       'failed': [
         {'name': '地址', 'reason': 'csp_Example 探测失败：HTTP 503 https://example.invalid/?q=签名密钥未取证'},
         {'name': '凭据头', 'reason': 'csp_Example 探测失败：HTTP 403\nAuthorization: Bearer 握手「未取证」'},
-        {'name': '会话头', 'reason': 'csp_Example 探测失败：HTTP 502\nCookie: 还未登录,请前往【配置中心】登录'},
+        {'name': '会话头', 'reason': 'csp_Example 探测失败：HTTP 502\nCookie: 还未登录,请前往【账号中心】登录'},
       ],
     });
     for (final expected in ['地址：源请求返回 HTTP 503', '凭据头：源请求返回 HTTP 403', '会话头：源请求返回 HTTP 502']) {
@@ -283,13 +283,19 @@ void main() {
         {
           'name': '登录源',
           'api': 'csp_PanTianyi',
+          'reason': 'csp_PanTianyi 探测失败：还未登录天翼账号,请前往【账号中心】登录',
+        },
+        {
+          'name': '旧文案登录源',
+          'api': 'csp_PanTianyi',
           'reason': 'csp_PanTianyi 探测失败：还未登录天翼账号,请前往【配置中心】登录',
         },
       ],
     });
     expect(find.text('签名源：缺少请求签名配置'), findsOneWidget);
     expect(find.text('握手源：当前版本尚未支持此源的握手协议'), findsOneWidget);
-    expect(find.text('登录源：请先在配置中心登录账号'), findsOneWidget);
+    expect(find.text('登录源：请先在账号中心登录账号'), findsOneWidget);
+    expect(find.text('旧文案登录源：请先在账号中心登录账号'), findsOneWidget);
     expect(find.textContaining('private-key-value'), findsNothing);
     expect(find.textContaining('HmacSHA256'), findsNothing);
     expect(find.textContaining('ECDH'), findsNothing);

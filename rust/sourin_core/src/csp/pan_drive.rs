@@ -65,9 +65,9 @@ use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPl
 /// 无 cookie 时的提示 —— **逐字取自参考实现**（用户可见文案属行为层，应与原版一致）
 fn login_hint(kind: PanKind) -> String {
     match kind {
-        PanKind::Quark => "还未登录夸克账号,请前往【配置中心】登录".to_string(),
-        PanKind::Uc => "还未登录UC账号,请前往【配置中心】登录".to_string(),
-        other => format!("还未登录{}账号，请前往【配置中心】登录", other.display()),
+        PanKind::Quark => "还未登录夸克账号,请前往【账号中心】登录".to_string(),
+        PanKind::Uc => "还未登录UC账号,请前往【账号中心】登录".to_string(),
+        other => format!("还未登录{}账号，请前往【账号中心】登录", other.display()),
     }
 }
 
@@ -3020,8 +3020,8 @@ mod tests {
     #[test]
     fn login_hint_matches_reference_wording() {
         // ★ 用户可见文案属**行为层**，与参考实现逐字一致（用户看到的话不该变）
-        assert_eq!(login_hint(PanKind::Quark), "还未登录夸克账号,请前往【配置中心】登录");
-        assert_eq!(login_hint(PanKind::Uc), "还未登录UC账号,请前往【配置中心】登录");
+        assert_eq!(login_hint(PanKind::Quark), "还未登录夸克账号,请前往【账号中心】登录");
+        assert_eq!(login_hint(PanKind::Uc), "还未登录UC账号,请前往【账号中心】登录");
     }
 
     #[test]

@@ -342,8 +342,10 @@ String _probeFailureSummary(String reason, String api) {
     final message = facts.substring(marker + prefix.length).trim();
     if (message.contains('签名密钥未取证')) return '缺少请求签名配置';
     if (message.contains('握手「未取证」')) return '当前版本尚未支持此源的握手协议';
-    if (message.contains('还未登录') && message.endsWith('请前往【配置中心】登录')) {
-      return '请先在配置中心登录账号';
+    if (message.contains('还未登录') &&
+        (message.endsWith('请前往【账号中心】登录') ||
+            message.endsWith('请前往【配置中心】登录'))) {
+      return '请先在账号中心登录账号';
     }
   }
   return SourceFailure.fromError(facts).safeSummary;

@@ -149,7 +149,7 @@ void main() {
 
   test('typed Quark sign-in failure does not suggest membership or region limits', () {
     final error = SourinCoreException(
-      '还未登录夸克网盘账号，请前往配置中心登录',
+      '还未登录夸克网盘账号，请前往账号中心登录',
       'unauthorized',
       loginKind: 'quark',
     );

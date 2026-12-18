@@ -29,15 +29,13 @@ class AppOutlinedButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final padded = theme.materialTapTargetSize == MaterialTapTargetSize.padded;
     final style = ui.OutlinedButton.styleFrom(
       foregroundColor: foregroundColor,
       backgroundColor: backgroundColor,
       side: borderColor == null ? null : BorderSide(color: borderColor!),
-      minimumSize: Size(
-        0,
-        theme.materialTapTargetSize == MaterialTapTargetSize.padded ? 48 : 32,
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: Sp.x2),
+      minimumSize: Size(0, padded ? 36 : 32),
+      padding: EdgeInsets.symmetric(horizontal: 10, vertical: padded ? 6 : Sp.x2),
       textStyle: const TextStyle(
         fontSize: FontSizes.sm,
         fontWeight: FontWeight.w500,

@@ -1998,7 +1998,7 @@ mod tests {
 
         for (class, msg, expected_kind) in [
             ("Juying", "条目 7 的资源列表需要登录才能取", "site:juying"),
-            ("Wn4k", "未登录：请到配置中心-其他-蜗牛登录", "site:wn4k"),
+            ("Wn4k", "未登录：请到账号中心-其他-蜗牛登录", "site:wn4k"),
             ("RenRen", "需要注册会员才能看网盘链接", "site:renren"),
             ("BiliYS", "未登录，请先登录", "site:bili_ys"),
         ] {

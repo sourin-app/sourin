@@ -81,7 +81,7 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                   (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
 
 /// 无登录态时的提示 —— **逐字**取参考实现
-const LOGIN_HINT: &str = "还未登录阿里账号,请前往【配置中心】登录";
+const LOGIN_HINT: &str = "还未登录阿里账号,请前往【账号中心】登录";
 
 /// 首页货架名 —— **逐字**取参考实现首页常量里的 name
 const SHELF_NAME: &str = "我的阿里云盘";
@@ -393,7 +393,7 @@ fn business_reason(body: &str) -> String {
         format!("{msg}（{code}）")
     };
     if need_login {
-        format!("{body_txt} ⇒ 凭据失效/未授权，请在【配置中心】重新登录")
+        format!("{body_txt} ⇒ 凭据失效/未授权，请在【账号中心】重新登录")
     } else {
         body_txt
     }
@@ -562,7 +562,7 @@ mod tests {
 
     #[test]
     fn visible_wording_matches_reference() {
-        assert_eq!(LOGIN_HINT, "还未登录阿里账号,请前往【配置中心】登录");
+        assert_eq!(LOGIN_HINT, "还未登录阿里账号,请前往【账号中心】登录");
         assert_eq!(SHELF_NAME, "我的阿里云盘");
         for s in [LOGIN_HINT, SHELF_NAME] {
             assert!(!s.contains("**"), "★ 用户可见文案不许有 markdown 强调：{s}");

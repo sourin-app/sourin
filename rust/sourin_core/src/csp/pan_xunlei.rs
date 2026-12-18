@@ -75,7 +75,7 @@ use crate::pan::PanKind;
 use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPlay, CspSite};
 
 /// 无凭据文案 —— **逐字**取自 DEX `[k]`（用户看到的话不该变）
-const LOGIN_HINT: &str = "还未登录迅雷账号,请前往【配置中心】登录";
+const LOGIN_HINT: &str = "还未登录迅雷账号,请前往【账号中心】登录";
 
 /// 取流失败文案 —— **逐字**取自 DEX `[q]`
 const PLAY_FAIL: &str = "获取播放地址失败";
@@ -581,7 +581,7 @@ mod tests {
     /// ★★ 文案逐字门禁（用户可见的话不许漂）
     #[test]
     fn user_visible_wording_matches_reference_verbatim() {
-        assert_eq!(LOGIN_HINT, "还未登录迅雷账号,请前往【配置中心】登录");
+        assert_eq!(LOGIN_HINT, "还未登录迅雷账号,请前往【账号中心】登录");
         assert_eq!(PLAY_FAIL, "获取播放地址失败");
         assert_eq!(ROOT_NAME, "我的迅雷云盘");
     }

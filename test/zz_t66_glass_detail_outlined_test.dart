@@ -159,9 +159,9 @@ void main() {
             expect(rect.width, inInclusiveRange(40, 100));
             expect(
               rect.height,
-              greaterThanOrEqualTo(
-                platform == TargetPlatform.android ? 48 : 32,
-              ),
+              platform == TargetPlatform.android
+                  ? inInclusiveRange(36, 40)
+                  : greaterThanOrEqualTo(32),
             );
             expect(rect.left, greaterThanOrEqualTo(0));
             expect(rect.right, lessThanOrEqualTo(433));

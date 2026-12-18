@@ -72,7 +72,7 @@ pub const TYPES: &[(&str, &str)] = &[
 
 /// DEX 里「未登录」提示集的 vod_id 前缀（逐字 `wnt|`）与文案（逐字）
 pub const TIP_ID: &str = "wnt|";
-pub const LOGIN_TIP: &str = "未登录：请到配置中心-其他-蜗牛登录";
+pub const LOGIN_TIP: &str = "未登录：请到账号中心-其他-蜗牛登录";
 
 /// 锁定标记（页面里对游客显示 `https://******（登录后可见）`）
 const LOCK_MARK: &str = "******";

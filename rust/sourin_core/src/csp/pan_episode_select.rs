@@ -244,7 +244,7 @@ pub async fn resolve_family_with(
 ) -> Result<Vec<CspPlay>, String> {
     check_before_listing(checker, url, passcode).await?;
     let cookie = drive.cookie().ok_or_else(|| format!(
-        "NEED_LOGIN:{}|还未登录{}账号，请前往配置中心登录",
+        "NEED_LOGIN:{}|还未登录{}账号，请前往账号中心登录",
         drive.kind().code(), drive.kind().display()
     ))?;
     let files = drive.share_video_files(&cookie, share_id, passcode, "0").await?;

@@ -250,7 +250,8 @@ void main() {
       ('X-Api-Key: csp_Example 探测失败：签名密钥未取证', _fallback),
       ('下载配置失败：连接被拒 secret=hidden', _fallback),
       ('下载配置失败：连接被拒', '下载配置失败：连接被拒'),
-      ('csp_PanTianyi 探测失败：还未登录天翼账号,请前往【配置中心】登录', '请先在配置中心登录账号'),
+      ('csp_PanTianyi 探测失败：还未登录天翼账号,请前往【账号中心】登录', '请先在账号中心登录账号'),
+      ('csp_PanTianyi 探测失败：还未登录天翼账号,请前往【配置中心】登录', '请先在账号中心登录账号'),
     ]) {
       final info = TvboxSourceInfo.fromJson(_failedSource(error));
       await tester.pumpWidget(_host(SingleChildScrollView(

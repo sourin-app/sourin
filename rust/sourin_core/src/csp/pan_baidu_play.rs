@@ -292,7 +292,7 @@ pub async fn resolve_selected_with(
     }
     let Some(cookie) = cookie.filter(|value| !value.trim().is_empty()) else {
         return Err(format!(
-            "NEED_LOGIN:{}|还未登录百度网盘账号，请前往【配置中心】登录",
+            "NEED_LOGIN:{}|还未登录百度网盘账号，请前往【账号中心】登录",
             PanKind::Baidu.code()
         ));
     };

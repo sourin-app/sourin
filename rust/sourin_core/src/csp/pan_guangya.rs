@@ -65,7 +65,7 @@ use crate::pan::PanKind;
 use super::{CspCategory, CspDetail, CspEpisode, CspHome, CspItem, CspList, CspPlay, CspSite};
 
 /// 无凭据文案 —— **逐字**取自 DEX `[b]`
-const LOGIN_HINT: &str = "还未登录光鸭账号,请前往【配置中心】登录";
+const LOGIN_HINT: &str = "还未登录光鸭账号,请前往【账号中心】登录";
 
 /// 取流失败文案 —— **逐字**取自 DEX `[a]`
 const PLAY_FAIL: &str = "获取播放地址失败";
@@ -502,7 +502,7 @@ mod tests {
         assert_eq!(h.categories.len(), 1);
         assert_eq!(h.categories[0].name, "我的光鸭网盘");
         assert_eq!(ROOT_NAME, "我的光鸭网盘");
-        assert_eq!(LOGIN_HINT, "还未登录光鸭账号,请前往【配置中心】登录");
+        assert_eq!(LOGIN_HINT, "还未登录光鸭账号,请前往【账号中心】登录");
         assert_eq!(PLAY_FAIL, "获取播放地址失败");
     }
 

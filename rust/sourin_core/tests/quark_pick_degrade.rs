@@ -46,7 +46,7 @@ async fn is_size_limit_error_matches_23018_and_text() {
     assert!(is_size_limit_error("Download File Size Limit"));
     // 非超限错误不许误判成超限（否则会把"没登录"也拿去降级）
     assert!(!is_size_limit_error(
-        "NEED_LOGIN:quark|还未登录夸克账号，请前往【配置中心】登录"
+        "NEED_LOGIN:quark|还未登录夸克账号，请前往【账号中心】登录"
     ));
     assert!(!is_size_limit_error("夸克网盘 返回 HTTP 500：inner error"));
     assert!(!is_size_limit_error("code=23019"));

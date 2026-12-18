@@ -50,6 +50,7 @@ library;
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -341,13 +342,24 @@ void main() {
        * ⇒ 两种都读，取先命中的那个。这才是"认渲染事实，不认组件类型"。
        */
       Color sideOf(String lb) {
-        // ① 自建实现：DecoratedBox 的 BoxDecoration.border
+        // ① 自建 / Miuix 实现：跳过外层焦点框（border == null），取真正描边的 DecoratedBox
         final decos = find.descendant(
             of: btnOf(lb), matching: find.byType(DecoratedBox));
-        if (decos.evaluate().isNotEmpty) {
-          final b = t.widget<DecoratedBox>(decos.first).decoration
-              as BoxDecoration;
-          return (b.border! as Border).top.color;
+        for (final box in t.widgetList<DecoratedBox>(decos)) {
+          final d = box.decoration;
+          if (d is BoxDecoration && d.border is Border) {
+            return (d.border! as Border).top.color;
+          }
+          if (d is ShapeDecoration) {
+            final shape = d.shape;
+            if (shape is miuix.MiuixSquircleBorder &&
+                shape.side.style != BorderStyle.none) {
+              return shape.side.color;
+            }
+            if (shape is OutlinedBorder && shape.side.style != BorderStyle.none) {
+              return shape.side.color;
+            }
+          }
         }
         // ② Material 实现：Material.shape 的 side
         final mats =

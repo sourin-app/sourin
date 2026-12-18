@@ -42,6 +42,14 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      four_platform_rc:
+        description: 四端 RC 仅构建，待 Android 离线签名后统一发布
+        type: boolean
+        default: false
+      mobile_build_number:
+        description: 四端 RC 的移动端构建号，须高于已发布版本
+        type: string
+        default: ''
       build_android:
         description: 同时构建 Android（需要 NDK，较慢）
         type: boolean
@@ -75,6 +83,40 @@ env:
   SOURIN_VERSION: ""
 
 jobs:
+  ios:
+    name: iOS
+    if: github.event_name == 'workflow_dispatch' && inputs.four_platform_rc
+    runs-on: macos-latest
+    timeout-minutes: 70
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/sourin_core
+      - name: 构建并核验 iOS 真机 IPA
+        env:
+          SOURIN_VERSION: ${{ inputs.release_tag }}
+          BUILD_NUMBER: ${{ inputs.mobile_build_number }}
+        run: |
+          version="${SOURIN_VERSION#v}"
+          BUILD_NAME="${version%-rc*}" bash tools/ci/build_ios_rc.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rel-ios-${{ inputs.release_tag }}
+          path: build/rel-ios/*.ipa
+          if-no-files-found: error
+          retention-days: 1
+
   # ═════════════════════════════════════════════════════════════════════
   #  Windows
   # ═════════════════════════════════════════════════════════════════════
@@ -1688,7 +1730,7 @@ jobs:
       #   rust-toolchain / …）都能读到 Secret。凭证只有构建那一步需要 ⇒ 就只给
       #   那一步（最小权限原则，对应 CWE-94 的注入面收窄）。
 
-    if: github.event_name == 'workflow_dispatch' && inputs.build_android
+    if: github.event_name == 'workflow_dispatch' && (inputs.build_android || inputs.four_platform_rc)
 
     steps:
       - name: 检出代码
@@ -1711,13 +1753,27 @@ jobs:
         with:
           workspaces: rust/sourin_core
 
-      - name: 装 Android NDK
-        uses: nttld/setup-ndk@v1
-        id: ndk
+      - uses: actions/setup-java@v4
         with:
-          # ★ 版本必须与 rust/sourin_core/.cargo/config.toml.example 里的一致
-          ndk-version: r27
-          link-to-sdk: true
+          distribution: temurin
+          java-version: '17'
+
+      - name: 装 Android NDK
+        env:
+          FOUR_RC: ${{ inputs.four_platform_rc }}
+          BUILD_NUMBER: ${{ inputs.mobile_build_number }}
+        run: |
+          set -euo pipefail
+          sdkmanager 'ndk;28.2.13676358' 'platforms;android-36' 'build-tools;36.0.0'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          if [[ "$FOUR_RC" == true ]]; then
+            [[ "$SOURIN_VERSION" =~ ^v[0-9]+[.][0-9]+[.][0-9]+-rc[0-9]+$ ]]
+            [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]
+            version="${SOURIN_VERSION#v}"
+            echo "APK_OPTIONS=--target-platform android-arm64 --build-name=${version%-rc*} --build-number=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          else
+            echo 'APK_OPTIONS=--split-per-abi --target-platform android-arm64,android-arm' >> "$GITHUB_ENV"
+          fi
 
       - name: 编 Android 的 Rust 核心
         shell: bash
@@ -1768,8 +1824,11 @@ jobs:
           echo "PATH 里的归档器：llvm-ar = $(command -v llvm-ar || echo '(找不到！') )"
           echo "                llvm-ranlib = $(command -v llvm-ranlib || echo '(找不到！') )"
           echo "显式 ARCHIVER  = $AR_aarch64_linux_android / $AR_armv7_linux_androideabi"
-          cargo build --release --target aarch64-linux-android
-          cargo build --release --target armv7-linux-androideabi
+          export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+          cargo build --locked --lib --release --target aarch64-linux-android
+          if [[ "$APK_OPTIONS" == *--split-per-abi* ]]; then
+            cargo build --locked --lib --release --target armv7-linux-androideabi
+          fi
 
       - name: 拷进 jniLibs
         shell: bash
@@ -1779,11 +1838,14 @@ jobs:
           mkdir -p android/app/src/main/jniLibs/armeabi-v7a
           cp rust/sourin_core/target/aarch64-linux-android/release/libsourin_core.so \
              android/app/src/main/jniLibs/arm64-v8a/
-          cp rust/sourin_core/target/armv7-linux-androideabi/release/libsourin_core.so \
-             android/app/src/main/jniLibs/armeabi-v7a/
+          abis=(arm64-v8a)
+          if [[ "$APK_OPTIONS" == *--split-per-abi* ]]; then
+            cp rust/sourin_core/target/armv7-linux-androideabi/release/libsourin_core.so android/app/src/main/jniLibs/armeabi-v7a/
+            abis+=(armeabi-v7a)
+          fi
           # ★ 核验导出符号：改完 ffi.rs 没重编那个 ABI 的话，
           #   符号数会少 —— 表现为「所有命令都超时」，最难查的那类。
-          for abi in arm64-v8a armeabi-v7a; do
+          for abi in "${abis[@]}"; do
             n=$(strings android/app/src/main/jniLibs/$abi/libsourin_core.so | grep -c "^sourin_")
             echo "$abi 导出符号数 = $n"
             if [ "$n" -lt 7 ]; then
@@ -1837,8 +1899,7 @@ jobs:
           DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
           DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
         run: >-
-          flutter build apk --release --no-pub --split-per-abi
-          --target-platform android-arm64,android-arm -t lib/shell.dart
+          flutter build apk --release --no-pub $APK_OPTIONS -t lib/shell.dart
           --dart-define=SOURIN_VERSION=${{ env.SOURIN_VERSION }}
           --dart-define=DANDANPLAY_APP_ID="$DANDANPLAY_APP_ID"
           --dart-define=DANDANPLAY_APP_SECRET="$DANDANPLAY_APP_SECRET"
@@ -1907,6 +1968,14 @@ jobs:
           OUT="build/rel-apk"
           rm -rf "$OUT"; mkdir -p "$OUT"
           SRC="build/app/outputs/flutter-apk"
+          if [[ "$APK_OPTIONS" != *--split-per-abi* ]]; then
+            apk="$SRC/app-release.apk"
+            "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
+            unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-entries.txt"
+            grep -Fx 'lib/arm64-v8a/libsourin_core.so' "$RUNNER_TEMP/apk-entries.txt"
+            cp "$apk" "$OUT/sourin-android-arm64-$TAG.apk"
+            exit 0
+          fi
           cp "$SRC/app-arm64-v8a-release.apk"   "$OUT/sourin-android-arm64-$TAG.apk"
           cp "$SRC/app-armeabi-v7a-release.apk" "$OUT/sourin-android-armv7-$TAG.apk"
           ls -l "$OUT"
@@ -1958,7 +2027,7 @@ jobs:
     needs: [windows, macos, android]
     # ★ 注意 `always()`：needs 里有 skipped（android 默认跳过）时，
     #   不加它整个 job 会被跳过。
-    if: always() && github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && !inputs.four_platform_rc
     permissions:
       # ★★ 一旦写了 `permissions:`，**没列出来的权限全部变成 none** ——
       #   这是 GitHub 的规则（不是「保持默认」）。

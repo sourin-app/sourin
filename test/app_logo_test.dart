@@ -22,6 +22,29 @@ void main() {
     expect(icon.getPixel(size ~/ 2, size ~/ 2).a, 255);
   }
 
+  test('master logos preserve full-bleed RGB square originals', () {
+    for (final style in AppLogoStyle.values) {
+      final path = 'tools/logo_masters/${style.id}.png';
+      final file = File(path);
+      expect(file.existsSync(), isTrue, reason: path);
+      final master = img.decodePng(file.readAsBytesSync())!;
+      expect(master.numChannels, 3, reason: path);
+      expect(master.width, master.height, reason: path);
+      expect(master.width, greaterThanOrEqualTo(1024), reason: path);
+    }
+  });
+
+  test('bundled asset PNG logos are 512x512 RGBA superellipses', () {
+    for (final style in AppLogoStyle.values) {
+      final path = style.imageAsset;
+      final icon = img.decodePng(File(path).readAsBytesSync())!;
+      checkIcon(icon, 512);
+      expect(icon.getPixel(0, 256).a, 255, reason: '$path left edge');
+      expect(icon.getPixel(256, 0).a, 255, reason: '$path top edge');
+      expect(icon.getPixel(20, 20).a, 0, reason: '$path rounded corner');
+    }
+  });
+
   test('Windows executable, installer and tray share all rounded orbit sizes', () {
     final orbit = File(AppLogoStyle.orbit.windowsAsset).readAsBytesSync();
     for (final path in [
@@ -63,20 +86,72 @@ void main() {
     }
   });
 
-  test('mobile launcher images retain full-bleed RGB originals', () {
+  test('iOS AppIcon retains 1024x1024 opaque 3-channel RGB', () {
     const ios = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/AppIcon.png';
+    final icon = img.decodePng(File(ios).readAsBytesSync())!;
+    expect((icon.width, icon.height, icon.numChannels), (1024, 1024, 3));
+  });
+
+  test('Android adaptive icon resources and rounded fallbacks are valid', () {
     const android = 'android/app/src/main/res';
-    for (final entry in {
-      ios: 1024,
-      '$android/mipmap-mdpi/ic_launcher.png': 48,
-      '$android/mipmap-hdpi/ic_launcher.png': 72,
-      '$android/mipmap-xhdpi/ic_launcher.png': 96,
-      '$android/mipmap-xxhdpi/ic_launcher.png': 144,
-      '$android/mipmap-xxxhdpi/ic_launcher.png': 192,
-    }.entries) {
-      final icon = img.decodePng(File(entry.key).readAsBytesSync())!;
-      expect((icon.width, icon.height, icon.numChannels),
-          (entry.value, entry.value, 3), reason: entry.key);
+    final manifest = File('android/app/src/main/AndroidManifest.xml')
+        .readAsStringSync();
+    expect(manifest, contains('android:icon="@mipmap/ic_launcher"'));
+    expect(manifest, contains('android:roundIcon="@mipmap/ic_launcher_round"'));
+
+    final bgXml = File('$android/values/ic_launcher_background.xml')
+        .readAsStringSync();
+    expect(
+      bgXml,
+      matches(RegExp(r'<color name="ic_launcher_background">#[0-9A-F]{6}</color>')),
+    );
+
+    for (final name in ['ic_launcher.xml', 'ic_launcher_round.xml']) {
+      final xml = File('$android/mipmap-anydpi-v26/$name').readAsStringSync();
+      expect(xml, contains('<adaptive-icon'));
+      expect(xml, contains('@color/ic_launcher_background'));
+      expect(xml, contains('@mipmap/ic_launcher_foreground'));
+    }
+
+    const densities = {
+      'mdpi': (launcher: 48, foreground: 108),
+      'hdpi': (launcher: 72, foreground: 162),
+      'xhdpi': (launcher: 96, foreground: 216),
+      'xxhdpi': (launcher: 144, foreground: 324),
+      'xxxhdpi': (launcher: 192, foreground: 432),
+    };
+    for (final entry in densities.entries) {
+      final dir = '$android/mipmap-${entry.key}';
+      final launcher = img.decodePng(
+        File('$dir/ic_launcher.png').readAsBytesSync(),
+      )!;
+      checkIcon(launcher, entry.value.launcher);
+      expect(
+        launcher.getPixel(0, entry.value.launcher ~/ 2).a,
+        255,
+        reason: '$dir/ic_launcher.png mid-edge',
+      );
+
+      final round = img.decodePng(
+        File('$dir/ic_launcher_round.png').readAsBytesSync(),
+      )!;
+      checkIcon(round, entry.value.launcher);
+      final circleProbe = (entry.value.launcher * .12).floor();
+      expect(
+        launcher.getPixel(circleProbe, circleProbe).a,
+        255,
+        reason: '$dir/ic_launcher.png superellipse interior',
+      );
+      expect(
+        round.getPixel(circleProbe, circleProbe).a,
+        0,
+        reason: '$dir/ic_launcher_round.png circular cutout',
+      );
+
+      final foreground = img.decodePng(
+        File('$dir/ic_launcher_foreground.png').readAsBytesSync(),
+      )!;
+      checkIcon(foreground, entry.value.foreground);
     }
   });
 

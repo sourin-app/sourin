@@ -164,5 +164,17 @@ void main() {
                 '低于下限 ${Layout.minCellWide} ⇒ 海报被压扁');
       }
     });
+
+    test('★ 窄档手机宽度 360/390/430dp 稳定排 3 列，超小屏 320dp 回退 2 列', () {
+      expect(Layout.minCellNarrow, 98);
+      for (final w in [360.0, 390.0, 430.0]) {
+        final cols = Layout.columnsForBand(w);
+        final cell = Layout.cellWidthFor(w, cols);
+        expect(cols, 3, reason: '宽 $w 应排 3 列');
+        expect(cell, greaterThanOrEqualTo(Layout.minCellNarrow - 0.5));
+      }
+      expect(Layout.columnsForBand(320.0), 2);
+      expect(Layout.columnsForBand(300.0), 2);
+    });
   });
 }

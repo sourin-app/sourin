@@ -6,18 +6,26 @@ import 'dart:ui' show PointerDeviceKind;
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide Page;
 import 'package:sourin_spike/core/device.dart';
+import 'package:sourin_spike/core/ffi.dart' show SourinCore;
+import 'package:sourin_spike/core/home_mode.dart';
 import 'package:sourin_spike/core/models.dart';
-import 'package:sourin_spike/core/sourin_api.dart' show WorkCoverCache;
+import 'package:sourin_spike/core/sourin_api.dart'
+    show SourinApi, WorkCoverCache;
+import 'package:sourin_spike/core/ui_prefs.dart';
 import 'package:sourin_spike/design/icons/app_icons.dart';
 import 'package:sourin_spike/shell.dart' show AppTab;
 import 'package:sourin_spike/ui/app_scaffold.dart';
 import 'package:sourin_spike/ui/app_theme.dart';
 import 'package:sourin_spike/ui/shell_layouts/bottom_bar_layout.dart';
 import 'package:sourin_spike/ui/shell_layouts/miuix_shell_navigation.dart';
+import 'package:sourin_spike/ui/home_page.dart';
 import 'package:sourin_spike/ui/system_ui.dart';
+import 'package:sourin_spike/ui/tokens.dart';
 import 'package:sourin_spike/ui/widgets/home_cinema_view.dart';
+import 'package:sourin_spike/ui/widgets/my_shelf.dart';
+import 'package:sourin_spike/ui/widgets/poster_card.dart';
 
 class _TestRealHttp extends HttpOverrides {}
 
@@ -214,7 +222,7 @@ void main() {
   });
 
   testWidgets(
-    'iPhone 18 Pro 影院首页避让安全区，轮播与海报可独立滑动',
+    'iPhone 18 Pro 影院首页避让安全区，轮播横滑且海报呈 3 列多行网格',
     (t) async {
       t.view.devicePixelRatio = 3;
       t.view.physicalSize = const Size(1206, 2622);
@@ -269,14 +277,26 @@ void main() {
       expect(second.id, isNot(first.id));
       await t.tap(hero);
       expect(picked.single.id, second.id);
-      final poster = find.byKey(const Key('home-cinema-poster-hot-movies-douban:1'));
-      final before = t.getRect(poster);
+      final poster0 = find.byKey(const Key('home-cinema-poster-hot-movies-douban:0'));
+      final poster1 = find.byKey(const Key('home-cinema-poster-hot-movies-douban:1'));
+      final poster2 = find.byKey(const Key('home-cinema-poster-hot-movies-douban:2'));
+      final poster3 = find.byKey(const Key('home-cinema-poster-hot-movies-douban:3'));
+      final before = t.getRect(poster1);
       expect(before.top, lessThan(t.getRect(nav).top));
-      await t.drag(poster, const Offset(-120, 0));
-      await t.pumpAndSettle();
-      expect(t.getRect(poster).left, lessThan(before.left));
+      // 402dp 窄屏下 3 列网格：前 3 张同行，第 4 张换到下一行，且总计最多 9 张（3 行）。
+      expect(t.getRect(poster0).top, closeTo(before.top, 0.5));
+      expect(t.getRect(poster2).top, closeTo(before.top, 0.5));
+      expect(t.getRect(poster3).top, greaterThan(t.getRect(poster0).bottom));
+      expect(
+        find.byKey(const Key('home-cinema-poster-hot-movies-douban:8')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('home-cinema-poster-hot-movies-douban:9')),
+        findsNothing,
+      );
       expect(_currentHero(t, items).id, second.id);
-      await t.tap(poster);
+      await t.tap(poster1);
       expect(picked.last.id, items[1].id);
       await t.tap(find.byKey(const Key('home-cinema-cat-hot-movies')));
       await t.pumpAndSettle();
@@ -2037,6 +2057,406 @@ void main() {
       await t.pump(const Duration(seconds: 6));
       await t.pumpAndSettle();
       expect(currentHeroTitle(), isNot(refreshedHero));
+    },
+  );
+
+  for (final width in const [360.0, 390.0]) {
+    testWidgets(
+      '手机窄屏 ${width.toInt()}dp 首页 all 模式分区排 3 列最多 3 行 9 张网格且无横向海报 ListView',
+      (t) async {
+        Device.overrideKind(DeviceKind.touchOnly);
+        addTearDown(() => Device.overrideKind(null));
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = Size(width, 900);
+        addTearDown(t.view.reset);
+
+        final errors = <FlutterErrorDetails>[];
+        final oldOnError = FlutterError.onError;
+        FlutterError.onError = errors.add;
+        addTearDown(() => FlutterError.onError = oldOnError);
+
+        final items = [
+          for (var i = 0; i < 12; i++)
+            MediaItem(
+              id: 'douban:m$i',
+              title: '科幻星际漫游记第$i部',
+              note: i.isEven ? '更新至 12 集' : '已完结·全24集',
+              badges: const ['9.2 分'],
+            ),
+        ];
+        final picked = <MediaItem>[];
+
+        await t.pumpWidget(
+          _buildHost(
+            brightness: Brightness.dark,
+            child: HomeCinemaView(
+              enabledSources: _sources,
+              currentSource: 'douban',
+              groups: const [
+                ProviderGroup(
+                  provider: 'douban',
+                  providerName: '豆瓣',
+                  sections: [_secHotMovies],
+                ),
+              ],
+              itemsOf: (_, section) =>
+                  section == 'hot-movies' ? items : const [],
+              isSectionLoading: (_, __) => false,
+              onRefresh: () async {},
+              onPickSourceAndPlay: picked.add,
+              autoRotateInterval: Duration.zero,
+              random: math.Random(3),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+
+        expect(errors, isEmpty);
+        expect(t.takeException(), isNull);
+        expect(find.byType(SliverGrid), findsNothing);
+
+        // 确认没有用于海报卡片的横向 ListView（仅分类条保留横向 ListView）。
+        final posterCard = find.byKey(
+          const Key('home-cinema-poster-hot-movies-douban:m0'),
+        );
+        expect(posterCard, findsOneWidget);
+        final horizontalListAncestors = find.ancestor(
+          of: posterCard,
+          matching: find.byWidgetPredicate(
+            (w) => w is ListView && w.scrollDirection == Axis.horizontal,
+          ),
+        );
+        expect(horizontalListAncestors, findsNothing);
+
+        // 3 列 × 最多 3 行 = 最多 9 张，第 10 张（index 9）被截断。
+        for (var i = 0; i < 9; i++) {
+          expect(
+            find.byKey(Key('home-cinema-poster-hot-movies-douban:m$i')),
+            findsOneWidget,
+          );
+        }
+        for (var i = 9; i < 12; i++) {
+          expect(
+            find.byKey(Key('home-cinema-poster-hot-movies-douban:m$i')),
+            findsNothing,
+          );
+        }
+
+        // 第一行 3 列同行且在视口宽度内，第二行在其下方。
+        final r0 = t.getRect(
+          find.byKey(const Key('home-cinema-poster-hot-movies-douban:m0')),
+        );
+        final r1 = t.getRect(
+          find.byKey(const Key('home-cinema-poster-hot-movies-douban:m1')),
+        );
+        final r2 = t.getRect(
+          find.byKey(const Key('home-cinema-poster-hot-movies-douban:m2')),
+        );
+        final r3 = t.getRect(
+          find.byKey(const Key('home-cinema-poster-hot-movies-douban:m3')),
+        );
+        final r6 = t.getRect(
+          find.byKey(const Key('home-cinema-poster-hot-movies-douban:m6')),
+        );
+        expect(r0.top, closeTo(r1.top, 0.5));
+        expect(r1.top, closeTo(r2.top, 0.5));
+        expect(r0.left, lessThan(r1.left));
+        expect(r1.left, lessThan(r2.left));
+        expect(r2.right, lessThanOrEqualTo(width));
+        expect(r3.top, greaterThan(r0.bottom));
+        expect(r6.top, greaterThan(r3.bottom));
+        // 单卡保持 2:3 比例与合理窄屏宽度。
+        final expectedCell = Layout.cellWidthFor(width, 3);
+        expect(r0.width, closeTo(expectedCell, 1.0));
+        final coverRect = t.getRect(
+          find
+              .descendant(
+                of: posterCard,
+                matching: find.byType(AspectRatio),
+              )
+              .first,
+        );
+        expect(
+          coverRect.width / coverRect.height,
+          closeTo(AppMetrics.posterAspect, 0.02),
+        );
+
+        await t.tap(posterCard);
+        await t.pump();
+        expect(picked.single.id, 'douban:m0');
+      },
+    );
+  }
+
+  testWidgets(
+    'PC 宽屏 1280dp 首页 all 模式分区排多列最多 2 行静态网格且无溢出',
+    (t) async {
+      Device.overrideKind(DeviceKind.desktop);
+      addTearDown(() => Device.overrideKind(null));
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 1200);
+      addTearDown(t.view.reset);
+
+      final errors = <FlutterErrorDetails>[];
+      final oldOnError = FlutterError.onError;
+      FlutterError.onError = errors.add;
+      addTearDown(() => FlutterError.onError = oldOnError);
+
+      final items = [
+        for (var i = 0; i < 20; i++)
+          MediaItem(
+            id: 'douban:w$i',
+            title: '桌面宽屏作品$i',
+            note: '更新至 ${i + 1} 集',
+            badges: const ['8.9 分'],
+          ),
+      ];
+
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: HomeCinemaView(
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: const [
+              ProviderGroup(
+                provider: 'douban',
+                providerName: '豆瓣',
+                sections: [_secHotMovies],
+              ),
+            ],
+            itemsOf: (_, section) =>
+                section == 'hot-movies' ? items : const [],
+            isSectionLoading: (_, __) => false,
+            onRefresh: () async {},
+            onPickSourceAndPlay: (_) {},
+            autoRotateInterval: Duration.zero,
+            random: math.Random(1),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      expect(errors, isEmpty);
+      expect(t.takeException(), isNull);
+      expect(find.byType(SliverGrid), findsNothing);
+
+      // 1280dp 下 sectionHorizontal = 24 + 24 = 48，可用宽 = 1184，gap = 16，minCellWide = 152 => 7 列，最多 2 行 = 14 张。
+      final expectedCols = ((1280.0 - 96.0 + Sp.x4) / (Layout.minCellWide + Sp.x4))
+          .floor()
+          .clamp(Layout.minColumns, Layout.maxColumns);
+      expect(expectedCols, greaterThanOrEqualTo(6));
+      final maxVisible = expectedCols * 2;
+
+      final firstCard = find.byKey(
+        const Key('home-cinema-poster-hot-movies-douban:w0'),
+      );
+      expect(firstCard, findsOneWidget);
+      expect(
+        find.ancestor(
+          of: firstCard,
+          matching: find.byWidgetPredicate(
+            (w) => w is ListView && w.scrollDirection == Axis.horizontal,
+          ),
+        ),
+        findsNothing,
+      );
+
+      for (var i = 0; i < maxVisible; i++) {
+        expect(
+          find.byKey(Key('home-cinema-poster-hot-movies-douban:w$i')),
+          findsOneWidget,
+        );
+      }
+      expect(
+        find.byKey(Key('home-cinema-poster-hot-movies-douban:w$maxVisible')),
+        findsNothing,
+      );
+
+      final firstRowStart = t.getRect(firstCard);
+      final firstRowEnd = t.getRect(
+        find.byKey(Key('home-cinema-poster-hot-movies-douban:w${expectedCols - 1}')),
+      );
+      final secondRowStart = t.getRect(
+        find.byKey(Key('home-cinema-poster-hot-movies-douban:w$expectedCols')),
+      );
+      expect(firstRowStart.top, closeTo(firstRowEnd.top, 0.5));
+      expect(secondRowStart.top, greaterThan(firstRowStart.bottom));
+      expect(t.widgetList<PosterCard>(find.byType(PosterCard)).length, maxVisible);
+    },
+  );
+
+  testWidgets(
+    'TV 端首页 all 模式分区保留 SourinHorizontalRail 横向 ListView 轨道',
+    (t) async {
+      Device.overrideKind(DeviceKind.tv);
+      addTearDown(() => Device.overrideKind(null));
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 900);
+      addTearDown(t.view.reset);
+
+      final items = [
+        for (var i = 0; i < 12; i++)
+          MediaItem(id: 'douban:tv$i', title: '电视节目$i'),
+      ];
+
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: HomeCinemaView(
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: const [
+              ProviderGroup(
+                provider: 'douban',
+                providerName: '豆瓣',
+                sections: [_secHotMovies],
+              ),
+            ],
+            itemsOf: (_, section) =>
+                section == 'hot-movies' ? items : const [],
+            isSectionLoading: (_, __) => false,
+            onRefresh: () async {},
+            onPickSourceAndPlay: (_) {},
+            autoRotateInterval: Duration.zero,
+            isTv: true,
+            random: math.Random(1),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      final firstCard = find.byKey(
+        const Key('home-cinema-poster-hot-movies-douban:tv0'),
+      );
+      expect(firstCard, findsOneWidget);
+      expect(
+        find.ancestor(
+          of: firstCard,
+          matching: find.byWidgetPredicate(
+            (w) => w is ListView && w.scrollDirection == Axis.horizontal,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '经典模式 HomePage._Rail 在 360dp 手机端排 3 列最多 3 行静态网格且支持榜单序号无溢出',
+    (t) async {
+      Device.overrideKind(DeviceKind.touchOnly);
+      HomeModeStore.resetForTest(HomeLayoutMode.classic);
+      UiPrefs.debugResetForTest({UiPrefs.homeSourceKey: 'fixture'});
+      homeListCache.clear();
+      debugShelfLoadOverride = () async =>
+          (const <Favorite>[], const <Favorite>[], const <Progress>[]);
+      debugShelfPreloadOverride = () async => null;
+      SourinCore.debugCallAsyncTransport = (command, _) async {
+        switch (command) {
+          case 'list_providers':
+            return [
+              {
+                'id': 'fixture',
+                'name': '测试源',
+                'kind': 'tvbox',
+                'enabled': true,
+                'capabilities': {'vod': true},
+              },
+            ];
+          case 'list_all_progress':
+            return <dynamic>[];
+          case 'repair_library_covers':
+            return 0;
+          case 'source_discovery_status':
+            return <String, dynamic>{};
+          default:
+            return <dynamic>[];
+        }
+      };
+      final items = [
+        for (var i = 0; i < 12; i++)
+          MediaItem(
+            id: 'fixture:r$i',
+            title: '经典榜单电影$i',
+            note: '更新至 ${i + 1} 集',
+            badges: const ['9.0 分'],
+          ),
+      ];
+      SourinApi.debugHomeFetcher = () async => const [
+        ProviderGroup(
+          provider: 'fixture',
+          providerName: '测试源',
+          sections: [
+            Section(
+              id: 'rank-hot',
+              title: '热门榜',
+              source: SectionSource(type: 'rank', rankId: 'hot'),
+            ),
+          ],
+        ),
+      ];
+      SourinApi.debugSetListFetchers(
+        getRank: (_, __, {int page = 1}) async => Page<MediaItem>(items: items),
+      );
+
+      addTearDown(() async {
+        await t.pumpWidget(const SizedBox.shrink());
+        await t.pump();
+        HomeModeStore.resetForTest();
+        UiPrefs.debugResetForTest();
+        homeListCache.clear();
+        debugShelfLoadOverride = null;
+        debugShelfPreloadOverride = null;
+        SourinCore.debugCallAsyncTransport = null;
+        SourinApi.debugHomeFetcher = null;
+        SourinApi.debugSetListFetchers();
+        Device.overrideKind(null);
+      });
+
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(360, 1200);
+      addTearDown(t.view.reset);
+
+      final errors = <FlutterErrorDetails>[];
+      final oldOnError = FlutterError.onError;
+      FlutterError.onError = errors.add;
+      addTearDown(() => FlutterError.onError = oldOnError);
+
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: const HomePage(),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      expect(errors, isEmpty);
+      expect(t.takeException(), isNull);
+      expect(find.byType(PosterCard), findsNWidgets(9));
+      expect(find.text('经典榜单电影0'), findsOneWidget);
+      expect(find.text('经典榜单电影8'), findsOneWidget);
+      expect(find.text('经典榜单电影9'), findsNothing);
+      expect(find.text('1'), findsOneWidget);
+
+      final c0 = t.getRect(find.byType(PosterCard).at(0));
+      final c1 = t.getRect(find.byType(PosterCard).at(1));
+      final c2 = t.getRect(find.byType(PosterCard).at(2));
+      final c3 = t.getRect(find.byType(PosterCard).at(3));
+      expect(c0.top, closeTo(c1.top, 0.5));
+      expect(c1.top, closeTo(c2.top, 0.5));
+      expect(c2.right, lessThanOrEqualTo(360));
+      expect(c3.top, greaterThan(c0.bottom));
+      expect(
+        find.ancestor(
+          of: find.byType(PosterCard).first,
+          matching: find.byWidgetPredicate(
+            (w) => w is ListView && w.scrollDirection == Axis.horizontal,
+          ),
+        ),
+        findsNothing,
+      );
     },
   );
 }

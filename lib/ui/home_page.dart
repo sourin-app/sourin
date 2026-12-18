@@ -48,6 +48,7 @@ import 'settings/source_discovery_page.dart';
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
 import 'package:flutter_miuix/miuix.dart' as miuix;
@@ -55,6 +56,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'widgets/miuix_controls.dart' as ui;
 
+import '../core/device.dart';
 import '../core/disk_cache.dart';
 import '../core/ffi.dart' show HealthLease, SourinCore, userErrorText;
 import '../core/home_failure_retry.dart';
@@ -1637,8 +1639,6 @@ class HomePageState extends State<HomePage> {
     if (_disposed) return;
     if (HomeModeStore.current.value == HomeLayoutMode.cinema) {
       unawaited(_refreshCinemaHistory());
-    }
-    if (mounted) setState(() {});
       if (!_userSwitchedSourceThisSession && _enabled.isNotEmpty) {
         final cinemaDouban = _enabled
             .where(
@@ -1651,6 +1651,8 @@ class HomePageState extends State<HomePage> {
           unawaited(loadAll(force: false, reason: 'mode-switch'));
         }
       }
+    }
+    if (mounted) setState(() {});
   }
 
   @override
@@ -1702,9 +1704,9 @@ class HomePageState extends State<HomePage> {
   int _heroRotationEpoch = 0;
   final Map<String, DateTime> _catalogFetchedAt = {};
   final Set<String> _sessionUnavailableSources = <String>{};
+  bool _userSwitchedSourceThisSession = false;
   int _bgRefreshToken = 0;
 
-  bool _userSwitchedSourceThisSession = false;
   DateTime _now() => (widget.catalogClock ?? DateTime.now)();
 
   @visibleForTesting
@@ -1761,9 +1763,9 @@ class HomePageState extends State<HomePage> {
     List<ProviderManifest> homeSources, {
     required String preferred,
     Set<String> excluded = const <String>{},
+    bool preferDoubanInCinema = false,
   }) {
     if (homeSources.isEmpty) return '';
-    bool preferDoubanInCinema = false,
     // 任意已启用豆瓣目录源处于可用态时优先展示；若已被用户手动禁用则不在 homeSources 内，绝不自动重开。
     final douban = homeSources
         .where(
@@ -1771,9 +1773,9 @@ class HomePageState extends State<HomePage> {
         )
         .firstOrNull;
     if (douban != null) {
+      if (preferDoubanInCinema) return douban.id;
       if (preferred == douban.id) return douban.id;
       if (preferred.isEmpty ||
-      if (preferDoubanInCinema) return douban.id;
           excluded.contains(preferred) ||
           !homeSources.any((p) => p.id == preferred)) {
         return douban.id;
@@ -2102,6 +2104,7 @@ class HomePageState extends State<HomePage> {
           homeSources,
           preferred: current,
           excluded: _sessionUnavailableSources,
+          preferDoubanInCinema: preferDoubanInCinema,
         );
         final currentInvalid =
             current.isEmpty || !homeSources.any((p) => p.id == current);
@@ -2109,7 +2112,6 @@ class HomePageState extends State<HomePage> {
         if (currentInvalid && !_sessionUnavailableSources.contains(_currentSource)) {
           UiPrefs.setHomeSource(current);
         }
-          preferDoubanInCinema: preferDoubanInCinema,
       }
 
       // Source availability is local and must reach the screen before the
@@ -2902,10 +2904,10 @@ class HomePageState extends State<HomePage> {
   ///（切走再切回来要回到原位置，不被别的源带跑）。
   void _switchSource(String id) {
     if (id == _currentSource || !_enabled.any((p) => p.id == id)) return;
-    if (_scrollController.hasClients) {
-      _railScroll[_currentSource] = _scrollController.offset;
     _userSwitchedSourceThisSession = true;
     _sessionUnavailableSources.remove(id);
+    if (_scrollController.hasClients) {
+      _railScroll[_currentSource] = _scrollController.offset;
     }
     // Invalidate immediately, before the local provider-list await in loadAll.
     ++_homeLoadEpoch;
@@ -3634,6 +3636,7 @@ class HomePageState extends State<HomePage> {
                                     sec.id,
                                     sec.source,
                                   ),
+                                  isTv: widget.isTv,
                                 ),
                         ]),
                         ),
@@ -3924,6 +3927,7 @@ class _SectionBlock extends StatelessWidget {
     this.onLiveStripRendered,
     required this.itemsOf,
     required this.loadSectionItems,
+    this.isTv = false,
   });
 
   final String provider;
@@ -3947,6 +3951,7 @@ class _SectionBlock extends StatelessWidget {
   /// ```
   final List<MediaItem> Function(String provider, String sectionId) itemsOf;
   final Future<void> Function(Section section) loadSectionItems;
+  final bool isTv;
 
   /// 这条区块是不是**聚合源的渠道条**（判据：`SectionSource.key`）
   ///
@@ -4005,7 +4010,10 @@ class _SectionBlock extends StatelessWidget {
      *   `secHeadPadL=24px` / `secRailPadL=24px`（四档全是 24）
      *   ⇒ 换成 `railPaddingOf`（窄档 16 / 其余 24）。
      */
-    final railInset = Layout.railPaddingOf(context);
+    final band = Layout.bandFor(MediaQuery.sizeOf(context).width);
+    final railInset = Layout.isNarrow(band) && !isTv && !Device.isTv
+        ? 0.0
+        : Layout.railPaddingOf(context);
 
     return Padding(
       // 段间距走原版 .section + .section { margin-top: var(--sp-8) }（= 32px）。
@@ -4132,7 +4140,7 @@ class _SectionBlock extends StatelessWidget {
           else if (loading && items.isEmpty)
             Padding(
               padding: EdgeInsets.symmetric(
-                horizontal: Layout.railPaddingOf(context),
+                horizontal: railInset,
                 vertical: Sp.x3,
               ),
               child: Row(
@@ -4152,6 +4160,7 @@ class _SectionBlock extends StatelessWidget {
               items: items,
               sectionTitle: section.title,
               ranked: true,
+              isTv: isTv,
               onOpenDetail: onOpenDetail,
             )
           // ── 普通区块：海报轨道 ──
@@ -4161,6 +4170,7 @@ class _SectionBlock extends StatelessWidget {
               items: items,
               sectionTitle: section.title,
               ranked: false,
+              isTv: isTv,
               onOpenDetail: onOpenDetail,
             ),
         ],
@@ -4169,7 +4179,7 @@ class _SectionBlock extends StatelessWidget {
   }
 }
 
-/// 横向海报轨道
+/// 分区海报视图：非 TV 端渲染固定行上限的多行静态网格，TV 端保留遥控横向轨道。
 class _Rail extends StatelessWidget {
   const _Rail({
     required this.provider,
@@ -4177,6 +4187,7 @@ class _Rail extends StatelessWidget {
     this.sectionTitle,
     required this.ranked,
     required this.onOpenDetail,
+    this.isTv = false,
   });
 
   final String provider;
@@ -4184,25 +4195,106 @@ class _Rail extends StatelessWidget {
   final String? sectionTitle;
   final bool ranked;
   final void Function(MediaItem) onOpenDetail;
+  final bool isTv;
+
+  static final RegExp _ratingPattern = RegExp(
+    r'^(?:评分\s*[:：]\s*)?(10(?:\.0)?|[0-9](?:\.[0-9])?)\s*分?$',
+  );
+
+  Widget _buildPosterItem(
+    BuildContext context,
+    int i, {
+    double? width,
+    bool compactRank = false,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    final it = items[i];
+    final cover = it.cover?.trim() ?? '';
+    if (cover.isNotEmpty) {
+      final rawId = it.id.trim();
+      final colon = rawId.indexOf(':');
+      final effectiveProvider = colon > 0
+          ? rawId.substring(0, colon).trim()
+          : (it.provider?.trim().isNotEmpty == true
+                ? it.provider!.trim()
+                : provider.trim());
+      final nativeId = colon > 0 ? rawId.substring(colon + 1).trim() : rawId;
+      WorkCoverCache.remember(
+        provider: effectiveProvider,
+        id: nativeId,
+        title: it.title,
+        cover: cover,
+      );
+    }
+    final ratingText = it.badges
+        .where((badge) => _ratingPattern.hasMatch(badge.trim()))
+        .firstOrNull;
+    final noteRating = _ratingPattern.firstMatch(it.note?.trim() ?? '');
+    final releaseStatus = formatMediaStatusBadge(
+      it,
+      sectionTitle: sectionTitle,
+    );
+    final rating = ratingText == null
+        ? noteRating?.group(1)
+        : _ratingPattern.firstMatch(ratingText.trim())?.group(1);
+
+    final rankWidth = compactRank ? 22.0 : 30.0;
+    final cardWidth = width == null
+        ? null
+        : (ranked ? math.max(60.0, width - rankWidth) : width);
+
+    final card = PressFeedback(
+      child: PosterCard(
+        title: it.title,
+        cover: it.cover,
+        width: cardWidth,
+        subtitle: noteRating == null && releaseStatus == null ? it.note : null,
+        releaseStatus: releaseStatus,
+        badge: rating,
+        titleLines: 1,
+        onTap: () => onOpenDetail(it),
+      ),
+    );
+
+    if (!ranked) return card;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: rankWidth,
+          child: Padding(
+            padding: EdgeInsets.only(top: compactRank ? Sp.x2 : Sp.x4),
+            child: Text(
+              '${i + 1}',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: compactRank ? FontSizes.lg : FontSizes.xl,
+                fontWeight: FontWeights.semibold,
+                color: i < 3
+                    ? colors.primary
+                    : colors.onSurfaceVariant.withValues(alpha: 0.5),
+              ),
+            ),
+          ),
+        ),
+        if (width == null) card else Expanded(child: card),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final band = Layout.bandFor(MediaQuery.sizeOf(context).width);
+    final isNarrow = Layout.isNarrow(band);
+    final horizontalPad = isNarrow && !isTv && !Device.isTv
+        ? 0.0
+        : Layout.railPaddingOf(context);
 
     if (items.isEmpty) {
-      /*
-       * 原版：`暂无内容` 的占位（而不是留空白，那看起来像加载失败）
-       *
-       * ★ 内容带（t508）：`.rail-empty` 是 `.section__rail` 的**子元素**
-       *   （`src\views\HomeView.vue:515-517`）⇒ 它前面已经吃了轨道那层
-       *   `--sp-6` ⇒ 这里仍是 ×2，与下面的 `padding` 同值。
-       *   `.section__rail` 自己的 `padding: 0 var(--sp-6) var(--sp-2)`
-       *   见 `src\design\base.css:906-915`。
-       */
       return Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: Layout.railPaddingOf(context),
-        ),
+        padding: EdgeInsets.symmetric(horizontal: horizontalPad),
         child: Text(
           '暂无内容',
           style: TextStyle(
@@ -4213,125 +4305,75 @@ class _Rail extends StatelessWidget {
       );
     }
 
-    return SizedBox(
-      height: PosterCard.heightOf(context, hasSubtitle: true) + Sp.x2 * 2,
-      child: SourinHorizontalRail(
-        child: ListView.separated(
-          clipBehavior: Clip.antiAlias,
-          scrollDirection: Axis.horizontal,
-          // ★ 内容带（t508）：轨道那层 —— 原版 `.section__rail` 的
-          //   `padding: 0 var(--sp-6) var(--sp-2)`（`base.css:906-915`，
-          //   窄档 `:918` 换成 `var(--sp-4)`）。
-          //   页面根那层带落地后，这里保留 ⇒ 视觉 ×2（与原版一致）。
-          padding: EdgeInsets.symmetric(
-            horizontal: Layout.railPaddingOf(context),
-            vertical: Sp.x2,
+    if (isTv || Device.isTv) {
+      return SizedBox(
+        height: PosterCard.heightOf(context, hasSubtitle: true) + Sp.x2 * 2,
+        child: SourinHorizontalRail(
+          child: ListView.separated(
+            clipBehavior: Clip.antiAlias,
+            scrollDirection: Axis.horizontal,
+            padding: EdgeInsets.symmetric(
+              horizontal: Layout.railPaddingOf(context),
+              vertical: Sp.x2,
+            ),
+            itemCount: items.length,
+            separatorBuilder: (_, __) => const SizedBox(width: Sp.x3),
+            itemBuilder: (context, i) => _buildPosterItem(context, i),
           ),
-          itemCount: items.length,
-          separatorBuilder: (_, __) => const SizedBox(width: Sp.x3),
-          itemBuilder: (context, i) {
-            final it = items[i];
-            final cover = it.cover?.trim() ?? '';
-            if (cover.isNotEmpty) {
-              final rawId = it.id.trim();
-              final colon = rawId.indexOf(':');
-              final effectiveProvider = colon > 0
-                  ? rawId.substring(0, colon).trim()
-                  : (it.provider?.trim().isNotEmpty == true
-                        ? it.provider!.trim()
-                        : provider.trim());
-              final nativeId =
-                  colon > 0 ? rawId.substring(colon + 1).trim() : rawId;
-              WorkCoverCache.remember(
-                provider: effectiveProvider,
-                id: nativeId,
-                title: it.title,
-                cover: cover,
-              );
-            }
-            final ratingPattern = RegExp(
-              r'^(?:评分\s*[:：]\s*)?(10(?:\.0)?|[0-9](?:\.[0-9])?)\s*分?$',
-            );
-            final ratingText = it.badges
-                .where((badge) => ratingPattern.hasMatch(badge.trim()))
-                .firstOrNull;
-            final noteRating = ratingPattern.firstMatch(it.note?.trim() ?? '');
-            final releaseStatus = formatMediaStatusBadge(
-              it,
-              sectionTitle: sectionTitle,
-            );
-            final rating = ratingText == null
-                ? noteRating?.group(1)
-                : ratingPattern.firstMatch(ratingText.trim())?.group(1);
-            /*
-           * ══════════════════════════════════════════════════════════
-           * ★★ 按下反馈（task-44 A 项，2026-09-26）
-           * ══════════════════════════════════════════════════════════
-           *
-           * 用户原话：
-           * > 6.动画效果加一下,多个动画效果
-           *
-           * # 为什么在这里包（而不是改 `PosterCard` 内部）
-           * ```text
-           * `lib/ui/widgets/poster_card.dart` 归 `fix-source-cards`（它在改占位色）
-           * ★ 而本文件的调用点**是我的**（home_page.dart）
-           * ⇒ 在这里包一层 ⇒ **零冲突**，且效果完全一样
-           *   （按下反馈是"卡片外面"的事，不属于卡片自身）
-           * ```
-           *
-           * # 为什么用 `PressFeedback` 而不是 `InkWell` 的水波纹
-           * ```text
-           * `PosterCard` 内部已有 `onTap`（点击行为**不动**）。
-           * `PressFeedback` 用 `Listener`（**不消费手势**）
-           *   ⇒ 缩放只是**视觉叠加**，点击行为**一个字节都没改** ✓
-           * ```
-           *
-           * 判据映射：① 反馈操作 ② 90/150ms（最高频 ⇒ 最低档）
-           *          ③ 可打断 ④ 走 `MotionPrefs` ⑤ `AnimatedScale`（惯用法）
-           */
-            final card = PressFeedback(
-              child: PosterCard(
-                title: it.title,
-                cover: it.cover,
-                subtitle: noteRating == null && releaseStatus == null
-                    ? it.note
-                    : null,
-                releaseStatus: releaseStatus,
-                badge: rating,
-                titleLines: 1,
-                onTap: () => onOpenDetail(it),
-              ),
-            );
-
-            if (!ranked) return card;
-
-            // 榜单：序号 + 卡片
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SizedBox(
-                  width: 30,
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: Sp.x4),
-                    child: Text(
-                      '${i + 1}',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: FontSizes.xl,
-                        fontWeight: FontWeights.semibold,
-                        // 前三名用主色强调（原版 `is-top` 的语义）
-                        color: i < 3
-                            ? colors.primary
-                            : colors.onSurfaceVariant.withValues(alpha: 0.5),
-                      ),
-                    ),
-                  ),
-                ),
-                card,
-              ],
-            );
-          },
         ),
+      );
+    }
+
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: horizontalPad, vertical: Sp.x2),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final available = constraints.maxWidth.isFinite
+              ? constraints.maxWidth
+              : math.max(
+                  0.0,
+                  Layout.innerWidthFor(band) - horizontalPad * 2,
+                );
+          final gap = Layout.gapFor(band);
+          final minCell = isNarrow ? Layout.minCellNarrow : Layout.minCellWide;
+          final rawCols = ((available + gap) / (minCell + gap)).floor();
+          final columns = rawCols.clamp(Layout.minColumns, Layout.maxColumns);
+          final cellWidth = math.max(
+            60.0,
+            (available - gap * (columns - 1)) / columns,
+          );
+          final maxRows = isNarrow ? 3 : 2;
+          final visibleCount = math.min(items.length, columns * maxRows);
+          final rowCount = (visibleCount + columns - 1) ~/ columns;
+          final mainAxisGap = isNarrow ? Sp.x3 : Sp.x4;
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var row = 0; row < rowCount; row++) ...[
+                if (row > 0) SizedBox(height: mainAxisGap),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (var col = 0; col < columns; col++) ...[
+                      if (col > 0) SizedBox(width: gap),
+                      Expanded(
+                        child: row * columns + col < visibleCount
+                            ? _buildPosterItem(
+                                context,
+                                row * columns + col,
+                                width: cellWidth,
+                                compactRank: isNarrow,
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -4893,7 +4935,12 @@ class AggChannelsBlockState extends State<AggChannelsBlock> {
                 children: [
                   Padding(
                     padding: EdgeInsets.only(
-                      left: Layout.railPaddingOf(context),
+                      left: Layout.isNarrow(
+                                Layout.bandFor(MediaQuery.sizeOf(context).width),
+                              ) &&
+                              !Device.isTv
+                          ? 0.0
+                          : Layout.railPaddingOf(context),
                       bottom: Sp.x3,
                     ),
                     child: Text(

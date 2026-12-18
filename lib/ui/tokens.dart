@@ -695,8 +695,8 @@ abstract final class Layout {
   /// 宽档单元格宽度下限 = `var(--poster-w)`(168) - 16 = 152
   static const double minCellWide = 152;
 
-  /// 窄档单元格宽度下限（原版 640px 断点后的 112px）
-  static const double minCellNarrow = 112;
+  /// 窄档单元格宽度下限（收敛至 98px，360–430dp 常规手机稳定 3 列，<320dp 回退 2 列）
+  static const double minCellNarrow = 98;
 
   /// TV 档单元格宽度下限 —— 原版 TV 块的 `--poster-w: 216px`（`tokens.css:461`）
   /// 减去与宽档同源的 16px（`minmax(calc(var(--poster-w) - 16px), 1fr))`）⇒ 200。

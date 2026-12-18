@@ -1112,7 +1112,11 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
 
     final bandInset = Layout.horizontalInsetOf(context);
     final railPad = Layout.railPaddingOf(context);
-    final sectionHorizontal = bandInset.left + railPad;
+    final sectionHorizontal = Layout.isNarrow(
+      Layout.bandFor(MediaQuery.sizeOf(context).width),
+    )
+        ? bandInset.left
+        : bandInset.left + railPad;
     final sourceBadge = _resolveSourceBadge();
     final recommendLabel = activeEntry == null
         ? null
@@ -1180,10 +1184,6 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
                     ? null
                     : () => unawaited(widget.onRefresh()),
               ),
-              if (widget.modeSwitchButton != null) ...[
-                const SizedBox(width: Sp.x2),
-                widget.modeSwitchButton!,
-              ],
               if (widget.onSelectSource != null &&
                   widget.enabledSources.length > 1) ...[
                 const SizedBox(width: Sp.x2),
@@ -1194,6 +1194,10 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
                   currentLabel: sourceBadge.label,
                   onSelect: widget.onSelectSource!,
                 ),
+              ],
+              if (widget.modeSwitchButton != null) ...[
+                const SizedBox(width: Sp.x2),
+                widget.modeSwitchButton!,
               ],
             ],
           ),
@@ -1288,11 +1292,13 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
                     ),
                     const SizedBox(height: Sp.x3),
                     _CinemaPosterRail(
+                      provider: entry.provider,
                       sectionId: entry.section.id,
                       sectionTitle: entry.section.title,
                       items: items,
                       loading: loadingSection,
                       horizontalPadding: sectionHorizontal,
+                      isTv: widget.isTv,
                       onTapItem: widget.onPickSourceAndPlay,
                     ),
                   ],
@@ -1406,13 +1412,14 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
               );
               final cellWidth =
                   (available - gap * (columns - 1)) / columns;
-              final cardWidth = math.max(60.0, cellWidth - _kCardFrameInset * 2);
+              final frameInset = isNarrow ? 0.0 : _kCardFrameInset;
+              final cardWidth = math.max(60.0, cellWidth - frameInset * 2);
               final cellHeight = PosterCard.heightOf(
                     context,
                     width: cardWidth,
                     hasSubtitle: true,
                   ) +
-                  _kCardFrameInset * 2 +
+                  frameInset * 2 +
                   2;
 
               return SliverGrid(
@@ -1423,9 +1430,11 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
                       key: ValueKey(
                         'home-cinema-poster-${entry.section.id}-${item.id}',
                       ),
+                      provider: entry.provider,
                       item: item,
                       sectionTitle: entry.section.title,
                       width: cardWidth,
+                      frameInset: frameInset,
                       onTap: () => widget.onPickSourceAndPlay(item),
                     );
                   },
@@ -2413,15 +2422,6 @@ class _CinemaRefreshButton extends StatelessWidget {
   }
 }
 
-class _HeroHoverControls extends StatelessWidget {
-  const _HeroHoverControls({
-    required this.isDark,
-    required this.progressListenable,
-    required this.onPrevious,
-    required this.onNext,
-  });
-
-  final bool isDark;
 class _CinemaSourceSwitchButton extends StatelessWidget {
   const _CinemaSourceSwitchButton({
     super.key,
@@ -2490,6 +2490,15 @@ class _CinemaSourceSwitchButton extends StatelessWidget {
   }
 }
 
+class _HeroHoverControls extends StatelessWidget {
+  const _HeroHoverControls({
+    required this.isDark,
+    required this.progressListenable,
+    required this.onPrevious,
+    required this.onNext,
+  });
+
+  final bool isDark;
   final Animation<double> progressListenable;
   final VoidCallback onPrevious;
   final VoidCallback onNext;
@@ -2827,19 +2836,23 @@ class _CinemaSectionHeader extends StatelessWidget {
 
 class _CinemaPosterRail extends StatelessWidget {
   const _CinemaPosterRail({
+    required this.provider,
     required this.sectionId,
     required this.sectionTitle,
     required this.items,
     required this.loading,
     required this.horizontalPadding,
+    required this.isTv,
     required this.onTapItem,
   });
 
+  final String provider;
   final String sectionId;
   final String sectionTitle;
   final List<MediaItem> items;
   final bool loading;
   final double horizontalPadding;
+  final bool isTv;
   final ValueChanged<MediaItem> onTapItem;
 
   @override
@@ -2878,32 +2891,98 @@ class _CinemaPosterRail extends StatelessWidget {
       );
     }
 
-    final railHeight = PosterCard.heightOf(context, hasSubtitle: true) +
-        _kCardFrameInset * 2 +
-        Sp.x1 * 2;
+    if (isTv || Device.isTv) {
+      final railHeight = PosterCard.heightOf(context, hasSubtitle: true) +
+          _kCardFrameInset * 2 +
+          Sp.x1 * 2;
 
-    return SizedBox(
-      height: railHeight,
-      child: SourinHorizontalRail(
-        child: ListView.separated(
-          clipBehavior: Clip.antiAlias,
-          scrollDirection: Axis.horizontal,
-          padding: EdgeInsets.symmetric(
-            horizontal: horizontalPadding,
-            vertical: Sp.x1,
+      return SizedBox(
+        height: railHeight,
+        child: SourinHorizontalRail(
+          child: ListView.separated(
+            clipBehavior: Clip.antiAlias,
+            scrollDirection: Axis.horizontal,
+            padding: EdgeInsets.symmetric(
+              horizontal: horizontalPadding,
+              vertical: Sp.x1,
+            ),
+            itemCount: items.length,
+            separatorBuilder: (_, __) => const SizedBox(width: Sp.x3),
+            itemBuilder: (context, index) {
+              final item = items[index];
+              return _CinemaPosterTile(
+                key: ValueKey('home-cinema-poster-$sectionId-${item.id}'),
+                provider: provider,
+                item: item,
+                sectionTitle: sectionTitle,
+                onTap: () => onTapItem(item),
+              );
+            },
           ),
-          itemCount: items.length,
-          separatorBuilder: (_, __) => const SizedBox(width: Sp.x3),
-          itemBuilder: (context, index) {
-            final item = items[index];
-            return _CinemaPosterTile(
-              key: ValueKey('home-cinema-poster-$sectionId-${item.id}'),
-              item: item,
-              sectionTitle: sectionTitle,
-              onTap: () => onTapItem(item),
-            );
-          },
         ),
+      );
+    }
+
+    return Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: horizontalPadding,
+        vertical: Sp.x1,
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final available = constraints.maxWidth.isFinite
+              ? constraints.maxWidth
+              : (MediaQuery.sizeOf(context).width - horizontalPadding * 2);
+          final band = Layout.bandFor(MediaQuery.sizeOf(context).width);
+          final isNarrow = Layout.isNarrow(band);
+          final gap = Layout.gapFor(band);
+          final minCell = isNarrow ? Layout.minCellNarrow : Layout.minCellWide;
+          final rawCols = ((available + gap) / (minCell + gap)).floor();
+          final columns = rawCols.clamp(Layout.minColumns, Layout.maxColumns);
+          final cellWidth = math.max(
+            60.0,
+            (available - gap * (columns - 1)) / columns,
+          );
+          final frameInset = isNarrow ? 0.0 : _kCardFrameInset;
+          final cardWidth = math.max(60.0, cellWidth - frameInset * 2);
+          final maxRows = isNarrow ? 3 : 2;
+          final visibleCount = math.min(items.length, columns * maxRows);
+          final rowCount = (visibleCount + columns - 1) ~/ columns;
+          final mainAxisGap = isNarrow ? Sp.x3 : Sp.x4;
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var row = 0; row < rowCount; row++) ...[
+                if (row > 0) SizedBox(height: mainAxisGap),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (var col = 0; col < columns; col++) ...[
+                      if (col > 0) SizedBox(width: gap),
+                      Expanded(
+                        child: row * columns + col < visibleCount
+                            ? _CinemaPosterTile(
+                                key: ValueKey(
+                                  'home-cinema-poster-$sectionId-${items[row * columns + col].id}',
+                                ),
+                                provider: provider,
+                                item: items[row * columns + col],
+                                sectionTitle: sectionTitle,
+                                width: cardWidth,
+                                frameInset: frameInset,
+                                onTap: () =>
+                                    onTapItem(items[row * columns + col]),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -2912,19 +2991,41 @@ class _CinemaPosterRail extends StatelessWidget {
 class _CinemaPosterTile extends StatelessWidget {
   const _CinemaPosterTile({
     super.key,
+    required this.provider,
     required this.item,
     this.sectionTitle,
     required this.onTap,
     this.width,
+    this.frameInset = _kCardFrameInset,
   });
 
+  final String provider;
   final MediaItem item;
   final String? sectionTitle;
   final VoidCallback onTap;
   final double? width;
+  final double frameInset;
 
   @override
   Widget build(BuildContext context) {
+    final cover = item.cover?.trim() ?? '';
+    if (cover.isNotEmpty) {
+      final rawId = item.id.trim();
+      final colon = rawId.indexOf(':');
+      final effectiveProvider = colon > 0
+          ? rawId.substring(0, colon).trim()
+          : (item.provider?.trim().isNotEmpty == true
+                ? item.provider!.trim()
+                : provider.trim());
+      final nativeId = colon > 0 ? rawId.substring(colon + 1).trim() : rawId;
+      WorkCoverCache.remember(
+        provider: effectiveProvider,
+        id: nativeId,
+        title: item.title,
+        cover: cover,
+      );
+    }
+
     final ratingBadge = item.badges
         .where((badge) => _kRatingPattern.hasMatch(badge.trim()))
         .firstOrNull;
@@ -2937,20 +3038,22 @@ class _CinemaPosterTile extends StatelessWidget {
         ? noteRating?.group(1)
         : _kRatingPattern.firstMatch(ratingBadge.trim())?.group(1);
 
+    final card = PosterCard(
+      title: item.title,
+      cover: item.cover,
+      width: width,
+      subtitle: noteRating == null && releaseStatus == null
+          ? item.note
+          : null,
+      releaseStatus: releaseStatus,
+      badge: rating,
+      titleLines: 1,
+      onTap: onTap,
+    );
+    if (frameInset <= 0) return card;
     return Padding(
-      padding: const EdgeInsets.all(_kCardFrameInset),
-      child: PosterCard(
-        title: item.title,
-        cover: item.cover,
-        width: width,
-        subtitle: noteRating == null && releaseStatus == null
-            ? item.note
-            : null,
-        releaseStatus: releaseStatus,
-        badge: rating,
-        titleLines: 1,
-        onTap: onTap,
-      ),
+      padding: EdgeInsets.all(frameInset),
+      child: card,
     );
   }
 }

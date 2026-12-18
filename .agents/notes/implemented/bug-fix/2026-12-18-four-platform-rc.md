@@ -17,3 +17,5 @@ Independent: 原流程缺少 iOS 真机包，且桌面构建成功就可能提�
 ## Consequences
 
 工作流解析、脚本语法与版本注入 7 项通过，发布前须核对四端资产。
+
+Linux 运行器未将 sdkmanager 加入 PATH。使用 Android SDK 安装目录中的命令行工具安装构建依赖。

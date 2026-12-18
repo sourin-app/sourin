@@ -176,6 +176,7 @@ import 'player/player_settings_portal.dart';
 import 'subtitle/subtitle_panel.dart';
 import 'tokens.dart';
 import 'widgets/app_loading.dart';
+import 'widgets/app_toast.dart';
 import 'widgets/bili_import_dialog.dart';
 import 'widgets/danmaku_info_panel.dart';
 import 'widgets/danmaku_overlay.dart';
@@ -6566,7 +6567,16 @@ class _PlayerPageState extends State<PlayerPage>
   /// 与 _loadPlayPrefs 同一原则：**起播前**读出来，起播后再改会有突跳。
   void _loadDanmakuPrefs() {
     _danmakuEnabled = DanmakuConfig.enabled;
-    _danmakuSettings = DanmakuSettingsState.fromPrefs();
+    final loaded = DanmakuSettingsState.fromPrefs();
+    final effectiveArea = tvEffectiveDanmakuArea(
+      isTv: _effectiveIsTv,
+      explicitPref: UiPrefs.get(DanmakuConfig.keyArea),
+      configuredArea: loaded.area,
+    );
+    _danmakuSettings = effectiveArea == loaded.area
+        ? loaded
+        : loaded.copyWith(area: effectiveArea);
+    _pushDanmakuQuickLive();
   }
 
   /// 配置硬件解码（**只配置，不读值**）
@@ -8133,6 +8143,9 @@ class _PlayerPageState extends State<PlayerPage>
       AppLog.write('PLAY', '硬件解码设备初始化失败，继续等待自动解码回退；保留续播位置和原超时');
       return had;
     }
+    if (!had && _tryTvSoftwareDecodeFallback(e)) {
+      return had;
+    }
     if (_isLive && e.trim().startsWith('Failed to open ')) {
       final uri = _nativeOpenUri;
       if (_nativeOpenAttempt != _attempt.token || uri == null ||
@@ -9571,6 +9584,9 @@ class _PlayerPageState extends State<PlayerPage>
       _pendingCachePlayback = cacheOwner;
     }
     _startPlaybackCalls++;
+    if (_tvHwdecRetryingStreamUrl != st.url) {
+      _tvHwdecFallbackAttemptedForOpen = false;
+    }
     final addressScheme = Uri.tryParse(st.url)?.scheme;
     _attemptRetry = _isLive || cacheOnly != null
         ? _load
@@ -18140,7 +18156,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// ② widget 测试里可以**直接构造出 PC 场景**，
   ///    而不得不去改全局的 Device.overrideKind
   /// ```
-  bool get _isPcKeyboardTarget => !widget.isTv && !widget.isTouchOnly;
+  bool get _isPcKeyboardTarget => !_effectiveIsTv && !widget.isTouchOnly;
 
   bool get _touchDoubleTapPauseEnabled =>
       PlayerGestures.doubleTapPauseEnabledFor(isTouch: _isTouchGestureTarget);
@@ -20029,6 +20045,176 @@ class _PlayerPageState extends State<PlayerPage>
   //  键盘 / 遥控器
   // ═══════════════════════════════════════════════════════════════════
 
+  bool get _effectiveIsTv => widget.isTv || Device.isTv;
+
+  final TvSeekAccelerator _tvSeekAccel = TvSeekAccelerator();
+  final TvBackExitGuard _tvBackExitGuard = TvBackExitGuard();
+  Timer? _tvSeekHudTimer;
+  Timer? _tvBackExitTimer;
+  _TvSeekHudState? _tvSeekHud;
+  bool _tvHwdecFallbackAttemptedForOpen = false;
+  bool _tvHwdecFallbackNotified = false;
+  String? _tvHwdecRetryingStreamUrl;
+
+
+  bool _focusIsOnControlButton() {
+    final f = FocusManager.instance.primaryFocus;
+    if (f == null || identical(f, _pageFocusNode) || f.context == null) {
+      return false;
+    }
+    if (!_focusIsInsideThisPage(f)) return false;
+    var onControl = false;
+    f.context!.visitAncestorElements((el) {
+      final w = el.widget;
+      if (w is PlayerBottomBar || w is _BottomBar || w is _TopBar) {
+        onControl = true;
+        return false;
+      }
+      return true;
+    });
+    return onControl;
+  }
+
+  bool _tryTvSoftwareDecodeFallback(String errorMessage) {
+    if (!_effectiveIsTv ||
+        _playClosed ||
+        _hwdecMode == HwdecMode.sw ||
+        _tvHwdecFallbackAttemptedForOpen ||
+        !isTvHardwareDecodeFailure(errorMessage)) {
+      return false;
+    }
+    _tvHwdecFallbackAttemptedForOpen = true;
+    _hwdecMode = HwdecMode.sw;
+    AppLog.write('PLAY', 'TV 硬解初始化失败，自动回退软件解码');
+    if (!_tvHwdecFallbackNotified) {
+      _tvHwdecFallbackNotified = true;
+      _notifyTvLightweight('已自动切换为软件解码');
+    }
+    final cur = _current;
+    unawaited(_applyHwdecToMpv());
+    if (cur != null && !debugPlayerSkipOpenForProbe) {
+      _tvHwdecRetryingStreamUrl = cur.url;
+      unawaited(() async {
+        await _applyHwdecToMpv();
+        if (!mounted || _playClosed) return;
+        await _startPlayback(cur);
+      }());
+    }
+    return true;
+  }
+
+  void _notifyTvLightweight(String msg) {
+    if (!mounted) return;
+    _flash(msg);
+    showAppToast(context, msg, duration: const Duration(milliseconds: 2000));
+  }
+
+  void _hideControlsForTvBack() {
+    _popover.close();
+    _hideTimer?.cancel();
+    _collapseControlsForSheet();
+  }
+
+  void _openTvQuickPanel() {
+    if (_isLive) {
+      if (widget.onLiveChannels != null) {
+        _collapseControlsForSheet();
+        setState(() => _liveChannelsOpen = true);
+      } else {
+        _showControls();
+      }
+      return;
+    }
+    if (_episodes.length > 1) {
+      _openEpisodeSelection();
+      return;
+    }
+    if (_streams.length > 1) {
+      _openStreamSheet();
+      return;
+    }
+    if (!_isLocalSession && widget.pushedStream == null) {
+      _collapseControlsForSheet();
+      unawaited(_openSwitchSource());
+      return;
+    }
+    _openStreamSheet();
+  }
+
+  DateTime _tvNow() => debugPlayerTvNowForProbe?.call() ?? DateTime.now();
+
+  void _handleTvSeekStep({required int direction, required bool isRepeat}) {
+    if (_isLive) return;
+    final step = _tvSeekAccel.nextStepSeconds(
+      direction: direction,
+      isRepeat: isRepeat,
+      now: _tvNow(),
+    );
+    final delta = direction * step;
+    final target = _position + Duration(seconds: delta);
+    final clamped = target < Duration.zero
+        ? Duration.zero
+        : (_duration > Duration.zero && target > _duration
+              ? _duration
+              : target);
+    _seekByCalls++;
+    _seekByUser(clamped);
+    _beginPrefetchYield();
+    final sign = delta > 0 ? '+' : '-';
+    final hudText = '$sign${step}s · ${_formatTvSeekTime(clamped)}';
+    _tvSeekHudTimer?.cancel();
+    setState(() {
+      _tvSeekHud = _TvSeekHudState(
+        deltaSeconds: delta,
+        stepSeconds: step,
+        target: clamped,
+        duration: _duration,
+      );
+      _tip = hudText;
+    });
+    _tvSeekHudTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (!mounted) return;
+      setState(() {
+        _tvSeekHud = null;
+        if (_tip == hudText) _tip = null;
+      });
+    });
+    _showControls();
+  }
+
+  static bool _isTvBackKey(LogicalKeyboardKey key) =>
+      key == LogicalKeyboardKey.goBack || key == LogicalKeyboardKey.escape;
+
+  void _resetTvSeekAcceleration() {
+    _tvSeekAccel.reset();
+  }
+
+  void _handleTvBackInPureState() {
+    if (_error != null) {
+      _tvBackExitGuard.reset();
+      _tvBackExitTimer?.cancel();
+      unawaited(_exitPlayer());
+      return;
+    }
+    if (_controlsVisible) {
+      _tvBackExitGuard.reset();
+      _tvBackExitTimer?.cancel();
+      _hideControlsForTvBack();
+      return;
+    }
+    final shouldExit = _tvBackExitGuard.registerBackPress(_tvNow());
+    if (shouldExit) {
+      _tvBackExitTimer?.cancel();
+      unawaited(_exitPlayer());
+      return;
+    }
+    _tvBackExitTimer?.cancel();
+    _tvBackExitTimer = Timer(TvBackExitGuard.window, () {
+      _tvBackExitGuard.reset();
+    });
+    _notifyTvLightweight('再按一次退出播放');
+  }
+
   /// ★ early handler 的适配层（task-42）
   ///
   /// # 为什么要单独一个函数（而不是把 `_onHardwareKey` 的返回类型改掉）
@@ -20118,7 +20304,17 @@ class _PlayerPageState extends State<PlayerPage>
       //    放在函数体第一行会让「浮层开着时按 Esc」也误续命。
       _noteCursorActivity();
     }
-    if (event is! KeyDownEvent) return false;
+    if (event is KeyUpEvent) {
+      if (_effectiveIsTv &&
+          (event.logicalKey == LogicalKeyboardKey.arrowLeft ||
+              event.logicalKey == LogicalKeyboardKey.arrowRight)) {
+        _resetTvSeekAcceleration();
+      }
+      return false;
+    }
+    if (event is! KeyDownEvent && !(_effectiveIsTv && event is KeyRepeatEvent)) {
+      return false;
+    }
     if (!mounted) return false;
 
     /*
@@ -20242,6 +20438,43 @@ class _PlayerPageState extends State<PlayerPage>
       debugPrint('[PLAYER-KEY] ⓪ 硬件兜底：空格 ⇒ 播放/暂停');
       _togglePlay();
       return true;
+    }
+    if (_effectiveIsTv) {
+      if (k == LogicalKeyboardKey.enter ||
+          k == LogicalKeyboardKey.select ||
+          k == LogicalKeyboardKey.gameButtonA ||
+          k == LogicalKeyboardKey.mediaPlayPause) {
+        debugPrint('[PLAYER-KEY] ⓪ 硬件兜底：OK(TV) ⇒ 播放/暂停');
+        _togglePlay();
+        return true;
+      }
+      if (!_isLive &&
+          (k == LogicalKeyboardKey.arrowLeft ||
+              k == LogicalKeyboardKey.arrowRight)) {
+        _handleTvSeekStep(
+          direction: k == LogicalKeyboardKey.arrowRight ? 1 : -1,
+          isRepeat: event is KeyRepeatEvent,
+        );
+        return true;
+      }
+      if (!_isLive && k == LogicalKeyboardKey.arrowDown) {
+        _openTvQuickPanel();
+        return true;
+      }
+      if ((!_isLive && k == LogicalKeyboardKey.arrowUp) ||
+          k == LogicalKeyboardKey.contextMenu ||
+          k == LogicalKeyboardKey.f1) {
+        unawaited(_openSettings());
+        return true;
+      }
+      if (_isTvBackKey(k)) {
+        if (_popover.openId != null) {
+          _popover.close();
+          return true;
+        }
+        _handleTvBackInPureState();
+        return true;
+      }
     }
     if (k == LogicalKeyboardKey.enter) {
       /*
@@ -20414,6 +20647,15 @@ class _PlayerPageState extends State<PlayerPage>
       return _handlePcArrowKey(event);
     }
 
+    if (_effectiveIsTv && event is KeyUpEvent) {
+      if (event.logicalKey == LogicalKeyboardKey.arrowLeft ||
+          event.logicalKey == LogicalKeyboardKey.arrowRight) {
+        _resetTvSeekAcceleration();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
@@ -20572,12 +20814,49 @@ class _PlayerPageState extends State<PlayerPage>
       return KeyEventResult.ignored;
     }
 
+    if (_effectiveIsTv && (_anySheetOpen || _popover.openId != null)) {
+      if (_arrowKeys.contains(k) ||
+          k == LogicalKeyboardKey.enter ||
+          k == LogicalKeyboardKey.select ||
+          k == LogicalKeyboardKey.gameButtonA) {
+        return KeyEventResult.ignored;
+      }
+    }
+
+    if (_effectiveIsTv &&
+        !_anySheetOpen &&
+        !_isTypingInField() &&
+        (k == LogicalKeyboardKey.contextMenu || k == LogicalKeyboardKey.f1)) {
+      unawaited(_openSettings());
+      return KeyEventResult.handled;
+    }
+
     // ── 两套共有的：方向键 ──
     if (k == LogicalKeyboardKey.arrowLeft) {
+      if (_effectiveIsTv) {
+        if (_focusIsOnControlButton()) return KeyEventResult.ignored;
+        if (!_isLive) {
+          _handleTvSeekStep(
+            direction: -1,
+            isRepeat: event is KeyRepeatEvent,
+          );
+        }
+        return KeyEventResult.handled;
+      }
       _seekBy(widget.isTv ? -10 : -5);
       return KeyEventResult.handled;
     }
     if (k == LogicalKeyboardKey.arrowRight) {
+      if (_effectiveIsTv) {
+        if (_focusIsOnControlButton()) return KeyEventResult.ignored;
+        if (!_isLive) {
+          _handleTvSeekStep(
+            direction: 1,
+            isRepeat: event is KeyRepeatEvent,
+          );
+        }
+        return KeyEventResult.handled;
+      }
       _seekBy(widget.isTv ? 10 : 5);
       return KeyEventResult.handled;
     }
@@ -20623,6 +20902,9 @@ class _PlayerPageState extends State<PlayerPage>
       if (_isLive && widget.onLiveChannelStep != null) {
         debugPrint('[PLAYER-KEY] 直播 ↑ ⇒ 上一个台（delta=-1）');
         unawaited(_switchLiveChannel(-1));
+      } else if (_effectiveIsTv && !_isLive) {
+        if (_focusIsOnControlButton()) return KeyEventResult.ignored;
+        unawaited(_openSettings());
       } else {
         _volumeBy(5);
       }
@@ -20632,6 +20914,9 @@ class _PlayerPageState extends State<PlayerPage>
       if (_isLive && widget.onLiveChannelStep != null) {
         debugPrint('[PLAYER-KEY] 直播 ↓ ⇒ 下一个台（delta=+1）');
         unawaited(_switchLiveChannel(1));
+      } else if (_effectiveIsTv && !_isLive) {
+        if (_focusIsOnControlButton()) return KeyEventResult.ignored;
+        _openTvQuickPanel();
       } else {
         _volumeBy(-5);
       }
@@ -20704,8 +20989,12 @@ class _PlayerPageState extends State<PlayerPage>
     final enterLike =
         k == LogicalKeyboardKey.enter ||
         k == LogicalKeyboardKey.select ||
+        (_effectiveIsTv && k == LogicalKeyboardKey.gameButtonA) ||
         k == LogicalKeyboardKey.mediaPlayPause;
     if (enterLike) {
+      if (_effectiveIsTv && _focusIsOnControlButton()) {
+        return KeyEventResult.ignored;
+      }
       if (!widget.isTv && !_anySheetOpen) {
         // 桌面 + 没有浮层 ⇒ Enter = 全屏（用户要求）
         debugPrint('[PLAYER-KEY] Enter ⇒ 切换全屏');
@@ -20811,6 +21100,8 @@ class _PlayerPageState extends State<PlayerPage>
         unawaited(_toggleFullscreen());
       } else if (_recoverOnSystemBack) {
         _onErrorBack();
+      } else if (_effectiveIsTv) {
+        _handleTvBackInPureState();
       } else {
         // ★ 走统一出口（会先退出全屏）—— 见 `_exitPlayer` 的说明
         unawaited(_exitPlayer());
@@ -20819,7 +21110,7 @@ class _PlayerPageState extends State<PlayerPage>
     }
 
     // ── 以下仅桌面 ──
-    if (widget.isTv) return KeyEventResult.ignored;
+    if (widget.isTv || Device.isTv) return KeyEventResult.ignored;
 
     if (k == LogicalKeyboardKey.space) {
       /*
@@ -21673,6 +21964,8 @@ class _PlayerPageState extends State<PlayerPage>
     _countdownTimer?.cancel();
     _rewatchTimer?.cancel(); // ★ fix/rewatch-prompt：浮层自动消失定时器
     _hideTimer?.cancel();
+    _tvSeekHudTimer?.cancel();
+    _tvBackExitTimer?.cancel();
     // ★★★ Owner 第 1 条：光标隐藏计时器也必须收 —— 否则退出播放页后
     //    它到点会对着已卸载的 State 跑（轻则无效，重则 setState-after-dispose）。
     //    ⚠️ 不用在这里手动把光标恢复：整棵渲染树随本 State 一起消失，
@@ -24108,7 +24401,15 @@ class _PlayerPageState extends State<PlayerPage>
                  *     `player_panel_wiring_test.dart` 的「坑 4」。）
                  */
                     // ★ OPS-10 ⑤：气泡排在全屏面板**之后**（见上面那段注释）
-                    if (_tip != null)
+                    if (_effectiveIsTv && _tvSeekHud != null)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: Center(
+                            child: _TvSeekHud(state: _tvSeekHud!),
+                          ),
+                        ),
+                      )
+                    else if (_tip != null)
                       Positioned(
                         left: 0,
                         right: 0,
@@ -24188,7 +24489,10 @@ class _PlayerPageState extends State<PlayerPage>
       ),
     );
     return PopScope<bool>(
-      canPop: !_recoverOnSystemBack && !(widget.isTouchOnly && _fullscreen),
+      canPop:
+          !_recoverOnSystemBack &&
+          !(widget.isTouchOnly && _fullscreen) &&
+          !(_effectiveIsTv && !_exiting && _error == null),
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) {
           _reportLivePlaybackExit();
@@ -24196,6 +24500,15 @@ class _PlayerPageState extends State<PlayerPage>
           unawaited(_toggleFullscreen());
         } else if (_recoverOnSystemBack) {
           _onErrorBack();
+        } else if (_effectiveIsTv) {
+          _onKey(
+            _pageFocusNode,
+            const KeyDownEvent(
+              timeStamp: Duration.zero,
+              physicalKey: PhysicalKeyboardKey(0),
+              logicalKey: LogicalKeyboardKey.goBack,
+            ),
+          );
         }
       },
       child: page,
@@ -30661,4 +30974,233 @@ Episode? pickEpisodeForLineSwitch({
         currentEpisode == null ? 0 : oldLine.indexOf(currentEpisode),
   );
   return matched ?? (fallbackToFirst ? line.first : null);
+}
+
+/// TV 端默认弹幕显示区域（低负载档位，未显式设置偏好时生效）。
+const double kTvDefaultDanmakuArea = 0.25;
+
+/// 计算 TV 端生效的弹幕显示区域比例。
+///
+/// 未显式写入 `dsh.danmaku.area` 时将 TV 端默认克制在低负载档位；
+/// 用户显式调整后尊重用户配置，非 TV 端保持原值。
+@visibleForTesting
+double tvEffectiveDanmakuArea({
+  required bool isTv,
+  required String? explicitPref,
+  required double configuredArea,
+}) {
+  if (!isTv) return configuredArea;
+  if (explicitPref != null && explicitPref.trim().isNotEmpty) {
+    return configuredArea;
+  }
+  return math.min(configuredArea, kTvDefaultDanmakuArea);
+}
+
+/// 判断 mpv 报错文本是否属于硬件解码初始化或打开失败。
+@visibleForTesting
+bool isTvHardwareDecodeFailure(String errorMessage) {
+  final lower = errorMessage.trim().toLowerCase();
+  if (lower.isEmpty) return false;
+  return lower.contains('avhwdevicecontext') ||
+      lower.contains('hwdec') ||
+      lower.contains('mediacodec') ||
+      lower.contains('hardware decoding') ||
+      lower.contains('failed to open hardware decoder') ||
+      lower.contains('hwaccel');
+}
+
+/// TV 遥控器 ←/→ 阶梯快进/快退加速器（10s -> 30s -> 60s）。
+@visibleForTesting
+class TvSeekAccelerator {
+  static const List<int> steps = <int>[10, 30, 60];
+  static const Duration burstWindow = Duration(milliseconds: 650);
+
+  int _direction = 0;
+  int _streak = 0;
+  DateTime? _lastAt;
+
+  int get streak => _streak;
+
+  int nextStepSeconds({
+    required int direction,
+    required bool isRepeat,
+    required DateTime now,
+  }) {
+    final sameDir = direction == _direction;
+    final inBurst = _lastAt != null && now.difference(_lastAt!) <= burstWindow;
+    if (sameDir && (isRepeat || inBurst)) {
+      _streak++;
+    } else {
+      _direction = direction;
+      _streak = 0;
+    }
+    _lastAt = now;
+    if (_streak >= 6) return steps[2];
+    if (_streak >= 2) return steps[1];
+    return steps[0];
+  }
+
+  void reset() {
+    _direction = 0;
+    _streak = 0;
+    _lastAt = null;
+  }
+}
+
+/// TV 纯净播放态防误触退出守卫：2 秒内连按两次 Back 才退出。
+@visibleForTesting
+class TvBackExitGuard {
+  static const Duration window = Duration(seconds: 2);
+
+  DateTime? _armedAt;
+
+  bool get isArmed => _armedAt != null;
+
+  bool registerBackPress(DateTime now) {
+    final prev = _armedAt;
+    if (prev != null && now.difference(prev) <= window) {
+      _armedAt = null;
+      return true;
+    }
+    _armedAt = now;
+    return false;
+  }
+
+  void reset() {
+    _armedAt = null;
+  }
+}
+
+String _formatTvSeekTime(Duration d) {
+  if (d < Duration.zero) d = Duration.zero;
+  final h = d.inHours;
+  final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+  final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return h > 0 ? '$h:$m:$s' : '$m:$s';
+}
+
+class _TvSeekHudState {
+  const _TvSeekHudState({
+    required this.deltaSeconds,
+    required this.stepSeconds,
+    required this.target,
+    required this.duration,
+  });
+
+  final int deltaSeconds;
+  final int stepSeconds;
+  final Duration target;
+  final Duration duration;
+}
+
+class _TvSeekHud extends StatelessWidget {
+  const _TvSeekHud({required this.state});
+
+  final _TvSeekHudState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final forward = state.deltaSeconds >= 0;
+    final stepText = '${forward ? '+' : '-'}${state.stepSeconds}s';
+    final targetText = _formatTvSeekTime(state.target);
+    final totalText = state.duration > Duration.zero
+        ? ' / ${_formatTvSeekTime(state.duration)}'
+        : '';
+    return Container(
+      key: const ValueKey<String>('tv-seek-hud'),
+      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 18),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.82),
+        borderRadius: Radii.rLg,
+        border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                forward ? AppIcons.chevron_right : AppIcons.chevron_left,
+                color: Colors.white,
+                size: 32,
+              ),
+              const SizedBox(width: 10),
+              Text(
+                stepText,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 28,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '$targetText$totalText',
+            style: const TextStyle(
+              color: Colors.white70,
+              fontSize: 20,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+@visibleForTesting
+DateTime Function()? debugPlayerTvNowForProbe;
+
+@visibleForTesting
+KeyEventResult? debugPlayerDispatchKeyEventForProbe(KeyEvent event) {
+  final s = _livePlayerState;
+  if (s == null) return null;
+  return s._onKey(debugPlayerOnKeyProbeNode, event);
+}
+
+@visibleForTesting
+bool? debugPlayerIsEpisodeSheetOpenForProbe() =>
+    _livePlayerState?._episodeSheetOpen;
+
+@visibleForTesting
+bool? debugPlayerIsStreamSheetOpenForProbe() =>
+    _livePlayerState?._streamSheetOpen;
+
+@visibleForTesting
+bool? debugPlayerIsSettingsOpenForProbe() => _livePlayerState?._settingsOpen;
+
+@visibleForTesting
+bool? debugPlayerIsExitingForProbe() => _livePlayerState?._exiting;
+
+@visibleForTesting
+HwdecMode? debugPlayerHwdecModeForProbe() => _livePlayerState?._hwdecMode;
+
+@visibleForTesting
+double? debugPlayerDanmakuAreaForProbe() =>
+    _livePlayerState?._danmakuQuickLive.value.area;
+
+@visibleForTesting
+void debugPlayerSetPositionAndDurationForProbe({
+  required Duration position,
+  required Duration duration,
+}) {
+  final s = _livePlayerState;
+  if (s == null) return;
+  s._position = position;
+  s._duration = duration;
+  s._realDuration = duration;
+}
+
+@visibleForTesting
+void debugPlayerSetControlsVisibleForProbe(bool visible) {
+  final s = _livePlayerState;
+  if (s == null) return;
+  if (visible) {
+    s._showControls();
+  } else {
+    s._hideControlsForTvBack();
+  }
 }

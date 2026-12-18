@@ -14,6 +14,7 @@ import '../../core/sourin_api.dart' show WorkCoverCache;
 import '../../design/icons/app_icons.dart';
 import '../system_ui.dart';
 import '../tokens.dart';
+import '../tv/tv_focus_surface.dart';
 import 'app_inline_spinner.dart';
 import 'app_loading.dart';
 import 'app_menu.dart';
@@ -27,6 +28,7 @@ import 'source_pan_badge.dart';
 const String _kAllCategoryId = '__all__';
 const Duration _kDefaultHeroRotateInterval = Duration(seconds: 30);
 const Duration _kHeroTransitionDuration = Duration(milliseconds: 480);
+const Duration _kTvFocusPreviewDelay = Duration(milliseconds: 350);
 const int _kBackdropAttemptsPerStep = 10;
 const Duration _kBackdropRetryCooldown = Duration(minutes: 1);
 const Duration _kBackdropFetchTimeout = Duration(seconds: 12);
@@ -34,7 +36,10 @@ const Duration _kBackdropDecodeTimeout = Duration(seconds: 15);
 const Alignment _kWideHeroBackdropAlignment = Alignment(0, -0.6);
 const Alignment _kPortraitHeroBackdropAlignment = Alignment(0, -0.45);
 
-double _heroStageHeight(Size screenSize) {
+double _heroStageHeight(Size screenSize, {bool isTv = false}) {
+  if (isTv) {
+    return (screenSize.height * 0.42).clamp(280.0, 420.0);
+  }
   final isNarrow = screenSize.width <= Layout.narrowBreakpoint;
   return isNarrow
       ? (screenSize.height * 0.46).clamp(320.0, 440.0)
@@ -99,6 +104,7 @@ class HomeCinemaView extends StatefulWidget {
     this.onSelectSource,
     required this.onRefresh,
     required this.onPickSourceAndPlay,
+    this.onOpenHeroDetail,
     this.fetchHeroBackdrop,
     this.followingItems = const <Favorite>[],
     this.favoriteItems = const <Favorite>[],
@@ -127,6 +133,7 @@ class HomeCinemaView extends StatefulWidget {
   final ValueChanged<String>? onSelectSource;
   final Future<void> Function() onRefresh;
   final void Function(MediaItem item) onPickSourceAndPlay;
+  final void Function(MediaItem item)? onOpenHeroDetail;
   final Future<String?> Function(String subjectId)? fetchHeroBackdrop;
   final List<Favorite> followingItems;
   final List<Favorite> favoriteItems;
@@ -173,8 +180,65 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
   bool _awaitingStep = false;
   Timer? _backdropRetryTimer;
   final Map<String, String> _rememberedCovers = <String, String>{};
+  Timer? _tvFocusPreviewTimer;
+  final ValueNotifier<({MediaItem item, String sectionTitle})?>
+      _tvFocusedPreview =
+      ValueNotifier<({MediaItem item, String sectionTitle})?>(null);
+  final ValueNotifier<bool> _tvHeroScrolledOut = ValueNotifier<bool>(false);
+  String? _tvPendingPreviewKey;
+
+  bool get _isTvMode => widget.isTv || Device.isTv;
 
   DateTime _now() => widget.clock?.call() ?? DateTime.now();
+
+  void _cancelTvFocusPreviewTimer() {
+    _tvFocusPreviewTimer?.cancel();
+    _tvFocusPreviewTimer = null;
+    _tvPendingPreviewKey = null;
+  }
+
+  void _handleTvPosterFocusChanged(
+    MediaItem item,
+    String sectionTitle,
+    bool focused,
+  ) {
+    if (!_isTvMode) return;
+    final focusKey = '$sectionTitle::${item.id}';
+    if (!focused) {
+      if (_tvPendingPreviewKey == focusKey) {
+        _cancelTvFocusPreviewTimer();
+      }
+      return;
+    }
+    _tvFocusPreviewTimer?.cancel();
+    _tvPendingPreviewKey = focusKey;
+    _tvFocusPreviewTimer = Timer(_kTvFocusPreviewDelay, () {
+      _tvFocusPreviewTimer = null;
+      if (!mounted || _tvPendingPreviewKey != focusKey) return;
+      _tvPendingPreviewKey = null;
+      final current = _tvFocusedPreview.value;
+      if (current != null &&
+          current.item.id == item.id &&
+          current.sectionTitle == sectionTitle) {
+        return;
+      }
+      _rememberItemCover(item);
+      _tvFocusedPreview.value = (item: item, sectionTitle: sectionTitle);
+    });
+  }
+
+  void _cycleNextSource() {
+    final onSelect = widget.onSelectSource;
+    if (onSelect == null || widget.enabledSources.length <= 1) return;
+    final idx = widget.enabledSources.indexWhere(
+      (s) => s.id == widget.currentSource,
+    );
+    final nextIdx = idx < 0 ? 0 : (idx + 1) % widget.enabledSources.length;
+    final nextId = widget.enabledSources[nextIdx].id;
+    if (nextId != widget.currentSource) {
+      onSelect(nextId);
+    }
+  }
 
   void _cancelPendingBackdrops() {
     _backdropRetryTimer?.cancel();
@@ -260,6 +324,8 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
     var restartTimer = false;
     if (oldWidget.currentSource != widget.currentSource) {
       _selectedCategoryId = _kAllCategoryId;
+      _cancelTvFocusPreviewTimer();
+      _tvFocusedPreview.value = null;
       _resetBackdropState(clearCache: true);
       if (widget.random == null) {
         _random = _seededHeroRandom();
@@ -289,6 +355,9 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
 
   @override
   void dispose() {
+    _cancelTvFocusPreviewTimer();
+    _tvFocusedPreview.dispose();
+    _tvHeroScrolledOut.dispose();
     _backdropEpoch++;
     _cancelPendingBackdrops();
     _backdropInFlight.clear();
@@ -862,7 +931,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
             renderObject.size.width > 0
         ? renderObject.size.width
         : screenSize.width;
-    final heroHeight = _heroStageHeight(screenSize);
+    final heroHeight = _heroStageHeight(screenSize, isTv: _isTvMode);
     final provider = coverImage(
       context,
       url: url,
@@ -1127,29 +1196,75 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
             _HeroRecommendSource.catalog => activeEntry.sectionTitle,
           };
 
+    final isTvMode = _isTvMode;
+    final canSwitchSource =
+        widget.onSelectSource != null && widget.enabledSources.length > 1;
     final slivers = <Widget>[
       if (activeHero != null)
         SliverToBoxAdapter(
-          child: _CinemaHeroStage(
-            key: const ValueKey('home-cinema-hero'),
-            sourceKey: widget.currentSource,
-            hero: activeHero,
-            backdropUrl: _backdropByItemId[activeHero.id],
-            onBackdropFailed: _onBackdropFailed,
-            sourceLabel: sourceBadge.label,
-            recommendLabel: recommendLabel,
-            isCatalogRank: sourceBadge.isCatalogRank,
-            fromHistory: activeEntry!.source != _HeroRecommendSource.catalog,
-            onTap: () => widget.onPickSourceAndPlay(activeHero),
-            canNavigate: _heroQueue.length > 1,
-            onPrevious: () => _stepHero(-1),
-            onNext: () => _stepHero(1),
-            transitionDirection: _heroTransitionDirection,
-            rotateInterval: widget.autoRotateInterval,
-            rotateStartedAt: _rotateStartedAt,
-            rotateEpoch: _rotateEpoch,
-            onHoverChanged: _setHeroHovered,
-          ),
+          child: isTvMode
+              ? ValueListenableBuilder<({MediaItem item, String sectionTitle})?>(
+                  valueListenable: _tvFocusedPreview,
+                  builder: (context, focusedPreview, _) {
+                    final displayHero = focusedPreview?.item ?? activeHero;
+                    final displayRecommendLabel = focusedPreview != null
+                        ? '聚焦预览 · ${focusedPreview.sectionTitle}'
+                        : recommendLabel;
+                    final openDetail =
+                        widget.onOpenHeroDetail ?? widget.onPickSourceAndPlay;
+                    return _CinemaHeroStage(
+                      key: const ValueKey('home-cinema-hero'),
+                      sourceKey: widget.currentSource,
+                      hero: displayHero,
+                      backdropUrl: _backdropByItemId[displayHero.id],
+                      onBackdropFailed: _onBackdropFailed,
+                      sourceLabel: sourceBadge.label,
+                      recommendLabel: displayRecommendLabel,
+                      isCatalogRank: sourceBadge.isCatalogRank,
+                      fromHistory: focusedPreview != null ||
+                          activeEntry!.source != _HeroRecommendSource.catalog,
+                      onTap: () => widget.onPickSourceAndPlay(displayHero),
+                      onOpenDetail: () => openDetail(displayHero),
+                      onSwitchSource: canSwitchSource ? _cycleNextSource : null,
+                      isTvMode: true,
+                      canNavigate: _heroQueue.length > 1,
+                      onPrevious: () {
+                        _tvFocusedPreview.value = null;
+                        _stepHero(-1);
+                      },
+                      onNext: () {
+                        _tvFocusedPreview.value = null;
+                        _stepHero(1);
+                      },
+                      transitionDirection: _heroTransitionDirection,
+                      rotateInterval: widget.autoRotateInterval,
+                      rotateStartedAt: _rotateStartedAt,
+                      rotateEpoch: _rotateEpoch,
+                      onHoverChanged: _setHeroHovered,
+                    );
+                  },
+                )
+              : _CinemaHeroStage(
+                  key: const ValueKey('home-cinema-hero'),
+                  sourceKey: widget.currentSource,
+                  hero: activeHero,
+                  backdropUrl: _backdropByItemId[activeHero.id],
+                  onBackdropFailed: _onBackdropFailed,
+                  sourceLabel: sourceBadge.label,
+                  recommendLabel: recommendLabel,
+                  isCatalogRank: sourceBadge.isCatalogRank,
+                  fromHistory:
+                      activeEntry!.source != _HeroRecommendSource.catalog,
+                  onTap: () => widget.onPickSourceAndPlay(activeHero),
+                  canNavigate: _heroQueue.length > 1,
+                  onPrevious: () => _stepHero(-1),
+                  onNext: () => _stepHero(1),
+                  transitionDirection: _heroTransitionDirection,
+                  rotateInterval: widget.autoRotateInterval,
+                  rotateStartedAt: _rotateStartedAt,
+                  rotateEpoch: _rotateEpoch,
+                  onHoverChanged: _setHeroHovered,
+                ),
         ),
       SliverToBoxAdapter(
         child: Padding(
@@ -1168,6 +1283,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
                     horizontalPadding: 0,
                     sections: sections,
                     selectedId: effectiveCategoryId,
+                    isTvMode: isTvMode,
                     onSelect: (id) {
                       if (_selectedCategoryId == id) return;
                       setState(() => _selectedCategoryId = id);
@@ -1180,6 +1296,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
               _CinemaRefreshButton(
                 key: const ValueKey('home-cinema-refresh'),
                 refreshing: widget.refreshing,
+                isTvMode: isTvMode,
                 onTap: widget.refreshing
                     ? null
                     : () => unawaited(widget.onRefresh()),
@@ -1282,6 +1399,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
                       section: entry.section,
                       itemCount: items.length,
                       horizontalPadding: sectionHorizontal,
+                      isTvMode: isTvMode,
                       onBrowse: widget.onBrowse == null
                           ? null
                           : () => widget.onBrowse!(
@@ -1299,7 +1417,15 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
                       loading: loadingSection,
                       horizontalPadding: sectionHorizontal,
                       isTv: widget.isTv,
+                      isTvMode: isTvMode,
                       onTapItem: widget.onPickSourceAndPlay,
+                      onFocusItem: isTvMode
+                          ? (item, focused) => _handleTvPosterFocusChanged(
+                                item,
+                                entry.section.title,
+                                focused,
+                              )
+                          : null,
                     ),
                   ],
                 ),
@@ -1313,11 +1439,57 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
       ),
     ];
 
-    return ui.RefreshIndicator(
+    final scrollView = ui.RefreshIndicator(
       onRefresh: widget.onRefresh,
       child: CustomScrollView(
         controller: widget.scrollController,
         slivers: slivers,
+      ),
+    );
+    if (!isTvMode) return scrollView;
+    final heroThreshold =
+        _heroStageHeight(MediaQuery.sizeOf(context), isTv: true) * 0.65;
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (notification.metrics.axis == Axis.vertical) {
+          final scrolledOut = notification.metrics.pixels > heroThreshold;
+          if (_tvHeroScrolledOut.value != scrolledOut) {
+            _tvHeroScrolledOut.value = scrolledOut;
+          }
+        }
+        return false;
+      },
+      child: Stack(
+        children: [
+          scrollView,
+          Positioned(
+            top: Sp.x3,
+            left: bandInset.left,
+            right: bandInset.right,
+            child: IgnorePointer(
+              child: ValueListenableBuilder<bool>(
+                valueListenable: _tvHeroScrolledOut,
+                builder: (context, scrolledOut, _) {
+                  if (!scrolledOut) return const SizedBox.shrink();
+                  return ValueListenableBuilder<
+                      ({MediaItem item, String sectionTitle})?>(
+                    valueListenable: _tvFocusedPreview,
+                    builder: (context, preview, _) {
+                      if (preview == null) return const SizedBox.shrink();
+                      return _TvFocusPreviewBanner(
+                        key: const ValueKey<String>(
+                          'home-cinema-tv-focus-preview-bar',
+                        ),
+                        item: preview.item,
+                        sectionTitle: preview.sectionTitle,
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1343,6 +1515,7 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
             section: entry.section,
             itemCount: items.length,
             horizontalPadding: horizontalPadding,
+            isTvMode: _isTvMode,
             onBrowse: widget.onBrowse == null
                 ? null
                 : () => widget.onBrowse!(
@@ -1435,7 +1608,15 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
                       sectionTitle: entry.section.title,
                       width: cardWidth,
                       frameInset: frameInset,
+                      isTvMode: _isTvMode,
                       onTap: () => widget.onPickSourceAndPlay(item),
+                      onFocusChange: _isTvMode
+                          ? (focused) => _handleTvPosterFocusChanged(
+                                item,
+                                entry.section.title,
+                                focused,
+                              )
+                          : null,
                     );
                   },
                   childCount: items.length,
@@ -1469,6 +1650,9 @@ class _CinemaHeroStage extends StatefulWidget {
     required this.isCatalogRank,
     required this.fromHistory,
     required this.onTap,
+    this.onOpenDetail,
+    this.onSwitchSource,
+    this.isTvMode = false,
     required this.canNavigate,
     required this.onPrevious,
     required this.onNext,
@@ -1488,6 +1672,9 @@ class _CinemaHeroStage extends StatefulWidget {
   final bool isCatalogRank;
   final bool fromHistory;
   final VoidCallback onTap;
+  final VoidCallback? onOpenDetail;
+  final VoidCallback? onSwitchSource;
+  final bool isTvMode;
   final bool canNavigate;
   final VoidCallback onPrevious;
   final VoidCallback onNext;
@@ -1687,7 +1874,7 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
     final screenSize = MediaQuery.sizeOf(context);
     final isNarrow = screenSize.width <= Layout.narrowBreakpoint;
     final topSafeInset = MediaQuery.paddingOf(context).top;
-    final heroHeight = _heroStageHeight(screenSize);
+    final heroHeight = _heroStageHeight(screenSize, isTv: widget.isTvMode);
     final bg = theme.scaffoldBackgroundColor;
     final contentInset =
         Layout.horizontalInsetOf(context) + Layout.contentInsetOf(context);
@@ -2115,6 +2302,15 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                                           ),
                                         ),
                                       ],
+                                      if (widget.isTvMode) ...[
+                                        const SizedBox(height: Sp.x4),
+                                        _TvHeroActionBar(
+                                          onPlay: widget.onTap,
+                                          onOpenDetail:
+                                              widget.onOpenDetail ?? widget.onTap,
+                                          onSwitchSource: widget.onSwitchSource,
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ),
@@ -2377,15 +2573,180 @@ class _HeroMetaPill extends StatelessWidget {
   }
 }
 
+class _TvFocusPreviewBanner extends StatelessWidget {
+  const _TvFocusPreviewBanner({
+    super.key,
+    required this.item,
+    required this.sectionTitle,
+  });
+
+  final MediaItem item;
+  final String sectionTitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final isDark = colors.brightness == Brightness.dark;
+    final metaParts = <String>[
+      sectionTitle,
+      if (item.year != null && item.year!.trim().isNotEmpty) item.year!.trim(),
+      if (item.category != null && item.category!.trim().isNotEmpty)
+        item.category!.trim(),
+      if (item.note != null && item.note!.trim().isNotEmpty) item.note!.trim(),
+      ...item.badges.map((b) => b.trim()).where((b) => b.isNotEmpty).take(2),
+    ];
+    final seen = <String>{};
+    final dedupMeta = <String>[
+      for (final part in metaParts)
+        if (seen.add(part)) part,
+    ];
+    return AnimatedSwitcher(
+      duration: Motion.fast,
+      child: Container(
+        key: ValueKey<String>('tv-preview-banner-${item.id}'),
+        padding: const EdgeInsets.symmetric(
+          horizontal: Sp.x4,
+          vertical: Sp.x3,
+        ),
+        decoration: BoxDecoration(
+          color: (isDark ? const Color(0xFF14161D) : const Color(0xFFFFFFFF))
+              .withValues(alpha: isDark ? 0.90 : 0.94),
+          borderRadius: Radii.rMd,
+          border: Border.all(
+            color: colors.primary.withValues(alpha: 0.45),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.14),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: Sp.x2,
+                vertical: 3,
+              ),
+              decoration: BoxDecoration(
+                color: colors.primary.withValues(alpha: 0.18),
+                borderRadius: Radii.rFull,
+              ),
+              child: Text(
+                '聚焦预览',
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  fontWeight: FontWeights.semibold,
+                  color: colors.primary,
+                ),
+              ),
+            ),
+            const SizedBox(width: Sp.x3),
+            Expanded(
+              child: Text(
+                item.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: FontSizes.base,
+                  fontWeight: FontWeights.semibold,
+                  color: colors.onSurface,
+                ),
+              ),
+            ),
+            if (dedupMeta.isNotEmpty) ...[
+              const SizedBox(width: Sp.x3),
+              Flexible(
+                child: Text(
+                  dedupMeta.join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    fontSize: FontSizes.cap,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TvHeroActionBar extends StatelessWidget {
+  const _TvHeroActionBar({
+    required this.onPlay,
+    required this.onOpenDetail,
+    this.onSwitchSource,
+  });
+
+  final VoidCallback onPlay;
+  final VoidCallback onOpenDetail;
+  final VoidCallback? onSwitchSource;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      key: const ValueKey<String>('home-cinema-tv-hero-actions'),
+      spacing: Sp.x3,
+      runSpacing: Sp.x2,
+      children: [
+        TvFocusSurface(
+          key: const ValueKey<String>('home-cinema-tv-hero-play'),
+          autofocus: true,
+          borderRadius: Radii.rSm,
+          excludeChildFocus: true,
+          onActivate: onPlay,
+          child: ui.FilledButton.icon(
+            onPressed: onPlay,
+            icon: const Icon(AppIcons.play_arrow_rounded, size: 18),
+            label: const Text('立即播放'),
+          ),
+        ),
+        TvFocusSurface(
+          key: const ValueKey<String>('home-cinema-tv-hero-detail'),
+          borderRadius: Radii.rSm,
+          excludeChildFocus: true,
+          onActivate: onOpenDetail,
+          child: ui.OutlinedButton.icon(
+            onPressed: onOpenDetail,
+            icon: const Icon(AppIcons.info_outline, size: 18),
+            label: const Text('查看详情'),
+          ),
+        ),
+        if (onSwitchSource != null)
+          TvFocusSurface(
+            key: const ValueKey<String>('home-cinema-tv-hero-switch-source'),
+            borderRadius: Radii.rSm,
+            excludeChildFocus: true,
+            onActivate: onSwitchSource,
+            child: ui.OutlinedButton.icon(
+              onPressed: onSwitchSource,
+              icon: const Icon(AppIcons.swap_horiz, size: 18),
+              label: const Text('换源'),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class _CinemaRefreshButton extends StatelessWidget {
   const _CinemaRefreshButton({
     super.key,
     required this.refreshing,
     required this.onTap,
+    this.isTvMode = false,
   });
 
   final bool refreshing;
   final VoidCallback? onTap;
+  final bool isTvMode;
 
   @override
   Widget build(BuildContext context) {
@@ -2394,29 +2755,43 @@ class _CinemaRefreshButton extends StatelessWidget {
     final bg = (isDark ? const Color(0xFF1C1D21) : const Color(0xFFFFFFFF))
         .withValues(alpha: isDark ? 0.72 : 0.86);
 
-    return ui.Tooltip(
-      message: '刷新',
-      child: SizedBox(
-        width: 36,
-        height: 36,
-        child: Material(
-          color: bg,
-          shape: const CircleBorder(),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: onTap,
-            customBorder: const CircleBorder(),
-            child: Center(
-              child: refreshing
-                  ? const AppInlineSpinner(size: 16)
-                  : Icon(
-                      AppIcons.refresh,
-                      size: 18,
-                      color: colors.onSurfaceVariant,
-                    ),
-            ),
+    final button = SizedBox(
+      width: 36,
+      height: 36,
+      child: Material(
+        color: bg,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          canRequestFocus: !isTvMode,
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: Center(
+            child: refreshing
+                ? const AppInlineSpinner(size: 16)
+                : Icon(
+                    AppIcons.refresh,
+                    size: 18,
+                    color: colors.onSurfaceVariant,
+                  ),
           ),
         ),
+      ),
+    );
+
+    if (!isTvMode) {
+      return ui.Tooltip(message: '刷新', child: button);
+    }
+
+    return ui.Tooltip(
+      message: '刷新',
+      child: TvFocusSurface(
+        borderRadius: Radii.rFull,
+        focusScale: 1.08,
+        excludeChildFocus: true,
+        enabled: onTap != null,
+        onActivate: onTap,
+        child: button,
       ),
     );
   }
@@ -2443,7 +2818,7 @@ class _CinemaSourceSwitchButton extends StatelessWidget {
       tooltip: '切换首页推荐源：$currentLabel',
       icon: AppIcons.swap_horiz,
       iconSize: 18,
-      showFocusBorder: false,
+      showFocusBorder: Device.isTv,
       subtleCircle: true,
       items: [
         for (final source in sources)
@@ -2614,12 +2989,14 @@ class _CinemaCategoryBar extends StatelessWidget {
     required this.sections,
     required this.selectedId,
     required this.onSelect,
+    this.isTvMode = false,
   });
 
   final double horizontalPadding;
   final List<_VisibleSectionEntry> sections;
   final String selectedId;
   final ValueChanged<String> onSelect;
+  final bool isTvMode;
 
   @override
   Widget build(BuildContext context) {
@@ -2644,6 +3021,7 @@ class _CinemaCategoryBar extends StatelessWidget {
               key: ValueKey('home-cinema-cat-${item.id}'),
               label: item.label,
               active: active,
+              isTvMode: isTvMode,
               onTap: () => onSelect(item.id),
             );
           },
@@ -2659,11 +3037,13 @@ class _CategoryChip extends StatelessWidget {
     required this.label,
     required this.active,
     required this.onTap,
+    this.isTvMode = false,
   });
 
   final String label;
   final bool active;
   final VoidCallback onTap;
+  final bool isTvMode;
 
   @override
   Widget build(BuildContext context) {
@@ -2678,11 +3058,12 @@ class _CategoryChip extends StatelessWidget {
         ? colors.primary
         : colors.outlineVariant.withValues(alpha: isDark ? 0.36 : 0.72);
 
-    return Material(
+    final chip = Material(
       color: Colors.transparent,
       borderRadius: Radii.rFull,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
+        canRequestFocus: !isTvMode,
         onTap: onTap,
         borderRadius: Radii.rFull,
         child: AnimatedContainer(
@@ -2709,6 +3090,15 @@ class _CategoryChip extends StatelessWidget {
         ),
       ),
     );
+
+    if (!isTvMode) return chip;
+    return TvFocusSurface(
+      borderRadius: Radii.rFull,
+      scaleOnFocus: false,
+      excludeChildFocus: true,
+      onActivate: onTap,
+      child: chip,
+    );
   }
 }
 
@@ -2719,6 +3109,7 @@ class _CinemaSectionHeader extends StatelessWidget {
     required this.itemCount,
     required this.horizontalPadding,
     this.onBrowse,
+    this.isTvMode = false,
   });
 
   final String provider;
@@ -2726,6 +3117,7 @@ class _CinemaSectionHeader extends StatelessWidget {
   final int itemCount;
   final double horizontalPadding;
   final VoidCallback? onBrowse;
+  final bool isTvMode;
 
   @override
   Widget build(BuildContext context) {
@@ -2791,41 +3183,54 @@ class _CinemaSectionHeader extends StatelessWidget {
           ),
           if (onBrowse != null) ...[
             const SizedBox(width: Sp.x2),
-            Material(
-              key: ValueKey('home-cinema-browse-${section.id}'),
-              color: Colors.transparent,
-              borderRadius: BorderRadius.circular(6),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: onBrowse,
-                borderRadius: BorderRadius.circular(6),
-                hoverColor: colors.onSurface.withValues(alpha: 0.06),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 5,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '查看全部',
-                        style: TextStyle(
-                          fontSize: 12,
-                          letterSpacing: 0,
-                          color: colors.onSurfaceVariant,
-                        ),
+            Builder(
+              builder: (_) {
+                final browseButton = Material(
+                  key: ValueKey('home-cinema-browse-${section.id}'),
+                  color: Colors.transparent,
+                  borderRadius: BorderRadius.circular(6),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    canRequestFocus: !isTvMode,
+                    onTap: onBrowse,
+                    borderRadius: BorderRadius.circular(6),
+                    hoverColor: colors.onSurface.withValues(alpha: 0.06),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
                       ),
-                      const SizedBox(width: 2),
-                      Icon(
-                        AppIcons.chevron_right,
-                        size: 14,
-                        color: colors.onSurfaceVariant,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '查看全部',
+                            style: TextStyle(
+                              fontSize: 12,
+                              letterSpacing: 0,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Icon(
+                            AppIcons.chevron_right,
+                            size: 14,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
-                ),
-              ),
+                );
+                if (!isTvMode) return browseButton;
+                return TvFocusSurface(
+                  borderRadius: BorderRadius.circular(6),
+                  scaleOnFocus: false,
+                  excludeChildFocus: true,
+                  onActivate: onBrowse,
+                  child: browseButton,
+                );
+              },
             ),
           ],
         ],
@@ -2844,6 +3249,8 @@ class _CinemaPosterRail extends StatelessWidget {
     required this.horizontalPadding,
     required this.isTv,
     required this.onTapItem,
+    this.isTvMode = false,
+    this.onFocusItem,
   });
 
   final String provider;
@@ -2854,6 +3261,8 @@ class _CinemaPosterRail extends StatelessWidget {
   final double horizontalPadding;
   final bool isTv;
   final ValueChanged<MediaItem> onTapItem;
+  final bool isTvMode;
+  final void Function(MediaItem item, bool focused)? onFocusItem;
 
   @override
   Widget build(BuildContext context) {
@@ -2891,7 +3300,8 @@ class _CinemaPosterRail extends StatelessWidget {
       );
     }
 
-    if (isTv || Device.isTv) {
+    final tvActive = isTv || isTvMode || Device.isTv;
+    if (tvActive) {
       final railHeight = PosterCard.heightOf(context, hasSubtitle: true) +
           _kCardFrameInset * 2 +
           Sp.x1 * 2;
@@ -2915,7 +3325,11 @@ class _CinemaPosterRail extends StatelessWidget {
                 provider: provider,
                 item: item,
                 sectionTitle: sectionTitle,
+                isTvMode: tvActive,
                 onTap: () => onTapItem(item),
+                onFocusChange: onFocusItem == null
+                    ? null
+                    : (focused) => onFocusItem!(item, focused),
               );
             },
           ),
@@ -2997,6 +3411,8 @@ class _CinemaPosterTile extends StatelessWidget {
     required this.onTap,
     this.width,
     this.frameInset = _kCardFrameInset,
+    this.isTvMode = false,
+    this.onFocusChange,
   });
 
   final String provider;
@@ -3005,6 +3421,8 @@ class _CinemaPosterTile extends StatelessWidget {
   final VoidCallback onTap;
   final double? width;
   final double frameInset;
+  final bool isTvMode;
+  final ValueChanged<bool>? onFocusChange;
 
   @override
   Widget build(BuildContext context) {
@@ -3050,10 +3468,23 @@ class _CinemaPosterTile extends StatelessWidget {
       titleLines: 1,
       onTap: onTap,
     );
-    if (frameInset <= 0) return card;
+    if (!isTvMode) {
+      if (frameInset <= 0) return card;
+      return Padding(
+        padding: EdgeInsets.all(frameInset),
+        child: card,
+      );
+    }
+
     return Padding(
-      padding: EdgeInsets.all(frameInset),
-      child: card,
+      padding: EdgeInsets.all(frameInset > 0 ? frameInset : _kCardFrameInset),
+      child: TvFocusSurface(
+        borderRadius: Radii.rMd,
+        excludeChildFocus: true,
+        onActivate: onTap,
+        onFocusChange: onFocusChange,
+        child: card,
+      ),
     );
   }
 }

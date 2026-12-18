@@ -75,6 +75,7 @@ import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'widgets/app_menu.dart';
 
 import '../core/device.dart';
+import 'spatial_nav.dart' show isNodeInSideRail;
 // ★★★ 第 65 轮批次 D：冷启动磁盘快照（第二次打开秒开，见 `_hydrateFromCache`）
 import '../core/disk_cache.dart';
 // ★★★ 第 65 轮批次 D：冷启动**时序读数**（Lead 要毫秒数，见 `loadAll` 里的 mark()）
@@ -114,6 +115,7 @@ import 'widgets/cover_image.dart';
 import 'widgets/app_dialog_shell.dart';
 import 'widgets/app_inline_spinner.dart';
 import 'widgets/app_loading.dart';
+import 'widgets/app_toast.dart';
 import 'widgets/live_embedded_player.dart';
 import 'widgets/motion_prefs.dart';
 import 'widgets/overlay_motion.dart' show showAppDialog;
@@ -723,6 +725,227 @@ class LivePageState extends State<LivePage> {
   /// ```
   bool _allChannelsOpen = false;
 
+  bool get _effectiveIsTv => widget.isTv || Device.isTv;
+
+  /// TV 遥控数字键换台缓冲器（1.5 秒内组合数字，自动或 OK 跳转 1-based 频道号）。
+  final TvChannelNumberBuffer _tvNumberBuffer = TvChannelNumberBuffer();
+  Timer? _tvNumberTimer;
+  Timer? _tvLineNoticeTimer;
+  String? _tvChannelOsd;
+  int _tvDrawerGroupIndex = 0;
+  int _tvDrawerChannelIndex = 0;
+
+  /// 获取当前频道所有可播放的线路列表。
+  List<StreamCandidate> get _playableLines => [
+    for (final s in _streams)
+      if (s.isPlayable) s,
+  ];
+
+  /// 当前选中频道（供测试探针与 TV 状态读取）。
+  @visibleForTesting
+  LiveChannel? get debugSelectedChannel => _selected;
+
+  /// 当前选中线路（供测试探针读取）。
+  @visibleForTesting
+  StreamCandidate? get debugCurrentStream => _stream;
+
+  /// 频道抽屉是否处于打开状态（供 Shell 协调 TV 返回键与方向键）。
+  bool get isAllChannelsOpen => _allChannelsOpen;
+
+  /// TV 数字选台是否正在缓冲输入。
+  bool get hasTvChannelNumberBuffer => _tvNumberBuffer.hasDigits;
+
+  /// 当前频道是否存在多条可切换线路。
+  bool get hasTvMultiLine => _playableLines.length > 1;
+
+  /// 频道抽屉是否处于打开状态（供测试探针读取）。
+  @visibleForTesting
+  bool get debugAllChannelsOpen => _allChannelsOpen;
+
+  /// TV 数字选台缓冲展示文本（供测试探针读取）。
+  @visibleForTesting
+  String? get debugTvChannelOsd => _tvChannelOsd;
+
+  /// 测试用：直接注入当前频道的可用线路列表以验证多线路左右切换。
+  @visibleForTesting
+  void debugSetStreamsForTest(
+    List<StreamCandidate> streams, {
+    StreamCandidate? active,
+  }) {
+    if (!mounted) return;
+    setState(() {
+      _streams = List<StreamCandidate>.of(streams);
+      _stream = active ?? (streams.isNotEmpty ? streams.first : null);
+      _streamLoading = false;
+      _streamError = null;
+    });
+  }
+
+  /// 测试用：向早拦截链路派发按键事件（验证 TV 遥控状态机）。
+  @visibleForTesting
+  bool debugHandleKeyForTest(KeyEvent event) => _onHardwareKey(event);
+
+  List<({String label, List<LiveFlatEntry> entries})> _tvDrawerGroups() {
+    final all = _flatChannels;
+    if (all.isEmpty) return const [];
+    final byGroup = <String, List<LiveFlatEntry>>{};
+    for (final entry in all) {
+      final raw = entry.channel.group?.trim();
+      final label = (raw == null || raw.isEmpty) ? entry.tag : raw;
+      (byGroup[label] ??= <LiveFlatEntry>[]).add(entry);
+    }
+    final out = <({String label, List<LiveFlatEntry> entries})>[
+      (label: '全部', entries: all),
+    ];
+    if (byGroup.length > 1) {
+      for (final e in byGroup.entries) {
+        out.add((label: e.key, entries: e.value));
+      }
+    }
+    return out;
+  }
+
+  void _openTvChannelDrawer() {
+    final groups = _tvDrawerGroups();
+    if (groups.isEmpty) return;
+    var gIdx = _tvDrawerGroupIndex.clamp(0, groups.length - 1);
+    final entries = groups[gIdx].entries;
+    var cIdx = 0;
+    final sel = _selectedSel;
+    if (sel != null) {
+      final hit = entries.indexWhere(
+        (e) => liveChannelRowKey(e.provider, e.channel.id) == sel.rowKey,
+      );
+      if (hit >= 0) {
+        cIdx = hit;
+      } else {
+        gIdx = 0;
+        final allHit = groups[0].entries.indexWhere(
+          (e) => liveChannelRowKey(e.provider, e.channel.id) == sel.rowKey,
+        );
+        cIdx = allHit >= 0 ? allHit : 0;
+      }
+    }
+    setState(() {
+      _tvDrawerGroupIndex = gIdx;
+      _tvDrawerChannelIndex = cIdx;
+      _allChannelsOpen = true;
+    });
+  }
+
+  bool _handleTvDrawerKey(LogicalKeyboardKey k) {
+    final groups = _tvDrawerGroups();
+    if (groups.isEmpty) {
+      setState(() => _allChannelsOpen = false);
+      return true;
+    }
+    final gIdx = _tvDrawerGroupIndex.clamp(0, groups.length - 1);
+    final entries = groups[gIdx].entries;
+    if (k == LogicalKeyboardKey.arrowDown) {
+      if (entries.isEmpty) return true;
+      setState(() {
+        _tvDrawerGroupIndex = gIdx;
+        _tvDrawerChannelIndex = (_tvDrawerChannelIndex + 1) % entries.length;
+      });
+      return true;
+    }
+    if (k == LogicalKeyboardKey.arrowUp) {
+      if (entries.isEmpty) return true;
+      setState(() {
+        _tvDrawerGroupIndex = gIdx;
+        _tvDrawerChannelIndex = (_tvDrawerChannelIndex - 1) % entries.length;
+      });
+      return true;
+    }
+    if (k == LogicalKeyboardKey.arrowLeft ||
+        k == LogicalKeyboardKey.arrowRight) {
+      if (groups.length <= 1) return true;
+      final delta = k == LogicalKeyboardKey.arrowRight ? 1 : -1;
+      final nextGroup = (gIdx + delta) % groups.length;
+      final nextEntries = groups[nextGroup].entries;
+      final sel = _selectedSel;
+      final hit = sel == null
+          ? -1
+          : nextEntries.indexWhere(
+              (e) => liveChannelRowKey(e.provider, e.channel.id) == sel.rowKey,
+            );
+      setState(() {
+        _tvDrawerGroupIndex = nextGroup;
+        _tvDrawerChannelIndex = hit >= 0 ? hit : 0;
+      });
+      return true;
+    }
+    if (k == LogicalKeyboardKey.enter ||
+        k == LogicalKeyboardKey.select ||
+        k == LogicalKeyboardKey.gameButtonA) {
+      if (entries.isNotEmpty) {
+        final idx = _tvDrawerChannelIndex.clamp(0, entries.length - 1);
+        final picked = entries[idx];
+        setState(() => _allChannelsOpen = false);
+        unawaited(_select(picked.channel, provider: picked.provider));
+      } else {
+        setState(() => _allChannelsOpen = false);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  bool _cycleLiveLine(int delta) {
+    final playable = _playableLines;
+    if (playable.length < 2) return false;
+    final curIdx = _stream == null
+        ? 0
+        : playable.indexWhere((s) => s.url == _stream!.url);
+    final nextIdx = ((curIdx < 0 ? 0 : curIdx) + delta) % playable.length;
+    final next = playable[nextIdx];
+    _selectLiveLine(next);
+    final options = buildLiveQualityOptions(_streams);
+    final label = nextIdx < options.length ? options[nextIdx].label : next.displayName;
+    final notice = '线路 ${nextIdx + 1}/${playable.length} · $label';
+    _showTvLiveToast(notice);
+    return true;
+  }
+
+  void _showTvLiveToast(String msg) {
+    if (!mounted) return;
+    _tvLineNoticeTimer?.cancel();
+    setState(() => _lineSwitchNotice = msg);
+    showAppToast(context, msg, duration: const Duration(milliseconds: 2000));
+    _tvLineNoticeTimer = Timer(const Duration(milliseconds: 2000), () {
+      if (mounted && _lineSwitchNotice == msg) {
+        setState(() => _lineSwitchNotice = null);
+      }
+    });
+  }
+
+  void _pushTvChannelDigit(int digit) {
+    final text = _tvNumberBuffer.appendDigit(digit);
+    _tvNumberTimer?.cancel();
+    setState(() => _tvChannelOsd = text);
+    _tvNumberTimer = Timer(TvChannelNumberBuffer.commitDelay, () {
+      if (!mounted) return;
+      _commitTvChannelNumber();
+    });
+  }
+
+  void _commitTvChannelNumber() {
+    _tvNumberTimer?.cancel();
+    _tvNumberTimer = null;
+    final numVal = _tvNumberBuffer.takeNumber();
+    if (mounted && _tvChannelOsd != null) {
+      setState(() => _tvChannelOsd = null);
+    }
+    if (numVal == null) return;
+    final entries = _visibleEntries;
+    if (numVal < 1 || numVal > entries.length) {
+      _showTvLiveToast('频道号 $numVal 超出范围（共 ${entries.length} 台）');
+      return;
+    }
+    final target = entries[numVal - 1];
+    unawaited(_select(target.channel, provider: target.provider));
+  }
+
   // ══════════════════════════════════════════════════════════════════
   //  ★ task-39 新增状态
   // ══════════════════════════════════════════════════════════════════
@@ -1208,6 +1431,9 @@ class LivePageState extends State<LivePage> {
     final route = ModalRoute.of(context);
     if (route != null && !route.isCurrent) return KeyEventResult.ignored;
     if (_isTypingInField()) return KeyEventResult.ignored;
+    if (_effectiveIsTv && isNodeInSideRail(FocusManager.instance.primaryFocus)) {
+      return KeyEventResult.ignored;
+    }
     /*
      * ★ 2026-09-26【C】门控 ④："所有直播"面板打开时放行 ——
      *   让 ↑/↓ 交给面板自己（在面板内移动选择），而不是切台。
@@ -1417,6 +1643,9 @@ class LivePageState extends State<LivePage> {
      *   保证两条入口**同源**（见该函数的说明）。
      */
     if (_isTypingInField()) return false;
+    if (_effectiveIsTv && isNodeInSideRail(FocusManager.instance.primaryFocus)) {
+      return false;
+    }
 
     /*
      * ══════════════════════════════════════════════════════════════════
@@ -1440,6 +1669,13 @@ class LivePageState extends State<LivePage> {
      */
     final k = event.logicalKey;
     if (k == LogicalKeyboardKey.escape || k == LogicalKeyboardKey.goBack) {
+      if (_effectiveIsTv && _tvNumberBuffer.hasDigits) {
+        _tvNumberTimer?.cancel();
+        _tvNumberTimer = null;
+        _tvNumberBuffer.clear();
+        setState(() => _tvChannelOsd = null);
+        return true;
+      }
       if (_allChannelsOpen) {
         setState(() => _allChannelsOpen = false);
         return true;
@@ -1489,7 +1725,55 @@ class LivePageState extends State<LivePage> {
      *   ⇒ ★ 必须单独有这一条。
      * ⚠️ 而它**必须在 Esc 处理之后** —— 见上面那条注释。
      */
-    if (_allChannelsOpen) return false;
+    if (_allChannelsOpen) {
+      if (_effectiveIsTv) {
+        return _handleTvDrawerKey(k);
+      }
+      return false;
+    }
+
+    if (_effectiveIsTv) {
+      final digit = tvDigitFromLogicalKey(k);
+      if (digit != null) {
+        _pushTvChannelDigit(digit);
+        return true;
+      }
+      if (k == LogicalKeyboardKey.enter ||
+          k == LogicalKeyboardKey.select ||
+          k == LogicalKeyboardKey.gameButtonA) {
+        if (_tvNumberBuffer.hasDigits) {
+          _commitTvChannelNumber();
+          return true;
+        }
+        if (_flatChannels.isNotEmpty) {
+          _openTvChannelDrawer();
+          return true;
+        }
+      }
+      if (k == LogicalKeyboardKey.channelUp ||
+          k == LogicalKeyboardKey.pageUp) {
+        cycleChannel(-1);
+        return true;
+      }
+      if (k == LogicalKeyboardKey.channelDown ||
+          k == LogicalKeyboardKey.pageDown) {
+        cycleChannel(1);
+        return true;
+      }
+      if (k == LogicalKeyboardKey.arrowRight) {
+        if (_playableLines.length > 1) {
+          return _cycleLiveLine(1);
+        }
+        return false;
+      }
+      if (k == LogicalKeyboardKey.arrowLeft) {
+        if (_playableLines.length > 1) {
+          return _cycleLiveLine(-1);
+        }
+        // 无多线路时不拦截 ←，允许返回外层左侧 TV 全局导航栏
+        return false;
+      }
+    }
 
     if (k == LogicalKeyboardKey.arrowDown) {
       debugPrint('[LIVE-KEY] ② 事件层：硬件 handler 收到 ↓');
@@ -1629,6 +1913,10 @@ class LivePageState extends State<LivePage> {
      *    **静默失败**（那个 handler 从来没注册过）⇒ 泄漏 + 保活页继续抢键。
      *    ★ `shell.dart` L2363 也记着同一个坑。
      */
+    _tvNumberTimer?.cancel();
+    _tvNumberTimer = null;
+    _tvLineNoticeTimer?.cancel();
+    _tvLineNoticeTimer = null;
     FocusManager.instance.removeEarlyKeyEventHandler(_onEarlyKey);
     _pageFocus.dispose();
     // ★ 第 65 轮批次 D：搜索框控制器（与 `_pageFocus` 同一条纪律 —— 自己建的自己销毁）
@@ -4296,6 +4584,9 @@ class LivePageState extends State<LivePage> {
       //   （见下面 `Positioned.fill` 那段的长注释）
       child: Stack(
         children: [
+          if (_effectiveIsTv)
+            _buildTvCinemaBody(context, playerWithNotice, allChannelEntries)
+          else
           Padding(
             /*
          * ══════════════════════════════════════════════════════════════
@@ -4458,25 +4749,53 @@ class LivePageState extends State<LivePage> {
          *    `didUpdateWidget` 自动滚动 —— 实测它在两处都实现了）
          * ```
          */
+          if (_effectiveIsTv && _tvChannelOsd != null)
+            Positioned(
+              top: 28,
+              right: 36,
+              child: IgnorePointer(
+                child: _TvChannelNumberOsd(digits: _tvChannelOsd!),
+              ),
+            ),
           Positioned.fill(
             child: SheetTransition(
               visible: _allChannelsOpen,
-              slideFrom: Device.isDesktop
-                  ? const Offset(24, 0)
-                  : const Offset(0, 24),
-              child: EpisodePanel(
-                episodes: allEpisodes,
-                currentIndex: curIdx,
-                onPick: (ep) {
-                  // ★ 选中 ⇒ 切台 + 关面板（与"选集"点一下就走同一体验）
-                  final hit = allChannelEntries
-                      .where((e) => e.channel.id == ep.id)
-                      .firstOrNull;
-                  setState(() => _allChannelsOpen = false);
-                  if (hit != null) unawaited(_select(hit.channel));
-                },
-                onClose: () => setState(() => _allChannelsOpen = false),
-              ),
+              slideFrom: _effectiveIsTv
+                  ? const Offset(-24, 0)
+                  : (Device.isDesktop
+                        ? const Offset(24, 0)
+                        : const Offset(0, 24)),
+              child: _effectiveIsTv
+                  ? _TvLiveChannelDrawer(
+                      groups: _tvDrawerGroups(),
+                      groupIndex: _tvDrawerGroupIndex,
+                      channelIndex: _tvDrawerChannelIndex,
+                      selectedRowKey: _selectedSel?.rowKey,
+                      onSelectGroup: (gi) => setState(() {
+                        _tvDrawerGroupIndex = gi;
+                        _tvDrawerChannelIndex = 0;
+                      }),
+                      onPick: (entry) {
+                        setState(() => _allChannelsOpen = false);
+                        unawaited(
+                          _select(entry.channel, provider: entry.provider),
+                        );
+                      },
+                      onClose: () => setState(() => _allChannelsOpen = false),
+                    )
+                  : EpisodePanel(
+                      episodes: allEpisodes,
+                      currentIndex: curIdx,
+                      onPick: (ep) {
+                        // ★ 选中 ⇒ 切台 + 关面板（与"选集"点一下就走同一体验）
+                        final hit = allChannelEntries
+                            .where((e) => e.channel.id == ep.id)
+                            .firstOrNull;
+                        setState(() => _allChannelsOpen = false);
+                        if (hit != null) unawaited(_select(hit.channel));
+                      },
+                      onClose: () => setState(() => _allChannelsOpen = false),
+                    ),
             ),
           ),
         ],
@@ -4780,6 +5099,126 @@ class LivePageState extends State<LivePage> {
   /// ⚠️ 窄屏分支（`_buildNarrowBody`）**不需要**这套机制 —— 那里是上下结构，
   ///    播放器宽度就是屏幕宽，`AspectRatio` 满宽铺开本来就没有"对齐"问题。
   ///    （2026-09-30【task-92】窄屏只调换了播放器/列表的上下顺序，机制不变。）
+  Widget _buildTvCinemaBody(
+    BuildContext context,
+    Widget player,
+    List<LiveFlatEntry> allChannelEntries,
+  ) {
+    final sel = _selected;
+    final channelNumber = sel == null
+        ? null
+        : _visibleEntries.indexWhere(
+            (e) =>
+                liveChannelRowKey(e.provider, e.channel.id) ==
+                _selectedSel?.rowKey,
+          );
+    final displayNum = (channelNumber != null && channelNumber >= 0)
+        ? (channelNumber + 1).toString().padLeft(2, '0')
+        : '--';
+    final lineCount = _playableLines.length;
+    return Positioned.fill(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(Sp.x5, Sp.x4, Sp.x5, Sp.x4),
+        child: ClipRRect(
+          borderRadius: Radii.rLg,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              player,
+              Positioned(
+                left: Sp.x5,
+                right: Sp.x5,
+                bottom: Sp.x4,
+                child: Row(
+                  children: [
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.68),
+                        borderRadius: Radii.rMd,
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.16),
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Sp.x4,
+                          vertical: Sp.x2,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'CH $displayNum',
+                              style: const TextStyle(
+                                color: Colors.lightBlueAccent,
+                                fontSize: FontSizes.sm,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(width: Sp.x2),
+                            Text(
+                              sel?.name ?? '未选择频道',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: FontSizes.base,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (lineCount > 1) ...[
+                              const SizedBox(width: Sp.x3),
+                              Text(
+                                '←/→ 切线($lineCount)',
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: FontSizes.cap,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    if (allChannelEntries.isNotEmpty)
+                      ui.TextButton.icon(
+                        key: const ValueKey<String>('tv-live-channel-list-btn'),
+                        onPressed: _openTvChannelDrawer,
+                        icon: const Icon(
+                          AppIcons.list_alt,
+                          size: 18,
+                          color: Colors.white,
+                        ),
+                        label: const Text(
+                          'OK 频道列表',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: FontSizes.sm,
+                          ),
+                        ),
+                        style: ui.TextButton.styleFrom(
+                          backgroundColor: Colors.black.withValues(alpha: 0.68),
+                          side: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.24),
+                          ),
+                          shape: const RoundedRectangleBorder(
+                            borderRadius: Radii.rFull,
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: Sp.x4,
+                            vertical: Sp.x2,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildWideBody(Widget list, Widget player) {
     // ★ 内容带（t509）：同 `_buildNarrowBody` —— 那一层已由页根提供。
     return Padding(
@@ -7762,6 +8201,354 @@ class _EmptyState extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// 将遥控器数字键（主键盘 0-9 / 小键盘 0-9）解析为 0-9；非数字键返回 null。
+@visibleForTesting
+int? tvDigitFromLogicalKey(LogicalKeyboardKey key) {
+  if (key == LogicalKeyboardKey.digit0 || key == LogicalKeyboardKey.numpad0) {
+    return 0;
+  }
+  if (key == LogicalKeyboardKey.digit1 || key == LogicalKeyboardKey.numpad1) {
+    return 1;
+  }
+  if (key == LogicalKeyboardKey.digit2 || key == LogicalKeyboardKey.numpad2) {
+    return 2;
+  }
+  if (key == LogicalKeyboardKey.digit3 || key == LogicalKeyboardKey.numpad3) {
+    return 3;
+  }
+  if (key == LogicalKeyboardKey.digit4 || key == LogicalKeyboardKey.numpad4) {
+    return 4;
+  }
+  if (key == LogicalKeyboardKey.digit5 || key == LogicalKeyboardKey.numpad5) {
+    return 5;
+  }
+  if (key == LogicalKeyboardKey.digit6 || key == LogicalKeyboardKey.numpad6) {
+    return 6;
+  }
+  if (key == LogicalKeyboardKey.digit7 || key == LogicalKeyboardKey.numpad7) {
+    return 7;
+  }
+  if (key == LogicalKeyboardKey.digit8 || key == LogicalKeyboardKey.numpad8) {
+    return 8;
+  }
+  if (key == LogicalKeyboardKey.digit9 || key == LogicalKeyboardKey.numpad9) {
+    return 9;
+  }
+  return null;
+}
+
+/// TV 直播遥控数字键换台缓冲器（1.5 秒超时自动跳台，最多保留 4 位）。
+@visibleForTesting
+class TvChannelNumberBuffer {
+  static const Duration commitDelay = Duration(milliseconds: 1500);
+  static const int maxDigits = 4;
+
+  String _digits = '';
+
+  bool get hasDigits => _digits.isNotEmpty;
+  String get digits => _digits;
+
+  String appendDigit(int digit) {
+    if (digit < 0 || digit > 9) return _digits;
+    final next = '$_digits$digit';
+    _digits = next.length > maxDigits
+        ? next.substring(next.length - maxDigits)
+        : next;
+    return _digits;
+  }
+
+  int? takeNumber() {
+    if (_digits.isEmpty) return null;
+    final parsed = int.tryParse(_digits);
+    _digits = '';
+    return parsed;
+  }
+
+  void clear() {
+    _digits = '';
+  }
+}
+
+class _TvChannelNumberOsd extends StatelessWidget {
+  const _TvChannelNumberOsd({required this.digits});
+
+  final String digits;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey<String>('tv-live-digit-osd'),
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.84),
+        borderRadius: Radii.rLg,
+        border: Border.all(color: Colors.lightBlueAccent.withValues(alpha: 0.7), width: 1.5),
+      ),
+      child: Text(
+        digits.padLeft(3, '0'),
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 40,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 4,
+          fontFeatures: [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+  }
+}
+
+/// TV 直播左侧半透明「分组 + 频道」抽屉。
+class _TvLiveChannelDrawer extends StatelessWidget {
+  const _TvLiveChannelDrawer({
+    required this.groups,
+    required this.groupIndex,
+    required this.channelIndex,
+    required this.selectedRowKey,
+    required this.onSelectGroup,
+    required this.onPick,
+    required this.onClose,
+  });
+
+  final List<({String label, List<LiveFlatEntry> entries})> groups;
+  final int groupIndex;
+  final int channelIndex;
+  final String? selectedRowKey;
+  final ValueChanged<int> onSelectGroup;
+  final ValueChanged<LiveFlatEntry> onPick;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final safeGroupIdx = groups.isEmpty
+        ? 0
+        : groupIndex.clamp(0, groups.length - 1);
+    final activeGroup = groups.isEmpty ? null : groups[safeGroupIdx];
+    final entries = activeGroup?.entries ?? const <LiveFlatEntry>[];
+    final safeChannelIdx = entries.isEmpty
+        ? 0
+        : channelIndex.clamp(0, entries.length - 1);
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onClose,
+            child: ColoredBox(color: Colors.black.withValues(alpha: 0.36)),
+          ),
+        ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ConstrainedBox(
+            key: const ValueKey<String>('tv-live-channel-drawer'),
+            constraints: const BoxConstraints(maxWidth: 520, minWidth: 380),
+            child: Container(
+              height: double.infinity,
+              decoration: BoxDecoration(
+                color: const Color(0xFF10131A).withValues(alpha: 0.88),
+                border: Border(
+                  right: BorderSide(
+                    color: Colors.white.withValues(alpha: 0.14),
+                  ),
+                ),
+              ),
+              child: SafeArea(
+                child: Row(
+                  children: [
+                    if (groups.length > 1)
+                      SizedBox(
+                        width: 148,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            border: Border(
+                              right: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.10),
+                              ),
+                            ),
+                          ),
+                          child: ListView.builder(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: Sp.x4,
+                              horizontal: Sp.x2,
+                            ),
+                            itemCount: groups.length,
+                            itemBuilder: (context, i) {
+                              final active = i == safeGroupIdx;
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: Sp.x1),
+                                child: InkWell(
+                                  key: ValueKey<String>('tv-live-group-$i'),
+                                  borderRadius: Radii.rMd,
+                                  onTap: () => onSelectGroup(i),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: Sp.x3,
+                                      vertical: Sp.x3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: active
+                                          ? Colors.lightBlueAccent.withValues(alpha: 0.22)
+                                          : Colors.transparent,
+                                      borderRadius: Radii.rMd,
+                                      border: active
+                                          ? Border.all(
+                                              color: Colors.lightBlueAccent.withValues(alpha: 0.7),
+                                            )
+                                          : null,
+                                    ),
+                                    child: Text(
+                                      groups[i].label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: active
+                                            ? Colors.white
+                                            : Colors.white70,
+                                        fontSize: FontSizes.sm,
+                                        fontWeight: active
+                                            ? FontWeight.w700
+                                            : FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(
+                              Sp.x4,
+                              Sp.x4,
+                              Sp.x3,
+                              Sp.x2,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '${activeGroup?.label ?? '频道'}（${entries.length}）',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: FontSizes.lg,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                const Text(
+                                  '←/→ 分组 · ↑/↓ 选台 · OK 播放',
+                                  style: TextStyle(
+                                    color: Colors.white54,
+                                    fontSize: FontSizes.cap,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Expanded(
+                            child: ListView.builder(
+                              padding: const EdgeInsets.fromLTRB(
+                                Sp.x3,
+                                Sp.x1,
+                                Sp.x3,
+                                Sp.x4,
+                              ),
+                              itemCount: entries.length,
+                              itemBuilder: (context, i) {
+                                final entry = entries[i];
+                                final focused = i == safeChannelIdx;
+                                final playing =
+                                    liveChannelRowKey(entry.provider, entry.channel.id) ==
+                                    selectedRowKey;
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: Sp.x1),
+                                  child: InkWell(
+                                    key: ValueKey<String>('tv-live-drawer-item-$i'),
+                                    borderRadius: Radii.rMd,
+                                    onTap: () => onPick(entry),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: Sp.x3,
+                                        vertical: Sp.x3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: focused
+                                            ? Colors.white.withValues(alpha: 0.16)
+                                            : (playing
+                                                  ? Colors.lightBlueAccent.withValues(alpha: 0.12)
+                                                  : Colors.transparent),
+                                        borderRadius: Radii.rMd,
+                                        border: focused
+                                            ? Border.all(
+                                                color: Colors.lightBlueAccent,
+                                                width: 1.5,
+                                              )
+                                            : null,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          SizedBox(
+                                            width: 36,
+                                            child: Text(
+                                              '${i + 1}'.padLeft(2, '0'),
+                                              style: TextStyle(
+                                                color: focused || playing
+                                                    ? Colors.lightBlueAccent
+                                                    : Colors.white54,
+                                                fontSize: FontSizes.sm,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                          Expanded(
+                                            child: Text(
+                                              entry.channel.name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: Colors.white,
+                                                fontSize: FontSizes.base,
+                                                fontWeight: focused || playing
+                                                    ? FontWeight.w700
+                                                    : FontWeight.w500,
+                                              ),
+                                            ),
+                                          ),
+                                          if (playing)
+                                            const Icon(
+                                              AppIcons.play_arrow,
+                                              size: 18,
+                                              color: Colors.lightBlueAccent,
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

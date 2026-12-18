@@ -74,7 +74,10 @@ import '../core/ui_prefs.dart';
 import 'live_availability.dart';
 import 'browse_page.dart';
 import 'open_detail.dart';
+import 'settings_page.dart';
 import 'tokens.dart';
+import 'tv/tv_empty_source_guide.dart';
+import 'tv/tv_focus_surface.dart';
 import 'widgets/app_menu.dart';
 import 'widgets/home_cinema_view.dart';
 import 'widgets/fade_in_sliver.dart';
@@ -1105,6 +1108,7 @@ class HomePage extends StatefulWidget {
     this.onBrowse,
     this.onShelfPlay,
     this.onSeeAllShelf,
+    this.onManageSources,
     this.isTv = false,
     this.catalogClock,
   });
@@ -1189,6 +1193,8 @@ class HomePage extends StatefulWidget {
   /// ⚠️ 为什么不让本页自己切：切 tab 是 **shell** 的职责
   ///    （`AppTab` 与底栏选中态都在那里）。本页只上报意图。
   final void Function(String followTabKey)? onSeeAllShelf;
+
+  final VoidCallback? onManageSources;
 
   final bool isTv;
 
@@ -3090,6 +3096,42 @@ class HomePageState extends State<HomePage> {
     widget.onOpenDetail?.openWork(effectiveProvider, id, item.title);
   }
 
+  void _openCinemaDetail(MediaItem item) {
+    final (provider, id) = _splitKey(item.id);
+    final effectiveProvider = provider.isNotEmpty
+        ? provider
+        : (item.provider?.trim().isNotEmpty == true
+              ? item.provider!.trim()
+              : _currentSource);
+    _rememberItemCover(item, fallbackProvider: effectiveProvider);
+    final manifest =
+        _enabled.where((p) => p.id == effectiveProvider).firstOrNull;
+    final isCatalog =
+        isBuiltinDoubanProviderId(effectiveProvider) ||
+        (manifest != null && isCatalogOnlyProvider(manifest));
+    if (widget.onPickSourceAndPlay != null) {
+      final preferProvider = isCatalog ? null : effectiveProvider;
+      final preferProviderName = preferProvider == null
+          ? null
+          : (manifest != null
+                ? formatProviderDisplayName(
+                    manifest.name,
+                    providerId: manifest.id,
+                  )
+                : formatProviderDisplayName(
+                    preferProvider,
+                    providerId: preferProvider,
+                  ));
+      widget.onPickSourceAndPlay!(
+        item,
+        preferProvider: preferProvider,
+        preferProviderName: preferProviderName,
+      );
+      return;
+    }
+    _openCinemaPickSource(item);
+  }
+
   void _openCinemaPickSource(MediaItem item) {
     final (provider, id) = _splitKey(item.id);
     final effectiveProvider = provider.isNotEmpty
@@ -3203,16 +3245,43 @@ class HomePageState extends State<HomePage> {
     });
   }
 
+  bool get _isTvMode => widget.isTv || Device.isTv;
+
+  HomeLayoutMode _resolveEffectiveHomeMode() {
+    if (_isTvMode && UiPrefs.get(UiPrefs.homeModeKey) == null) {
+      return HomeLayoutMode.cinema;
+    }
+    return HomeModeStore.current.value;
+  }
+
+  void _openSourceManagement(BuildContext context) {
+    final customHandler = widget.onManageSources;
+    if (customHandler != null) {
+      customHandler();
+      return;
+    }
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => SettingsPage(
+          isTv: _isTvMode,
+          onProvidersChanged: () =>
+              unawaited(loadAll(force: true, reason: 'tv-empty-guide')),
+        ),
+      ),
+    );
+  }
+
   Widget _buildHomeModeMenuButton(BuildContext context) {
-    final mode = HomeModeStore.current.value;
+    final mode = _resolveEffectiveHomeMode();
+    final isTvMode = _isTvMode;
     final colors = Theme.of(context).colorScheme;
-    return AppMenuButton<HomeLayoutMode>(
+    final menuButton = AppMenuButton<HomeLayoutMode>(
       key: const ValueKey<String>('home-mode-switch-button'),
       tooltip: '首页模式：${mode.label}',
       icon: AppIcons.tune,
       iconSize: 18,
-      showFocusBorder: false,
-      subtleCircle: true,
+      showFocusBorder: isTvMode,
+      subtleCircle: !isTvMode,
       items: [
         for (final m in HomeLayoutMode.values)
           AppMenuItem<HomeLayoutMode>(
@@ -3243,6 +3312,12 @@ class HomePageState extends State<HomePage> {
           ),
       ],
       onSelected: HomeModeStore.set,
+    );
+    if (!isTvMode) return menuButton;
+    return TvFocusSurface(
+      borderRadius: Radii.rFull,
+      focusScale: 1.08,
+      child: menuButton,
     );
   }
 
@@ -3275,6 +3350,14 @@ class HomePageState extends State<HomePage> {
   /// 空态：文案由顶层纯函数 [emptyStateText] 决定（便于单测直接覆盖）
   Widget _buildEmptyState() {
     final hint = _unavailableHomeHint;
+    if (_enabled.isEmpty && _isTvMode) {
+      return TvEmptySourceGuide(
+        title: hint?.$1 ?? '还没有可用的内容源',
+        subtitle: hint?.$2 ?? '用手机扫码进入局域网遥控页，直接推送 TVBox 或直播源链接即可开看',
+        onRefreshSources: () => loadAll(force: true, reason: 'tv-empty-guide'),
+        onManageSources: () => _openSourceManagement(context),
+      );
+    }
     if (_enabled.isEmpty && hint != null) {
       return _EmptyState(
         icon: AppIcons.inbox_outlined,
@@ -3286,6 +3369,13 @@ class HomePageState extends State<HomePage> {
       enabled: _enabled,
       current: _currentSource,
     );
+    if (noSourceAtAll && _isTvMode) {
+      return TvEmptySourceGuide(
+        title: title,
+        onRefreshSources: () => loadAll(force: true, reason: 'tv-empty-guide'),
+        onManageSources: () => _openSourceManagement(context),
+      );
+    }
     return _EmptyState(
       icon: noSourceAtAll ? AppIcons.movie_outlined : AppIcons.inbox_outlined,
       title: title,
@@ -3339,7 +3429,7 @@ class HomePageState extends State<HomePage> {
     ].where((g) => g.sections.isNotEmpty).toList();
     final hasVisibleSections = renderableGroups.isNotEmpty;
 
-    final homeMode = HomeModeStore.current.value;
+    final homeMode = _resolveEffectiveHomeMode();
     if (homeMode == HomeLayoutMode.cinema) {
       Widget? errorBanner;
       if (!_loading && _error != null && _providerListError) {
@@ -3365,6 +3455,7 @@ class HomePageState extends State<HomePage> {
         onSelectSource: _switchSource,
         onRefresh: _refreshCurrentSource,
         onPickSourceAndPlay: _openCinemaPickSource,
+        onOpenHeroDetail: _openCinemaDetail,
         fetchHeroBackdrop: widget.fetchHeroBackdrop,
         followingItems: _cinemaFollowing,
         favoriteItems: _cinemaFavorites,
@@ -3395,7 +3486,7 @@ class HomePageState extends State<HomePage> {
         loading: _loading,
         errorBanner: errorBanner,
         emptyState: showEmpty ? _buildEmptyState() : null,
-        isTv: widget.isTv,
+        isTv: _isTvMode,
         scrollController: _scrollController,
       );
     }
@@ -3844,7 +3935,7 @@ class _StickySourceBar extends SliverPersistentHeaderDelegate {
                   ui.IconButton(
                     key: const ValueKey('home-refresh-current-source'),
                     tooltip: '刷新当前源',
-                    showFocusBorder: false,
+                    showFocusBorder: Device.isTv,
                     onPressed: refreshing ? null : onRefresh,
                     icon: refreshing
                         ? const AppInlineSpinner()

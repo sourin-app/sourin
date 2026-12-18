@@ -6,6 +6,7 @@ import 'dart:ui' as dart_ui;
 import 'package:flutter/gestures.dart' show PointerScrollEvent, PointerDeviceKind;
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/device.dart';
 import '../../core/douban_autoplay_resolver.dart';
 import '../../core/ffi.dart' show SourinCore;
 import '../../core/progress_origin.dart' show kProgressLocalProvider;
@@ -17,6 +18,7 @@ import '../../core/work_search_cache.dart';
 import '../../design/icons/app_icons.dart';
 import '../detail_page.dart' show episodeGridColumns;
 import '../tokens.dart';
+import '../tv/tv_focus_surface.dart';
 import 'cover_image.dart';
 import 'line_quality_builder.dart';
 import 'miuix_controls.dart' as ui;
@@ -25,6 +27,7 @@ import 'source_origin_badge.dart';
 import 'source_pan_badge.dart';
 
 const String _kTvboxAggregateId = 'tvbox_agg';
+const int _kTvEpisodeGroupSize = 20;
 
 String? _aggregateChildOf(String id) {
   final i = id.indexOf(':');
@@ -230,6 +233,10 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   final Map<String, String> _resolvedProviderNames = <String, String>{};
   final Set<String> _invalidatedKeys = <String>{};
   final ScrollController _sourcesScrollController = ScrollController();
+  final FocusNode _primaryPlayFocusNode = FocusNode(
+    debugLabel: 'work-detail-primary-play',
+  );
+  int? _manualEpisodeGroupIndex;
 
   List<String> _frozenCandidateOrder = <String>[];
   bool _orderFrozen = false;
@@ -587,8 +594,39 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     _detailEpoch++;
     _candidateEpoch++;
     _preprobeEpoch++;
+    _primaryPlayFocusNode.dispose();
     _sourcesScrollController.dispose();
     super.dispose();
+  }
+
+  void _scheduleTvPrimaryFocusIfNeeded() {
+    if (!Device.isTv || _disposed) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disposed || !mounted || !Device.isTv) return;
+      if (_episodes.isEmpty) return;
+      final primary = FocusManager.instance.primaryFocus;
+      final pageScope = FocusScope.of(context, createDependency: false);
+      final focusedInsidePage = primary != null &&
+          !identical(primary, pageScope) &&
+          primary.ancestors.any((node) => identical(node, pageScope));
+      if (!focusedInsidePage && _primaryPlayFocusNode.canRequestFocus) {
+        _primaryPlayFocusNode.requestFocus();
+      }
+    });
+  }
+
+  int _effectiveEpisodeGroupIndex(int? watchedIdx) {
+    final total = _episodes.length;
+    if (total <= _kTvEpisodeGroupSize) return 0;
+    final groupCount = (total + _kTvEpisodeGroupSize - 1) ~/ _kTvEpisodeGroupSize;
+    final manual = _manualEpisodeGroupIndex;
+    if (manual != null) {
+      return manual.clamp(0, groupCount - 1);
+    }
+    if (watchedIdx != null && watchedIdx >= 0 && watchedIdx < total) {
+      return (watchedIdx ~/ _kTvEpisodeGroupSize).clamp(0, groupCount - 1);
+    }
+    return 0;
   }
 
   void _seedInitialHits() {
@@ -1423,6 +1461,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       _lines = const <_LineOption>[];
       _selectedLineKey = null;
       _manualLinePickedKey = null;
+      _manualEpisodeGroupIndex = null;
       _episodes = const <Episode>[];
       _extraLineEpisodes = const <String, List<Episode>>{};
     });
@@ -1870,12 +1909,14 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     final mergedExtra = _buildExtraLineEpisodes(candidate, detail, _lines);
     setState(() {
       _episodes = resolvedEpisodes;
+      _manualEpisodeGroupIndex = null;
       if (mergedExtra.isNotEmpty) {
         _extraLineEpisodes = mergedExtra;
       }
       _loadingDetail = false;
       _detailError = resolvedEpisodes.isEmpty ? '当前线路暂无可播剧集' : null;
     });
+    _scheduleTvPrimaryFocusIfNeeded();
     return resolvedEpisodes;
   }
 
@@ -1898,9 +1939,11 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       setState(() {
         _selectedLineKey = line.key;
         _episodes = syncEpisodes;
+        _manualEpisodeGroupIndex = null;
         _loadingDetail = false;
         _detailError = syncEpisodes.isEmpty ? '当前线路暂无可播剧集' : null;
       });
+      _scheduleTvPrimaryFocusIfNeeded();
       return;
     }
     final epoch = ++_detailEpoch;
@@ -2409,7 +2452,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                         ui.IconButton(
                           key: const ValueKey<String>('work-detail-back'),
                           tooltip: '返回',
-                          showFocusBorder: false,
+                          showFocusBorder: Device.isTv,
                           onPressed: () => Navigator.of(context).maybePop(),
                           icon: Icon(
                             AppIcons.arrow_back,
@@ -2434,7 +2477,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                         ui.IconButton(
                           key: const ValueKey<String>('work-detail-refresh'),
                           tooltip: '重新检索播放源',
-                          showFocusBorder: false,
+                          showFocusBorder: Device.isTv,
                           onPressed: () =>
                               unawaited(_startSearch(bypassCache: true)),
                           icon: Icon(
@@ -2661,31 +2704,53 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                   ),
                   if (canExpand || _synopsisExpanded) ...[
                     const SizedBox(height: 2),
-                    GestureDetector(
-                      key: const ValueKey<String>('work-detail-synopsis-toggle'),
-                      onTap: () =>
-                          setState(() => _synopsisExpanded = !_synopsisExpanded),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _synopsisExpanded ? '收起简介' : '展开简介',
-                            style: TextStyle(
-                              fontSize: FontSizes.cap,
-                              fontWeight: FontWeights.semibold,
-                              letterSpacing: 0,
-                              color: colors.primary,
+                    Builder(
+                      builder: (_) {
+                        final toggle = GestureDetector(
+                          key: const ValueKey<String>(
+                            'work-detail-synopsis-toggle',
+                          ),
+                          onTap: () => setState(
+                            () => _synopsisExpanded = !_synopsisExpanded,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _synopsisExpanded ? '收起简介' : '展开简介',
+                                style: TextStyle(
+                                  fontSize: FontSizes.cap,
+                                  fontWeight: FontWeights.semibold,
+                                  letterSpacing: 0,
+                                  color: colors.primary,
+                                ),
+                              ),
+                              Icon(
+                                _synopsisExpanded
+                                    ? AppIcons.expand_less
+                                    : AppIcons.expand_more,
+                                size: 16,
+                                color: colors.primary,
+                              ),
+                            ],
+                          ),
+                        );
+                        if (!Device.isTv) return toggle;
+                        return TvFocusSurface(
+                          borderRadius: BorderRadius.circular(6),
+                          scaleOnFocus: false,
+                          onActivate: () => setState(
+                            () => _synopsisExpanded = !_synopsisExpanded,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 2,
                             ),
+                            child: toggle,
                           ),
-                          Icon(
-                            _synopsisExpanded
-                                ? AppIcons.expand_less
-                                : AppIcons.expand_more,
-                            size: 16,
-                            color: colors.primary,
-                          ),
-                        ],
-                      ),
+                        );
+                      },
                     ),
                   ],
                 ],
@@ -2715,28 +2780,62 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         Flexible(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis)),
       ],
     );
-    final play = ui.FilledButton(
-      key: const ValueKey<String>('work-detail-primary-play'),
-      onPressed: _episodes.isEmpty ? null : _onPrimaryPlayTap,
-      style: compactStyle,
-      child: label(AppIcons.play_arrow_rounded, _primaryPlayLabel, size: 18),
-    );
-    final favorite = ui.OutlinedButton(
-      key: const ValueKey<String>('work-detail-favorite'),
-      onPressed: _busyFavorite ? null : _toggleFavorite,
-      style: compactStyle,
-      child: label(
-        _favorited ? AppIcons.star_rounded : AppIcons.star_border_rounded,
-        _favorited ? '已收藏' : '收藏',
+    final isTv = Device.isTv;
+    Widget wrapTvAction({
+      required Widget child,
+      required VoidCallback? onActivate,
+      FocusNode? focusNode,
+      bool autofocus = false,
+    }) {
+      if (!isTv) return child;
+      return TvFocusSurface(
+        focusNode: focusNode,
+        autofocus: autofocus,
+        enabled: onActivate != null,
+        borderRadius: Radii.rSm,
+        excludeChildFocus: true,
+        onActivate: onActivate,
+        child: child,
+      );
+    }
+
+    final play = wrapTvAction(
+      focusNode: _primaryPlayFocusNode,
+      autofocus: isTv,
+      onActivate: _episodes.isEmpty ? null : _onPrimaryPlayTap,
+      child: ui.FilledButton(
+        key: const ValueKey<String>('work-detail-primary-play'),
+        focusNode: isTv ? null : _primaryPlayFocusNode,
+        autofocus: false,
+        onPressed: _episodes.isEmpty ? null : _onPrimaryPlayTap,
+        style: compactStyle,
+        child: label(AppIcons.play_arrow_rounded, _primaryPlayLabel, size: 18),
       ),
     );
-    final following = ui.OutlinedButton(
-      key: const ValueKey<String>('work-detail-following'),
-      onPressed: _busyFollowing ? null : _toggleFollowing,
-      style: compactStyle,
-      child: label(
-        _following ? AppIcons.notifications_active : AppIcons.notifications_none,
-        _following ? '已追更' : '追更',
+    final favorite = wrapTvAction(
+      onActivate: _busyFavorite ? null : _toggleFavorite,
+      child: ui.OutlinedButton(
+        key: const ValueKey<String>('work-detail-favorite'),
+        onPressed: _busyFavorite ? null : _toggleFavorite,
+        style: compactStyle,
+        child: label(
+          _favorited ? AppIcons.star_rounded : AppIcons.star_border_rounded,
+          _favorited ? '已收藏' : '收藏',
+        ),
+      ),
+    );
+    final following = wrapTvAction(
+      onActivate: _busyFollowing ? null : _toggleFollowing,
+      child: ui.OutlinedButton(
+        key: const ValueKey<String>('work-detail-following'),
+        onPressed: _busyFollowing ? null : _toggleFollowing,
+        style: compactStyle,
+        child: label(
+          _following
+              ? AppIcons.notifications_active
+              : AppIcons.notifications_none,
+          _following ? '已追更' : '追更',
+        ),
       ),
     );
     if (isWide) {
@@ -2823,29 +2922,41 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
             ],
             if (showResortButton) ...[
               const Spacer(),
-              ui.TextButton(
-                key: const Key('work-detail-resort-by-quality'),
-                onPressed: _resortByQuality,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      AppIcons.high_quality,
-                      size: 15,
-                      color: colors.primary,
+              Builder(
+                builder: (_) {
+                  final resortBtn = ui.TextButton(
+                    key: const Key('work-detail-resort-by-quality'),
+                    onPressed: _resortByQuality,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          AppIcons.high_quality,
+                          size: 15,
+                          color: colors.primary,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          '按画质排序',
+                          style: TextStyle(
+                            fontSize: FontSizes.cap,
+                            fontWeight: FontWeights.semibold,
+                            letterSpacing: 0,
+                            color: colors.primary,
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 4),
-                    Text(
-                      '按画质排序',
-                      style: TextStyle(
-                        fontSize: FontSizes.cap,
-                        fontWeight: FontWeights.semibold,
-                        letterSpacing: 0,
-                        color: colors.primary,
-                      ),
-                    ),
-                  ],
-                ),
+                  );
+                  if (!Device.isTv) return resortBtn;
+                  return TvFocusSurface(
+                    borderRadius: Radii.rSm,
+                    scaleOnFocus: false,
+                    excludeChildFocus: true,
+                    onActivate: _resortByQuality,
+                    child: resortBtn,
+                  );
+                },
               ),
             ],
           ],
@@ -2878,7 +2989,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
           )
         else
           SizedBox(
-            height: 76,
+            height: Device.isTv ? 86 : 76,
             child: Listener(
               onPointerSignal: (event) {
                 if (event is! PointerScrollEvent) return;
@@ -3081,17 +3192,21 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     final statusText = _statusSubtitleFor(candidate);
     final showStatusText = !(needsPanLogin && statusText == '需登录');
 
-    return Material(
+    void handleSelectSource() {
+      if (!_orderFrozen) {
+        _freezeCurrentOrder();
+      }
+      unawaited(_selectCandidate(candidate));
+    }
+
+    final isTv = Device.isTv;
+    final chip = Material(
       color: Colors.transparent,
       child: InkWell(
         key: ValueKey<String>('work-detail-source-${candidate.availabilityKey}'),
+        canRequestFocus: !isTv,
         borderRadius: BorderRadius.circular(8),
-        onTap: () {
-          if (!_orderFrozen) {
-            _freezeCurrentOrder();
-          }
-          unawaited(_selectCandidate(candidate));
-        },
+        onTap: handleSelectSource,
         child: Container(
           constraints: const BoxConstraints(minWidth: 138, maxWidth: 230),
           padding: const EdgeInsets.symmetric(
@@ -3220,6 +3335,17 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         ),
       ),
     );
+    if (!isTv) return chip;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: TvFocusSurface(
+        borderRadius: BorderRadius.circular(8),
+        scaleOnFocus: false,
+        excludeChildFocus: true,
+        onActivate: handleSelectSource,
+        child: chip,
+      ),
+    );
   }
 
   Widget _buildEpisodesSection(
@@ -3227,13 +3353,34 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     required ColorScheme colors,
     required double availableWidth,
   }) {
+    final isTv = Device.isTv;
     final candidate = _selectedCandidate;
     final detail = _selectedDetail;
     final watchedIdx = _watchedEpisodeIndex;
-    final cols = availableWidth < 600
-        ? math.min(4, episodeGridColumns(availableWidth, _episodes))
-        : math.min(8, (availableWidth / 128).floor());
+    final cols = isTv
+        ? math.max(4, math.min(5, (availableWidth / 184).floor()))
+        : (availableWidth < 600
+            ? math.min(4, episodeGridColumns(availableWidth, _episodes))
+            : math.min(8, (availableWidth / 128).floor()));
     final singlePanLabel = _singleLinePanLabel(candidate, detail);
+    final useTvGroups = isTv && _episodes.length > _kTvEpisodeGroupSize;
+    final groupCount = useTvGroups
+        ? (_episodes.length + _kTvEpisodeGroupSize - 1) ~/ _kTvEpisodeGroupSize
+        : 1;
+    final activeGroup = useTvGroups
+        ? _effectiveEpisodeGroupIndex(watchedIdx)
+        : 0;
+    final sliceStart = useTvGroups ? activeGroup * _kTvEpisodeGroupSize : 0;
+    final sliceEnd = useTvGroups
+        ? math.min(sliceStart + _kTvEpisodeGroupSize, _episodes.length)
+        : _episodes.length;
+    final visibleCount = math.max(0, sliceEnd - sliceStart);
+    final watchedLabel =
+        (isTv && watchedIdx != null && watchedIdx < _episodes.length)
+            ? (_episodes[watchedIdx].title.trim().isEmpty
+                ? '续看 第 ${watchedIdx + 1} 集'
+                : '续看 ${_episodes[watchedIdx].title.trim()}')
+            : null;
 
     Widget buildHeaderRow({
       String? singleQuality,
@@ -3275,6 +3422,31 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
               quality: singleQuality,
               isInvalid: singleFailed || singleQuality == '无效',
               colors: colors,
+            ),
+          ],
+          if (watchedLabel != null) ...[
+            const SizedBox(width: Sp.x2),
+            Container(
+              key: const ValueKey<String>('work-detail-tv-watched-badge'),
+              padding: const EdgeInsets.symmetric(
+                horizontal: Sp.x2,
+                vertical: 2,
+              ),
+              decoration: BoxDecoration(
+                color: colors.primaryContainer.withValues(alpha: 0.75),
+                borderRadius: Radii.rFull,
+              ),
+              child: Text(
+                watchedLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  fontWeight: FontWeights.semibold,
+                  letterSpacing: 0,
+                  color: colors.onPrimaryContainer,
+                ),
+              ),
             ),
           ],
         ],
@@ -3414,20 +3586,50 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
               ),
             ),
           )
-        else
+        else ...[
+          if (useTvGroups) ...[
+            SingleChildScrollView(
+              key: const ValueKey<String>('work-detail-tv-episode-groups'),
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (var groupIndex = 0;
+                      groupIndex < groupCount;
+                      groupIndex++) ...[
+                    if (groupIndex > 0) const SizedBox(width: Sp.x2),
+                    _buildTvEpisodeGroupTab(
+                      groupIndex: groupIndex,
+                      startEpisode: groupIndex * _kTvEpisodeGroupSize + 1,
+                      endEpisode: math.min(
+                        (groupIndex + 1) * _kTvEpisodeGroupSize,
+                        _episodes.length,
+                      ),
+                      selected: groupIndex == activeGroup,
+                      containsWatched: watchedIdx != null &&
+                          watchedIdx >= groupIndex * _kTvEpisodeGroupSize &&
+                          watchedIdx < (groupIndex + 1) * _kTvEpisodeGroupSize,
+                      colors: colors,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: Sp.x3),
+          ],
           GridView.builder(
             key: const ValueKey<String>('work-detail-episodes-grid'),
             padding: EdgeInsets.zero,
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
-            itemCount: _episodes.length,
+            itemCount: visibleCount,
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: cols,
-              mainAxisSpacing: Sp.x2,
-              crossAxisSpacing: Sp.x2,
-              mainAxisExtent: 42,
+              mainAxisSpacing: isTv ? Sp.x3 : Sp.x2,
+              crossAxisSpacing: isTv ? Sp.x3 : Sp.x2,
+              mainAxisExtent: isTv ? 54 : 42,
             ),
-            itemBuilder: (context, index) {
+            itemBuilder: (context, localIndex) {
+              final index = sliceStart + localIndex;
               final ep = _episodes[index];
               final isWatched = watchedIdx == index;
               final epPanLabel = episodePanLabel(
@@ -3449,11 +3651,12 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                       : colors.onSurface,
                 ),
               );
-              return Material(
+              final tile = Material(
                 color: Colors.transparent,
                 child: InkWell(
                   key: ValueKey<String>('work-detail-ep-${ep.id}'),
-                  borderRadius: BorderRadius.circular(6),
+                  canRequestFocus: !isTv,
+                  borderRadius: BorderRadius.circular(isTv ? 8 : 6),
                   onTap: () => _playAtIndex(index),
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: Sp.x2),
@@ -3462,7 +3665,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                       color: isWatched
                           ? colors.primaryContainer.withValues(alpha: 0.80)
                           : colors.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: BorderRadius.circular(isTv ? 8 : 6),
                       border: Border.all(
                         color: isWatched
                             ? colors.primary
@@ -3490,9 +3693,98 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                   ),
                 ),
               );
+              if (!isTv) return tile;
+              return TvFocusSurface(
+                borderRadius: BorderRadius.circular(8),
+                scaleOnFocus: false,
+                excludeChildFocus: true,
+                onActivate: () => _playAtIndex(index),
+                child: tile,
+              );
             },
           ),
+        ],
       ],
+    );
+  }
+
+  Widget _buildTvEpisodeGroupTab({
+    required int groupIndex,
+    required int startEpisode,
+    required int endEpisode,
+    required bool selected,
+    required bool containsWatched,
+    required ColorScheme colors,
+  }) {
+    final rangeLabel = '$startEpisode-$endEpisode';
+    void selectGroup() {
+      if (_manualEpisodeGroupIndex == groupIndex) return;
+      setState(() => _manualEpisodeGroupIndex = groupIndex);
+    }
+
+    final pill = Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: ValueKey<String>('work-detail-ep-group-$rangeLabel'),
+        canRequestFocus: false,
+        borderRadius: Radii.rFull,
+        onTap: selectGroup,
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Sp.x4,
+            vertical: Sp.x2,
+          ),
+          decoration: BoxDecoration(
+            color: selected
+                ? colors.primary
+                : colors.surfaceContainerHighest.withValues(alpha: 0.72),
+            borderRadius: Radii.rFull,
+            border: Border.all(
+              color: selected
+                  ? colors.primary
+                  : (containsWatched
+                      ? colors.primary.withValues(alpha: 0.65)
+                      : colors.outlineVariant.withValues(alpha: 0.45)),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                rangeLabel,
+                style: TextStyle(
+                  fontSize: FontSizes.sm,
+                  fontWeight:
+                      selected ? FontWeights.semibold : FontWeights.regular,
+                  letterSpacing: 0,
+                  color: selected ? colors.onPrimary : colors.onSurface,
+                ),
+              ),
+              if (containsWatched) ...[
+                const SizedBox(width: 6),
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: selected ? colors.onPrimary : colors.primary,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: TvFocusSurface(
+        borderRadius: Radii.rFull,
+        scaleOnFocus: false,
+        excludeChildFocus: true,
+        onActivate: selectGroup,
+        child: pill,
+      ),
     );
   }
 
@@ -3548,10 +3840,12 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
               ),
       ),
     );
-    return Material(
+    final isTv = Device.isTv;
+    final pill = Material(
       color: Colors.transparent,
       child: InkWell(
         key: ValueKey<String>('work-detail-line-${line.key}'),
+        canRequestFocus: !isTv,
         borderRadius: BorderRadius.circular(999),
         onTap: () => unawaited(_selectLine(line)),
         child: Container(
@@ -3582,6 +3876,17 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
                   ],
                 ),
         ),
+      ),
+    );
+    if (!isTv) return pill;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: TvFocusSurface(
+        borderRadius: Radii.rFull,
+        scaleOnFocus: false,
+        excludeChildFocus: true,
+        onActivate: () => unawaited(_selectLine(line)),
+        child: pill,
       ),
     );
   }

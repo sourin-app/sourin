@@ -19,6 +19,24 @@ plugins {
 //  notes elsewhere, not here.
 // ---------------------------------------------------------------------------
 
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+}
+def releaseStorePath = System.getenv("ANDROID_KEYSTORE_PATH") ?: keystoreProperties.getProperty("storeFile")
+def releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: keystoreProperties.getProperty("storePassword")
+def releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: keystoreProperties.getProperty("keyAlias")
+def releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: keystoreProperties.getProperty("keyPassword")
+def releaseStoreType = System.getenv("ANDROID_KEYSTORE_TYPE") ?: keystoreProperties.getProperty("storeType") ?: "PKCS12"
+def hasReleaseSigning = [releaseStorePath, releaseStorePassword, releaseKeyAlias, releaseKeyPassword].every {
+    it != null && !it.toString().trim().isEmpty()
+}
+def requireReleaseSigning = (System.getenv("SOURIN_REQUIRE_RELEASE_SIGNING") ?: "").equalsIgnoreCase("true")
+if (requireReleaseSigning && !hasReleaseSigning) {
+    throw new GradleException("SOURIN_REQUIRE_RELEASE_SIGNING=true but release signing credentials are missing.")
+}
+
 android {
     namespace = "app.sourin.sourin_spike"
     compileSdk = flutter.compileSdkVersion
@@ -72,11 +90,24 @@ android {
     //  Do not "helpfully" add the block back; it only breaks the build.
     // -----------------------------------------------------------------------
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile = file(releaseStorePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                storeType = releaseStoreType
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: replace with a real signing config before publishing.
-            // Debug keys are used so `flutter run --release` works.
-            signingConfig = signingConfigs.debug
+            // Use the fixed release keystore when configured (via env or ignored
+            // android/key.properties); fall back to debug signing only for local
+            // unconfigured dev runs.
+            signingConfig = hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
         }
     }
 

@@ -1898,11 +1898,28 @@ jobs:
         env:
           DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
           DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
-        run: >-
-          flutter build apk --release --no-pub $APK_OPTIONS -t lib/shell.dart
-          --dart-define=SOURIN_VERSION=${{ env.SOURIN_VERSION }}
-          --dart-define=DANDANPLAY_APP_ID="$DANDANPLAY_APP_ID"
-          --dart-define=DANDANPLAY_APP_SECRET="$DANDANPLAY_APP_SECRET"
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            KEYSTORE_FILE="$RUNNER_TEMP/sourin-release.jks"
+            trap 'rm -f "$KEYSTORE_FILE"' EXIT
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            chmod 600 "$KEYSTORE_FILE"
+            export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
+            export ANDROID_KEYSTORE_TYPE="PKCS12"
+            export SOURIN_REQUIRE_RELEASE_SIGNING="true"
+          elif [ -n "${SOURIN_VERSION:-}" ]; then
+            echo "::error::发布构建缺少 ANDROID_KEYSTORE_BASE64 等签名 Secrets，拒绝回退 debug 签名"
+            exit 1
+          fi
+          flutter build apk --release --no-pub $APK_OPTIONS -t lib/shell.dart \
+            --dart-define=SOURIN_VERSION="${SOURIN_VERSION}" \
+            --dart-define=DANDANPLAY_APP_ID="$DANDANPLAY_APP_ID" \
+            --dart-define=DANDANPLAY_APP_SECRET="$DANDANPLAY_APP_SECRET"
 
       - name: 核验 APK 的 Android TV 入口（手机入口 + TV 入口都要在）
         shell: bash
@@ -1943,6 +1960,10 @@ jobs:
             grep -E "leanback|launchable-activity" /tmp/badging.txt || true
             if ! grep -q "leanback-launchable-activity:" /tmp/badging.txt; then
               echo "::error::$APK 没有 leanback 启动入口，Android TV 上装不进去"; exit 1
+            fi
+            "$SDK/apksigner" verify --print-certs "$APK" | tee /tmp/certs.txt
+            if [ -n "${SOURIN_VERSION:-}" ] && grep -q "CN=Android Debug" /tmp/certs.txt; then
+              echo "::error::$APK 仍为 Android Debug 签名，发布构建禁止使用 debug 证书"; exit 1
             fi
           done
 

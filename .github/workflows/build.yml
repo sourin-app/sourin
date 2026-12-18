@@ -1782,7 +1782,13 @@ jobs:
           set -euo pipefail
           # ★ 仓库里的 .cargo/config.toml.example 写的是 Windows 路径，
           #   Linux CI 上用环境变量覆盖（Cargo 读 CARGO_TARGET_<三斜线大写>_LINKER）。
-          NDKBIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          NDKLLVM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          NDKBIN="$NDKLLVM/bin"
+          NDKSYSROOT="$NDKLLVM/sysroot"
+          export LIBCLANG_PATH="$NDKLLVM/lib"
+          export CLANG_PATH="$NDKBIN/clang"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android24 --sysroot=$NDKSYSROOT -isystem $NDKSYSROOT/usr/include/aarch64-linux-android -isystem $NDKSYSROOT/usr/include"
+          export BINDGEN_EXTRA_CLANG_ARGS_armv7_linux_androideabi="--target=armv7a-linux-androideabi24 --sysroot=$NDKSYSROOT -isystem $NDKSYSROOT/usr/include/arm-linux-androideabi -isystem $NDKSYSROOT/usr/include"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDKBIN/aarch64-linux-android24-clang"
           export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDKBIN/armv7a-linux-androideabi24-clang"
           export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"

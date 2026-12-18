@@ -45,6 +45,7 @@
 // > 所以条件收紧成：**正在搜 且 目前一个结果都没有**。
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -53,8 +54,10 @@ import 'package:flutter_miuix/miuix.dart' as miuix;
 
 import 'widgets/miuix_controls.dart' as ui;
 
+import '../core/device.dart';
 import '../core/ffi.dart';
 import '../core/provider_display.dart';
+import '../core/ui_prefs.dart';
 import '../core/sourin_api.dart';
 import '../core/source_discovery.dart';
 import '../core/media_badge_formatter.dart';
@@ -65,7 +68,9 @@ import '../core/work_search_cache.dart';
 // 聚合源的 id 与「子站清单」FFI 契约的唯一所有者都在 home_page（不许在这里再写一遍字面量）
 import 'home_page.dart' show kTvboxAggregateId, TvboxAggChannelApi;
 import 'open_detail.dart';
+import 'remote_bridge.dart';
 import 'tokens.dart';
+import 'tv/tv_search_keyboard.dart';
 import 'widgets/fade_in_sliver.dart';
 import 'widgets/poster_card.dart';
 import 'widgets/shelf_tabs.dart';
@@ -379,6 +384,9 @@ class SearchPageState extends State<SearchPage> {
   /// ```
   static const double _kSourceRailWidth = 224;
   static const double _kSourceRailBreakpoint = 720;
+  static const double _kTvControlRailWidth = 360;
+  static const String _kSearchHistoryPrefKey = 'dsh.search.history';
+  static const int _kSearchHistoryLimit = 8;
 
   /*
    * ══════════════════════════════════════════════════════════════════════
@@ -565,7 +573,19 @@ class SearchPageState extends State<SearchPage> {
     if (value == null) WorkSearchCache.clear(removeDisk: false);
   }
 
+  @visibleForTesting
+  static Future<RemoteStatus> Function()? debugTvRemoteStatusLoader;
+
+  // Track last consumed push event by instance identity so lazy-mounted
+  // SearchPage consumes the initial push without replaying across rebuilds.
+  static RemoteSearchPushEvent? _lastConsumedSearchPush;
+
   int _providerEpoch = 0;
+  RemoteStatus? _tvRemoteStatus;
+  bool _tvRemoteLoading = false;
+  List<String> _searchHistory = const <String>[];
+
+  bool get _isTvMode => widget.isTv || Device.isTv;
   int _searchEpoch = 0;
   Set<String>? _enabledProviderIds;
   Map<String, String> _providerNames = const {};
@@ -609,19 +629,130 @@ class SearchPageState extends State<SearchPage> {
   @override
   void initState() {
     super.initState();
+    final pendingPush = RemoteBridgeEvents.searchPush.value;
+    RemoteBridgeEvents.searchPush.addListener(_onRemoteSearchPush);
+    _searchHistory = _loadSearchHistory();
     _providerLoad = _loadProviderCount();
     // ★ 聚合源"按源分组"的组标题（零网络命令；失败只退回子站 id）
     _loadAggChannelNames();
     unawaited(SourceOriginRegistry.refresh());
+    if (_isTvMode) {
+      unawaited(_loadTvRemoteStatus());
+    }
+    if (pendingPush != null && !identical(pendingPush, _lastConsumedSearchPush)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _onRemoteSearchPush());
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SearchPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.isTv &&
+        _isTvMode &&
+        _tvRemoteStatus == null &&
+        !_tvRemoteLoading) {
+      unawaited(_loadTvRemoteStatus());
+    }
   }
 
   @override
   void dispose() {
     // 离开页面时取消 —— 别让搜索在后台白跑
+    RemoteBridgeEvents.searchPush.removeListener(_onRemoteSearchPush);
     _cancelCurrent();
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
+  }
+
+  List<String> _loadSearchHistory() {
+    final raw = UiPrefs.get(_kSearchHistoryPrefKey);
+    if (raw == null || raw.trim().isEmpty) return const <String>[];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const <String>[];
+      return decoded
+          .whereType<String>()
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .take(_kSearchHistoryLimit)
+          .toList(growable: false);
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+
+  void _recordSearchHistory(String keyword) {
+    final kw = keyword.trim();
+    if (kw.isEmpty) return;
+    final next = <String>[
+      kw,
+      for (final item in _searchHistory)
+        if (item != kw) item,
+    ].take(_kSearchHistoryLimit).toList(growable: false);
+    _searchHistory = next;
+    UiPrefs.set(_kSearchHistoryPrefKey, jsonEncode(next));
+  }
+
+  Future<void> _loadTvRemoteStatus() async {
+    if (_tvRemoteLoading) return;
+    if (mounted) {
+      setState(() => _tvRemoteLoading = true);
+    }
+    final loader = debugTvRemoteStatusLoader ?? SourinApi.remoteStatus;
+    RemoteStatus? resolved;
+    try {
+      resolved = await loader();
+    } catch (_) {
+      resolved = null;
+    }
+    if (!mounted) return;
+    setState(() {
+      _tvRemoteStatus = resolved;
+      _tvRemoteLoading = false;
+    });
+  }
+
+  void _setKeywordText(String text) {
+    _controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    _wasEmpty = text.isEmpty;
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _appendTvChar(String ch) {
+    _setKeywordText('${_controller.text}$ch');
+  }
+
+  void _backspaceTvChar() {
+    final text = _controller.text;
+    if (text.isEmpty) return;
+    final runes = text.runes.toList();
+    if (runes.isEmpty) return;
+    runes.removeLast();
+    _setKeywordText(String.fromCharCodes(runes));
+  }
+
+  void _selectTvQuickKeyword(String kw) {
+    final trimmed = kw.trim();
+    if (trimmed.isEmpty) return;
+    _setKeywordText(trimmed);
+    unawaited(_doSearch());
+  }
+
+  void _onRemoteSearchPush() {
+    if (!mounted) return;
+    final event = RemoteBridgeEvents.searchPush.value;
+    if (event == null || identical(event, _lastConsumedSearchPush)) return;
+    final kw = event.keyword.trim();
+    if (kw.isEmpty) return;
+    _lastConsumedSearchPush = event;
+    _setKeywordText(kw);
+    unawaited(_doSearch());
   }
 
   Future<void> _loadProviderCount() async {
@@ -759,6 +890,7 @@ class SearchPageState extends State<SearchPage> {
       _searchCoverPool.clear();
       // ★ 事件的打分基准 —— 必须在清空结果的同时定下来
       _lastKeyword = kw;
+      _recordSearchHistory(kw);
     });
 
     try {
@@ -1195,6 +1327,190 @@ class SearchPageState extends State<SearchPage> {
 
   int get _totalResults => _hits.fold(0, (n, h) => n + h.items.length);
 
+  List<Widget> _buildResultSlivers(
+    BuildContext context, {
+    required List<AggregatedSearchWork> aggregatedWorks,
+    required bool isNarrow,
+    required bool showSourceChips,
+  }) {
+    return [
+      if (showSourceChips && (_hits.length > 1 || _selectedSource != null)) ...[
+        SliverToBoxAdapter(
+          child: _SourceChips(
+            key: const Key('search-source-chips'),
+            selected: _selectedSource,
+            sources: _sourceRailData ?? const [],
+            onSelect: (name) => setState(() => _selectedSource = name),
+          ),
+        ),
+        const SliverToBoxAdapter(child: SizedBox(height: Sp.x2)),
+      ],
+      if (_providerLoading)
+        const SliverToBoxAdapter(
+          child: EmptyState(
+            icon: AppIcons.travel_explore_outlined,
+            title: '正在读取内容源',
+          ),
+        )
+      else if (_providerLoadFailed)
+        SliverToBoxAdapter(
+          child: Column(
+            children: [
+              const EmptyState(
+                icon: AppIcons.travel_explore_outlined,
+                title: '内容源读取失败',
+                hint: '请重新读取后再试',
+                padding: EdgeInsets.symmetric(vertical: Sp.x6),
+              ),
+              ui.TextButton(
+                onPressed: providersChanged,
+                child: const Text('重新读取内容源'),
+              ),
+            ],
+          ),
+        )
+      else if (_totalProviders == 0)
+        SliverToBoxAdapter(
+          child: EmptyState(
+            icon: AppIcons.travel_explore_outlined,
+            title: _enabledSourceCount == 0
+                ? '尚未启用内容源'
+                : '已启用的内容源暂不支持搜索',
+            hint: _enabledSourceCount == 0
+                ? '在设置中启用或导入支持搜索的内容源'
+                : '可在设置中启用其他支持搜索的内容源',
+          ),
+        )
+      else if (_searching && _hits.isEmpty)
+        const SliverToBoxAdapter(child: _SearchSkeleton())
+      else if (_searched)
+        FadeInSliver(
+          sliver: SliverMainAxisGroup(
+            slivers: [
+              if (_totalResults == 0 && !_searching)
+                const SliverToBoxAdapter(child: _NoResult())
+              else if (_totalResults > 0) ...[
+                SliverToBoxAdapter(
+                  child: _SearchResultSummaryBar(
+                    sourceCount: _hits.length,
+                    workCount: aggregatedWorks.length,
+                    totalResults: _totalResults,
+                    selectedGroup: _selectedSource != null ||
+                            (isNarrow && _hits.length == 1)
+                        ? _visibleHits.firstOrNull
+                        : null,
+                    showViewMode: _selectedSource == null,
+                    viewMode: _viewMode,
+                    onViewModeChanged: (mode) {
+                      if (_viewMode != mode) {
+                        setState(() => _viewMode = mode);
+                      }
+                    },
+                    cachedAt: _cachedAt,
+                    onRefresh: _searching ? null : _refreshSearch,
+                  ),
+                ),
+                if (_isAggregatedWorkView)
+                  _buildAggregatedWorkSliver(
+                    context,
+                    aggregatedWorks,
+                  )
+                else
+                  for (final h in _visibleHits)
+                    ..._buildSourceGroupSlivers(
+                      context,
+                      h,
+                      showHeader: _selectedSource == null,
+                    ),
+              ],
+              if (_searching)
+                SliverToBoxAdapter(
+                  child: _SearchProgress(
+                    settled: _settled,
+                    total: _totalProviders,
+                  ),
+                ),
+            ],
+          ),
+        )
+      else
+        const SliverToBoxAdapter(child: _IdleHint()),
+
+      if (_searched && _skipped.isNotEmpty)
+        SliverToBoxAdapter(child: _SkippedList(skipped: _skipped)),
+
+      // 底部让位（悬浮底栏盖在所有路由之上，额外留白防遮挡卡片标题）
+      SliverToBoxAdapter(
+        child: SizedBox(height: Sp.bottomBarInset + Sp.x6),
+      ),
+    ];
+  }
+
+  Widget _buildTvLayout(
+    BuildContext context, {
+    required List<AggregatedSearchWork> aggregatedWorks,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    final canSearch =
+        !_providerLoading && !_providerLoadFailed && _totalProviders > 0;
+    return Padding(
+      padding: Layout.sideInsetOf(context),
+      child: LayoutBuilder(
+        builder: (context, cons) {
+          final railWidth = cons.maxWidth >= 900
+              ? _kTvControlRailWidth
+              : math.max(300.0, math.min(_kTvControlRailWidth, cons.maxWidth * 0.44));
+          return Row(
+            key: const ValueKey<String>('tv-search-two-column'),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                width: railWidth,
+                child: TvSearchKeyboard(
+                  keyword: _controller.text,
+                  searching: _searching,
+                  canSearch: canSearch,
+                  onAppendChar: _appendTvChar,
+                  onBackspace: _backspaceTvChar,
+                  onClear: _clear,
+                  onSubmit: _doSearch,
+                  onSelectKeyword: _selectTvQuickKeyword,
+                  historyKeywords: _searchHistory,
+                  remoteStatus: _tvRemoteStatus,
+                  remoteLoading: _tvRemoteLoading,
+                  onRefreshRemote: () => unawaited(_loadTvRemoteStatus()),
+                ),
+              ),
+              VerticalDivider(
+                width: 1,
+                thickness: 1,
+                color: colors.outlineVariant.withValues(alpha: 0.35),
+              ),
+              Expanded(
+                child: FocusTraversalGroup(
+                  policy: ReadingOrderTraversalPolicy(),
+                  child: CustomScrollView(
+                    key: const ValueKey<String>('search-results-scroll'),
+                    clipBehavior: Clip.antiAlias,
+                    slivers: [
+                      const SliverToBoxAdapter(child: SizedBox(height: Sp.x4)),
+                      ..._buildResultSlivers(
+                        context,
+                        aggregatedWorks: aggregatedWorks,
+                        isNarrow: true,
+                        showSourceChips: true,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -1206,6 +1522,10 @@ class SearchPageState extends State<SearchPage> {
             coverPool: _searchCoverPool,
           )
         : const <AggregatedSearchWork>[];
+
+    if (_isTvMode) {
+      return _buildTvLayout(context, aggregatedWorks: aggregatedWorks);
+    }
 
     return Padding(
       padding: Layout.sideInsetOf(context),
@@ -1336,114 +1656,11 @@ class SearchPageState extends State<SearchPage> {
 
                   const SliverToBoxAdapter(child: SizedBox(height: Sp.x3)),
 
-                  if (isNarrow && (_hits.length > 1 || _selectedSource != null)) ...[
-                    SliverToBoxAdapter(
-                      child: _SourceChips(
-                        key: const Key('search-source-chips'),
-                        selected: _selectedSource,
-                        sources: _sourceRailData ?? const [],
-                        onSelect: (name) => setState(() => _selectedSource = name),
-                      ),
-                    ),
-                    const SliverToBoxAdapter(child: SizedBox(height: Sp.x2)),
-                  ],
-                  if (_providerLoading)
-                    const SliverToBoxAdapter(
-                      child: EmptyState(
-                        icon: AppIcons.travel_explore_outlined,
-                        title: '正在读取内容源',
-                      ),
-                    )
-                  else if (_providerLoadFailed)
-                    SliverToBoxAdapter(
-                      child: Column(
-                        children: [
-                          const EmptyState(
-                            icon: AppIcons.travel_explore_outlined,
-                            title: '内容源读取失败',
-                            hint: '请重新读取后再试',
-                            padding: EdgeInsets.symmetric(vertical: Sp.x6),
-                          ),
-                          ui.TextButton(
-                            onPressed: providersChanged,
-                            child: const Text('重新读取内容源'),
-                          ),
-                        ],
-                      ),
-                    )
-                  else if (_totalProviders == 0)
-                    SliverToBoxAdapter(
-                      child: EmptyState(
-                        icon: AppIcons.travel_explore_outlined,
-                        title: _enabledSourceCount == 0
-                            ? '尚未启用内容源'
-                            : '已启用的内容源暂不支持搜索',
-                        hint: _enabledSourceCount == 0
-                            ? '在设置中启用或导入支持搜索的内容源'
-                            : '可在设置中启用其他支持搜索的内容源',
-                      ),
-                    )
-                  else if (_searching && _hits.isEmpty)
-                    const SliverToBoxAdapter(child: _SearchSkeleton())
-                  else if (_searched)
-                    FadeInSliver(
-                      sliver: SliverMainAxisGroup(
-                        slivers: [
-                          if (_totalResults == 0 && !_searching)
-                            const SliverToBoxAdapter(child: _NoResult())
-                          else if (_totalResults > 0) ...[
-                            SliverToBoxAdapter(
-                              child: _SearchResultSummaryBar(
-                                sourceCount: _hits.length,
-                                workCount: aggregatedWorks.length,
-                                totalResults: _totalResults,
-                                selectedGroup: _selectedSource != null ||
-                                        (isNarrow && _hits.length == 1)
-                                    ? _visibleHits.firstOrNull
-                                    : null,
-                                showViewMode: _selectedSource == null,
-                                viewMode: _viewMode,
-                                onViewModeChanged: (mode) {
-                                  if (_viewMode != mode) {
-                                    setState(() => _viewMode = mode);
-                                  }
-                                },
-                                cachedAt: _cachedAt,
-                                onRefresh: _searching ? null : _refreshSearch,
-                              ),
-                            ),
-                            if (_isAggregatedWorkView)
-                              _buildAggregatedWorkSliver(
-                                context,
-                                aggregatedWorks,
-                              )
-                            else
-                              for (final h in _visibleHits)
-                                ..._buildSourceGroupSlivers(
-                                  context,
-                                  h,
-                                  showHeader: _selectedSource == null,
-                                ),
-                          ],
-                          if (_searching)
-                            SliverToBoxAdapter(
-                              child: _SearchProgress(
-                                settled: _settled,
-                                total: _totalProviders,
-                              ),
-                            ),
-                        ],
-                      ),
-                    )
-                  else
-                    const SliverToBoxAdapter(child: _IdleHint()),
-
-                  if (_searched && _skipped.isNotEmpty)
-                    SliverToBoxAdapter(child: _SkippedList(skipped: _skipped)),
-
-                  // 底部让位（悬浮底栏盖在所有路由之上，额外留白防遮挡卡片标题）
-                  SliverToBoxAdapter(
-                    child: SizedBox(height: Sp.bottomBarInset + Sp.x6),
+                  ..._buildResultSlivers(
+                    context,
+                    aggregatedWorks: aggregatedWorks,
+                    isNarrow: isNarrow,
+                    showSourceChips: isNarrow,
                   ),
                 ],
               );

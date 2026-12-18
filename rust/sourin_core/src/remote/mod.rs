@@ -40,6 +40,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+pub mod discovery;
 pub mod server;
 
 /// 遥控服务默认端口
@@ -249,6 +250,21 @@ pub enum RemoteCommand {
     SkipClear,
     /// 开关「自动跳过」
     SkipToggleAuto { on: bool },
+
+    /// 手机推送 TVBox 聚合源链接给 TV 端导入
+    ImportTvbox {
+        url: String,
+        #[serde(default)]
+        name: String,
+    },
+    /// 手机推送直播 M3U 链接给 TV 端导入
+    ImportLive {
+        url: String,
+        #[serde(default)]
+        name: String,
+    },
+    /// 手机将搜索词直接推送给 TV 端搜索页展示结果
+    PushSearch { keyword: String },
 }
 
 /// 片头 / 片尾（遥控命令与状态回传共用）
@@ -426,6 +442,18 @@ pub struct RemoteState {
     /// 手机端按下标发 `set_quality`，由客户端自己取自己那份真值。
     #[serde(default)]
     pub qualities: Vec<String>,
+
+    /// 当前设备唯一标识（多设备共存场景下供手机端隔离 PIN 与识别设备）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+
+    /// 当前设备展示名称（如「客厅电视」「Mac」）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+
+    /// 当前设备类型（`tv` / `desktop` / `mobile`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_type: Option<String>,
 }
 
 /// 倍速的缺省值 —— 缺省即正常速度
@@ -449,11 +477,25 @@ pub enum RemoteQuery {
 // ─────────────────────────── 共享状态 ───────────────────────────
 
 /// 遥控服务的共享状态
+/// 设备公开身份信息（不含 PIN 或凭据）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeviceInfo {
+    pub device_id: String,
+    pub device_name: String,
+    pub device_type: String,
+}
+
 pub struct RemoteHub {
     /// 是否已开启
     running: AtomicBool,
     /// 实际监听端口
     port: AtomicU16,
+    /// 当前设备唯一标识（用于局域网多设备区分与手机端 PIN 隔离）
+    device_id: Mutex<String>,
+    /// 当前设备展示名称
+    device_name: Mutex<String>,
+    /// 当前设备类型（tv / desktop / mobile）
+    device_type: Mutex<String>,
     /// ★ 随机配对码（每次启动重新生成）
     ///
     /// 保留它的理由：默认就该是随机的 —— 用户什么都不用配，
@@ -483,6 +525,8 @@ pub struct RemoteHub {
     search: Mutex<Option<SearchPayload>>,
     /// 首页分区（同上）
     home: Mutex<Option<HomePayload>>,
+    /// 手机端推送源导入的最新状态（供手机轮询反馈）
+    import_status: Mutex<ImportStatusPayload>,
     /// ★★ 关闭信号（真正让 `serve` 退出并释放监听套接字）
     ///
     /// # 为什么必须有它（实测复现的真 bug）
@@ -578,6 +622,32 @@ pub struct RemoteItem {
     pub subtitle: Option<String>,
 }
 
+/// 推送源导入状态枚举
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportStatusState {
+    #[default]
+    Idle,
+    Queued,
+    Done,
+    Error,
+}
+
+/// 手机端推送源导入的状态载荷
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportStatusPayload {
+    #[serde(default)]
+    pub status: ImportStatusState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
 impl Default for RemoteHub {
     fn default() -> Self {
         Self::new()
@@ -587,15 +657,21 @@ impl Default for RemoteHub {
 impl RemoteHub {
     pub fn new() -> Self {
         let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
+        let default_type = default_device_type().to_string();
+        let default_name = default_device_name(&default_type);
         Self {
             running: AtomicBool::new(false),
             port: AtomicU16::new(DEFAULT_PORT),
+            device_id: Mutex::new(generate_device_id()),
+            device_name: Mutex::new(default_name),
+            device_type: Mutex::new(default_type),
             pin: Mutex::new(generate_pin()),
             fixed_pin: Mutex::new(None),
             state: Mutex::new(RemoteState::default()),
             queue: Mutex::new(VecDeque::new()),
             search: Mutex::new(None),
             home: Mutex::new(None),
+            import_status: Mutex::new(ImportStatusPayload::default()),
             shutdown,
             shutdown_rx: Mutex::new(shutdown_rx),
             autostart: Mutex::new(None),
@@ -754,15 +830,76 @@ impl RemoteHub {
         false
     }
 
-    /// 播放器上报状态（前端定期调）
+    pub fn device_id(&self) -> String {
+        self.device_id
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn device_name(&self) -> String {
+        self.device_name
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn device_type(&self) -> String {
+        self.device_type
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| default_device_type().to_string())
+    }
+
+    pub fn device_info(&self) -> DeviceInfo {
+        DeviceInfo {
+            device_id: self.device_id(),
+            device_name: self.device_name(),
+            device_type: self.device_type(),
+        }
+    }
+
+    /// 更新设备名称与类型（空字符串或非法类型安全忽略，避免覆盖为空值）
+    pub fn set_device_info(&self, name: Option<String>, device_type: Option<String>) {
+        if let Some(raw_type) = device_type {
+            if let Some(norm) = normalize_device_type(&raw_type) {
+                if let Ok(mut g) = self.device_type.lock() {
+                    *g = norm.to_string();
+                }
+            }
+        }
+        if let Some(raw_name) = name {
+            let trimmed = raw_name.trim();
+            if !trimmed.is_empty() {
+                let capped: String = trimmed.chars().take(48).collect();
+                if let Ok(mut g) = self.device_name.lock() {
+                    *g = capped;
+                }
+            }
+        }
+    }
+
+    /// 播放器上报状态（前端定期调）；若附带有效设备名或设备类型，同步刷新 hub 身份
     pub fn update_state(&self, s: RemoteState) {
+        if s.device_name.is_some() || s.device_type.is_some() {
+            self.set_device_info(s.device_name.clone(), s.device_type.clone());
+        }
         if let Ok(mut g) = self.state.lock() {
             *g = s;
         }
     }
 
     pub fn state(&self) -> RemoteState {
-        self.state.lock().map(|s| s.clone()).unwrap_or_default()
+        let mut s = self.state.lock().map(|s| s.clone()).unwrap_or_default();
+        let info = self.device_info();
+        s.device_id = Some(info.device_id);
+        if s.device_name.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            s.device_name = Some(info.device_name);
+        }
+        if s.device_type.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            s.device_type = Some(info.device_type);
+        }
+        s
     }
 
     /// 手机端发来命令 → 入队
@@ -804,6 +941,21 @@ impl RemoteHub {
     pub fn home(&self) -> Option<HomePayload> {
         self.home.lock().ok().and_then(|g| g.clone())
     }
+
+    /// 更新推送源导入状态
+    pub fn set_import_status(&self, p: ImportStatusPayload) {
+        if let Ok(mut g) = self.import_status.lock() {
+            *g = p;
+        }
+    }
+
+    /// 读取推送源导入状态
+    pub fn import_status(&self) -> ImportStatusPayload {
+        self.import_status
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// 常量时间比较（避免按时序猜码）
@@ -833,6 +985,75 @@ pub fn validate_fixed_pin(raw: &str) -> Result<String, String> {
         return Err(format!("配对码需要 4~8 位数字，当前 {} 位", s.len()));
     }
     Ok(s)
+}
+
+fn default_device_type() -> &'static str {
+    #[cfg(target_os = "android")]
+    {
+        "android"
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        "desktop"
+    }
+}
+
+fn normalize_device_type(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "tv" | "android_tv" => Some("tv"),
+        "desktop" | "pc" | "macos" | "windows" | "linux" => Some("desktop"),
+        "mobile" | "phone" | "tablet" | "touch" | "touchonly" => Some("mobile"),
+        "android" => Some("android"),
+        _ => None,
+    }
+}
+
+fn default_device_name(device_type: &str) -> String {
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(h) = host {
+        return h.chars().take(48).collect();
+    }
+    match device_type {
+        "tv" => "Sourin TV".into(),
+        "mobile" => "Sourin 移动设备".into(),
+        "android" => "Sourin Android".into(),
+        _ => {
+            #[cfg(target_os = "macos")]
+            {
+                "Sourin Mac".into()
+            }
+            #[cfg(target_os = "windows")]
+            {
+                "Sourin Windows".into()
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            {
+                "Sourin 桌面端".into()
+            }
+        }
+    }
+}
+
+fn generate_device_id() -> String {
+    use std::sync::atomic::AtomicU64;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id() as u64;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mix = nanos
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(pid.wrapping_mul(1442695040888963407))
+        .wrapping_add(seq.wrapping_mul(2685821657736338717));
+    format!("dev-{:012x}", mix & 0xffff_ffff_ffff)
 }
 
 /// 生成 6 位数字配对码
@@ -1948,5 +2169,66 @@ en1: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
                 id: "hunan".into()
             }
         );
+    }
+
+    /// 新增的 TV 辅助命令（导入聚合源 / 导入直播源 / 推送搜索词）扁平 JSON 往返测试
+    #[test]
+    fn tv_assist_commands_roundtrip() {
+        let tvbox: RemoteCommand = serde_json::from_str(
+            r#"{"kind":"import_tvbox","url":"https://example.com/tv.json","name":"客厅聚合"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            tvbox,
+            RemoteCommand::ImportTvbox {
+                url: "https://example.com/tv.json".into(),
+                name: "客厅聚合".into(),
+            }
+        );
+        let tvbox_default: RemoteCommand =
+            serde_json::from_str(r#"{"kind":"import_tvbox","url":"https://example.com/tv.json"}"#)
+                .unwrap();
+        assert_eq!(
+            tvbox_default,
+            RemoteCommand::ImportTvbox {
+                url: "https://example.com/tv.json".into(),
+                name: String::new(),
+            }
+        );
+
+        let live: RemoteCommand = serde_json::from_str(
+            r#"{"kind":"import_live","url":"http://example.com/live.m3u"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            live,
+            RemoteCommand::ImportLive {
+                url: "http://example.com/live.m3u".into(),
+                name: String::new(),
+            }
+        );
+
+        let push: RemoteCommand =
+            serde_json::from_str(r#"{"kind":"push_search","keyword":"庆余年"}"#).unwrap();
+        assert_eq!(
+            push,
+            RemoteCommand::PushSearch {
+                keyword: "庆余年".into(),
+            }
+        );
+        let push_json = serde_json::to_value(&push).unwrap();
+        assert_eq!(push_json["kind"], "push_search");
+        assert_eq!(push_json["keyword"], "庆余年");
+
+        let hub = RemoteHub::new();
+        assert_eq!(hub.import_status().status, ImportStatusState::Idle);
+        hub.set_import_status(ImportStatusPayload {
+            status: ImportStatusState::Done,
+            kind: Some("tvbox".into()),
+            url: Some("https://example.com/tv.json".into()),
+            name: Some("客厅聚合".into()),
+            message: Some("导入完成".into()),
+        });
+        assert_eq!(hub.import_status().status, ImportStatusState::Done);
     }
 }

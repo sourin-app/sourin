@@ -3302,6 +3302,9 @@ class RemoteStatus {
     this.reachable = false,
     this.qrSvg = '',
     this.stopped,
+    this.deviceId = '',
+    this.deviceName = '',
+    this.deviceType = '',
   });
 
   final bool running;
@@ -3329,6 +3332,15 @@ class RemoteStatus {
   /// `remote_stop` 专有：是否**真的**停了（超时可能没停干净）
   final bool? stopped;
 
+  /// 当前设备唯一标识（同局域网多设备区分）
+  final String deviceId;
+
+  /// 当前设备展示名称
+  final String deviceName;
+
+  /// 当前设备类型（`tv` / `desktop` / `mobile`）
+  final String deviceType;
+
   factory RemoteStatus.fromJson(Map<String, dynamic> j) => RemoteStatus(
         running: j['running'] as bool? ?? false,
         url: j['url'] as String? ?? '',
@@ -3339,6 +3351,9 @@ class RemoteStatus {
         reachable: j['reachable'] as bool? ?? false,
         qrSvg: j['qrSvg'] as String? ?? '',
         stopped: j['stopped'] as bool?,
+        deviceId: (j['deviceId'] ?? j['device_id']) as String? ?? '',
+        deviceName: (j['deviceName'] ?? j['device_name']) as String? ?? '',
+        deviceType: (j['deviceType'] ?? j['device_type']) as String? ?? '',
       );
 }
 
@@ -3392,6 +3407,8 @@ class RemoteState {
     this.danmaku = false,
     this.fullscreen = false,
     this.qualities = const [],
+    this.deviceName,
+    this.deviceType,
   });
 
   final bool playing;
@@ -3456,6 +3473,12 @@ class RemoteState {
   /// 可选的清晰度 / 线路候选（只给显示名，地址不下发 —— 常带一次性签名）
   final List<String> qualities;
 
+  /// 可选设备展示名（非空时随状态上报同步给遥控服务）
+  final String? deviceName;
+
+  /// 可选设备类型（`tv` / `desktop` / `mobile`）
+  final String? deviceType;
+
   /// 转成 `remote_report_state` 要的 Map
   ///
   /// ⚠️ **片头片尾字段必须全给**（哪怕是 null）——
@@ -3488,6 +3511,10 @@ class RemoteState {
         'danmaku': danmaku,
         'fullscreen': fullscreen,
         'qualities': qualities,
+        if (deviceName != null && deviceName!.trim().isNotEmpty)
+          'device_name': deviceName!.trim(),
+        if (deviceType != null && deviceType!.trim().isNotEmpty)
+          'device_type': deviceType!.trim(),
       };
 
   /// 「没有播放器」时上报的状态
@@ -3530,6 +3557,27 @@ class RemoteCommand {
   String? get title => args['title']?.toString();
   String? get code => args['code']?.toString();
   String? get edge => args['edge']?.toString();
+
+  /// 导入源命令（`import_tvbox` / `import_live`）的目标链接
+  String? get importUrl {
+    if (kind != 'import_tvbox' && kind != 'import_live') return null;
+    final raw = args['url']?.toString().trim();
+    return (raw == null || raw.isEmpty) ? null : raw;
+  }
+
+  /// 导入源命令（`import_tvbox` / `import_live`）的可选名称
+  String? get importName {
+    if (kind != 'import_tvbox' && kind != 'import_live') return null;
+    final raw = args['name']?.toString().trim();
+    return (raw == null || raw.isEmpty) ? null : raw;
+  }
+
+  /// 手机推送到电视搜索页的关键词（`push_search`）
+  String? get pushSearchKeyword {
+    if (kind != 'push_search') return null;
+    final raw = keyword?.trim();
+    return (raw == null || raw.isEmpty) ? null : raw;
+  }
 
   /// ⚠️ 这两个**不能**写成 `get`（Dart 的 getter 不接受参数 —— 编译报
   ///    `Getters must be declared without a parameter list`，我第一版踩了）。

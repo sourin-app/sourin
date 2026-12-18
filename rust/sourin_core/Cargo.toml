@@ -183,6 +183,8 @@ chrono = { version = "0.4", features = ["serde"] }
 
 # 局域网遥控要生成二维码（手机扫码直连，不用手输内网 IP）
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+# 局域网多设备 UDP 发现需要 SO_REUSEADDR（已由 tokio/hyper 传递引入，不新增编译单元）
+socket2 = "0.6"
 
 # ★ JS 插件引擎
 #

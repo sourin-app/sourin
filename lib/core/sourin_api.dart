@@ -3730,6 +3730,30 @@ class SourinApi {
   static Future<void> remoteSetHome(Map<String, dynamic> payload) =>
       SourinCore.callAsync('remote_set_home', {'payload': payload});
 
+  /// 更新本机局域网遥控设备名称与设备类型（`tv` / `desktop` / `mobile`）
+  static Future<RemoteStatus> remoteSetDeviceInfo({
+    String? deviceName,
+    String? deviceType,
+  }) async {
+    final r = await SourinCore.callAsync('remote_set_device_info', {
+      if (deviceName != null && deviceName.trim().isNotEmpty)
+        'deviceName': deviceName.trim(),
+      if (deviceType != null && deviceType.trim().isNotEmpty)
+        'deviceType': deviceType.trim(),
+    });
+    return RemoteStatus.fromJson(jmap(r));
+  }
+
+  /// 探测同局域网在线的 Sourin 设备列表（只读，不含 PIN）
+  static Future<List<RemoteLanPeer>> remoteDiscoverPeers({
+    int timeoutMs = 600,
+  }) async {
+    final r = await SourinCore.callAsync('remote_discover_peers', {
+      'timeoutMs': timeoutMs,
+    });
+    return jlist<RemoteLanPeer>(r, RemoteLanPeer.fromJson);
+  }
+
   // ═══════════════════════════════════════════════════════════════════
   //  Provider 导入 / 编辑（任务 R 追加）
   // ═══════════════════════════════════════════════════════════════════
@@ -7756,4 +7780,35 @@ String formatSwitchFailureContext({
     if (ep.isNotEmpty) ep,
     if (flag.isNotEmpty) flag,
   ].join(' · ');
+}
+
+/// 同局域网在线的 Sourin 设备信息（只读，不含配对码）
+class RemoteLanPeer {
+  const RemoteLanPeer({
+    required this.deviceId,
+    required this.deviceName,
+    required this.deviceType,
+    required this.ip,
+    required this.port,
+    required this.url,
+    this.isSelf = false,
+  });
+
+  final String deviceId;
+  final String deviceName;
+  final String deviceType;
+  final String ip;
+  final int port;
+  final String url;
+  final bool isSelf;
+
+  factory RemoteLanPeer.fromJson(Map<String, dynamic> j) => RemoteLanPeer(
+    deviceId: (j['device_id'] ?? j['deviceId']) as String? ?? '',
+    deviceName: (j['device_name'] ?? j['deviceName']) as String? ?? '',
+    deviceType: (j['device_type'] ?? j['deviceType']) as String? ?? '',
+    ip: j['ip'] as String? ?? '',
+    port: (j['port'] as num?)?.toInt() ?? 8642,
+    url: j['url'] as String? ?? '',
+    isSelf: (j['is_self'] ?? j['isSelf']) == true,
+  );
 }

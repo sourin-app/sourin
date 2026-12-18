@@ -84,7 +84,28 @@ header.topbar {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   color: var(--text); font-weight: 500;
 }
-.topbar-btn { min-height: 36px; padding: 0 10px; font-size: 13px; }
+.topbar-btn { min-height: 36px; padding: 0 10px; font-size: 13px; flex: none; }
+.device-chip {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.device-badge {
+  display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600;
+  background: var(--accent-bg); color: var(--accent); flex: none;
+}
+.device-name {
+  font-size: 13px; font-weight: 600; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.peer-list { display: flex; flex-direction: column; gap: 8px; max-height: 55vh; overflow-y: auto; }
+.peer-item {
+  width: 100%; justify-content: space-between; text-align: left; padding: 10px 12px;
+  background: var(--raised); border: 1px solid var(--border); border-radius: var(--r);
+}
+.peer-item.current { border-color: var(--accent); background: var(--accent-bg); }
+.peer-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.peer-title { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; }
+.peer-addr { font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
 .banner {
   background: var(--danger-bg); color: var(--danger); border-bottom: 1px solid var(--danger);
@@ -173,7 +194,11 @@ input[type="range"] {
 .skip-fine { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .skip-fine button { min-height: 38px; font-size: 13px; }
 
-.search-bar { display: flex; gap: 8px; }
+.search-bar { display: flex; gap: 8px; flex-wrap: wrap; }
+.search-bar .input { flex: 1 1 180px; }
+.form-stack { display: flex; flex-direction: column; gap: 8px; }
+.seg-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.seg-row button { min-height: 38px; font-size: 13px; }
 .input {
   flex: 1; min-width: 0; min-height: var(--tap); padding: 0 12px;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--r);
@@ -260,9 +285,14 @@ nav.tabbar {
   <header class="topbar">
     <div class="status-pill" id="topStatusBtn" role="button" tabindex="0">
       <span class="dot" id="connDot"></span>
-      <span id="connText">连接中</span>
+      <span class="device-chip" id="deviceChip">
+        <span class="device-badge hide" id="deviceTypeBadge"></span>
+        <span class="device-name" id="deviceNameText">连接中</span>
+      </span>
+      <span id="connText" class="hide">连接中</span>
       <span class="mini-now" id="miniNow"></span>
     </div>
+    <button class="topbar-btn" id="btnSwitchDevice" type="button">切换设备</button>
     <button class="topbar-btn" id="btnPair" type="button">配对</button>
   </header>
 
@@ -414,13 +444,29 @@ nav.tabbar {
       <form class="search-bar" id="searchForm">
         <input class="input" id="searchInput" type="search" placeholder="输入片名、演员或关键词" autocomplete="off">
         <button class="primary" id="btnSearch" type="submit">搜索</button>
+        <button id="btnPushTvSearch" type="button">投送到电视搜索</button>
       </form>
       <div class="status-line" id="searchStatus"></div>
       <div class="media-list" id="searchList"></div>
     </section>
 
-    <!-- Tab 4: 源排序 -->
+    <!-- Tab 4: 源管理与排序 -->
     <section class="pane" id="pane-providers">
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">推送源到电视</span>
+          <span class="card-title" id="importStatus"></span>
+        </div>
+        <form class="form-stack" id="importSourceForm">
+          <div class="seg-row" role="radiogroup" aria-label="源类型">
+            <button type="button" class="active" data-import-kind="tvbox">点播聚合源</button>
+            <button type="button" data-import-kind="live">直播 M3U</button>
+          </div>
+          <input class="input" id="importNameInput" type="text" placeholder="源名称（可选）" autocomplete="off">
+          <input class="input" id="importUrlInput" type="url" inputmode="url" placeholder="粘贴 http:// 或 https:// 订阅链接" autocomplete="off">
+          <button class="primary" id="btnPushImport" type="submit">推送到电视导入</button>
+        </form>
+      </div>
       <div class="status-line">
         <span>调整顺序后同步至客户端</span>
         <span id="provStatus"></span>
@@ -463,17 +509,103 @@ nav.tabbar {
   </div>
 </div>
 
+<div class="modal" id="peersModal" role="dialog" aria-modal="true" aria-labelledby="peersTitle">
+  <div class="modal-card">
+    <div class="card-head" style="margin-bottom:0;">
+      <h2 class="modal-title" id="peersTitle">局域网设备</h2>
+      <button type="button" class="topbar-btn" id="btnPeersRefresh">刷新</button>
+    </div>
+    <p class="modal-desc" id="peersHint">选择同局域网内已开启遥控的 Sourin 设备，点击直接跳转控制。</p>
+    <div class="peer-list" id="peersList"></div>
+    <button type="button" id="btnPeersClose">关闭</button>
+  </div>
+</div>
+
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
-  const PIN_KEY = 'sourin_remote_pin';
+  const LEGACY_PIN_KEY = 'sourin_remote_pin';
   const SPEEDS = [0.75, 1.0, 1.25, 1.5, 2.0];
   const ORD_WAIT_MS = 4500;
 
-  let pin = localStorage.getItem(PIN_KEY) || '';
+  let deviceInfo = { device_id: '', device_name: '', device_type: '', lan_ip: '', port: 0 };
+  let pin = '';
   let state = null;
+
+  function pinStorageKey() {
+    if (deviceInfo.device_id) {
+      return `sourin_remote_pin:${deviceInfo.device_id}`;
+    }
+    return `sourin_remote_pin:origin:${location.host || 'default'}`;
+  }
+
+  function loadDevicePin() {
+    const key = pinStorageKey();
+    const scoped = localStorage.getItem(key);
+    if (scoped) return scoped;
+    // 向下兼容旧键：仅在当前设备尚无专属键时迁移，避免不同设备间错发 PIN
+    const legacy = localStorage.getItem(LEGACY_PIN_KEY);
+    if (legacy && deviceInfo.device_id) {
+      localStorage.setItem(key, legacy);
+      localStorage.removeItem(LEGACY_PIN_KEY);
+      return legacy;
+    }
+    return legacy || '';
+  }
+
+  function saveDevicePin(value) {
+    pin = value || '';
+    const key = pinStorageKey();
+    if (pin) {
+      localStorage.setItem(key, pin);
+      if (deviceInfo.device_id) localStorage.removeItem(LEGACY_PIN_KEY);
+    } else {
+      localStorage.removeItem(key);
+    }
+  }
+
+  function formatDeviceTypeLabel(type) {
+    const t = String(type || '').toLowerCase();
+    if (t === 'tv') return 'TV';
+    if (t === 'desktop') return '电脑';
+    if (t === 'mobile' || t === 'android') return '移动';
+    return '';
+  }
+
+  function applyDeviceIdentity(info) {
+    if (!info || typeof info !== 'object') return;
+    const prevId = deviceInfo.device_id;
+    if (info.device_id) deviceInfo.device_id = String(info.device_id);
+    if (info.device_name) deviceInfo.device_name = String(info.device_name);
+    if (info.device_type) deviceInfo.device_type = String(info.device_type);
+    if (info.lan_ip) deviceInfo.lan_ip = String(info.lan_ip);
+    if (info.port) deviceInfo.port = Number(info.port) || 0;
+
+    if (deviceInfo.device_id && deviceInfo.device_id !== prevId) {
+      pin = loadDevicePin();
+      updatePairButton();
+    }
+
+    const typeLabel = formatDeviceTypeLabel(deviceInfo.device_type);
+    const nameLabel = deviceInfo.device_name || (deviceInfo.lan_ip && deviceInfo.port ? `${deviceInfo.lan_ip}:${deviceInfo.port}` : 'Sourin');
+    const addr = deviceInfo.lan_ip && deviceInfo.port ? `${deviceInfo.lan_ip}:${deviceInfo.port}` : '';
+
+    const badge = $('deviceTypeBadge');
+    if (typeLabel) {
+      badge.textContent = typeLabel;
+      badge.classList.remove('hide');
+    } else {
+      badge.classList.add('hide');
+    }
+    $('deviceNameText').textContent = nameLabel;
+    $('topStatusBtn').title = addr ? `${typeLabel ? typeLabel + ' · ' : ''}${nameLabel} (${addr})` : nameLabel;
+
+    const head = typeLabel ? `${typeLabel} · ${nameLabel}` : nameLabel;
+    document.title = addr ? `${head} (${addr}) - Sourin 遥控` : `${head} - Sourin 遥控`;
+    $('pinTitle').textContent = `输入配对码 · ${head}`;
+  }
   let activeTab = 'remote';
   let stateTimer = null;
   let draggingProg = false;
@@ -482,6 +614,8 @@ nav.tabbar {
   let homeLoaded = false;
   let homePollId = 0;
   let searchPollId = 0;
+  let importPollId = 0;
+  let importKind = 'tvbox';
   let toastTimer = null;
   let ordPending = null;
 
@@ -526,8 +660,7 @@ nav.tabbar {
   }
 
   function handleUnauthorized(msg) {
-    pin = '';
-    localStorage.removeItem(PIN_KEY);
+    saveDevicePin('');
     updatePairButton();
     openPinModal(msg || '配对码已失效，请重新输入');
   }
@@ -578,7 +711,9 @@ nav.tabbar {
       toast(err);
       return { ok: false, status: res.status, error: err };
     }
-    return { ok: true, status: res.status };
+    let data = null;
+    try { data = await res.json(); } catch (_) {}
+    return { ok: true, status: res.status, data };
   }
 
   async function sendCmd(cmd, okMsg) {
@@ -629,6 +764,7 @@ nav.tabbar {
       }
       const s = await res.json();
       state = s;
+      applyDeviceIdentity(s);
       setConn('ok', pin ? '已连接' : '未配对');
       renderState(s);
       nextMs = s.playing ? 700 : 1400;
@@ -1089,10 +1225,92 @@ nav.tabbar {
   $('topStatusBtn').onclick = () => switchTab('remote');
   $('btnRetryConn').onclick = () => pollState();
 
+  async function loadPeersModal() {
+    const list = $('peersList');
+    $('peersHint').textContent = '正在扫描同局域网在线的 Sourin 设备…';
+    list.innerHTML = '<div class="empty">扫描中…</div>';
+    try {
+      const res = await fetch('/api/peers', { cache: 'no-store' });
+      if (!res.ok) {
+        const err = await parseError(res);
+        $('peersHint').textContent = err;
+        list.innerHTML = '<div class="empty">暂时无法获取设备列表</div>';
+        return;
+      }
+      const data = await res.json();
+      const peers = Array.isArray(data && data.peers) ? data.peers : [];
+      list.innerHTML = '';
+      if (!peers.length) {
+        $('peersHint').textContent = '未发现其它在线设备，请确认它们已开启「局域网遥控」。';
+        list.innerHTML = '<div class="empty">暂无其它局域网设备</div>';
+        return;
+      }
+      $('peersHint').textContent = `共发现 ${peers.length} 台在线设备，点击即可跳转控制。`;
+      peers.forEach((peer) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'peer-item' + (peer.is_self ? ' current' : '');
+
+        const main = document.createElement('div');
+        main.className = 'peer-main';
+        const title = document.createElement('div');
+        title.className = 'peer-title';
+
+        const typeLabel = formatDeviceTypeLabel(peer.device_type);
+        if (typeLabel) {
+          const b = document.createElement('span');
+          b.className = 'device-badge';
+          b.textContent = typeLabel;
+          title.appendChild(b);
+        }
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = peer.device_name || peer.device_id;
+        title.appendChild(nameSpan);
+        if (peer.is_self) {
+          const cur = document.createElement('span');
+          cur.className = 'badge';
+          cur.textContent = '当前';
+          title.appendChild(cur);
+        }
+        main.appendChild(title);
+
+        const addr = document.createElement('div');
+        addr.className = 'peer-addr';
+        addr.textContent = `${peer.ip}:${peer.port}`;
+        main.appendChild(addr);
+
+        btn.appendChild(main);
+        btn.onclick = () => {
+          $('peersModal').classList.remove('show');
+          if (peer.is_self) {
+            toast('已在当前设备遥控页');
+            return;
+          }
+          if (peer.url) {
+            window.location.href = peer.url;
+          }
+        };
+        list.appendChild(btn);
+      });
+    } catch (_) {
+      $('peersHint').textContent = '扫描失败，请检查网络连接';
+      list.innerHTML = '<div class="empty">无法连接到当前客户端</div>';
+    }
+  }
+
+  $('btnSwitchDevice').onclick = () => {
+    $('peersModal').classList.add('show');
+    loadPeersModal();
+  };
+  $('btnPeersRefresh').onclick = () => loadPeersModal();
+  $('btnPeersClose').onclick = () => $('peersModal').classList.remove('show');
+  $('peersModal').onclick = (e) => {
+    if (e.target === $('peersModal')) $('peersModal').classList.remove('show');
+  };
+
   $('btnPair').onclick = () => {
     if (pin) {
-      pin = '';
-      localStorage.removeItem(PIN_KEY);
+      saveDevicePin('');
       updatePairButton();
       toast('已断开配对');
       openPinModal('');
@@ -1117,8 +1335,7 @@ nav.tabbar {
         body: JSON.stringify({ pin: val }),
       });
       if (res.ok) {
-        pin = val;
-        localStorage.setItem(PIN_KEY, pin);
+        saveDevicePin(val);
         updatePairButton();
         closePinModal();
         toast('配对成功');
@@ -1214,14 +1431,112 @@ nav.tabbar {
   };
 
   $('btnHomeRefresh').onclick = () => loadHome();
+  function renderImportStatusText(st) {
+    if (!st || !st.status || st.status === 'idle') return '';
+    if (st.message) return String(st.message);
+    if (st.status === 'queued') return '已推送，等待电视端导入…';
+    if (st.status === 'done') return '导入已完成';
+    if (st.status === 'error') return '导入失败';
+    return '';
+  }
+
+  function pollImportStatus(myId) {
+    const deadline = Date.now() + 20000;
+    const step = async () => {
+      if (myId !== importPollId) return;
+      try {
+        const res = await fetch('/api/import_status', { cache: 'no-store' });
+        if (res.ok) {
+          const st = await res.json();
+          const txt = renderImportStatusText(st);
+          if (txt) $('importStatus').textContent = txt;
+          if (st && (st.status === 'done' || st.status === 'error')) {
+            if (txt) toast(txt);
+            scheduleStatePoll(260);
+            return;
+          }
+        }
+      } catch (_) {}
+      if (Date.now() < deadline && myId === importPollId) {
+        setTimeout(step, 1000);
+      }
+    };
+    setTimeout(step, 900);
+  }
+
+  async function pushSourceImport() {
+    const url = $('importUrlInput').value.trim();
+    const name = $('importNameInput').value.trim();
+    if (!url || !/^https?:\/\//i.test(url)) {
+      toast('请输入有效的 http:// 或 https:// 链接');
+      return;
+    }
+    $('btnPushImport').disabled = true;
+    $('importStatus').textContent = '推送中…';
+    try {
+      const r = await apiPost('/api/import_source', { kind: importKind, url, name });
+      if (!r.ok) {
+        $('importStatus').textContent = r.error || '推送失败';
+        return;
+      }
+      const st = r.data && r.data.import_status;
+      const msg = renderImportStatusText(st) || '已推送到电视端导入';
+      $('importStatus').textContent = msg;
+      toast(msg);
+      $('importUrlInput').value = '';
+      $('importNameInput').value = '';
+      pollImportStatus(++importPollId);
+      scheduleStatePoll(350);
+    } finally {
+      $('btnPushImport').disabled = false;
+    }
+  }
+
+  async function pushSearchToTv() {
+    const kw = $('searchInput').value.trim();
+    if (!kw) {
+      toast('请输入搜索关键词');
+      return;
+    }
+    const ok = await sendCmd({ kind: 'push_search', keyword: kw }, `已投送到电视搜索：${kw}`);
+    if (ok) {
+      $('searchStatus').textContent = `已投送到电视搜索「${kw}」`;
+    }
+  }
+
+  document.querySelectorAll('[data-import-kind]').forEach((b) => {
+    b.onclick = () => {
+      importKind = b.dataset.importKind === 'live' ? 'live' : 'tvbox';
+      document.querySelectorAll('[data-import-kind]').forEach((x) => {
+        x.classList.toggle('active', x.dataset.importKind === importKind);
+      });
+    };
+  });
+  $('importSourceForm').onsubmit = (e) => {
+    e.preventDefault();
+    pushSourceImport();
+  };
+  $('btnPushTvSearch').onclick = () => pushSearchToTv();
   $('searchForm').onsubmit = (e) => {
     e.preventDefault();
     doSearch();
   };
 
-  updatePairButton();
-  if (!pin) openPinModal('');
-  pollState();
+  async function initDevice() {
+    try {
+      const res = await fetch('/api/info', { cache: 'no-store' });
+      if (res.ok) {
+        const info = await res.json();
+        applyDeviceIdentity(info);
+      }
+    } catch (_) {}
+    pin = loadDevicePin();
+    updatePairButton();
+    if (!pin) openPinModal('');
+    pollState();
+  }
+
+  initDevice();
 })();
 </script>
 </body>

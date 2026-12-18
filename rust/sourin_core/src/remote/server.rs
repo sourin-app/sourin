@@ -5,11 +5,15 @@
 //! | 方法 | 路径 | 用途 |
 //! |---|---|---|
 //! | GET | `/` | 遥控页面（内置单文件 HTML） |
-//! | GET | `/api/state` | 播放器当前状态（手机轮询） |
+//! | GET | `/api/info` | 当前设备身份与监听信息（只读，不含配对码） |
+//! | GET | `/api/peers` | 同局域网在线 Sourin 设备列表（只读，不含配对码） |
+//! | GET | `/api/state` | 播放器当前状态（含设备身份，手机轮询） |
 //! | POST | `/api/cmd` | 下发命令（**需配对码**） |
 //! | POST | `/api/search` | 搜索（**需配对码**，转发给前端执行） |
 //! | GET | `/api/search` | 取搜索结果 |
 //! | GET | `/api/home` | 取首页分区（手机端「发现」页） |
+//! | POST | `/api/import_source` | 推送 TVBox / 直播源导入（**需配对码**） |
+//! | GET | `/api/import_status` | 取推送源导入状态（手机轮询反馈） |
 //! | POST | `/api/pin` | 校验配对码（手机端首次进入时） |
 //!
 //! # 为什么状态用「前端上报 + 手机轮询」而不是服务端推送
@@ -28,7 +32,10 @@ use axum::{
 use serde::Deserialize;
 use std::sync::Arc;
 
-use super::{HomePayload, RemoteCommand, RemoteHub, RemoteState, SearchPayload};
+use super::{
+    HomePayload, ImportStatusPayload, ImportStatusState, RemoteCommand, RemoteHub, RemoteState,
+    SearchPayload,
+};
 
 /// 遥控页面（编译进二进制，不依赖外部文件）
 const PAGE: &str = include_str!("page.html");
@@ -55,7 +62,7 @@ const PAGE: &str = include_str!("page.html");
 ///    而不是死等这个 future —— 只要 listener 释放了就算成功。
 pub async fn serve(hub: Arc<RemoteHub>, port: u16) -> Result<(), String> {
     let shutdown_rx = hub.resubscribe_shutdown();
-    let app = build_router(hub);
+    let app = build_router(hub.clone());
 
     let addr = super::bind_addr(port);
     let listener = tokio::net::TcpListener::bind(addr)
@@ -64,10 +71,20 @@ pub async fn serve(hub: Arc<RemoteHub>, port: u16) -> Result<(), String> {
 
     log::info!("遥控服务已启动: http://{addr}/");
 
-    axum::serve(listener, app)
+    // 伴随 HTTP 服务启动局域网 UDP 发现应答（随同一 shutdown 信号退出，绑定失败不影响主服务）
+    let disc_hub = hub.clone();
+    let disc_rx = shutdown_rx.clone();
+    let disc_task = tokio::spawn(async move {
+        super::discovery::serve_responder(disc_hub, disc_rx).await;
+    });
+
+    let serve_res = axum::serve(listener, app)
         .with_graceful_shutdown(wait_for_shutdown(shutdown_rx))
         .await
-        .map_err(|e| format!("遥控服务异常退出: {e}"))?;
+        .map_err(|e| format!("遥控服务异常退出: {e}"));
+
+    disc_task.abort();
+    serve_res?;
 
     log::info!("遥控服务已停止，端口 {port} 已释放");
     Ok(())
@@ -99,10 +116,14 @@ fn build_router(hub: Arc<RemoteHub>) -> Router {
 
     Router::new()
         .route("/", get(page))
+        .route("/api/info", get(get_info))
+        .route("/api/peers", get(get_peers))
         .route("/api/state", get(get_state))
         .route("/api/cmd", post(post_cmd))
         .route("/api/search", get(get_search).post(post_search))
         .route("/api/home", get(get_home).post(post_home))
+        .route("/api/import_source", post(post_import_source))
+        .route("/api/import_status", get(get_import_status))
         .route("/api/pin", post(check_pin))
         /*
          * ★★ 必须先过「是否已关闭」这道闸
@@ -160,8 +181,39 @@ async fn page() -> impl IntoResponse {
     Html(PAGE)
 }
 
-async fn get_state(State(hub): State<Arc<RemoteHub>>) -> Json<RemoteState> {
-    Json(hub.state())
+async fn get_info(State(hub): State<Arc<RemoteHub>>) -> Json<serde_json::Value> {
+    let info = hub.device_info();
+    let ip = super::lan_ip().to_string();
+    let port = hub.port();
+    Json(serde_json::json!({
+        "device_id": info.device_id,
+        "device_name": info.device_name,
+        "device_type": info.device_type,
+        "lan_ip": ip,
+        "port": port,
+    }))
+}
+
+async fn get_peers(State(hub): State<Arc<RemoteHub>>) -> Json<serde_json::Value> {
+    let peers = super::discovery::discover_lan_peers_for_hub(&hub, 600).await;
+    Json(serde_json::json!({
+        "ok": true,
+        "peers": peers,
+    }))
+}
+
+async fn get_state(State(hub): State<Arc<RemoteHub>>) -> Json<serde_json::Value> {
+    let st = hub.state();
+    let info = hub.device_info();
+    let mut val = serde_json::to_value(&st).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("device_id".into(), serde_json::json!(info.device_id));
+        obj.insert("device_name".into(), serde_json::json!(info.device_name));
+        obj.insert("device_type".into(), serde_json::json!(info.device_type));
+        obj.insert("lan_ip".into(), serde_json::json!(super::lan_ip().to_string()));
+        obj.insert("port".into(), serde_json::json!(hub.port()));
+    }
+    Json(val)
 }
 
 #[derive(Deserialize)]
@@ -264,6 +316,80 @@ async fn post_home(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+async fn get_import_status(State(hub): State<Arc<RemoteHub>>) -> Json<ImportStatusPayload> {
+    Json(hub.import_status())
+}
+
+#[derive(Deserialize)]
+struct ImportSourceBody {
+    #[serde(default)]
+    pin: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    name: String,
+}
+
+fn is_valid_http_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    (lower.starts_with("http://") && url.len() > "http://".len())
+        || (lower.starts_with("https://") && url.len() > "https://".len())
+}
+
+/// 手机推送聚合源或直播源链接给 TV 端导入（需校验配对码）
+async fn post_import_source(
+    State(hub): State<Arc<RemoteHub>>,
+    Json(body): Json<ImportSourceBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !hub.check_pin(&body.pin) {
+        return Err(api_err(StatusCode::UNAUTHORIZED, "配对码不正确"));
+    }
+
+    let url = body.url.trim().to_string();
+    if url.is_empty() || !is_valid_http_url(&url) {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "请输入有效的 http:// 或 https:// 链接",
+        ));
+    }
+
+    let kind = body.kind.trim().to_ascii_lowercase();
+    let name = body.name.trim().to_string();
+    let cmd = match kind.as_str() {
+        "tvbox" => RemoteCommand::ImportTvbox {
+            url: url.clone(),
+            name: name.clone(),
+        },
+        "live" => RemoteCommand::ImportLive {
+            url: url.clone(),
+            name: name.clone(),
+        },
+        _ => {
+            return Err(api_err(
+                StatusCode::BAD_REQUEST,
+                "源类型仅支持 tvbox 或 live",
+            ));
+        }
+    };
+
+    let status = ImportStatusPayload {
+        status: ImportStatusState::Queued,
+        kind: Some(kind),
+        url: Some(url),
+        name: if name.is_empty() { None } else { Some(name) },
+        message: Some("已推送至电视端，正在等待导入".into()),
+    };
+    hub.set_import_status(status.clone());
+    hub.push_command(cmd);
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "import_status": status,
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,7 +459,7 @@ mod tests {
 
         // 2) 关闭后：**所有**端点都必须拒绝
         hub.set_running(false);
-        for path in ["/", "/api/state", "/api/search", "/api/home"] {
+        for path in ["/", "/api/info", "/api/peers", "/api/state", "/api/search", "/api/home", "/api/import_status"] {
             assert_eq!(
                 hit(app.clone(), path).await,
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -412,5 +538,254 @@ mod tests {
         let cmds = hub.take_commands();
         assert!(cmds.contains(&RemoteCommand::QuerySearch { keyword: "庆余年".into() }));
         assert!(cmds.contains(&RemoteCommand::QueryHome));
+    }
+
+    #[tokio::test]
+    async fn import_source_auth_validation_enqueue_and_stopped_reject() {
+        let hub = Arc::new(RemoteHub::new());
+        let pin = hub.pin();
+        let app = build_router(hub.clone());
+
+        // 1) 关停时 POST /api/import_source 与 GET /api/import_status 均返回 503
+        hub.set_running(false);
+        let (st, v) = post_json(
+            app.clone(),
+            "/api/import_source",
+            serde_json::json!({
+                "pin": pin,
+                "kind": "tvbox",
+                "url": "https://example.com/tvbox.json"
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(v["ok"], false);
+        assert_eq!(
+            hit(app.clone(), "/api/import_status").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        hub.set_running(true);
+
+        // 2) 无 PIN / 错误 PIN 均返回 401 且不入队
+        let (st, v) = post_json(
+            app.clone(),
+            "/api/import_source",
+            serde_json::json!({
+                "kind": "tvbox",
+                "url": "https://example.com/tvbox.json"
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(v["ok"], false);
+
+        let (st, v) = post_json(
+            app.clone(),
+            "/api/import_source",
+            serde_json::json!({
+                "pin": "000000",
+                "kind": "tvbox",
+                "url": "https://example.com/tvbox.json"
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(v["ok"], false);
+        assert!(hub.take_commands().is_empty());
+
+        // 3) 非法 URL（空、非 http/https、缺主机）返回 400
+        for bad_url in ["", "   ", "ftp://example.com/a.m3u", "file:///etc/passwd", "https://"] {
+            let (st, v) = post_json(
+                app.clone(),
+                "/api/import_source",
+                serde_json::json!({
+                    "pin": pin,
+                    "kind": "tvbox",
+                    "url": bad_url
+                }),
+            )
+            .await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "非法 URL 应拒绝: {bad_url}");
+            assert_eq!(v["ok"], false);
+        }
+
+        // 4) 非法 kind 返回 400
+        let (st, v) = post_json(
+            app.clone(),
+            "/api/import_source",
+            serde_json::json!({
+                "pin": pin,
+                "kind": "unknown_kind",
+                "url": "https://example.com/tvbox.json"
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(v["ok"], false);
+        assert!(hub.take_commands().is_empty());
+
+        // 5) 合法 tvbox 与 live 导入成功入队并更新 import_status
+        let (st, v) = post_json(
+            app.clone(),
+            "/api/import_source",
+            serde_json::json!({
+                "pin": pin,
+                "kind": "tvbox",
+                "url": " https://example.com/tvbox.json ",
+                "name": " 家庭点播 "
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["import_status"]["status"], "queued");
+        assert_eq!(v["import_status"]["kind"], "tvbox");
+
+        let (st, v) = post_json(
+            app.clone(),
+            "/api/import_source",
+            serde_json::json!({
+                "pin": pin,
+                "kind": "live",
+                "url": "http://example.com/iptv.m3u"
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["import_status"]["status"], "queued");
+        assert_eq!(v["import_status"]["kind"], "live");
+
+        // 通过 GET /api/import_status 可读到最近一次导入状态
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/import_status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+        let st_json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(st_json["status"], "queued");
+        assert_eq!(st_json["kind"], "live");
+        assert_eq!(st_json["url"], "http://example.com/iptv.m3u");
+
+        // 通过 /api/cmd 也能派发 push_search（受 PIN 保护）
+        let (st, v) = post_json(
+            app.clone(),
+            "/api/cmd",
+            serde_json::json!({
+                "pin": pin,
+                "kind": "push_search",
+                "keyword": "流浪地球"
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["ok"], true);
+
+        let cmds = hub.take_commands();
+        assert_eq!(
+            cmds,
+            vec![
+                RemoteCommand::ImportTvbox {
+                    url: "https://example.com/tvbox.json".into(),
+                    name: "家庭点播".into(),
+                },
+                RemoteCommand::ImportLive {
+                    url: "http://example.com/iptv.m3u".into(),
+                    name: String::new(),
+                },
+                RemoteCommand::PushSearch {
+                    keyword: "流浪地球".into(),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn api_info_and_state_expose_device_identity_without_pin() {
+        let hub = Arc::new(RemoteHub::new());
+        let pin = hub.pin();
+        hub.set_fixed_pin(Some("135790".into()));
+        hub.set_device_info(Some("卧室盒子".into()), Some("tv".into()));
+        hub.set_port(8644);
+        hub.set_running(true);
+        let app = build_router(hub.clone());
+
+        // 1) GET /api/info 返回公开设备信息且绝不含 PIN
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/info")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+        let raw_info = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(!raw_info.contains(&pin), "/api/info 绝不能包含随机 PIN");
+        assert!(!raw_info.contains("135790"), "/api/info 绝不能包含固定 PIN");
+        let info: serde_json::Value = serde_json::from_str(&raw_info).unwrap();
+        assert_eq!(info["device_id"], hub.device_id());
+        assert_eq!(info["device_name"], "卧室盒子");
+        assert_eq!(info["device_type"], "tv");
+        assert_eq!(info["port"], 8644);
+        assert!(info["lan_ip"].as_str().map(|s| !s.is_empty()).unwrap_or(false));
+        assert!(info.get("pin").is_none());
+
+        // 2) GET /api/state 同样带设备身份字段与监听端口且绝不含 PIN
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/state")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+        let raw_state = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(!raw_state.contains(&pin), "/api/state 绝不能包含随机 PIN");
+        assert!(!raw_state.contains("135790"), "/api/state 绝不能包含固定 PIN");
+        let st: serde_json::Value = serde_json::from_str(&raw_state).unwrap();
+        assert_eq!(st["device_id"], hub.device_id());
+        assert_eq!(st["device_name"], "卧室盒子");
+        assert_eq!(st["device_type"], "tv");
+        assert_eq!(st["port"], 8644);
+        assert!(st.get("pin").is_none());
+    }
+
+    #[test]
+    fn page_html_contains_device_scoped_pin_and_peer_switcher_and_tv_actions() {
+        // 按设备隔离 PIN（优先 sourin_remote_pin:<deviceId>，兼容旧键迁移）
+        assert!(
+            PAGE.contains("sourin_remote_pin:${deviceInfo.device_id}"),
+            "page.html 必须按 deviceId 隔离 localStorage PIN 键"
+        );
+        assert!(
+            PAGE.contains("const LEGACY_PIN_KEY = 'sourin_remote_pin'"),
+            "page.html 应保留旧键兼容迁移逻辑"
+        );
+        // 设备身份展示与 /api/peers 切换弹窗
+        assert!(PAGE.contains("/api/info"));
+        assert!(PAGE.contains("/api/peers"));
+        assert!(PAGE.contains("btnSwitchDevice"));
+        assert!(PAGE.contains("peersModal"));
+        // M3.1 推送源与投送到电视搜索入口
+        assert!(PAGE.contains("/api/import_source"));
+        assert!(PAGE.contains("/api/import_status"));
+        assert!(PAGE.contains("push_search"));
+        assert!(PAGE.contains("btnPushTvSearch"));
     }
 }

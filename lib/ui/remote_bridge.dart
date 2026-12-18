@@ -69,6 +69,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart' hide Page;
 
+import '../core/device.dart';
 import '../core/models.dart';
 import '../core/sourin_api.dart';
 
@@ -99,12 +100,95 @@ class PlayerBridge {
 /// · 进播放页下发 → 立刻被取走（leftoverCommands: []）
 /// ```
 /// 而**搜索本来就与播放无关** —— 用户想搜个片，不该先随便点开一个视频。
+/// 手机端推送源导入的结果事件（供无源引导页 / 源管理页轻量订阅）
+class RemoteSourceImportEvent {
+  const RemoteSourceImportEvent({
+    required this.kind,
+    required this.url,
+    required this.seq,
+    this.name,
+  });
+
+  /// `tvbox` 或 `live`
+  final String kind;
+  final String url;
+  final String? name;
+
+  /// 单调递增序号，确保重复推送同一 URL 也能触发通知
+  final int seq;
+}
+
+/// 手机端推送搜索词事件（供 TV 搜索页轻量订阅）
+class RemoteSearchPushEvent {
+  const RemoteSearchPushEvent({
+    required this.keyword,
+    required this.seq,
+  });
+
+  final String keyword;
+
+  /// 单调递增序号，确保重复推送同一关键词也能触发通知
+  final int seq;
+}
+
+/// 全局轻量遥控事件通知器 —— 供页面订阅而不反向依赖具体页面
+abstract final class RemoteBridgeEvents {
+  static int _searchSeq = 0;
+  static int _importSeq = 0;
+
+  /// 最近一次手机推送给 TV 搜索页的关键词（含序号，避免同词去重吞掉事件）
+  static final ValueNotifier<RemoteSearchPushEvent?> searchPush =
+      ValueNotifier<RemoteSearchPushEvent?>(null);
+
+  /// 最近一次手机推送给 TV 搜索页的纯文本关键词（便携订阅口）
+  static final ValueNotifier<String?> pushedSearchKeyword =
+      ValueNotifier<String?>(null);
+
+  /// 最近一次经手机推送导入源完成后的事件通知
+  static final ValueNotifier<RemoteSourceImportEvent?> sourceImported =
+      ValueNotifier<RemoteSourceImportEvent?>(null);
+
+  static void emitSearchPush(String keyword) {
+    final kw = keyword.trim();
+    if (kw.isEmpty) return;
+    _searchSeq++;
+    pushedSearchKeyword.value = kw;
+    searchPush.value = RemoteSearchPushEvent(keyword: kw, seq: _searchSeq);
+  }
+
+  static void emitSourceImported({
+    required String kind,
+    required String url,
+    String? name,
+  }) {
+    _importSeq++;
+    sourceImported.value = RemoteSourceImportEvent(
+      kind: kind,
+      url: url,
+      name: (name == null || name.trim().isEmpty) ? null : name.trim(),
+      seq: _importSeq,
+    );
+  }
+
+  @visibleForTesting
+  static void resetForTest() {
+    _searchSeq = 0;
+    _importSeq = 0;
+    searchPush.value = null;
+    pushedSearchKeyword.value = null;
+    sourceImported.value = null;
+  }
+}
+
 class GlobalBridge {
   const GlobalBridge({
     required this.search,
     required this.loadHome,
     this.openItem,
     this.liveChannelStep,
+    this.importTvbox,
+    this.importLive,
+    this.pushSearch,
   });
 
   /// 执行搜索并把结果回填（与当前页面无关）
@@ -168,6 +252,15 @@ class GlobalBridge {
   /// 为 null（不在直播页）时**如实记日志**，不静默丢弃
   /// （照 `play_item` 的做法 —— 原版那里踩过"命令被静默跳过"的坑）。
   final void Function(int delta)? liveChannelStep;
+
+  /// 手机推送 TVBox 聚合源链接给 TV 端导入（可选，旧调用方不传时安全忽略）
+  final Future<void> Function(String url, {String? name})? importTvbox;
+
+  /// 手机推送直播 M3U 链接给 TV 端导入（可选，旧调用方不传时安全忽略）
+  final Future<void> Function(String url, {String? name})? importLive;
+
+  /// 手机将搜索词直接推送给 TV 端搜索页展示结果（可选，旧调用方不传时安全忽略）
+  final Future<void> Function(String keyword)? pushSearch;
 }
 
 /// 播放中的轮询间隔
@@ -518,8 +611,12 @@ class RemoteBridge {
         final c = RemoteCommand.fromJson(raw);
         try {
           await _execCommand(c);
-          // ★ 排序命令要立刻回报（见下面那段的长注释）
-          if (c.kind == 'move_provider') movedProvider = true;
+          // ★ 排序或源导入命令要立刻刷新并回报最新源列表
+          if (c.kind == 'move_provider' ||
+              c.kind == 'import_tvbox' ||
+              c.kind == 'import_live') {
+            movedProvider = true;
+          }
         } catch (e) {
           // 单条命令失败不影响后续 —— 遥控场景下「尽力执行」比中断好
           debugPrint('[REMOTE] 命令执行失败 ${c.kind}: $e');
@@ -667,16 +764,36 @@ class RemoteBridge {
     }
   }
 
-  /// 把内容源列表**挂进**要上报的状态 JSON
+  /// 把当前 `Device.kind` 映射为局域网遥控协议的设备类型字段
+  static String currentRemoteDeviceType() {
+    switch (Device.kind) {
+      case DeviceKind.tv:
+        return 'tv';
+      case DeviceKind.touchOnly:
+        return 'mobile';
+      case DeviceKind.desktop:
+        return 'desktop';
+    }
+  }
+
+  /// 把内容源列表与当前设备身份**挂进**要上报的状态 JSON
   ///
   /// ⚠️ 在 `remote_bridge.dart` 里挂、而不是改 `models.dart` 的 `toJson()`：
   ///    `RemoteState` 是**播放页**的状态模型（它连源列表这个概念都没有），
-  ///    而内容源顺序是全局的。挂在这里两者的边界才清楚。
+  ///    而内容源顺序与设备形态是全局的。挂在这里两者的边界才清楚。
   Map<String, dynamic> _stateJsonWithProviders(RemoteState st) {
     final j = st.toJson();
     j['providers'] = _providersJson;
+    if ((j['device_type'] as String? ?? '').isEmpty) {
+      j['device_type'] = currentRemoteDeviceType();
+    }
     return j;
   }
+
+  /// 供测试验证状态上报 JSON 是否自动附带当前设备类型
+  @visibleForTesting
+  Map<String, dynamic> buildStatePayloadForTest(RemoteState st) =>
+      _stateJsonWithProviders(st);
 
   /// 分发一条命令
   ///
@@ -824,6 +941,12 @@ class RemoteBridge {
       case 'move_provider':
         await _moveProvider(c);
         return;
+
+      case 'import_tvbox':
+      case 'import_live':
+      case 'push_search':
+        await _dispatchGlobal(g, c);
+        return;
     }
 
     /*
@@ -863,6 +986,64 @@ class RemoteBridge {
   ///
   /// 手机端那条命令里**只有 `id` 和 `delta`**，没有完整列表 ——
   /// 顺序必须现取（这就是"相对移动"设计的好处：不信任过期快照）。
+  /// 分发不依赖播放页的 TV 辅助全局命令（源导入与搜索投送）
+  Future<void> _dispatchGlobal(GlobalBridge g, RemoteCommand c) async {
+    switch (c.kind) {
+      case 'import_tvbox':
+        final url = c.importUrl;
+        if (url == null || url.isEmpty) {
+          debugPrint('[REMOTE] import_tvbox 缺少有效 url，忽略');
+          return;
+        }
+        final handler = g.importTvbox;
+        if (handler == null) {
+          debugPrint('[REMOTE] 收到 import_tvbox 但未注册 importTvbox 回调');
+          return;
+        }
+        await handler(url, name: c.importName);
+        RemoteBridgeEvents.emitSourceImported(
+          kind: 'tvbox',
+          url: url,
+          name: c.importName,
+        );
+        return;
+
+      case 'import_live':
+        final url = c.importUrl;
+        if (url == null || url.isEmpty) {
+          debugPrint('[REMOTE] import_live 缺少有效 url，忽略');
+          return;
+        }
+        final handler = g.importLive;
+        if (handler == null) {
+          debugPrint('[REMOTE] 收到 import_live 但未注册 importLive 回调');
+          return;
+        }
+        await handler(url, name: c.importName);
+        RemoteBridgeEvents.emitSourceImported(
+          kind: 'live',
+          url: url,
+          name: c.importName,
+        );
+        return;
+
+      case 'push_search':
+        final kw = c.pushSearchKeyword;
+        if (kw == null || kw.isEmpty) {
+          debugPrint('[REMOTE] push_search 缺少有效 keyword，忽略');
+          return;
+        }
+        RemoteBridgeEvents.emitSearchPush(kw);
+        final handler = g.pushSearch;
+        if (handler == null) {
+          debugPrint('[REMOTE] 收到 push_search 但未注册 pushSearch 回调（已发出事件通知）');
+          return;
+        }
+        await handler(kw);
+        return;
+    }
+  }
+
   Future<void> _moveProvider(RemoteCommand c) async {
     final id = c.id ?? '';
     final delta = c.number('delta')?.toInt() ?? 0;
@@ -1018,12 +1199,18 @@ abstract final class RemoteCapabilities {
   static GlobalBridge globalsFor({
     Future<void> Function(String provider, String id, String? title)? openItem,
     void Function(int delta)? liveChannelStep,
+    Future<void> Function(String url, {String? name})? importTvbox,
+    Future<void> Function(String url, {String? name})? importLive,
+    Future<void> Function(String keyword)? pushSearch,
   }) =>
       GlobalBridge(
         search: remoteSearch,
         loadHome: remoteLoadHome,
         openItem: openItem,
         liveChannelStep: liveChannelStep,
+        importTvbox: importTvbox,
+        importLive: importLive,
+        pushSearch: pushSearch,
       );
 
   /// 执行全源搜索并把结果**陆续**回填给遥控服务

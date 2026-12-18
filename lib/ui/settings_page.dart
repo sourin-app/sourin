@@ -510,10 +510,16 @@ class SettingsPageState extends State<SettingsPage> {
   TvboxSourceInfo? _tvboxSourceOf(String id) =>
       id == kTvboxAggregateId ? _tvboxAggregateSource : _tvboxSources[id];
 
+  bool get _isTvMode => widget.isTv || Device.isTv;
+
   // ── 遥控 ──
   RemoteStatus? _remote;
   bool _remoteAutoStart = true;
   bool _remoteBusy = false;
+  bool _remotePeersBusy = false;
+  bool _remotePeersScanned = false;
+  List<RemoteLanPeer> _remotePeers = const <RemoteLanPeer>[];
+  String _remotePeersHint = '';
 
   /*
    * ── 同步 ── ★ 2026-09-29 已整块搬走
@@ -556,15 +562,25 @@ class SettingsPageState extends State<SettingsPage> {
       _remote?.fixedPin,
       _remote?.reachable,
       _remote?.qrSvg,
+      _remote?.deviceName,
+      _remote?.deviceType,
     ),
     remoteAutoStart: _remoteAutoStart,
     remoteBusy: _remoteBusy,
+    remotePeersState: (
+      _remotePeersBusy,
+      _remotePeersScanned,
+      _remotePeers.length,
+      _remotePeersHint,
+    ),
     danmakuSubtitle: _danmakuEndpointSubtitle(),
     danmakuGuide: _danmakuShouldGuide(),
     themeMode: AppTheme.mode,
     coreVersion: _coreVersionLabel,
     touchOnly: Device.isTouchOnly,
     desktop: Device.isDesktop,
+    isTv: _isTvMode,
+    userUiMode: Device.userUiMode,
     gestures: (
       PlayerGestures.doubleTapEnabled,
       PlayerGestures.doubleTapSeconds,
@@ -2164,6 +2180,32 @@ class SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _scanRemotePeers() async {
+    if (_remotePeersBusy) return;
+    setState(() {
+      _remotePeersBusy = true;
+      _remotePeersHint = '';
+    });
+    try {
+      final peers = await SourinApi.remoteDiscoverPeers();
+      if (!mounted) return;
+      setState(() {
+        _remotePeers = peers;
+        _remotePeersScanned = true;
+        _remotePeersHint = peers.isEmpty ? '暂未发现同局域网内的其他在线设备' : '';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _remotePeers = const <RemoteLanPeer>[];
+        _remotePeersScanned = true;
+        _remotePeersHint = '暂未能完成局域网设备扫描，请确认设备已连入同一网络后重试';
+      });
+    } finally {
+      if (mounted) setState(() => _remotePeersBusy = false);
+    }
+  }
+
   Future<void> _setFixedPin() async {
     final pin = await _promptText(title: '固定配对码', hint: '4~8 位数字（留空则清除）');
     if (pin == null) return;
@@ -2586,6 +2628,11 @@ class SettingsPageState extends State<SettingsPage> {
                         onRefreshPin: _refreshPin,
                         onSetFixedPin: _setFixedPin,
                         onCopy: _copy,
+                        peers: _remotePeers,
+                        peersBusy: _remotePeersBusy,
+                        peersScanned: _remotePeersScanned,
+                        peersHint: _remotePeersHint,
+                        onScanPeers: _scanRemotePeers,
                       ),
                   ],
                 ),
@@ -2768,12 +2815,13 @@ class SettingsPageState extends State<SettingsPage> {
               subtitle: '所有内容源、直播源与弹幕服务共用的网络代理',
               onTap: () => _openSubPage(const GlobalProxySettingsPage()),
             ),
-            SettingsEntryRow(
-              icon: Icons.web_outlined,
-              title: '自定义 HTML 首页',
-              subtitle: '首页配置',
-              onTap: () => _openSubPage(const WebHomeSettingsPage()),
-            ),
+            if (!_isTvMode)
+              SettingsEntryRow(
+                icon: Icons.web_outlined,
+                title: '自定义 HTML 首页',
+                subtitle: '首页配置',
+                onTap: () => _openSubPage(const WebHomeSettingsPage()),
+              ),
             /*
              * ★★★ 2026-10-06（task-33 ⑦）：Emby 二级页入口 —— 补上**缺失的接线**
              *
@@ -2942,7 +2990,7 @@ class SettingsPageState extends State<SettingsPage> {
                   : '${_skipMarkers.length} 个作品已设置 · 查看 / 管理',
               onTap: () => _openSubPage(const SkipMarkersSettingsPage()),
             ),
-            if (Device.isDesktop)
+            if (!_isTvMode && Device.isDesktop)
               SettingsEntryRow(
                 icon: AppIcons.keyboard_outlined,
                 title: 'PC 播放手势',
@@ -2981,17 +3029,18 @@ class SettingsPageState extends State<SettingsPage> {
             //   会在非触摸端渲染一段「仅在触摸端可用」的说明（见
             //   `lib/ui/settings/touch_gestures_page.dart:72-92`），
             //   比把入口整个藏掉更容易让用户明白为什么没有档位可选。
-            SettingsEntryRow(
-              icon: AppIcons.touch_app_outlined,
-              title: '触摸手势',
-              subtitle: '播放与暂停 · 双击快进快退 · 长按倍速',
-              onTap: () async {
-                await _openSubPage(const TouchGesturesSettingsPage());
-                if (mounted && Device.isTouchOnly) setState(() {});
-              },
-            ),
+            if (!_isTvMode)
+              SettingsEntryRow(
+                icon: AppIcons.touch_app_outlined,
+                title: '触摸手势',
+                subtitle: '播放与暂停 · 双击快进快退 · 长按倍速',
+                onTap: () async {
+                  await _openSubPage(const TouchGesturesSettingsPage());
+                  if (mounted && Device.isTouchOnly) setState(() {});
+                },
+              ),
 
-            if (Device.isTouchOnly)
+            if (!_isTvMode && Device.isTouchOnly)
               _Block(
                 title: '播放手势',
                 trailing: Text(
@@ -3165,6 +3214,30 @@ class SettingsPageState extends State<SettingsPage> {
               title: '外观',
               subtitle: '当前：${AppTheme.mode.label} · 跟随系统 / 浅色 / 深色',
               onTap: () => _openSubPage(const ThemeSettingsPage()),
+            ),
+            ValueListenableBuilder<DeviceKind>(
+              valueListenable: Device.kindNotifier,
+              builder: (context, _, _) => _Block(
+                key: const ValueKey<String>('settings-ui-mode-block'),
+                title: '界面模式',
+                children: [
+                  _GestureChoice<UiModePreference>(
+                    key: const ValueKey<String>('settings-ui-mode-choice'),
+                    label: '自动识别设备形态，或手动切换触屏与 TV 遥控布局',
+                    options: UiModePreference.values,
+                    value: Device.userUiMode,
+                    labelOf: (pref) => switch (pref) {
+                      UiModePreference.auto => '自动（推荐）',
+                      UiModePreference.touch => '触屏',
+                      UiModePreference.tv => 'TV',
+                    },
+                    onChanged: (pref) {
+                      Device.applyUserUiMode(pref);
+                      if (mounted) setState(() {});
+                    },
+                  ),
+                ],
+              ),
             ),
             SettingsEntryRow(
               icon: AppIcons.info_outline,
@@ -5452,6 +5525,11 @@ class _RemotePanel extends StatelessWidget {
     required this.onRefreshPin,
     required this.onSetFixedPin,
     required this.onCopy,
+    this.peers = const <RemoteLanPeer>[],
+    this.peersBusy = false,
+    this.peersScanned = false,
+    this.peersHint = '',
+    this.onScanPeers,
   });
 
   final RemoteStatus status;
@@ -5460,6 +5538,29 @@ class _RemotePanel extends StatelessWidget {
   final VoidCallback onRefreshPin;
   final VoidCallback onSetFixedPin;
   final void Function(String) onCopy;
+  final List<RemoteLanPeer> peers;
+  final bool peersBusy;
+  final bool peersScanned;
+  final String peersHint;
+  final VoidCallback? onScanPeers;
+
+  static String _deviceTypeLabel(String rawType) {
+    final lower = rawType.trim().toLowerCase();
+    if (lower == 'tv' || lower == 'android_tv' || lower == 'television') {
+      return 'TV';
+    }
+    if (lower == 'desktop' ||
+        lower == 'pc' ||
+        lower == 'mac' ||
+        lower == 'windows' ||
+        lower == 'linux') {
+      return '电脑';
+    }
+    if (lower == 'mobile' || lower == 'phone' || lower == 'touch') {
+      return '移动设备';
+    }
+    return rawType.trim().isEmpty ? '设备' : rawType.trim();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -5556,9 +5657,35 @@ class _RemotePanel extends StatelessWidget {
                   );
 
             // ── 地址 + 配对码 ──
+            final deviceName = status.deviceName.trim();
+            final deviceTypeLabel = _deviceTypeLabel(
+              status.deviceType.isNotEmpty
+                  ? status.deviceType
+                  : (Device.isTv ? 'tv' : 'desktop'),
+            );
             final Widget info = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (deviceName.isNotEmpty) ...[
+                  Wrap(
+                    key: const ValueKey<String>('remote-current-device'),
+                    spacing: Sp.x2,
+                    runSpacing: Sp.x1,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        '当前设备：$deviceName',
+                        style: TextStyle(
+                          fontSize: FontSizes.sm,
+                          fontWeight: FontWeights.semibold,
+                          color: colors.onSurface,
+                        ),
+                      ),
+                      _MiniChip(text: deviceTypeLabel, tone: _ChipTone.brand),
+                    ],
+                  ),
+                  const SizedBox(height: Sp.x2),
+                ],
                 _FieldLabel(text: '手机访问地址'),
                 const SizedBox(height: Sp.x1),
                 /*
@@ -5685,6 +5812,15 @@ class _RemotePanel extends StatelessWidget {
             color: colors.onSurfaceVariant,
           ),
         ),
+        const SizedBox(height: Sp.x2),
+        Text(
+          '同局域网多台电脑/TV 共存时，手机遥控页可一键切换设备',
+          key: const ValueKey<String>('remote-multi-device-hint'),
+          style: TextStyle(
+            fontSize: FontSizes.cap,
+            color: colors.onSurfaceVariant,
+          ),
+        ),
 
         const SizedBox(height: Sp.x4),
         /*
@@ -5761,8 +5897,108 @@ class _RemotePanel extends StatelessWidget {
                 ),
               ),
             ),
+            if (onScanPeers != null)
+              ui.OutlinedButton.icon(
+                key: const ValueKey<String>('remote-scan-peers'),
+                onPressed: peersBusy ? null : onScanPeers,
+                style: const ButtonStyle(
+                  minimumSize: WidgetStatePropertyAll(Size(0, 36)),
+                  padding: WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(horizontal: Sp.x3),
+                  ),
+                  shape: WidgetStatePropertyAll(
+                    RoundedRectangleBorder(borderRadius: Radii.rSm),
+                  ),
+                ),
+                icon: peersBusy
+                    ? const AppInlineSpinner(size: 14)
+                    : const Icon(AppIcons.wifi_tethering, size: 16),
+                label: Text(
+                  peersBusy ? '扫描中…' : '扫描同局域网设备',
+                  textHeightBehavior: const TextHeightBehavior(
+                    applyHeightToFirstAscent: false,
+                    applyHeightToLastDescent: false,
+                  ),
+                ),
+              ),
           ],
         ),
+        if (peers.isNotEmpty) ...[
+          const SizedBox(height: Sp.x3),
+          Container(
+            key: const ValueKey<String>('remote-lan-peers-list'),
+            width: double.infinity,
+            padding: const EdgeInsets.all(Sp.x3),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerHighest.withValues(alpha: 0.35),
+              borderRadius: Radii.rSm,
+              border: Border.all(
+                color: colors.outlineVariant.withValues(alpha: 0.4),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '已发现同局域网设备（${peers.length}）',
+                  style: TextStyle(
+                    fontSize: FontSizes.cap,
+                    fontWeight: FontWeights.semibold,
+                    color: colors.onSurface,
+                  ),
+                ),
+                const SizedBox(height: Sp.x2),
+                for (var i = 0; i < peers.length; i++) ...[
+                  if (i > 0) const SizedBox(height: Sp.x2),
+                  Wrap(
+                    key: ValueKey<String>(
+                      'remote-lan-peer-${peers[i].deviceId.isEmpty ? i : peers[i].deviceId}',
+                    ),
+                    spacing: Sp.x2,
+                    runSpacing: Sp.x1,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        peers[i].deviceName.trim().isNotEmpty
+                            ? peers[i].deviceName.trim()
+                            : '未命名设备',
+                        style: TextStyle(
+                          fontSize: FontSizes.sm,
+                          fontWeight: FontWeights.semibold,
+                          color: colors.onSurface,
+                        ),
+                      ),
+                      _MiniChip(
+                        text: _deviceTypeLabel(peers[i].deviceType),
+                        tone: _ChipTone.brand,
+                      ),
+                      if (peers[i].isSelf)
+                        const _MiniChip(text: '本机', tone: _ChipTone.plain),
+                      Text(
+                        '${peers[i].ip}:${peers[i].port}',
+                        style: TextStyle(
+                          fontSize: FontSizes.cap,
+                          fontFamily: 'monospace',
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ] else if (peersScanned && peersHint.isNotEmpty) ...[
+          const SizedBox(height: Sp.x2),
+          Text(
+            peersHint,
+            key: const ValueKey<String>('remote-lan-peers-hint'),
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+        ],
       ],
     );
   }

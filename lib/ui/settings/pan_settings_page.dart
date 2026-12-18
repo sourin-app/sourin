@@ -55,6 +55,7 @@ import '../widgets/miuix_controls.dart' as ui;
 import '../widgets/settings_dropdown.dart';
 import '../widgets/settings_sub_page.dart';
 
+import '../../core/device.dart';
 import '../../core/external_url.dart';
 import '../../core/ffi.dart'
     show SourinCore, SourinCoreException, userErrorText;
@@ -64,12 +65,15 @@ import '../../design/icons/app_icons.dart';
 import '../../design/widgets/app_glass_dialog.dart';
 import '../../design/widgets/app_text_button.dart';
 import '../tokens.dart';
+import '../tv/tv_focus_surface.dart';
+import '../widgets/app_inline_spinner.dart';
 import '../widgets/overlay_motion.dart' show showAppDialog;
 import '../widgets/pan_share_dialog.dart' show PanShareListingSection;
 import '../widgets/pan_qr_login_dialog.dart';
 import '../widgets/pan_login_session.dart';
 import '../widgets/pan_web_login.dart';
 import '../widgets/provider_login_panel.dart' show showProviderLoginDialog;
+import '../widgets/qr_view.dart';
 import '../widgets/source_pan_badge.dart';
 
 /// 打开账号中心独立页（供配置工具入口及二级页跳转调用）
@@ -587,11 +591,38 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
     'xunlei',
   };
 
+  static const Map<String, String> _tvQrKindLabels = <String, String>{
+    'quark': '夸克网盘',
+    'aliyun': '阿里云盘',
+    '115': '115 网盘',
+    'xunlei': '迅雷云盘',
+    'tianyi': '天翼云盘',
+    'uc': 'UC 网盘',
+    'baidu': '百度网盘',
+    'guangya': '光鸭网盘',
+  };
+
+  static bool _isExemptLoginPanKind(String kind) {
+    final lower = kind.trim().toLowerCase();
+    return lower == 'mobile' || lower == 'caiyun' || lower == '139';
+  }
+
   // ── ② 扫码登录 ──
   String _qrKind = 'quark';
   bool _qrBusy = false;
   bool _webBusy = false;
   bool get _loginBusy => _qrBusy || _webBusy;
+
+  // ── TV 端优先内联大号二维码状态 ──
+  Timer? _tvQrTimer;
+  Timer? _tvQrDeadline;
+  int _tvQrGeneration = 0;
+  bool _tvQrBusy = false;
+  bool _tvQrPollBusy = false;
+  String _tvQrKey = '';
+  String _tvQrSvg = '';
+  String _tvQrState = '';
+  String _tvQrHint = '';
   String _webError = '';
   String _qrError = '';
   final _baiduToken = TextEditingController();
@@ -626,14 +657,166 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
   void initState() {
     super.initState();
     _loadStatuses();
-    _probeWebLogin();
+    if (!Device.isTv) {
+      _probeWebLogin();
+    }
   }
 
   @override
   void dispose() {
+    _cancelTvInlineQr();
     _shareText.dispose();
     _baiduToken.dispose();
     super.dispose();
+  }
+
+  void _cancelTvInlineQr() {
+    _tvQrGeneration++;
+    _tvQrTimer?.cancel();
+    _tvQrTimer = null;
+    _tvQrDeadline?.cancel();
+    _tvQrDeadline = null;
+  }
+
+  Future<void> _startTvInlineQr({String? kind}) async {
+    final target = kind ?? _qrKind;
+    if (_tvQrBusy && target == _qrKind) return;
+    _cancelTvInlineQr();
+    final generation = _tvQrGeneration;
+    setState(() {
+      _qrKind = target;
+      _tvQrBusy = true;
+      _tvQrKey = '';
+      _tvQrSvg = '';
+      _tvQrState = '正在获取二维码…';
+      _tvQrHint = '';
+    });
+    try {
+      final result = await callPanLoginCommand(
+        'pan_qr_login_start',
+        <String, dynamic>{'kind': target},
+        caller: _qrCommand,
+      );
+      if (!mounted || generation != _tvQrGeneration) return;
+      final key = '${result['key'] ?? ''}';
+      final svg = '${result['svg'] ?? ''}';
+      if (key.isEmpty || svg.isEmpty) {
+        setState(() {
+          _tvQrBusy = false;
+          _tvQrState = '';
+          _tvQrHint = '二维码暂未就绪，请按「刷新二维码」重试';
+        });
+        return;
+      }
+      setState(() {
+        _tvQrBusy = false;
+        _tvQrKey = key;
+        _tvQrSvg = svg;
+        _tvQrState = '请使用手机扫描二维码完成登录';
+        _tvQrHint = '';
+      });
+      _scheduleTvQrPoll(generation, const Duration(milliseconds: 800));
+      _tvQrDeadline = Timer(const Duration(minutes: 3), () {
+        if (!mounted || generation != _tvQrGeneration) return;
+        _cancelTvInlineQr();
+        setState(() {
+          _tvQrKey = '';
+          _tvQrSvg = '';
+          _tvQrState = '';
+          _tvQrHint = '二维码已过期，请按「刷新二维码」重新获取';
+        });
+      });
+    } catch (error) {
+      if (!mounted || generation != _tvQrGeneration) return;
+      if (panCommandMissing(error)) {
+        _qrBackendAvailable = false;
+      }
+      setState(() {
+        _tvQrBusy = false;
+        _tvQrKey = '';
+        _tvQrSvg = '';
+        _tvQrState = '';
+        _tvQrHint = _qrBackendAvailable == false
+            ? '当前版本暂未接入该网盘扫码服务'
+            : '暂时无法获取二维码，请检查网络后按「刷新二维码」重试';
+      });
+    }
+  }
+
+  void _scheduleTvQrPoll(int generation, Duration delay) {
+    _tvQrTimer?.cancel();
+    if (!mounted || generation != _tvQrGeneration) return;
+    _tvQrTimer = Timer(delay, () {
+      if (mounted && generation == _tvQrGeneration) {
+        unawaited(_pollTvInlineQr(generation));
+      }
+    });
+  }
+
+  Future<void> _pollTvInlineQr(int generation) async {
+    if (_tvQrPollBusy || _tvQrKey.isEmpty || generation != _tvQrGeneration) {
+      return;
+    }
+    _tvQrPollBusy = true;
+    try {
+      final result = await callPanLoginCommand(
+        'pan_qr_login_poll',
+        <String, dynamic>{'kind': _qrKind, 'key': _tvQrKey},
+        caller: _qrCommand,
+      );
+      if (!mounted || generation != _tvQrGeneration) return;
+      switch (result['status']) {
+        case 'confirmed':
+          _cancelTvInlineQr();
+          setState(() {
+            _tvQrKey = '';
+            _tvQrSvg = '';
+            _tvQrState = '登录已确认，正在更新账号状态…';
+            _tvQrHint = '';
+          });
+          await verifyPanLoginRecognition(_qrKind, caller: _qrCommand);
+          if (!mounted) return;
+          await _loadStatuses();
+          if (mounted) {
+            setState(() {
+              _tvQrState = '已刷新${panKindDisplay(_qrKind)}账号状态';
+            });
+          }
+        case 'scanned':
+          setState(() => _tvQrState = '已扫码，请在手机上确认');
+          _scheduleTvQrPoll(generation, const Duration(milliseconds: 500));
+        case 'pending':
+          setState(() => _tvQrState = '等待扫码…');
+          _scheduleTvQrPoll(generation, const Duration(milliseconds: 1600));
+        case 'expired':
+          _cancelTvInlineQr();
+          setState(() {
+            _tvQrKey = '';
+            _tvQrSvg = '';
+            _tvQrState = '';
+            _tvQrHint = '二维码已失效，请按「刷新二维码」重新获取';
+          });
+        default:
+          _cancelTvInlineQr();
+          setState(() {
+            _tvQrKey = '';
+            _tvQrSvg = '';
+            _tvQrState = '';
+            _tvQrHint = '扫码登录未完成，请按「刷新二维码」重试';
+          });
+      }
+    } catch (_) {
+      if (!mounted || generation != _tvQrGeneration) return;
+      _cancelTvInlineQr();
+      setState(() {
+        _tvQrKey = '';
+        _tvQrSvg = '';
+        _tvQrState = '';
+        _tvQrHint = '扫码状态刷新中断，请按「刷新二维码」重试';
+      });
+    } finally {
+      _tvQrPollBusy = false;
+    }
   }
 
   Future<void> _baiduAuthorization(String action, {String? token}) async {
@@ -1009,15 +1192,26 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
     required VoidCallback? onPressed,
     Color? foregroundColor,
     required Widget child,
-  }) => AppTextButton(
-    key: key,
-    onPressed: onPressed,
-    foregroundColor: foregroundColor,
-    padding: _compactButtonPadding,
-    minimumSize: _compactButtonMinSize,
-    textStyle: _compactButtonTextStyle,
-    child: child,
-  );
+  }) {
+    final button = AppTextButton(
+      key: key,
+      onPressed: onPressed,
+      foregroundColor: foregroundColor,
+      padding: _compactButtonPadding,
+      minimumSize: _compactButtonMinSize,
+      textStyle: _compactButtonTextStyle,
+      child: child,
+    );
+    if (!Device.isTv) return button;
+    return TvFocusSurface(
+      borderRadius: Radii.rSm,
+      focusScale: 1.04,
+      enabled: onPressed != null,
+      excludeChildFocus: true,
+      onActivate: onPressed,
+      child: button,
+    );
+  }
 
   static Color _actionLinkColor(ColorScheme colors) =>
       colors.brightness == Brightness.dark
@@ -1140,7 +1334,9 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
                       '网盘登录态在个人盘与各网盘分享源之间自动复用；这里显示应用读取到的账号状态，远端会话是否有效由实际请求确认',
                 ),
                 const SizedBox(height: Sp.x3),
-                if (panWebLoginUsesWebView2 && _webLoginAvailable == false) ...<Widget>[
+                if (!Device.isTv &&
+                    panWebLoginUsesWebView2 &&
+                    _webLoginAvailable == false) ...<Widget>[
                   _inlineNoticeBanner(
                     colors,
                     key: const ValueKey<String>('pan-weblogin-unavailable'),
@@ -1151,6 +1347,10 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
                     '后重启应用再试。',
                     isError: true,
                   ),
+                  const SizedBox(height: Sp.x3),
+                ],
+                if (Device.isTv) ...<Widget>[
+                  _buildTvQrPrioritySection(colors, maxWidth),
                   const SizedBox(height: Sp.x3),
                 ],
                 _statusSection(colors, maxWidth, cardHeight),
@@ -1748,6 +1948,261 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
     );
   }
 
+  Widget _buildTvQrPrioritySection(ColorScheme colors, double maxWidth) {
+    final linkColor = _actionLinkColor(colors);
+    final selectedLabel = _tvQrKindLabels[_qrKind] ?? panKindDisplay(_qrKind);
+    final qrDisabled = _tvQrBusy || _loginBusy || _qrBackendAvailable == false;
+    final hasQr = _tvQrSvg.isNotEmpty;
+
+    final qrBox = Container(
+      width: 244,
+      padding: const EdgeInsets.all(Sp.x3),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: _cardRadius,
+        border: Border.all(
+          color: colors.outlineVariant.withValues(alpha: 0.55),
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 220,
+            height: 220,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: hasQr
+                  ? Colors.white
+                  : colors.surfaceContainerHigh.withValues(alpha: 0.7),
+              borderRadius: Radii.rSm,
+            ),
+            child: _tvQrBusy
+                ? const AppInlineSpinner(size: 26)
+                : hasQr
+                ? QrView(
+                    key: const ValueKey<String>('pan-tv-qr-view'),
+                    svg: _tvQrSvg,
+                    size: 220,
+                    fallback: Center(
+                      child: Text(
+                        '二维码不可用',
+                        style: TextStyle(
+                          fontSize: FontSizes.cap,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  )
+                : Padding(
+                    padding: const EdgeInsets.all(Sp.x3),
+                    child: Text(
+                      '选择网盘后按「获取 / 刷新二维码」即可大屏扫码登录',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: FontSizes.cap,
+                        color: colors.onSurfaceVariant,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
+          ),
+          const SizedBox(height: Sp.x2),
+          Text(
+            selectedLabel,
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              fontWeight: FontWeights.semibold,
+              color: colors.onSurface,
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final controls = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Icon(AppIcons.login, size: 18, color: linkColor),
+            const SizedBox(width: Sp.x2),
+            Expanded(
+              child: Text(
+                'TV 扫码快捷登录',
+                style: TextStyle(
+                  fontSize: FontSizes.base,
+                  fontWeight: FontWeights.semibold,
+                  color: colors.onSurface,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: Sp.x2),
+        Wrap(
+          key: const ValueKey<String>('pan-tv-qr-kind-bar'),
+          spacing: Sp.x2,
+          runSpacing: Sp.x2,
+          children: <Widget>[
+            for (final entry in _tvQrKindLabels.entries)
+              _buildTvQrKindChip(
+                colors,
+                kind: entry.key,
+                label: entry.value,
+                selected: _qrKind == entry.key,
+              ),
+          ],
+        ),
+        const SizedBox(height: Sp.x3),
+        Wrap(
+          spacing: Sp.x2,
+          runSpacing: Sp.x2,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            TvFocusSurface(
+              borderRadius: Radii.rSm,
+              focusScale: 1.04,
+              enabled: !qrDisabled,
+              excludeChildFocus: true,
+              onActivate: qrDisabled ? null : () => unawaited(_startTvInlineQr()),
+              child: ui.FilledButton(
+                key: const ValueKey<String>('pan-tv-qr-refresh'),
+                onPressed: qrDisabled
+                    ? null
+                    : () => unawaited(_startTvInlineQr()),
+                child: Text(
+                  _tvQrBusy
+                      ? '正在获取二维码…'
+                      : (hasQr ? '刷新二维码' : '获取 / 刷新二维码'),
+                ),
+              ),
+            ),
+            if (_tvQrState.isNotEmpty)
+              Text(
+                _tvQrState,
+                key: const ValueKey<String>('pan-tv-qr-state'),
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  fontWeight: FontWeights.semibold,
+                  color: linkColor,
+                ),
+              ),
+          ],
+        ),
+        if (_tvQrHint.isNotEmpty) ...<Widget>[
+          const SizedBox(height: Sp.x2),
+          Text(
+            _tvQrHint,
+            key: const ValueKey<String>('pan-tv-qr-hint'),
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              color: colors.error,
+              height: 1.35,
+            ),
+          ),
+        ],
+        const SizedBox(height: Sp.x3),
+        Text(
+          '移动云盘默认免登播放，无需在此登录；123 云盘需使用账号密码登录，其他仅支持网页或 Cookie 的站点建议在电脑端配置',
+          key: const ValueKey<String>('pan-tv-qr-guide'),
+          style: TextStyle(
+            fontSize: FontSizes.cap,
+            color: colors.onSurfaceVariant,
+            height: 1.45,
+          ),
+        ),
+      ],
+    );
+
+    return Container(
+      key: const ValueKey<String>('pan-tv-qr-priority'),
+      padding: const EdgeInsets.all(Sp.x4),
+      decoration: _surfacePanelDecoration(
+        colors,
+        borderColor: linkColor.withValues(alpha: 0.35),
+      ),
+      child: maxWidth >= 680
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                qrBox,
+                const SizedBox(width: Sp.x4),
+                Expanded(child: controls),
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Center(child: qrBox),
+                const SizedBox(height: Sp.x3),
+                controls,
+              ],
+            ),
+    );
+  }
+
+  Widget _buildTvQrKindChip(
+    ColorScheme colors, {
+    required String kind,
+    required String label,
+    required bool selected,
+  }) {
+    final linkColor = _actionLinkColor(colors);
+    void selectKind() {
+      if (_qrKind != kind) {
+        _cancelTvInlineQr();
+        setState(() {
+          _qrKind = kind;
+          _tvQrKey = '';
+          _tvQrSvg = '';
+          _tvQrState = '';
+          _tvQrHint = '';
+        });
+      }
+      unawaited(_startTvInlineQr(kind: kind));
+    }
+
+    return TvFocusSurface(
+      key: ValueKey<String>('pan-tv-qr-kind-$kind'),
+      borderRadius: Radii.rSm,
+      focusScale: 1.05,
+      excludeChildFocus: true,
+      onActivate: selectKind,
+      child: Material(
+        color: selected
+            ? linkColor.withValues(alpha: 0.18)
+            : colors.surfaceContainerHighest.withValues(alpha: 0.55),
+        borderRadius: Radii.rSm,
+        child: InkWell(
+          borderRadius: Radii.rSm,
+          onTap: selectKind,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: Sp.x3, vertical: 6),
+            decoration: BoxDecoration(
+              borderRadius: Radii.rSm,
+              border: Border.all(
+                color: selected
+                    ? linkColor
+                    : colors.outlineVariant.withValues(alpha: 0.55),
+              ),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                fontWeight: selected ? FontWeights.semibold : FontWeight.w500,
+                color: selected ? linkColor : colors.onSurface,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   // ───────────────────────────────────────────────────────────────
   //  ① 登录状态区
   // ───────────────────────────────────────────────────────────────
@@ -1810,8 +2265,10 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
         : expired
         ? '已过期'
         : '未登录';
+    final isTv = Device.isTv;
+    final isExemptLogin = _isExemptLoginPanKind(a.kind);
     final siteUrl = a.effectiveSiteUrl;
-    final retiredReason = PanWebLoginSpec.panWebLoginRetired(a.kind)
+    final retiredReason = !isTv && PanWebLoginSpec.panWebLoginRetired(a.kind)
         ? PanWebLoginSpec.panWebLoginUnsupportedReason(a.kind)
         : null;
     final linkColor = _actionLinkColor(colors);
@@ -1827,11 +2284,24 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
               : () {
                   unawaited(_startQrLogin(kind: a.kind));
                 },
-          child: Text(
-            a.kind == 'guangya' || a.kind == 'xunlei' ? '设备码登录' : '扫码登录',
-          ),
+          child: isTv
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(AppIcons.login, size: 14, color: linkColor),
+                    const SizedBox(width: 4),
+                    Text(
+                      a.kind == 'guangya' || a.kind == 'xunlei'
+                          ? '设备码登录'
+                          : '扫码登录',
+                    ),
+                  ],
+                )
+              : Text(
+                  a.kind == 'guangya' || a.kind == 'xunlei' ? '设备码登录' : '扫码登录',
+                ),
         ),
-      if (PanWebLoginSpec.of(a.kind) != null)
+      if (!isTv && PanWebLoginSpec.of(a.kind) != null)
         _compactActionButton(
           key: ValueKey('pan-account-weblogin-${a.kind}'),
           foregroundColor: linkColor,
@@ -1920,6 +2390,19 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
               ),
             ),
           ],
+          if (isTv && isExemptLogin) ...<Widget>[
+            const SizedBox(height: Sp.x1),
+            _ellipsisLine(
+              '默认免登播放，无需在此登录',
+              textKey: ValueKey<String>('pan-account-exempt-${a.kind}'),
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                fontWeight: FontWeights.semibold,
+                color: _activeAccent(colors),
+                height: 1.3,
+              ),
+            ),
+          ],
           if (retiredReason != null) ...<Widget>[
             const SizedBox(height: Sp.x1),
             _ellipsisLine(
@@ -1931,6 +2414,20 @@ class _PanSettingsBodyState extends State<PanSettingsBody> {
                 height: 1.3,
               ),
               maxLines: 2,
+            ),
+          ] else if (isTv &&
+              !isExemptLogin &&
+              !_qrKinds.contains(a.kind) &&
+              a.kind != pan123KindCode) ...<Widget>[
+            const SizedBox(height: Sp.x1),
+            _ellipsisLine(
+              '建议在电脑端配置网页或 Cookie 凭据',
+              textKey: ValueKey<String>('pan-account-tv-guide-${a.kind}'),
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.onSurfaceVariant,
+                height: 1.3,
+              ),
             ),
           ],
           if (a.kind == pan123KindCode &&

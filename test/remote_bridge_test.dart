@@ -20,6 +20,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:sourin_spike/core/device.dart';
 import 'package:sourin_spike/core/models.dart';
 import 'package:sourin_spike/ui/remote_bridge.dart';
 
@@ -1549,6 +1550,231 @@ void main() {
             c.kind == 'query_home' || c.kind == 'move_provider'),
         isEmpty,
         reason: '★ 全局类命令不该落到播放页 —— 它们在各自的 case 里已 return',
+      );
+    });
+  });
+
+  group('M3.1/M3.2 TV 辅助命令 —— import_tvbox / import_live / push_search', () {
+    tearDown(() {
+      RemoteBridge.instance.clearPlayer();
+      RemoteBridge.instance.stop();
+      RemoteBridgeEvents.resetForTest();
+    });
+
+    test('RemoteCommand 正确解析 importUrl / importName / pushSearchKeyword', () {
+      final tvbox = RemoteCommand.fromJson({
+        'kind': 'import_tvbox',
+        'url': ' https://example.com/tv.json ',
+        'name': ' 客厅聚合 ',
+      });
+      expect(tvbox.importUrl, 'https://example.com/tv.json');
+      expect(tvbox.importName, '客厅聚合');
+      expect(tvbox.pushSearchKeyword, isNull);
+
+      final live = RemoteCommand.fromJson({
+        'kind': 'import_live',
+        'url': 'http://example.com/live.m3u',
+        'name': '   ',
+      });
+      expect(live.importUrl, 'http://example.com/live.m3u');
+      expect(live.importName, isNull);
+
+      final push = RemoteCommand.fromJson({
+        'kind': 'push_search',
+        'keyword': ' 庆余年 ',
+      });
+      expect(push.pushSearchKeyword, '庆余年');
+      expect(push.importUrl, isNull);
+      expect(push.importName, isNull);
+
+      // 非目标 kind 不误读
+      final other = RemoteCommand.fromJson({
+        'kind': 'query_search',
+        'keyword': '测试',
+        'url': 'https://example.com/a',
+      });
+      expect(other.importUrl, isNull);
+      expect(other.pushSearchKeyword, isNull);
+    });
+
+    test('已注册回调时正确分派且触发 RemoteBridgeEvents，不依赖也不落到播放页', () async {
+      final calls = <String>[];
+      final playerReceived = <RemoteCommand>[];
+      final searchEvents = <String>[];
+      final importEvents = <String>[];
+
+      void onSearch() {
+        final ev = RemoteBridgeEvents.searchPush.value;
+        if (ev != null) searchEvents.add('${ev.seq}:${ev.keyword}');
+      }
+
+      void onImport() {
+        final ev = RemoteBridgeEvents.sourceImported.value;
+        if (ev != null) {
+          importEvents.add('${ev.seq}:${ev.kind}:${ev.url}:${ev.name ?? ""}');
+        }
+      }
+
+      RemoteBridgeEvents.searchPush.addListener(onSearch);
+      RemoteBridgeEvents.sourceImported.addListener(onImport);
+      addTearDown(() {
+        RemoteBridgeEvents.searchPush.removeListener(onSearch);
+        RemoteBridgeEvents.sourceImported.removeListener(onImport);
+      });
+
+      RemoteBridge.instance.setGlobals(GlobalBridge(
+        search: _noopSearch,
+        loadHome: _noopLoadHome,
+        importTvbox: (url, {name}) async {
+          calls.add('tvbox:$url:${name ?? ""}');
+        },
+        importLive: (url, {name}) async {
+          calls.add('live:$url:${name ?? ""}');
+        },
+        pushSearch: (kw) async {
+          calls.add('search:$kw');
+        },
+      ));
+      RemoteBridge.instance.setPlayer(PlayerBridge(
+        getState: RemoteState.idle,
+        exec: (c) async => playerReceived.add(c),
+      ));
+
+      await RemoteBridge.instance.execCommandForTest(RemoteCommand.fromJson({
+        'kind': 'import_tvbox',
+        'url': 'https://example.com/tv.json',
+        'name': '客厅源',
+      }));
+      await RemoteBridge.instance.execCommandForTest(RemoteCommand.fromJson({
+        'kind': 'import_live',
+        'url': 'http://example.com/live.m3u',
+      }));
+      await RemoteBridge.instance.execCommandForTest(RemoteCommand.fromJson({
+        'kind': 'push_search',
+        'keyword': '流浪地球',
+      }));
+      // 同一关键词再次推送时，searchPush 依赖递增 seq 仍可触发监听
+      await RemoteBridge.instance.execCommandForTest(RemoteCommand.fromJson({
+        'kind': 'push_search',
+        'keyword': '流浪地球',
+      }));
+
+      expect(calls, [
+        'tvbox:https://example.com/tv.json:客厅源',
+        'live:http://example.com/live.m3u:',
+        'search:流浪地球',
+        'search:流浪地球',
+      ]);
+      expect(importEvents, [
+        '1:tvbox:https://example.com/tv.json:客厅源',
+        '2:live:http://example.com/live.m3u:',
+      ]);
+      expect(searchEvents, ['1:流浪地球', '2:流浪地球']);
+      expect(RemoteBridgeEvents.pushedSearchKeyword.value, '流浪地球');
+      expect(playerReceived, isEmpty, reason: 'TV 辅助命令属于全局分派，不得落入播放页');
+    });
+
+    test('未注册回调时向后兼容安全忽略，push_search 仍发出全局事件且不抛异常', () async {
+      final logs = <String>[];
+      final saved = debugPrint;
+      debugPrint = (String? m, {int? wrapWidth}) {
+        if (m != null) logs.add(m);
+      };
+      try {
+        RemoteBridge.instance.setGlobals(const GlobalBridge(
+          search: _noopSearch,
+          loadHome: _noopLoadHome,
+        ));
+        await RemoteBridge.instance.execCommandForTest(RemoteCommand.fromJson({
+          'kind': 'import_tvbox',
+          'url': 'https://example.com/tv.json',
+        }));
+        await RemoteBridge.instance.execCommandForTest(RemoteCommand.fromJson({
+          'kind': 'import_live',
+          'url': 'http://example.com/live.m3u',
+        }));
+        await RemoteBridge.instance.execCommandForTest(RemoteCommand.fromJson({
+          'kind': 'push_search',
+          'keyword': '三体',
+        }));
+      } finally {
+        debugPrint = saved;
+      }
+
+      expect(RemoteBridgeEvents.pushedSearchKeyword.value, '三体');
+      expect(RemoteBridgeEvents.sourceImported.value, isNull);
+      expect(logs.any((l) => l.contains('import_tvbox')), isTrue);
+      expect(logs.any((l) => l.contains('import_live')), isTrue);
+      expect(logs.any((l) => l.contains('push_search')), isTrue);
+    });
+
+    test('新命令 case 位于 final p = _player 之前，不依赖播放页', () {
+      final src = _code(File('lib/ui/remote_bridge.dart').readAsStringSync());
+      final playerIdx = src.indexOf('final p = _player;');
+      expect(playerIdx, greaterThan(0));
+      for (final kind in ['import_tvbox', 'import_live', 'push_search']) {
+        final idx = src.indexOf("case '$kind':");
+        expect(idx, greaterThan(0), reason: '缺少 case $kind');
+        expect(idx, lessThan(playerIdx), reason: '$kind 必须在播放器分支之前处理');
+      }
+    });
+  });
+
+  group('同局域网多设备共存 —— 设备身份模型与状态自动附带', () {
+    tearDown(() {
+      Device.overrideKind(null);
+    });
+
+    test('RemoteStatus.fromJson 解析 deviceId / deviceName / deviceType', () {
+      final st = RemoteStatus.fromJson({
+        'running': true,
+        'url': 'http://192.168.1.20:8642/',
+        'port': 8642,
+        'pin': '123456',
+        'lanIp': '192.168.1.20',
+        'reachable': true,
+        'deviceId': 'dev-abcdef123456',
+        'deviceName': '客厅电视',
+        'deviceType': 'tv',
+      });
+      expect(st.deviceId, 'dev-abcdef123456');
+      expect(st.deviceName, '客厅电视');
+      expect(st.deviceType, 'tv');
+    });
+
+    test('RemoteState 支持可选 deviceName/deviceType，未设置时不破坏既有字段集', () {
+      final plain = const RemoteState().toJson();
+      expect(plain.containsKey('device_name'), isFalse);
+      expect(plain.containsKey('device_type'), isFalse);
+
+      final withDev = const RemoteState(
+        deviceName: '卧室盒子',
+        deviceType: 'tv',
+      ).toJson();
+      expect(withDev['device_name'], '卧室盒子');
+      expect(withDev['device_type'], 'tv');
+    });
+
+    test('RemoteBridge 构造上报状态时自动附带当前设备类型（tv / desktop / mobile）', () {
+      Device.overrideKind(DeviceKind.tv);
+      expect(
+        RemoteBridge.instance
+            .buildStatePayloadForTest(RemoteState.idle())['device_type'],
+        'tv',
+      );
+
+      Device.overrideKind(DeviceKind.desktop);
+      expect(
+        RemoteBridge.instance
+            .buildStatePayloadForTest(RemoteState.idle())['device_type'],
+        'desktop',
+      );
+
+      Device.overrideKind(DeviceKind.touchOnly);
+      expect(
+        RemoteBridge.instance
+            .buildStatePayloadForTest(RemoteState.idle())['device_type'],
+        'mobile',
       );
     });
   });

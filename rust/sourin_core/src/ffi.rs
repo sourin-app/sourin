@@ -3047,6 +3047,31 @@ async fn dispatch_inner(req: &str) -> String {
         "remote_status_cmd" => {
             with_state(|st| crate::commands_remote::remote_status_cmd(st))
         }
+        "remote_set_device_info" => {
+            let device_name = a
+                .str("device_name")
+                .or_else(|_| a.str("deviceName"))
+                .ok()
+                .map(|s| s.to_string());
+            let device_type = a
+                .str("device_type")
+                .or_else(|_| a.str("deviceType"))
+                .ok()
+                .map(|s| s.to_string());
+            with_state(move |st| {
+                crate::commands_remote::remote_set_device_info(st, device_name, device_type)
+            })
+        }
+        "remote_discover_peers" => {
+            let timeout_ms = a
+                .u32_opt("timeout_ms")
+                .or_else(|| a.u32_opt("timeoutMs"))
+                .map(|n| n as u64);
+            with_state_async(move |st| async move {
+                crate::commands_remote::remote_discover_peers(st, timeout_ms).await
+            })
+            .await
+        }
 
         /*
          * ══════════════════════════════════════════════════════════════

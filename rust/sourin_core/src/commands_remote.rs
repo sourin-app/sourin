@@ -141,6 +141,7 @@ pub fn save_remote_pref(dir: &std::path::Path, p: &RemotePref) -> Result<(), Str
 pub fn remote_status(hub: &crate::remote::RemoteHub) -> serde_json::Value {
     let ip = crate::remote::lan_ip();
     let reachable = !ip.is_loopback();
+    let info = hub.device_info();
     serde_json::json!({
         "running": hub.is_running(),
         "url": crate::remote::remote_url(hub.port()),
@@ -150,6 +151,9 @@ pub fn remote_status(hub: &crate::remote::RemoteHub) -> serde_json::Value {
         "lanIp": ip.to_string(),
         "reachable": reachable,
         "qrSvg": crate::remote::qr_svg(hub.port()),
+        "deviceId": info.device_id,
+        "deviceName": info.device_name,
+        "deviceType": info.device_type,
     })
 }
 
@@ -173,16 +177,66 @@ pub fn remote_status(hub: &crate::remote::RemoteHub) -> serde_json::Value {
 /// 是 → 明确告诉用户等几秒或重启，并说明原因
 /// 否 → 才提示"可能被别的程序占用"
 /// ```
+/// 探测可用端口：`auto_fallback = false` 时仅尝试指定端口；
+/// `auto_fallback = true` 时遇到 `AddrInUse` 顺延探测 `port..=port+10`，用于同机多实例避让。
+pub async fn probe_remote_port(
+    preferred_port: u16,
+    auto_fallback: bool,
+) -> Result<u16, (u16, std::io::Error)> {
+    let max_offset: u16 = if auto_fallback { 10 } else { 0 };
+    let mut last_err: Option<(u16, std::io::Error)> = None;
+    for offset in 0..=max_offset {
+        let Some(candidate) = preferred_port.checked_add(offset) else {
+            break;
+        };
+        if candidate == 0 {
+            continue;
+        }
+        let addr = crate::remote::bind_addr(candidate);
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(probe) => {
+                drop(probe);
+                return Ok(candidate);
+            }
+            Err(e) => {
+                let is_in_use = e.kind() == std::io::ErrorKind::AddrInUse;
+                last_err = Some((candidate, e));
+                if !auto_fallback || !is_in_use {
+                    break;
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        (
+            preferred_port,
+            std::io::Error::new(std::io::ErrorKind::AddrInUse, "无可用监听端口"),
+        )
+    }))
+}
+
 pub async fn spawn_remote_server(
     hub: &std::sync::Arc<crate::remote::RemoteHub>,
     port: u16,
 ) -> Result<(), String> {
+    spawn_remote_server_with_options(hub, port, false)
+        .await
+        .map(|_| ())
+}
+
+/// 启动遥控服务并返回真实绑定端口；`auto_fallback_port = true` 时支持 `port..=port+10` 自动避让
+pub async fn spawn_remote_server_with_options(
+    hub: &std::sync::Arc<crate::remote::RemoteHub>,
+    port: u16,
+    auto_fallback_port: bool,
+) -> Result<u16, String> {
     if hub.is_running() {
-        return Ok(());
+        return Ok(hub.port());
     }
 
-    let addr = crate::remote::bind_addr(port);
-    let probe = tokio::net::TcpListener::bind(addr).await.map_err(|e| {
+    let bound_port = probe_remote_port(port, auto_fallback_port)
+        .await
+        .map_err(|(failed_port, e)| {
         /*
          * ★★ 按**错误类型**给不同文案（2026-09-24，用户报的症状）
          *
@@ -201,46 +255,37 @@ pub async fn spawn_remote_server(
         if hub.is_running() {
             // 自己的旧套接字还没释放（实测过的真 bug）
             format!(
-                "端口 {port} 仍被本应用的旧连接占用（遥控刚关闭，正在释放）。\
+                "端口 {failed_port} 仍被本应用的旧连接占用（遥控刚关闭，正在释放）。\
                  请稍等几秒后重试。原始错误：{e}"
             )
         } else if is_in_use {
-            /*
-             * ★ 这是最可能被用户碰到的情况，所以文案要说人话：
-             *   · 说清"自启被跳过"（不是"程序坏了"）
-             *   · 给出**具体**的两个可能（另一个实例 / 其它软件）
-             *   · 给出**可操作的下一步**（换端口）
-             *   · ⚠️ 不自动换端口 —— 遥控靠固定端口让手机连，
-             *     悄悄换端口会让"手机连不上"变成更难查的问题
-             */
             format!(
-                "端口 {port} 已被占用，遥控自启被跳过 —— \
+                "端口 {failed_port} 已被占用，遥控自启被跳过 —— \
                  可能是另一个本应用实例正在运行，或该端口被其它程序占用。\
                  请在设置页换一个端口，或关掉占用它的程序。原始错误：{e}"
             )
         } else {
             format!(
-                "端口 {port} 无法监听（不是端口占用，而是 {e}）—— \
+                "端口 {failed_port} 无法监听（不是端口占用，而是 {e}）—— \
                  请检查网络连接是否正常，或换一个端口试试。"
             )
         }
     })?;
-    drop(probe);
 
-    hub.set_port(port);
+    hub.set_port(bound_port);
     hub.set_running(true);
 
     // 后台跑服务；退出时把 running 置回 false
     let h = hub.clone();
     tokio::spawn(async move {
-        if let Err(e) = crate::remote::server::serve(h.clone(), port).await {
+        if let Err(e) = crate::remote::server::serve(h.clone(), bound_port).await {
             log::error!("遥控服务结束: {e}");
         }
         h.set_running(false);
     });
 
-    log::info!("遥控已开启: {}", crate::remote::remote_url(port));
-    Ok(())
+    log::info!("遥控已开启: {}", crate::remote::remote_url(bound_port));
+    Ok(bound_port)
 }
 
 /// 开启遥控
@@ -944,4 +989,62 @@ pub fn plugin_config_get(
 /// 这个只是读当前状态。UI 轮询用这个（不会有意外的副作用）。
 pub fn remote_status_cmd(state: &AppState) -> Result<serde_json::Value, String> {
     Ok(remote_status(&state.remote))
+}
+
+/// 更新本机遥控设备名称与设备类型（如 `tv` / `desktop` / `mobile`）
+pub fn remote_set_device_info(
+    state: &AppState,
+    device_name: Option<String>,
+    device_type: Option<String>,
+) -> Result<serde_json::Value, String> {
+    state.remote.set_device_info(device_name, device_type);
+    Ok(remote_status(&state.remote))
+}
+
+/// 探测同局域网在线的 Sourin 设备列表（只读，不含 PIN）
+pub async fn remote_discover_peers(
+    state: &AppState,
+    timeout_ms: Option<u64>,
+) -> Result<Vec<crate::remote::discovery::LanPeer>, String> {
+    let ms = timeout_ms.unwrap_or(600).clamp(100, 3000);
+    Ok(crate::remote::discovery::discover_lan_peers_for_hub(&state.remote, ms).await)
+}
+
+#[cfg(test)]
+mod remote_multi_device_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn auto_fallback_port_selects_next_available_port() {
+        // 先找一个连续空闲端口起点，占用第一个端口模拟本机已有另一实例
+        let base_addr = crate::remote::bind_addr(0);
+        let holder = tokio::net::TcpListener::bind(base_addr).await.unwrap();
+        let occupied_port = holder.local_addr().unwrap().port();
+
+        // 默认不自动避让：应直接返回 AddrInUse 错误
+        let strict = probe_remote_port(occupied_port, false).await;
+        assert!(strict.is_err(), "关闭 auto_fallback 时占用端口应直接报错");
+
+        // 开启自动避让：应自动落到后续可用端口
+        let hub = Arc::new(crate::remote::RemoteHub::new());
+        let bound = spawn_remote_server_with_options(&hub, occupied_port, true)
+            .await
+            .expect("开启 auto_fallback_port 时应自动顺延到可用端口");
+        assert!(
+            bound > occupied_port && bound <= occupied_port.saturating_add(10),
+            "期望落到 occupied+1..=occupied+10，实际={bound} occupied={occupied_port}"
+        );
+        assert_eq!(hub.port(), bound);
+
+        let st = remote_status(&hub);
+        assert_eq!(st["port"], bound);
+        assert!(st["url"].as_str().unwrap_or("").contains(&format!(":{bound}/")));
+        assert!(st["deviceId"].as_str().map(|s| !s.is_empty()).unwrap_or(false));
+        assert!(st["deviceName"].as_str().map(|s| !s.is_empty()).unwrap_or(false));
+        assert!(st["deviceType"].as_str().map(|s| !s.is_empty()).unwrap_or(false));
+
+        let _ = hub.request_shutdown(std::time::Duration::from_secs(2)).await;
+        drop(holder);
+    }
 }

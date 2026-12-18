@@ -217,7 +217,7 @@ void main() {
     expect(find.byType(SourceOriginBadge), findsOneWidget);
     expect(find.byType(SourcePanBadge), findsOneWidget);
 
-    // 排序：首选源置顶 -> 低延迟源(65ms) -> 慢速源(480ms)
+    // 排序：直连首选源置顶 -> 直连慢速源 -> 未解析直链的网盘源（夸克片库）
     final alphaLeft = tester.getTopLeft(
       find.byKey(const ValueKey<String>('work-detail-source-csp-alpha')),
     ).dx;
@@ -227,8 +227,8 @@ void main() {
     final slowLeft = tester.getTopLeft(
       find.byKey(const ValueKey<String>('work-detail-source-csp-slow')),
     ).dx;
-    expect(alphaLeft, lessThan(quarkLeft));
-    expect(quarkLeft, lessThan(slowLeft));
+    expect(alphaLeft, lessThan(slowLeft));
+    expect(slowLeft, lessThan(quarkLeft));
 
     // 切换到夸克片库，显示多线路并可切换线路
     await tester.tap(
@@ -1337,7 +1337,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('13. 进入详情页自动后台并发预探测非选中源，保持卡片顺序冻结并提供按画质排序按钮', (
+  testWidgets('13. 进入详情页自动后台并发预探测非选中源，未手动点选时自动重排且不切换当前选中源，手动点选后冻结顺序', (
     tester,
   ) async {
     SourceAvailabilityStore.recordAll(const [
@@ -1389,7 +1389,12 @@ void main() {
         id: '$provider:$id',
         title: '星际穿越',
         episodes: [
-          Episode(id: 'ep-$provider-1', title: '正片', index: 1, flag: 'main'),
+          Episode(
+            id: 'ep-$provider-1',
+            title: provider == 'src-first' ? '一号源正片' : '其他源正片',
+            index: 1,
+            flag: 'main',
+          ),
         ],
       ),
     );
@@ -1474,23 +1479,23 @@ void main() {
       findsOneWidget,
     );
 
-    // 顺序保持冻结不跳动：src-first 仍在 src-second 之前
-    expect(leftOf('src-first'), lessThan(leftOf('src-second')));
-    expect(leftOf('src-second'), lessThan(leftOf('src-third')));
-
-    // 右侧展示「按画质排序」按钮，点击后才将实测 4K 排到首位
-    final resortBtn = find.byKey(const Key('work-detail-resort-by-quality'));
-    expect(resortBtn, findsOneWidget);
-    await tester.tap(resortBtn);
-    await tester.pumpAndSettle();
-
+    // 用户尚未手动选源，预探测完成后自动按实测画质重排：src-second(4K) > src-first(720P) > src-third(无效)
     expect(leftOf('src-second'), lessThan(leftOf('src-first')));
     expect(leftOf('src-first'), lessThan(leftOf('src-third')));
+    // 自动重排不打断当前正在浏览的选集详情（仍停留在 src-first）
+    expect(find.text('一号源正片'), findsOneWidget);
+    final resortBtn = find.byKey(const Key('work-detail-resort-by-quality'));
     expect(resortBtn, findsNothing);
+
+    // 用户主动点选 src-first 后，顺序冻结
+    await tester.tap(firstCard);
+    await tester.pumpAndSettle();
+    expect(leftOf('src-second'), lessThan(leftOf('src-first')));
+    expect(leftOf('src-first'), lessThan(leftOf('src-third')));
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('14. 源 A 在电影 1 实测 4K 后，电影 2 备注 HD中字/实测 720P 不得排在 4K 源之前', (
+  testWidgets('14. 源 A 在电影 1 实测 4K 后不跨影片串味，电影 2 实测 720P 优先于未实测的 4K 备注源，双方实测后按 4K > 720P 排序', (
     tester,
   ) async {
     SourceAvailabilityStore.recordAll(const [
@@ -1586,6 +1591,20 @@ void main() {
         .getTopLeft(find.byKey(ValueKey<String>('work-detail-source-$id')))
         .dx;
 
+    // 胖妞在电影 2 已有实测 720P，多多仅备注 4K 未实测 -> 胖妞优先
+    expect(leftOf('csp-pangniu'), lessThan(leftOf('csp-duoduo')));
+
+    // 当多多也在电影 2 实测出 4K 后（且用户未手动点选冻结）自动重排到胖妞之前
+    EntryQualityCache.recordMeasured(
+      'csp-duoduo',
+      'coco-4k',
+      width: 3840,
+      height: 2160,
+    );
+    await tester.tap(
+      find.byKey(const ValueKey<String>('work-detail-refresh')),
+    );
+    await tester.pumpAndSettle();
     expect(leftOf('csp-duoduo'), lessThan(leftOf('csp-pangniu')));
     expect(tester.takeException(), isNull);
   });
@@ -1853,4 +1872,333 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('17. 实测 720P 直连源排在名称含 4K 的未实测源和网盘分享源之前，且 isPreferred 无实测不再硬抬档', (
+    tester,
+  ) async {
+    SourceAvailabilityStore.recordAll(const [
+      SourceAvailabilityResult(
+        id: 'csp-pref-unmeasured',
+        name: '入口推荐 4K 蓝光源',
+        status: SourceAvailabilityStatus.available,
+        reachable: true,
+        latencyMs: 20,
+      ),
+      SourceAvailabilityResult(
+        id: 'csp-4k-zhinan',
+        name: '4K 指南',
+        status: SourceAvailabilityStatus.available,
+        reachable: true,
+        latencyMs: 25,
+      ),
+      SourceAvailabilityResult(
+        id: 'csp-name-4k',
+        name: '蜗牛 4K 蓝光原盘',
+        status: SourceAvailabilityStatus.available,
+        reachable: true,
+        latencyMs: 30,
+      ),
+      SourceAvailabilityResult(
+        id: 'csp-note-1080',
+        name: '普通线路A',
+        status: SourceAvailabilityStatus.available,
+        reachable: true,
+        latencyMs: 40,
+      ),
+      SourceAvailabilityResult(
+        id: 'csp-measured-720',
+        name: '普通直连源',
+        status: SourceAvailabilityStatus.available,
+        reachable: true,
+        latencyMs: 120,
+      ),
+    ]);
+
+    EntryQualityCache.recordMeasured(
+      'csp-measured-720',
+      'm-720',
+      width: 1280,
+      height: 720,
+      latencyMs: 120,
+    );
+
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async => MediaDetail(
+        id: '$provider:$id',
+        title: '沙丘',
+        episodes: [
+          Episode(
+            id: 'ep-$provider-1',
+            title: provider == 'csp-pref-unmeasured' ? '入口源剧集' : '其他源剧集',
+            index: 1,
+          ),
+        ],
+      ),
+    );
+
+    await tester.pumpWidget(
+      _host(
+        WorkSourceDetailPage(
+          item: const MediaItem(
+            id: 'csp-pref-unmeasured:m-pref',
+            provider: 'csp-pref-unmeasured',
+            title: '沙丘',
+          ),
+          preferProvider: 'csp-pref-unmeasured',
+          preferProviderName: '入口推荐 4K 蓝光源',
+          resolver: resolver,
+          historyRunner: ({limit = 100}) async => const [],
+          favoritesRunner: () async => const [],
+          providerNameRunner: (id) async => switch (id) {
+            'csp-pref-unmeasured' => '入口推荐 4K 蓝光源',
+            'csp-4k-zhinan' => '4K 指南',
+            'csp-name-4k' => '蜗牛 4K 蓝光原盘',
+            'csp-note-1080' => '普通线路A',
+            'csp-measured-720' => '普通直连源',
+            _ => id,
+          },
+          searchRunner: (keyword, onEvent) async {
+            onEvent(
+              const SearchStreamEvent(
+                kind: SearchEventKind.hit,
+                provider: 'csp-4k-zhinan',
+                providerName: '4K 指南',
+                items: [
+                  MediaItem(id: 'csp-4k-zhinan:m-pan', title: '沙丘', note: '4K'),
+                ],
+              ),
+            );
+            onEvent(
+              const SearchStreamEvent(
+                kind: SearchEventKind.hit,
+                provider: 'csp-name-4k',
+                providerName: '蜗牛 4K 蓝光原盘',
+                items: [
+                  MediaItem(id: 'csp-name-4k:m-name', title: '沙丘'),
+                ],
+              ),
+            );
+            onEvent(
+              const SearchStreamEvent(
+                kind: SearchEventKind.hit,
+                provider: 'csp-note-1080',
+                providerName: '普通线路A',
+                items: [
+                  MediaItem(
+                    id: 'csp-note-1080:m-note',
+                    title: '沙丘',
+                    note: '1080P',
+                  ),
+                ],
+              ),
+            );
+            onEvent(
+              const SearchStreamEvent(
+                kind: SearchEventKind.hit,
+                provider: 'csp-measured-720',
+                providerName: '普通直连源',
+                items: [
+                  MediaItem(id: 'csp-measured-720:m-720', title: '沙丘'),
+                ],
+              ),
+            );
+            onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+          },
+          onPlayEpisode: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    double leftOf(String id) => tester
+        .getTopLeft(find.byKey(ValueKey<String>('work-detail-source-$id')))
+        .dx;
+
+    // 实测 720P 直连源 > 未实测但备注 1080P 的直连源 > 未实测无备注的入口首选源 > 未实测名称虚标 4K 源 > 未解析直链的网盘分享源 4K 指南
+    expect(leftOf('csp-measured-720'), lessThan(leftOf('csp-note-1080')));
+    expect(leftOf('csp-note-1080'), lessThan(leftOf('csp-pref-unmeasured')));
+    expect(leftOf('csp-pref-unmeasured'), lessThan(leftOf('csp-name-4k')));
+    expect(leftOf('csp-name-4k'), lessThan(leftOf('csp-4k-zhinan')));
+
+    // 默认选中态仍停留在入口指定的 preferProvider（不丢选中态）
+    expect(find.text('入口源剧集'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('18. 搜索结束后不自动冻结，用户手动点选源后才冻结，后续预探测不改变卡片顺序', (
+    tester,
+  ) async {
+    SourceAvailabilityStore.recordAll(const [
+      SourceAvailabilityResult(
+        id: 'src-a',
+        name: '甲源',
+        status: SourceAvailabilityStatus.available,
+        reachable: true,
+        latencyMs: 30,
+      ),
+      SourceAvailabilityResult(
+        id: 'src-b',
+        name: '乙源',
+        status: SourceAvailabilityStatus.available,
+        reachable: true,
+        latencyMs: 60,
+      ),
+    ]);
+
+    final probeB = Completer<Map<String, LineQualityReading>>();
+    LineQualityBuilder.debugProbeRunner = (provider, contentId, lines) {
+      if (provider == 'src-a') {
+        return Future.value(const {
+          'main': (height: 720, declared: false, latencyMs: 30, failed: false),
+        });
+      }
+      if (provider == 'src-b') {
+        return probeB.future;
+      }
+      return Future.value(const {});
+    };
+
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async => MediaDetail(
+        id: '$provider:$id',
+        title: '盗梦空间',
+        episodes: [
+          Episode(
+            id: 'ep-$provider-1',
+            title: provider == 'src-a' ? '甲正片' : '乙正片',
+            index: 1,
+            flag: 'main',
+          ),
+        ],
+      ),
+    );
+
+    await tester.pumpWidget(
+      _host(
+        WorkSourceDetailPage(
+          item: const MediaItem(
+            id: 'csp-douban:inception',
+            provider: 'csp-douban',
+            title: '盗梦空间',
+          ),
+          resolver: resolver,
+          historyRunner: ({limit = 100}) async => const [],
+          favoritesRunner: () async => const [],
+          providerNameRunner: (id) async => id == 'src-a' ? '甲源' : '乙源',
+          searchRunner: (keyword, onEvent) async {
+            onEvent(
+              const SearchStreamEvent(
+                kind: SearchEventKind.hit,
+                provider: 'src-a',
+                providerName: '甲源',
+                items: [MediaItem(id: 'src-a:1', title: '盗梦空间')],
+              ),
+            );
+            onEvent(
+              const SearchStreamEvent(
+                kind: SearchEventKind.hit,
+                provider: 'src-b',
+                providerName: '乙源',
+                items: [MediaItem(id: 'src-b:2', title: '盗梦空间')],
+              ),
+            );
+            onEvent(const SearchStreamEvent(kind: SearchEventKind.done));
+          },
+          onPlayEpisode: (_) {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    double leftOf(String id) => tester
+        .getTopLeft(find.byKey(ValueKey<String>('work-detail-source-$id')))
+        .dx;
+
+    expect(leftOf('src-a'), lessThan(leftOf('src-b')));
+
+    // 用户在 src-b 探测完成前主动点选 src-b -> 冻结当前顺序（src-a 在前，src-b 在后）
+    await tester.tap(
+      find.byKey(const ValueKey<String>('work-detail-source-src-b')),
+    );
+    await tester.pump();
+    expect(find.text('乙正片'), findsOneWidget);
+
+    // src-b 探测返回 4K，因用户已手动点选冻结，列表不自动跳动，改为出现「按画质排序」按钮
+    probeB.complete(const {
+      'main': (height: 2160, declared: false, latencyMs: 50, failed: false),
+    });
+    await tester.pumpAndSettle();
+
+    expect(leftOf('src-a'), lessThan(leftOf('src-b')));
+    final resortBtn = find.byKey(const Key('work-detail-resort-by-quality'));
+    expect(resortBtn, findsOneWidget);
+
+    // 点击「按画质排序」后重排且仍保持用户选中的乙正片
+    await tester.tap(resortBtn);
+    await tester.pumpAndSettle();
+    expect(leftOf('src-b'), lessThan(leftOf('src-a')));
+    expect(find.text('乙正片'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('19. 预探测覆盖上限提升至 48 且外层超时大于 6s（使用 7s）', (tester) async {
+    final probedProviders = <String>[];
+    Duration? capturedTimeout;
+    LineQualityBuilder.debugProbeRunner =
+        (provider, mediaId, lineCandidates, {timeout = const Duration(seconds: 7)}) async {
+          probedProviders.add(provider);
+          capturedTimeout ??= timeout;
+          return const {
+            'main': (height: 1080, declared: false, latencyMs: 40, failed: false),
+          };
+        };
+    addTearDown(() => LineQualityBuilder.debugProbeRunner = null);
+
+    final initialHits = <({String provider, String providerName, MediaItem item})>[
+      for (var i = 0; i < 52; i++)
+        (
+          provider: 'src-cap-$i',
+          providerName: '直连源 $i',
+          item: MediaItem(id: 'src-cap-$i:vid', title: '沙丘'),
+        ),
+    ];
+    final resolver = DoubanAutoPlayResolver(
+      detailRunner: (provider, id) async => MediaDetail(
+        id: '$provider:$id',
+        title: '沙丘',
+        episodes: [
+          Episode(
+            id: 'ep-$provider',
+            title: '正片',
+            index: 1,
+            flag: 'main',
+          ),
+        ],
+      ),
+    );
+
+    await tester.pumpWidget(
+      _host(
+        WorkSourceDetailPage(
+          item: const MediaItem(
+            id: 'csp-douban:dune',
+            provider: 'csp-douban',
+            title: '沙丘',
+          ),
+          initialHits: initialHits,
+          resolver: resolver,
+          historyRunner: ({limit = 100}) async => const [],
+          favoritesRunner: () async => const [],
+          providerNameRunner: (id) async => id,
+          onPlayEpisode: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(probedProviders.length, 48);
+    expect(capturedTimeout, const Duration(seconds: 7));
+    expect(tester.takeException(), isNull);
+  });
 }

@@ -192,7 +192,7 @@ void main() {
       );
     });
 
-    test('源在电影 1 测出 4K 后，在电影 2 备注 HD中字/实测 720P 必须排在电影 2 的 4K 源之后', () {
+    test('源在电影 1 测出 4K 后不跨影片串味，但电影 2 实测 720P 严格优先于仅备注 4K 的未实测源', () {
       SourceAvailabilityStore.recordAll(const [
         SourceAvailabilityResult(
           id: 'src-pangniu',
@@ -223,10 +223,10 @@ void main() {
         height: 2160,
       );
 
-      // 电影 2 尚未实测：胖妞备注 HD中字，多多为 4K 臻享 -> 多多必须排在前面
+      // 电影 2 双方均尚未实测：胖妞备注 HD中字，多多备注 4K -> 多多按备注排在前面（电影 1 的 4K 不串味）
       final unmeasuredOrder = [
-        (id: 'src-pangniu', mediaId: 'movie-2', hints: ['胖妞 · 蓝光秒播', 'HD中字']),
-        (id: 'src-duoduo', mediaId: 'movie-2', hints: ['多多 · 4K臻享', '4K']),
+        (id: 'src-pangniu', mediaId: 'movie-2', hints: ['HD中字']),
+        (id: 'src-duoduo', mediaId: 'movie-2', hints: ['4K']),
       ]..sort(
           (a, b) => SourceQualityCache.compareRankedSource(
             a: a.id,
@@ -242,7 +242,7 @@ void main() {
         ['src-duoduo', 'src-pangniu'],
       );
 
-      // 电影 2 胖妞实测 720P 后，同样必须排在 4K 源之后
+      // 电影 2 胖妞实测 720P 后，已实测源严格优先于仅备注 4K 的未实测源
       EntryQualityCache.recordMeasured(
         'src-pangniu',
         'movie-2',
@@ -250,8 +250,8 @@ void main() {
         height: 720,
       );
       final measuredOrder = [
-        (id: 'src-pangniu', mediaId: 'movie-2', hints: ['胖妞 · 蓝光秒播', 'HD中字']),
-        (id: 'src-duoduo', mediaId: 'movie-2', hints: ['多多 · 4K臻享', '4K']),
+        (id: 'src-pangniu', mediaId: 'movie-2', hints: ['HD中字']),
+        (id: 'src-duoduo', mediaId: 'movie-2', hints: ['4K']),
       ]..sort(
           (a, b) => SourceQualityCache.compareRankedSource(
             a: a.id,
@@ -264,13 +264,114 @@ void main() {
         );
       expect(
         measuredOrder.map((e) => e.id).toList(),
+        ['src-pangniu', 'src-duoduo'],
+      );
+
+      // 当多多也在电影 2 实测 4K 后，双方均有实测则按实测画质 4K > 720P 排序
+      EntryQualityCache.recordMeasured(
+        'src-duoduo',
+        'movie-2',
+        width: 3840,
+        height: 2160,
+      );
+      final bothMeasuredOrder = [
+        (id: 'src-pangniu', mediaId: 'movie-2', hints: ['HD中字']),
+        (id: 'src-duoduo', mediaId: 'movie-2', hints: ['4K']),
+      ]..sort(
+          (a, b) => SourceQualityCache.compareRankedSource(
+            a: a.id,
+            b: b.id,
+            mediaIdA: a.mediaId,
+            mediaIdB: b.mediaId,
+            hintsA: a.hints,
+            hintsB: b.hints,
+          ),
+        );
+      expect(
+        bothMeasuredOrder.map((e) => e.id).toList(),
         ['src-duoduo', 'src-pangniu'],
+      );
+    });
+
+    test('未解析直链的网盘分享源排在直连可播之后、需登录网盘之前，实测直链后不降权', () {
+      final items = <({
+        String id,
+        String mediaId,
+        bool panShare,
+        bool needsLogin,
+        List<String?> hints,
+      })>[
+        (
+          id: 'src-login',
+          mediaId: 'm1',
+          panShare: true,
+          needsLogin: true,
+          hints: const ['4K'],
+        ),
+        (
+          id: 'src-pan-share',
+          mediaId: 'm1',
+          panShare: true,
+          needsLogin: false,
+          hints: const ['4K'],
+        ),
+        (
+          id: 'src-direct',
+          mediaId: 'm1',
+          panShare: false,
+          needsLogin: false,
+          hints: const [],
+        ),
+      ];
+      items.sort(
+        (a, b) => SourceQualityCache.compareRankedSource(
+          a: a.id,
+          b: b.id,
+          mediaIdA: a.mediaId,
+          mediaIdB: b.mediaId,
+          hintsA: a.hints,
+          hintsB: b.hints,
+          needsLoginA: a.needsLogin,
+          needsLoginB: b.needsLogin,
+          unprobedPanShareA: a.panShare,
+          unprobedPanShareB: b.panShare,
+        ),
+      );
+      expect(
+        items.map((e) => e.id).toList(),
+        ['src-direct', 'src-pan-share', 'src-login'],
+      );
+
+      // 网盘分享源若已有实测直链画质，不再当作未解析网盘降权
+      EntryQualityCache.recordMeasured(
+        'src-pan-share',
+        'm1',
+        width: 3840,
+        height: 2160,
+      );
+      items.sort(
+        (a, b) => SourceQualityCache.compareRankedSource(
+          a: a.id,
+          b: b.id,
+          mediaIdA: a.mediaId,
+          mediaIdB: b.mediaId,
+          hintsA: a.hints,
+          hintsB: b.hints,
+          needsLoginA: a.needsLogin,
+          needsLoginB: b.needsLogin,
+          unprobedPanShareA: a.panShare,
+          unprobedPanShareB: b.panShare,
+        ),
+      );
+      expect(
+        items.map((e) => e.id).toList(),
+        ['src-pan-share', 'src-direct', 'src-login'],
       );
     });
   });
 
   group('影视详情页 4K 优先排序与探测反哺', () {
-    testWidgets('4K 可播源排在仅网页浏览与未登录网盘之前，且探测结果反哺缓存不打断当前选中源', (
+    testWidgets('直连实测源排在未实测/网盘分享/需登录/仅网页之前，且名称含 4K 不再虚标抬档', (
       tester,
     ) async {
       SourceAvailabilityStore.recordAll(const [
@@ -325,7 +426,12 @@ void main() {
         Map<String, String> flagEpisodes,
       ) async => <String, LineQualityReading>{
         for (final flag in flagEpisodes.keys)
-          flag: (height: 2160, declared: false, latencyMs: 55, failed: false),
+          flag: (
+            height: provider == 'csp-normal' ? 1080 : 2160,
+            declared: false,
+            latencyMs: 55,
+            failed: false,
+          ),
       };
 
       final resolver = DoubanAutoPlayResolver(
@@ -417,9 +523,10 @@ void main() {
           .getTopLeft(find.byKey(ValueKey<String>('work-detail-source-$id')))
           .dx;
 
-      expect(leftOf('csp-pangniu'), lessThan(leftOf('csp-sou4k')));
-      expect(leftOf('csp-sou4k'), lessThan(leftOf('csp-normal')));
-      expect(leftOf('csp-normal'), lessThan(leftOf('csp-pan-baidu')));
+      // 胖妞实测 4K > 普通源预探测实测 1080P > 搜 4K 网盘（未实测且无备注画质） > 需登录百度网盘 > 仅网页
+      expect(leftOf('csp-pangniu'), lessThan(leftOf('csp-normal')));
+      expect(leftOf('csp-normal'), lessThan(leftOf('csp-sou4k')));
+      expect(leftOf('csp-sou4k'), lessThan(leftOf('csp-pan-baidu')));
       expect(leftOf('csp-pan-baidu'), lessThan(leftOf('csp-webonly')));
 
       // 实测结果同步写入条目级与源级缓存
@@ -427,14 +534,14 @@ void main() {
         find.byKey(const ValueKey<String>('work-detail-source-csp-normal')),
       );
       await tester.pumpAndSettle();
-      expect(SourceQualityCache.of('csp-normal')?.maxHeight, 2160);
-      expect(EntryQualityCache.recordOf('csp-normal', '3')?.maxHeight, 2160);
+      expect(SourceQualityCache.of('csp-normal')?.maxHeight, 1080);
+      expect(EntryQualityCache.recordOf('csp-normal', '3')?.maxHeight, 1080);
       expect(tester.takeException(), isNull);
     });
   });
 
   group('播放页换源弹窗 4K 优先排序', () {
-    testWidgets('换源弹窗中 4K 源排在普通源与仅网页浏览源前面', (tester) async {
+    testWidgets('换源弹窗中实测 4K 与备注 4K 源排在普通源与仅网页浏览源前面', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(1280, 800);
       addTearDown(tester.view.reset);
@@ -500,7 +607,7 @@ void main() {
             kind: SearchEventKind.hit,
             provider: 'src-4k-hint',
             providerName: '立播 · 4K网盘',
-            items: [MediaItem(id: 'src-4k-hint:3', title: '触不可及')],
+            items: [MediaItem(id: 'src-4k-hint:3', title: '触不可及', note: '4K')],
           ),
         );
         onEvent(

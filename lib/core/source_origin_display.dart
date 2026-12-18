@@ -710,17 +710,23 @@ class SourceQualityCache {
     Iterable<String?> hints = const <String?>[],
     bool webOnly = false,
     bool needsLogin = false,
+    bool unprobedPanShare = false,
   }) {
-    if (entryRecord != null && !entryRecord.available) return 3;
-    if (entryRecord == null && isMarkedInvalid(providerId)) return 3;
+    if (entryRecord != null && !entryRecord.available) return 4;
+    if (entryRecord == null && isMarkedInvalid(providerId)) return 4;
     final status = SourceAvailabilityStore.of(providerId)?.status;
     if (webOnly ||
         status == SourceAvailabilityStatus.catalogOnly ||
         status == SourceAvailabilityStatus.demoReadonly ||
         hasWebOnlySourceHint(hints)) {
-      return 2;
+      return 3;
     }
     if (needsLogin || status == SourceAvailabilityStatus.loginRequired) {
+      return 2;
+    }
+    final hasMeasured =
+        entryRecord != null && entryRecord.available && entryRecord.maxHeight > 0;
+    if (unprobedPanShare && !hasMeasured) {
       return 1;
     }
     return 0;
@@ -740,13 +746,11 @@ class SourceQualityCache {
   }
 
   /// Unified cross-source 4K-first comparator:
-  /// 1. Playability: direct playable > loginRequired > webOnly > invalid
-  /// 2. Quality tier desc: 4K > 2K > 1080P > 720P > SD > unknown
-  ///    (per-entry measured EntryQualityCache first; otherwise parsed from
-  ///    current item/source hints; cross-movie SourceQualityCache.maxHeight is
-  ///    never used to infer quality for another video; within the same tier,
-  ///    measured beats hint-only)
-  /// 3. Latency asc (SourceAvailabilityStore priority, then cached latency).
+  /// 1. Playability: direct playable > unprobed pan share > loginRequired > webOnly > invalid
+  /// 2. Measured quality strictly beats unmeasured candidates
+  /// 3. Both measured: quality tier desc -> measured height desc
+  /// 4. Both unmeasured: hint quality tier desc (from item note/badges, not source name)
+  /// 5. Latency asc (SourceAvailabilityStore priority, then cached latency).
   static int compareRankedSource({
     required String a,
     required String b,
@@ -760,6 +764,8 @@ class SourceQualityCache {
     bool webOnlyB = false,
     bool needsLoginA = false,
     bool needsLoginB = false,
+    bool unprobedPanShareA = false,
+    bool unprobedPanShareB = false,
   }) {
     final entryA = _lookupEntryRecord(a, providerA, mediaIdA);
     final entryB = _lookupEntryRecord(b, providerB, mediaIdB);
@@ -770,6 +776,7 @@ class SourceQualityCache {
       hints: hintsA,
       webOnly: webOnlyA,
       needsLogin: needsLoginA,
+      unprobedPanShare: unprobedPanShareA,
     );
     final playB = _playabilityRank(
       b,
@@ -777,26 +784,34 @@ class SourceQualityCache {
       hints: hintsB,
       webOnly: webOnlyB,
       needsLogin: needsLoginB,
+      unprobedPanShare: unprobedPanShareB,
     );
     if (playA != playB) {
       return playA.compareTo(playB);
     }
 
     final measuredA =
-        entryA != null && entryA.available && entryA.qualityTier > 0;
+        entryA != null && entryA.available && entryA.maxHeight > 0;
     final measuredB =
-        entryB != null && entryB.available && entryB.qualityTier > 0;
-    final tierA = measuredA
-        ? entryA.qualityTier
-        : qualityTierForHeight(parseQualityHeightFromHints(hintsA));
-    final tierB = measuredB
-        ? entryB.qualityTier
-        : qualityTierForHeight(parseQualityHeightFromHints(hintsB));
-    if (tierA != tierB) {
-      return tierB.compareTo(tierA);
-    }
-    if (tierA > 0 && measuredA != measuredB) {
+        entryB != null && entryB.available && entryB.maxHeight > 0;
+    if (measuredA != measuredB) {
       return measuredA ? -1 : 1;
+    }
+    if (measuredA && measuredB) {
+      final tierCmp = entryB.qualityTier.compareTo(entryA.qualityTier);
+      if (tierCmp != 0) return tierCmp;
+      final heightCmp = entryB.maxHeight.compareTo(entryA.maxHeight);
+      if (heightCmp != 0) return heightCmp;
+    } else {
+      final hintTierA = qualityTierForHeight(
+        parseQualityHeightFromHints(hintsA),
+      );
+      final hintTierB = qualityTierForHeight(
+        parseQualityHeightFromHints(hintsB),
+      );
+      if (hintTierA != hintTierB) {
+        return hintTierB.compareTo(hintTierA);
+      }
     }
 
     final availCmp = SourceAvailabilityStore.comparePriority(a, b);

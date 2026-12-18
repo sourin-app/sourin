@@ -309,10 +309,10 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     String displayName,
     EntryQualityRecord? entryQuality,
   ) {
-    if (entryQuality != null && !entryQuality.available) return 3;
+    if (entryQuality != null && !entryQuality.available) return 4;
     final status = SourceAvailabilityStore.of(candidate.availabilityKey)?.status;
     if (entryQuality == null && status == SourceAvailabilityStatus.unavailable) {
-      return 3;
+      return 4;
     }
     if (status == SourceAvailabilityStatus.catalogOnly ||
         status == SourceAvailabilityStatus.demoReadonly ||
@@ -322,13 +322,36 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
           ...candidate.rawItem.badges,
           candidate.title,
         ])) {
-      return 2;
+      return 3;
     }
     if (_needsPanLogin(candidate, displayName) ||
         status == SourceAvailabilityStatus.loginRequired) {
+      return 2;
+    }
+    final hasMeasured =
+        entryQuality != null && entryQuality.available && entryQuality.maxHeight > 0;
+    if (!hasMeasured && _isPanSource(candidate, displayName)) {
       return 1;
     }
     return 0;
+  }
+
+  bool _isPanSource(_DetailSourceCandidate candidate, String displayName) {
+    if (sourcePanLabel(providerId: candidate.availabilityKey) != null) {
+      return true;
+    }
+    if (detectPanKindForSource(
+          candidate.availabilityKey,
+          providerName: displayName,
+        ) !=
+        null) {
+      return true;
+    }
+    if (detectPanKindForSource(candidate.provider, providerName: displayName) !=
+        null) {
+      return true;
+    }
+    return false;
   }
 
   int _compareCandidates(
@@ -351,45 +374,32 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       return playA.compareTo(playB);
     }
 
-    final hasEntryA =
-        entryA != null && entryA.available && entryA.qualityTier > 0;
-    final hasEntryB =
-        entryB != null && entryB.available && entryB.qualityTier > 0;
-    final hintTierA = qualityTierForHeight(
-      parseQualityHeightFromHints([
-        nameA,
-        a.note,
-        ...a.rawItem.badges,
-        a.title,
-      ]),
-    );
-    final hintTierB = qualityTierForHeight(
-      parseQualityHeightFromHints([
-        nameB,
-        b.note,
-        ...b.rawItem.badges,
-        b.title,
-      ]),
-    );
-
-    final effTierA = hasEntryA ? entryA.qualityTier : hintTierA;
-    final effTierB = hasEntryB ? entryB.qualityTier : hintTierB;
-    final sortTierA =
-        (honorPreferred && a.isPreferred && playA == 0 && effTierA == 0)
-            ? 3
-            : effTierA;
-    final sortTierB =
-        (honorPreferred && b.isPreferred && playB == 0 && effTierB == 0)
-            ? 3
-            : effTierB;
-    if (sortTierA != sortTierB) {
-      return sortTierB.compareTo(sortTierA);
+    final hasMeasuredA =
+        entryA != null && entryA.available && entryA.maxHeight > 0;
+    final hasMeasuredB =
+        entryB != null && entryB.available && entryB.maxHeight > 0;
+    if (hasMeasuredA != hasMeasuredB) {
+      return hasMeasuredA ? -1 : 1;
     }
+    if (hasMeasuredA && hasMeasuredB) {
+      final measuredTierCmp = entryB.qualityTier.compareTo(entryA.qualityTier);
+      if (measuredTierCmp != 0) return measuredTierCmp;
+      final heightCmp = entryB.maxHeight.compareTo(entryA.maxHeight);
+      if (heightCmp != 0) return heightCmp;
+    } else {
+      final hintTierA = qualityTierForHeight(
+        parseQualityHeightFromHints([a.note, ...a.rawItem.badges]),
+      );
+      final hintTierB = qualityTierForHeight(
+        parseQualityHeightFromHints([b.note, ...b.rawItem.badges]),
+      );
+      if (hintTierA != hintTierB) {
+        return hintTierB.compareTo(hintTierA);
+      }
+    }
+
     if (honorPreferred && a.isPreferred != b.isPreferred) {
       return a.isPreferred ? -1 : 1;
-    }
-    if (effTierA > 0 && hasEntryA != hasEntryB) {
-      return hasEntryA ? -1 : 1;
     }
 
     final availCmp = SourceAvailabilityStore.comparePriority(
@@ -458,6 +468,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   }
 
   bool get _hasBetterQualityOrder {
+    if (!_orderFrozen) return false;
     if (_candidatesByKey.length < 2) return false;
     final hasAnyEntryReading = _candidatesByKey.values.any(
       (c) => EntryQualityCache.recordOf(c.provider, c.mediaId) != null,
@@ -521,8 +532,9 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       _searching = false;
       _searchedSources = _candidatesByKey.length;
       final initialSorted = _sortedCandidates;
-      _selectedKey = initialSorted.first.key;
-      _freezeCurrentOrder(initialSorted);
+      final preferred = initialSorted.where((c) => c.isPreferred).firstOrNull;
+      _selectedKey = preferred?.key ??
+          (initialSorted.isEmpty ? null : initialSorted.first.key);
     }
     unawaited(_loadHistoryAndLibrary());
     unawaited(_loadPanAuthStatus());
@@ -948,10 +960,8 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
           handleEvent(ev);
         }
         if (!_disposed && mounted && epoch == _searchEpoch) {
-          final settled = _sortedCandidates;
           setState(() {
             _searching = false;
-            _freezeCurrentOrder(settled);
           });
           unawaited(_preprobeCandidates());
         }
@@ -989,10 +999,8 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
       // Keep already collected candidates.
     } finally {
       if (!_disposed && mounted && epoch == _searchEpoch) {
-        final settled = _sortedCandidates;
         setState(() {
           _searching = false;
-          _freezeCurrentOrder(settled);
         });
         unawaited(_preprobeCandidates());
       }
@@ -1000,7 +1008,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
   }
 
   static const int _preprobeConcurrency = 6;
-  static const int _preprobeMaxCandidates = 24;
+  static const int _preprobeMaxCandidates = 48;
   static const int _preprobeLinesPerSource = 4;
 
   final Queue<String> _preprobeQueue = Queue<String>();
@@ -1017,7 +1025,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
 
   void _enqueuePreprobeForCurrentCandidates() {
     if (_disposed || !mounted || !_canRunBackgroundPreprobe) return;
-    final candidates = _displayedCandidates;
+    final candidates = _qualitySortedCandidates;
     for (final candidate in candidates) {
       if (_preprobeScheduledKeys.length >= _preprobeMaxCandidates) break;
       if (_preprobeScheduledKeys.contains(candidate.key)) continue;
@@ -1230,7 +1238,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         episodes: detail.episodes,
         current: anchorEpisode,
         extraLineEpisodes: extraLineEpisodes.isEmpty ? null : extraLineEpisodes,
-        timeout: const Duration(seconds: 4),
+        timeout: const Duration(seconds: 7),
       );
       if (_disposed || !mounted || epoch != _preprobeEpoch) return;
       final hasMultiEpisodeLine = _hasMultiEpisodeLine(

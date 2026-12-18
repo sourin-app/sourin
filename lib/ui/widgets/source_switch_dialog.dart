@@ -47,6 +47,7 @@ import '../../core/title_match.dart';
 import '../search_page.dart' show sourceGroupOriginBadge, sourceGroupPanBadge;
 import 'app_dialog_shell.dart';
 import 'overlay_motion.dart';
+import 'source_pan_badge.dart';
 import '../tokens.dart';
 
 /// ★ 向后兼容再导出 —— 见下方「已搬到 lib/core/title_match.dart」的说明。
@@ -160,10 +161,8 @@ String _switchAvailabilityKey(SwitchCandidate candidate) {
 List<String?> _switchQualityHints(SwitchCandidate candidate) {
   final first = candidate.items.isEmpty ? null : candidate.items.first;
   return <String?>[
-    candidate.providerName,
     if (first != null) first.note,
     if (first != null) ...first.badges,
-    if (first != null) first.title,
   ];
 }
 
@@ -176,15 +175,21 @@ List<SwitchCandidate> rankSwitchCandidates(List<SwitchCandidate> candidates) {
     if (tierCmp != 0) return tierCmp;
     final firstA = a.$2.items.isEmpty ? null : a.$2.items.first;
     final firstB = b.$2.items.isEmpty ? null : b.$2.items.first;
+    final keyA = _switchAvailabilityKey(a.$2);
+    final keyB = _switchAvailabilityKey(b.$2);
     final qualityCmp = SourceQualityCache.compareRankedSource(
-      a: _switchAvailabilityKey(a.$2),
-      b: _switchAvailabilityKey(b.$2),
+      a: keyA,
+      b: keyB,
       providerA: a.$2.provider,
       providerB: b.$2.provider,
       mediaIdA: firstA?.id,
       mediaIdB: firstB?.id,
       hintsA: _switchQualityHints(a.$2),
       hintsB: _switchQualityHints(b.$2),
+      webOnlyA: isWebOnlySourceHint(a.$2.providerName),
+      webOnlyB: isWebOnlySourceHint(b.$2.providerName),
+      unprobedPanShareA: sourcePanLabel(providerId: keyA) != null,
+      unprobedPanShareB: sourcePanLabel(providerId: keyB) != null,
     );
     if (qualityCmp != 0) return qualityCmp;
     final scoreCmp = b.$2.score.compareTo(a.$2.score);

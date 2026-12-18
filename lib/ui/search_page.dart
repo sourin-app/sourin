@@ -128,10 +128,8 @@ List<String?> _groupQualityHints(
 }) {
   final target = bestItem ?? _bestItemInGroup(keyword, group);
   return <String?>[
-    group.name,
     if (target != null) target.note,
     if (target != null) ...target.badges,
-    if (target != null) target.title,
   ];
 }
 
@@ -160,6 +158,10 @@ List<SearchHitGroup> rankHitGroups(
       mediaIdB: bestB?.id,
       hintsA: _groupQualityHints(keyword, a.$2, bestItem: bestA),
       hintsB: _groupQualityHints(keyword, b.$2, bestItem: bestB),
+      webOnlyA: isWebOnlySourceHint(a.$2.name),
+      webOnlyB: isWebOnlySourceHint(b.$2.name),
+      unprobedPanShareA: sourcePanLabel(providerId: keyA) != null,
+      unprobedPanShareB: sourcePanLabel(providerId: keyB) != null,
     );
     if (qualityCmp != 0) return qualityCmp;
     return a.$1.compareTo(b.$1);
@@ -1806,17 +1808,17 @@ List<AggregatedSearchWork> aggregateSearchHits(
           mediaIdA: a.$2.item.id,
           mediaIdB: b.$2.item.id,
           hintsA: [
-            a.$2.sourceName,
             a.$2.item.note,
             ...a.$2.item.badges,
-            a.$2.item.title,
           ],
           hintsB: [
-            b.$2.sourceName,
             b.$2.item.note,
             ...b.$2.item.badges,
-            b.$2.item.title,
           ],
+          webOnlyA: isWebOnlySourceHint(a.$2.sourceName),
+          webOnlyB: isWebOnlySourceHint(b.$2.sourceName),
+          unprobedPanShareA: sourcePanLabel(providerId: keyA) != null,
+          unprobedPanShareB: sourcePanLabel(providerId: keyB) != null,
         );
         if (qualityCmp != 0) return qualityCmp;
         return a.$1.compareTo(b.$1);
@@ -1974,7 +1976,7 @@ double _entryPriorityScore(
   final hasCover = WorkCoverCache.firstNonEmpty([item.cover]) != null;
   final hasStatus = formatMediaStatusBadge(item) != null;
   final hasNote = (item.note?.trim().isNotEmpty ?? false);
-  final hints = <String?>[sourceName, item.note, ...item.badges, item.title];
+  final hints = <String?>[item.note, ...item.badges];
   double qualityBonus = 0.0;
   if (provider != null && provider.trim().isNotEmpty) {
     final availKey = _entryAvailabilityKey(provider, item.id);
@@ -1986,14 +1988,17 @@ double _entryPriorityScore(
       qualityBonus = -50.0;
     } else if (status == SourceAvailabilityStatus.catalogOnly ||
         status == SourceAvailabilityStatus.demoReadonly ||
+        isWebOnlySourceHint(sourceName) ||
         hasWebOnlySourceHint(hints)) {
       qualityBonus = -30.0;
     } else if (status == SourceAvailabilityStatus.loginRequired) {
       qualityBonus = -15.0;
     } else if (entryRec != null &&
         entryRec.available &&
-        entryRec.qualityTier > 0) {
-      qualityBonus = entryRec.qualityTier * 2.0 + 0.5;
+        entryRec.maxHeight > 0) {
+      qualityBonus = 10.0 + entryRec.qualityTier * 2.0;
+    } else if (sourcePanLabel(providerId: availKey) != null) {
+      qualityBonus = -5.0;
     } else {
       final hintTier = qualityTierForHeight(
         parseQualityHeightFromHints(hints),

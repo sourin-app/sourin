@@ -217,7 +217,7 @@ void main() {
       ),
       backups: () async => const [
             SyncBackupEntry(
-                name: 'dsh-backup-客厅电视-20260929-101112.zip',
+                name: 'sourin-backup-客厅电视-20260929-101112.zip',
                 bytes: 12 * 1024 * 1024,
                 modified: 1759234272000),
             SyncBackupEntry(
@@ -272,6 +272,8 @@ void main() {
     expect(find.textContaining('客厅电视'), findsWidgets);
     expect(find.textContaining('2026-09-29 10:11:12'), findsOneWidget);
     expect(find.textContaining('12.0 MB'), findsOneWidget);
+    expect(find.textContaining('sourin-backup-客厅电视'), findsNothing);
+    expect(find.textContaining('.zip'), findsNothing);
   });
 
   testWidgets('⑧ ★ 已连接态：默认配色下无异常、无溢出、截图非空',

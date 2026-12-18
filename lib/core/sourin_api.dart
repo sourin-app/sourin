@@ -3246,7 +3246,7 @@ class SourinApi {
   /// 备份的默认文件名（含设备 id 与日期）
   static Future<String> backupDefaultName() async {
     final r = await SourinCore.callAsync('backup_default_name');
-    return r is String ? r : 'backup.zip';
+    return r is String ? r : 'sourin-backup.zip';
   }
 
   /// 导出备份到指定路径

@@ -128,6 +128,40 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('SyncPanel parses sourin-backup- and legacy dsh-backup- entries', (
+    tester,
+  ) async {
+    SourinApi.installSyncDebugFetchers(
+      status: () async => const SyncStatus(connected: true, backend: 'WebDAV'),
+      settings: () async => const SyncSettings(connected: true),
+      backups: () async => const [
+        SyncBackupEntry(
+          name: 'sourin-backup-my-mac-20261218-112233.zip',
+          bytes: 4096,
+        ),
+        SyncBackupEntry(
+          name: 'dsh-backup-old-pc-20261217-091011.zip',
+          bytes: 2048,
+        ),
+        SyncBackupEntry(
+          name: 'sourin-backup-20261216-010203.zip',
+          bytes: 1024,
+        ),
+      ],
+    );
+    await _mount(tester, const SyncPanel());
+    expect(find.text('云端备份（3 份）'), findsOneWidget);
+    expect(find.text('2026-12-18 11:22:33'), findsOneWidget);
+    expect(find.text('my-mac · 4.0 KB'), findsOneWidget);
+    expect(find.text('2026-12-17 09:10:11'), findsOneWidget);
+    expect(find.text('old-pc · 2.0 KB'), findsOneWidget);
+    expect(find.text('2026-12-16 01:02:03'), findsOneWidget);
+    expect(find.text('1.0 KB'), findsOneWidget);
+    expect(find.textContaining('sourin-backup-（及历史 dsh-backup-）'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final succeeds in [false, true]) {
     testWidgets(
       'WebDAV test ${succeeds ? 'success' : 'failure'} appears in Toast outside the panel',

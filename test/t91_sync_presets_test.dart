@@ -683,13 +683,18 @@ void main() {
 
     test('★ 备份按「日期时间」命名，面板负责把文件名还原成人话', () {
       /*
-       * 用户：「按照日期时间保存」。后端出 `dsh-backup-<设备>-yyyyMMdd-HHmmss.zip`
-       * （字典序 = 时间序），面板把它拆成 `yyyy-MM-dd HH:mm:ss` + 设备名。
+       * 用户：「按照日期时间保存」。后端出 `sourin-backup-<设备>-yyyyMMdd-HHmmss.zip`
+       * 并兼容历史 `dsh-backup-`，面板把它拆成 `yyyy-MM-dd HH:mm:ss` + 设备名。
        */
+      expect(
+        code.contains('sourin-backup-'),
+        isTrue,
+        reason: '★ 少了新备份文件名前缀 `sourin-backup-`',
+      );
       expect(
         code.contains('dsh-backup-'),
         isTrue,
-        reason: '★ 少了备份文件名前缀 —— 清理与显示都靠它',
+        reason: '★ 必须兼容历史备份文件名前缀 `dsh-backup-`',
       );
       expect(
         code.contains(r'^(.*)-(\d{8})-(\d{6})$'),

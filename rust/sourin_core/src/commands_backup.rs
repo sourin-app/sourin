@@ -1621,7 +1621,7 @@ pub async fn sync_backup_list(
 
 /// 删除云端某一份备份（`{"deleted": bool}`）
 ///
-/// 名字不合规（不是 `dsh-backup-*.zip`）时 `SyncEngine::delete_snapshot` 会拒绝
+/// 名字不合规（不是 `sourin-backup-*.zip` 或历史 `dsh-backup-*.zip`）时 `SyncEngine::delete_snapshot` 会拒绝
 /// 并返回 `Ok(false)` —— **不报错**，让 UI 自己决定怎么提示。
 pub async fn sync_backup_delete(
     state: &AppState,

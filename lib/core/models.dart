@@ -3214,7 +3214,7 @@ class SyncSettings {
 /// 云端的一份整体备份（`sync_backup_list` 的元素）
 ///
 /// 文件名由后端按「设备 + 日期时间」生成：
-/// `dsh-backup-<设备>-20260929-143012.zip` ⇒ 字典序即时间序。
+/// `sourin-backup-<设备>-20260929-143012.zip`（兼容历史 `dsh-backup-`）。
 class SyncBackupEntry {
   const SyncBackupEntry({this.name = '', this.bytes = 0, this.modified = 0});
 
@@ -3253,7 +3253,7 @@ class SyncBackupResult {
   /// 本次按保留份数删掉的旧备份文件名
   final List<String> pruned;
 
-  /// **清理之后**云端仍留的 `dsh-backup-*.zip` 份数
+  /// **清理之后**云端仍留的 `sourin-backup-*.zip`（兼容历史 `dsh-backup-*.zip`）份数
   final int total;
 
   factory SyncBackupResult.fromJson(Map<String, dynamic> j) => SyncBackupResult(

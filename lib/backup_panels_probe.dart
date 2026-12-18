@@ -123,7 +123,7 @@ Future<void> testBackup() async {
    * 原版注释说文件名含设备 id 与日期 —— 验证一下（这是我实现里
    * "预填路径"依赖的语义）。
    */
-  ok('文件名含设备 id 前缀', name.contains('dsh-backup'), name);
+  ok('文件名含设备 id 前缀', name.contains('sourin-backup'), name);
 
   // ── 真的导出 ──
   final out = File('${Directory.systemTemp.path}'

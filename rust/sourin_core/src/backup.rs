@@ -9,7 +9,7 @@
 //!
 //! 所以结构是：
 //! ```text
-//! dsh-backup-20260917.zip
+//! sourin-backup-20260917.zip
 //! ├── manifest.json    版本号 + 导出时间 + 设备名 + 各文件校验和
 //! ├── watch-data.json  收藏 / 追更 / 进度 / 历史
 //! ├── providers.json   声明式源 + 第三方源配置
@@ -381,9 +381,9 @@ pub fn default_backup_name(device_id: &str) -> String {
         .take(16)
         .collect();
     if safe.is_empty() {
-        format!("dsh-backup-{ts}.zip")
+        format!("sourin-backup-{ts}.zip")
     } else {
-        format!("dsh-backup-{safe}-{ts}.zip")
+        format!("sourin-backup-{safe}-{ts}.zip")
     }
 }
 
@@ -597,9 +597,13 @@ mod tests {
     #[test]
     fn default_name_is_filesystem_safe() {
         let n = default_backup_name("dev/with:bad*chars");
-        assert!(n.starts_with("dsh-backup-"), "实际: {n}");
+        assert!(n.starts_with("sourin-backup-"), "实际: {n}");
         assert!(n.ends_with(".zip"));
         assert!(!n.contains('/') && !n.contains(':') && !n.contains('*'), "不能含非法字符: {n}");
+
+        let fallback = default_backup_name("///:::***");
+        assert!(fallback.starts_with("sourin-backup-"), "实际: {fallback}");
+        assert!(fallback.ends_with(".zip"));
     }
 
     /// ★ `write_backup_to_vec` 与 `write_backup` 必须产出**逐字节相同**的包

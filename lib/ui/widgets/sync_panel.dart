@@ -86,7 +86,7 @@
 // # ② 为什么是「保留份数」而不是「保留天数」
 //
 // 用户要的是「最多保存指定数量,默认10个」。后端按**文件名里的日期时间**排序
-// （`dsh-backup-<设备>-yyyyMMdd-HHmmss.zip` 定长 ⇒ 字典序即时间序），
+// （`sourin-backup-<设备>-yyyyMMdd-HHmmss.zip`，并兼容历史 `dsh-backup-*`），
 // 超出份数就删最旧的；`retainCount` 由 Rust 侧兜底 `max(1, …)`。
 //
 // ★ 这里用**选项胶囊**而不是数字输入框：
@@ -103,7 +103,7 @@
 // ```text
 // 增量同步（几 KB）  data/favorites.jsonl + progress.jsonl + providers.json
 //                    「多久看一眼云端」= autoIntervalMinutes（默认 30 分钟）
-// 整体备份（整包 zip）backup/snapshots/dsh-backup-*.zip
+// 整体备份（整包 zip）backup/snapshots/sourin-backup-*.zip（兼容历史 dsh-backup-*.zip）
 //                    「整包备份间隔」  = autoBackupIntervalMinutes（默认 1 天）
 // ```
 //
@@ -949,7 +949,7 @@ class _SyncPanelState extends State<SyncPanel> {
         _note(
           colors,
           '超出份数的旧备份会在下一次备份成功后自动删掉。'
-          '只会删除本应用自己创建的 dsh-backup- 开头的备份，'
+          '只会删除本应用自己创建的 sourin-backup-（及历史 dsh-backup-）开头的备份，'
           '该目录里的其它文件一律不动。',
         ),
       ],
@@ -1106,13 +1106,15 @@ class _SyncPanelState extends State<SyncPanel> {
     return '${d.year}-${p(d.month)}-${p(d.day)} ${p(d.hour)}:${p(d.minute)}';
   }
 
-  /// 拆 `dsh-backup-<设备>-<yyyyMMdd>-<HHmmss>.zip` ⇒ 给人看的「时间 + 设备」
+  /// 拆 `sourin-backup-<设备>-<yyyyMMdd>-<HHmmss>.zip`（兼容历史 `dsh-backup-`）
   ///
   /// ★ 时间取**文件名里**那个（= 导出时刻，本地时区），不用远端 mtime ——
   ///   后者是服务器收文件的时刻，时区也未必和用户一致。拆不出来才退回 mtime。
   static ({String time, String device}) _parseBackupName(String name) {
     var s = name;
-    if (s.startsWith('dsh-backup-')) {
+    if (s.startsWith('sourin-backup-')) {
+      s = s.substring('sourin-backup-'.length);
+    } else if (s.startsWith('dsh-backup-')) {
       s = s.substring('dsh-backup-'.length);
     }
     if (s.toLowerCase().endsWith('.zip')) {
@@ -1121,14 +1123,25 @@ class _SyncPanelState extends State<SyncPanel> {
     // 设备名里的 `-`/`_` 是保留的（`backup::default_backup_name` 会净化），
     // 所以设备段本身可能含 `-` ⇒ 前一段用贪婪匹配。
     final m = RegExp(r'^(.*)-(\d{8})-(\d{6})$').firstMatch(s);
-    if (m == null) return (time: '', device: s);
-    final d = m.group(2)!;
-    final t = m.group(3)!;
+    if (m != null) {
+      final d = m.group(2)!;
+      final t = m.group(3)!;
+      return (
+        time:
+            '${d.substring(0, 4)}-${d.substring(4, 6)}-${d.substring(6, 8)} '
+            '${t.substring(0, 2)}:${t.substring(2, 4)}:${t.substring(4, 6)}',
+        device: m.group(1) ?? '',
+      );
+    }
+    final bare = RegExp(r'^(\d{8})-(\d{6})$').firstMatch(s);
+    if (bare == null) return (time: '', device: s);
+    final d = bare.group(1)!;
+    final t = bare.group(2)!;
     return (
       time:
           '${d.substring(0, 4)}-${d.substring(4, 6)}-${d.substring(6, 8)} '
           '${t.substring(0, 2)}:${t.substring(2, 4)}:${t.substring(4, 6)}',
-      device: m.group(1) ?? '',
+      device: '',
     );
   }
 }

@@ -177,7 +177,9 @@ pub const SYNC_SETTINGS_FILE: &str = "sync-settings.json";
 pub const SNAPSHOT_DIR: &str = "backup/snapshots";
 
 /// 备份文件名前缀 —— 保留清理的**安全护栏**：只删我们自己写的文件
-pub const SNAPSHOT_PREFIX: &str = "dsh-backup-";
+pub const SNAPSHOT_PREFIX: &str = "sourin-backup-";
+/// 历史备份文件名前缀，仅用于云端兼容识别、排序与清理
+pub const LEGACY_SNAPSHOT_PREFIX: &str = "dsh-backup-";
 /// 备份文件名后缀（同样是护栏的一部分）
 pub const SNAPSHOT_SUFFIX: &str = ".zip";
 
@@ -376,7 +378,7 @@ pub fn data_signature(db: &Db) -> Result<String, String> {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupOutcome {
-    /// 文件名（`dsh-backup-<device>-<yyyyMMdd-HHmmss>.zip`）
+    /// 文件名（`sourin-backup-<device>-<yyyyMMdd-HHmmss>.zip`）
     pub name: String,
     /// 上传字节数
     pub bytes: u64,
@@ -392,6 +394,45 @@ pub struct BackupOutcome {
     pub total: usize,
 }
 
+pub fn strip_snapshot_prefix(name: &str) -> Option<&str> {
+    name.strip_prefix(SNAPSHOT_PREFIX)
+        .or_else(|| name.strip_prefix(LEGACY_SNAPSHOT_PREFIX))
+}
+
+fn snapshot_timestamp(name: &str) -> Option<&str> {
+    let body = strip_snapshot_prefix(name)?.strip_suffix(SNAPSHOT_SUFFIX)?;
+    if body.len() < 15 {
+        return None;
+    }
+    let ts_start = body.len() - 15;
+    if ts_start > 0 && body.as_bytes()[ts_start - 1] != b'-' {
+        return None;
+    }
+    let ts = &body[ts_start..];
+    let bytes = ts.as_bytes();
+    if bytes[8] != b'-' {
+        return None;
+    }
+    if bytes[..8].iter().all(u8::is_ascii_digit) && bytes[9..].iter().all(u8::is_ascii_digit) {
+        Some(ts)
+    } else {
+        None
+    }
+}
+
+// 混存 sourin-backup-* 与历史 dsh-backup-* 时，按尾部定长时间戳降序可避免
+// 字典序 's' > 'd' 导致旧 sourin 排在新 dsh 之前。
+fn compare_snapshot_names_desc(a: &str, b: &str) -> std::cmp::Ordering {
+    match (snapshot_timestamp(a), snapshot_timestamp(b)) {
+        (Some(ta), Some(tb)) => tb.cmp(ta).then_with(|| b.cmp(a)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => strip_snapshot_prefix(b)
+            .cmp(&strip_snapshot_prefix(a))
+            .then_with(|| b.cmp(a)),
+    }
+}
+
 /// 这个名字是不是**我们自己写的**整体备份？
 ///
 /// ★ 这是保留清理的**安全护栏**（契约 §5②）：云盘目录里可能有用户自己
@@ -399,14 +440,16 @@ pub struct BackupOutcome {
 /// 只要有一个不符合前缀/后缀就不删 —— 「少删」最多浪费点空间，
 /// 「多删」是删用户的数据。
 pub fn is_snapshot_name(name: &str) -> bool {
-    name.starts_with(SNAPSHOT_PREFIX) && name.ends_with(SNAPSHOT_SUFFIX) && name.len() > SNAPSHOT_PREFIX.len() + SNAPSHOT_SUFFIX.len()
+    strip_snapshot_prefix(name)
+        .and_then(|rest| rest.strip_suffix(SNAPSHOT_SUFFIX))
+        .is_some_and(|mid| !mid.is_empty())
 }
 
 /// 从「云端现有的备份」里挑出**该删掉的**（纯函数，便于单测）
 ///
 /// 规则（契约 §5）：
 /// 1. 只考虑 [`is_snapshot_name`] 为真的（别人的文件一律不动）
-/// 2. 按名字**降序**（`yyyyMMdd-HHmmss` 定长 ⇒ 字典序即时间序）
+/// 2. 优先按尾部 `YYYYMMDD-HHMMSS` 时间戳**降序**，兼容 `sourin-backup-` 与历史 `dsh-backup-` 混存
 /// 3. 保留前 `max(1, retain_count)` 个，其余都删
 ///
 /// ★ 下限为什么是 1 而不是 0：用户把「最多保留」设成 0 时，
@@ -419,7 +462,7 @@ pub fn snapshots_to_prune(entries: &[RemoteEntry], retain_count: u32) -> Vec<Str
         .map(|e| e.name.as_str())
         .filter(|n| is_snapshot_name(n))
         .collect();
-    names.sort_unstable_by(|a, b| b.cmp(a)); // 降序：新的在前
+    names.sort_unstable_by(|a, b| compare_snapshot_names_desc(a, b));
     names.into_iter().skip(keep).map(|s| s.to_string()).collect()
 }
 
@@ -960,7 +1003,7 @@ impl SyncEngine {
         })
     }
 
-    /// 列出云端的整体备份（**已过滤**成我们自己的 `dsh-backup-*.zip`，新的在前）
+    /// 列出云端的整体备份（**已过滤**成 `sourin-backup-*.zip` 与历史 `dsh-backup-*.zip`，新的在前）
     pub async fn list_snapshots(&self) -> Result<Vec<RemoteEntry>, String> {
         self.ensure_layout().await?;
         self.list_snapshots_inner().await
@@ -975,14 +1018,13 @@ impl SyncEngine {
             .into_iter()
             .filter(|e| is_snapshot_name(&e.name))
             .collect();
-        // 名字里是定长的 `yyyyMMdd-HHmmss` ⇒ 字典序即时间序；降序 = 新的在前
-        entries.sort_by(|a, b| b.name.cmp(&a.name));
+        entries.sort_by(|a, b| compare_snapshot_names_desc(&a.name, &b.name));
         Ok(entries)
     }
 
     /// 删除云端某一份备份；返回「是否真的删了」
     ///
-    /// ★ **安全护栏**：只认 `dsh-backup-*.zip`。这个函数的名字由 UI 传进来，
+    /// ★ **安全护栏**：只认 `sourin-backup-*.zip` 与历史 `dsh-backup-*.zip`。这个函数的名字由 UI 传进来，
     /// 若不加护栏，一个拼错的/恶意的名字就能删掉用户云盘里**别的**文件。
     /// 名字不合规 ⇒ 返回 `Ok(false)`（没删），而不是报错 ——
     /// 让 UI 自己决定怎么提示。
@@ -1761,8 +1803,23 @@ mod tests {
             Ok("fake".into())
         }
 
-        async fn list(&self, _dir: &str) -> Result<Vec<crate::sync::webdav::RemoteEntry>, String> {
-            Ok(Vec::new())
+        async fn list(&self, dir: &str) -> Result<Vec<crate::sync::webdav::RemoteEntry>, String> {
+            let prefix = format!("{}/", dir.trim_matches('/'));
+            let files = self.files.lock().unwrap();
+            Ok(files
+                .iter()
+                .filter_map(|(path, (bytes, _))| {
+                    let name = path.strip_prefix(&prefix)?;
+                    if name.is_empty() || name.contains('/') {
+                        return None;
+                    }
+                    Some(crate::sync::webdav::RemoteEntry {
+                        name: name.to_string(),
+                        bytes: bytes.len() as u64,
+                        modified_ms: 0,
+                    })
+                })
+                .collect())
         }
 
         async fn delete(&self, path: &str) -> Result<(), String> {
@@ -2049,7 +2106,7 @@ mod tests {
         }
     }
 
-    /// ★★ 安全护栏：**非** `dsh-backup-*.zip` 的文件永远不进待删名单
+    /// ★★ 安全护栏：**非** `sourin-backup-*.zip` / 历史 `dsh-backup-*.zip` 的文件永远不进待删名单
     ///
     /// # 这是整个任务里最危险的一段代码
     ///
@@ -2062,10 +2119,14 @@ mod tests {
     #[test]
     fn prune_never_touches_non_snapshot_names() {
         let entries = vec![
-            snap("dsh-backup-pc-20260929-101112.zip"),      // 快照（新）
+            snap("sourin-backup-pc-20260929-101112.zip"),   // 快照（新）
             snap("dsh-backup-pc-20260928-090000.zip"),      // 快照（旧）
             snap("README.txt"),                             // 别人的文件
             snap("my-photos.zip"),                          // 别人的 zip
+            snap("sourin-backup-pc-20260929-101112.zip.bak"),
+            snap("old-sourin-backup-x.zip"),
+            snap("sourin-backup-.zip"),
+            snap("sourin-backup-x.ZIP"),
             snap("dsh-backup-pc-20260929-101112.zip.bak"),  // 后缀多了一截
             snap("old-dsh-backup-x.zip"),                   // 前缀不对
             snap("dsh-backup-.zip"),                        // 空名字（见下面的边界用例）
@@ -2096,6 +2157,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn prune_mixed_prefixes_sorts_by_trailing_timestamp() {
+        let entries = vec![
+            snap("sourin-backup-pc-20260928-090000.zip"),
+            snap("dsh-backup-pc-20260929-101112.zip"),
+            snap("sourin-backup-pc-20260927-080000.zip"),
+            snap("dsh-backup-20260929-111213.zip"),
+            snap("sourin-backup-legacy-no-ts.zip"),
+        ];
+
+        assert_eq!(
+            snapshots_to_prune(&entries, 2),
+            vec![
+                "sourin-backup-pc-20260928-090000.zip".to_string(),
+                "sourin-backup-pc-20260927-080000.zip".to_string(),
+                "sourin-backup-legacy-no-ts.zip".to_string(),
+            ]
+        );
+        assert_eq!(
+            snapshots_to_prune(&entries, 1).first().map(String::as_str),
+            Some("dsh-backup-pc-20260929-101112.zip")
+        );
+    }
+
     /// ★ `retainCount = 0` 的下限：**至少留 1 份**
     ///
     /// # 为什么不做成「0 = 一份都不留」
@@ -2111,8 +2196,8 @@ mod tests {
     #[test]
     fn prune_keeps_at_least_one_even_with_zero_retain() {
         let entries = vec![
-            snap("dsh-backup-a-20260929-010101.zip"),
-            snap("dsh-backup-a-20260928-010101.zip"),
+            snap("sourin-backup-a-20260929-010101.zip"),
+            snap("sourin-backup-a-20260928-010101.zip"),
             snap("dsh-backup-a-20260927-010101.zip"),
         ];
 
@@ -2125,10 +2210,10 @@ mod tests {
         let doomed = snapshots_to_prune(&entries, 0);
         assert_eq!(doomed.len(), 2, "3 份里应只留 1 份");
         assert!(
-            !doomed.contains(&"dsh-backup-a-20260929-010101.zip".to_string()),
+            !doomed.contains(&"sourin-backup-a-20260929-010101.zip".to_string()),
             "留下的必须是**最新**的那份（名字降序的第一条）: {doomed:?}"
         );
-        assert!(doomed.contains(&"dsh-backup-a-20260928-010101.zip".to_string()));
+        assert!(doomed.contains(&"sourin-backup-a-20260928-010101.zip".to_string()));
         assert!(doomed.contains(&"dsh-backup-a-20260927-010101.zip".to_string()));
 
         // 空的远端目录 ⇒ 删不掉任何东西（首次使用）
@@ -2142,14 +2227,24 @@ mod tests {
     #[test]
     fn is_snapshot_name_requires_non_empty_middle() {
         // 正例
+        assert!(is_snapshot_name("sourin-backup-pc-20260929-101112.zip"));
+        assert!(
+            is_snapshot_name("sourin-backup-20260929-101112.zip"),
+            "device_id 为空时 backup::default_backup_name 会产出这种退化名，它仍是快照"
+        );
+        assert!(is_snapshot_name("sourin-backup-\u{5ba2}\u{5385}.zip"), "中文设备名合法");
         assert!(is_snapshot_name("dsh-backup-pc-20260929-101112.zip"));
         assert!(
             is_snapshot_name("dsh-backup-20260929-101112.zip"),
-            "device_id 为空时 backup::default_backup_name 会产出这种退化名，它仍是快照"
+            "历史退化名仍是快照"
         );
         assert!(is_snapshot_name("dsh-backup-\u{5ba2}\u{5385}.zip"), "中文设备名合法");
 
         // 反例
+        assert!(!is_snapshot_name("sourin-backup-.zip"), "中间是空的，不是文件名");
+        assert!(!is_snapshot_name("sourin-backup-"));
+        assert!(!is_snapshot_name("sourin-backup-x.zip.tmp"));
+        assert!(!is_snapshot_name("sourin-backup-x.ZIP"), "后缀大小写敏感");
         assert!(!is_snapshot_name("dsh-backup-.zip"), "中间是空的，不是文件名");
         assert!(!is_snapshot_name("dsh-backup-"));
         assert!(!is_snapshot_name(".zip"));
@@ -2157,6 +2252,53 @@ mod tests {
         assert!(!is_snapshot_name("dsh-backup-x.ZIP"), "后缀大小写敏感");
         assert!(!is_snapshot_name("backup-x.zip"));
         assert!(!is_snapshot_name(""));
+    }
+
+    #[tokio::test]
+    async fn engine_lists_prunes_and_deletes_dual_prefix_snapshots_by_timestamp() {
+        let backend = Arc::new(FakeBackend::new());
+        backend.seed("backup/snapshots/sourin-backup-pc-20260927-080000.zip", "old-sourin");
+        backend.seed("backup/snapshots/dsh-backup-pc-20260929-101112.zip", "newer-dsh");
+        backend.seed("backup/snapshots/README.txt", "keep");
+
+        let engine = SyncEngine::new(backend.clone(), new_db(), "dev-a".into());
+
+        let listed = engine.list_snapshots().await.expect("list");
+        let listed_names: Vec<&str> = listed.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            listed_names,
+            vec![
+                "dsh-backup-pc-20260929-101112.zip",
+                "sourin-backup-pc-20260927-080000.zip",
+            ]
+        );
+
+        let outcome = engine
+            .backup_snapshot("sourin-backup-pc-20260928-090000.zip", b"mid-sourin", 2)
+            .await
+            .expect("backup_snapshot");
+        assert_eq!(
+            outcome.pruned,
+            vec!["sourin-backup-pc-20260927-080000.zip".to_string()]
+        );
+        assert_eq!(outcome.total, 2);
+
+        let after = engine.list_snapshots().await.expect("list after");
+        let after_names: Vec<&str> = after.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            after_names,
+            vec![
+                "dsh-backup-pc-20260929-101112.zip",
+                "sourin-backup-pc-20260928-090000.zip",
+            ]
+        );
+
+        assert!(!engine.delete_snapshot("sourin-backup-.zip").await.unwrap());
+        assert!(!engine.delete_snapshot("dsh-backup-.zip").await.unwrap());
+        assert!(!engine.delete_snapshot("README.txt").await.unwrap());
+        assert!(engine.delete_snapshot("dsh-backup-pc-20260929-101112.zip").await.unwrap());
+        assert!(engine.delete_snapshot("sourin-backup-pc-20260928-090000.zip").await.unwrap());
+        assert_eq!(backend.body_of("backup/snapshots/README.txt"), "keep");
     }
 
     /// ★ 内部签名**绝不能**出现在设置页拿到的 JSON 里（契约 §2）

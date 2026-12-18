@@ -222,7 +222,7 @@ class _BackupPanelState extends State<BackupPanel> {
   String _err = '';
   String _ok = '';
 
-  /// 默认文件名（`dsh-backup-<设备id>-<时间戳>.zip`）
+  /// 默认文件名（`sourin-backup-<设备id>-<时间戳>.zip`）
   ///
   /// 既显示在提示文案里，也作为保存对话框的 `suggestedName`。
   String _defaultNameText = '';
@@ -347,7 +347,7 @@ class _BackupPanelState extends State<BackupPanel> {
       return n;
     } catch (e) {
       debugPrint('[BACKUP] 取默认文件名失败: $e');
-      return _defaultNameText.isEmpty ? 'dsh-backup.zip' : _defaultNameText;
+      return _defaultNameText.isEmpty ? 'sourin-backup.zip' : _defaultNameText;
     }
   }
 
@@ -356,7 +356,7 @@ class _BackupPanelState extends State<BackupPanel> {
   /// ⚠️ Windows 的系统保存框**不会**自动补后缀
   ///    （`file_selector_windows` 没有调 `SetDefaultExtension`）。
   ///    用户手打一个不带后缀的名字，导出的文件就会叫
-  ///    `dsh-backup-xxx` 而不是 `.zip` —— 双击打不开，
+  ///    `sourin-backup-xxx` 而不是 `.zip` —— 双击打不开，
   ///    导入侧的类型过滤也选不中。
   ///    内容本来就是 zip，补后缀不改变任何东西。
   static String _ensureZip(String path) =>

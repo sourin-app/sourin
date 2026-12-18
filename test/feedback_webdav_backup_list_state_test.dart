@@ -90,13 +90,25 @@ void main() {
               ? []
               : const [
                   SyncBackupEntry(
-                    name: 'dsh-backup-device-20261125-120000.zip',
+                    name: 'sourin-backup-device-20261125-120000.zip',
                     bytes: 1024,
+                  ),
+                  SyncBackupEntry(
+                    name: 'dsh-backup-legacy-box-20261124-083000.zip',
+                    bytes: 2048,
                   ),
                 ],
         );
         await tester.pump();
-        expect(find.text('云端备份（${dark ? 0 : 1} 份）'), findsOneWidget);
+        expect(find.text('云端备份（${dark ? 0 : 2} 份）'), findsOneWidget);
+        if (!dark) {
+          expect(find.text('2026-11-25 12:00:00'), findsOneWidget);
+          expect(find.textContaining('device'), findsOneWidget);
+          expect(find.text('2026-11-24 08:30:00'), findsOneWidget);
+          expect(find.textContaining('legacy-box'), findsOneWidget);
+          expect(find.textContaining('sourin-backup-device'), findsNothing);
+          expect(find.textContaining('dsh-backup-legacy-box'), findsNothing);
+        }
         expect(find.text('云端备份加载失败'), findsNothing);
         expect(
           find.textContaining('云端还没有备份'),

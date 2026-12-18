@@ -1385,6 +1385,7 @@ jobs:
   #      诊断定位相冲突。要核查这批文件有没有真的执行，请把输出按文件逐行读一遍。
   native-media:
     name: native-media（诊断，不拦合并）
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.skip_legacy_tests || inputs.four_platform_rc)) }}
     runs-on: windows-latest      # 理由见上：只有这条平台链在本地就能供出 libmpv-2.dll
     # ★ 45 → 60 分钟：本 job 本轮开始**真的**编 Rust 核心了（cargo build --release
     #   + rust-cache 冷缓存时约 5-10 分钟）。若还按 45 分钟，慢的那次会在
@@ -1593,6 +1594,7 @@ jobs:
       #    不是重复。
       - name: 跑 native-media 硬门禁（--run-skipped --tags native-media --concurrency=1）
         id: tests
+        timeout-minutes: 25
         shell: pwsh
         run: |
           # ★ 为什么必须 tee 到文件：这一步失败时真正的分类依据（error 126 /
@@ -1604,7 +1606,7 @@ jobs:
           #   $LASTEXITCODE 读不到真值 ⇒ 真红的测试变成假绿（正是要消灭的东西）。
           $ErrorActionPreference = 'Continue'
           $log = 'native-media.log'
-          flutter test test/ --run-skipped --tags native-media --concurrency=1 --reporter expanded 2>&1 |
+          flutter test test/ --run-skipped --tags native-media --concurrency=1 --timeout=60s --reporter expanded 2>&1 |
             Tee-Object -FilePath $log
           $rc = $LASTEXITCODE
           if ($null -eq $rc) { $rc = 1 }   # 命令根本没起来（$LASTEXITCODE 未置）也当红

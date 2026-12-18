@@ -332,11 +332,14 @@ void main() {
     );
   });
 
-  test('⑧ UiPrefs 配置读写（默认零变化）', () {
+  test('⑧ UiPrefs 配置读写（默认开启，显式关闭持久化）', () {
     UiPrefs.debugResetForTest(<String, String>{});
-    expect(MopenDanmuConfig.enabled, isFalse, reason: '默认关——默认行为零变化');
+    expect(MopenDanmuConfig.enabled, isTrue, reason: '缺省默认开启，与其他弹幕提供方一致');
     expect(MopenDanmuConfig.mat, 1);
     expect(MopenDanmuConfig.vid, '');
+
+    MopenDanmuConfig.setEnabled(false);
+    expect(MopenDanmuConfig.enabled, isFalse);
 
     MopenDanmuConfig.setEnabled(true);
     MopenDanmuConfig.setVid('XNjU3MzA0MTkxNg');

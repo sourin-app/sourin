@@ -2459,4 +2459,162 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    '窗口连续缩放时同档位内 Hero 背景 ResizeImage key 不变且全部启用 gaplessPlayback',
+    (t) async {
+      Device.overrideKind(DeviceKind.desktop);
+      addTearDown(() => Device.overrideKind(null));
+      t.view.devicePixelRatio = 1.0;
+      t.view.physicalSize = const Size(1200, 800);
+      addTearDown(t.view.reset);
+
+      final previousHttp = HttpOverrides.current;
+      HttpOverrides.global = _TestRealHttp();
+      addTearDown(() => HttpOverrides.global = previousHttp);
+
+      late HttpServer server;
+      late List<int> widePng;
+      late List<int> coverPng;
+      await t.runAsync(() async {
+        widePng = await _backdropPng(320);
+        coverPng = await _backdropPng(120);
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((req) async {
+          req.response.persistentConnection = false;
+          req.response.headers.contentType = ContentType('image', 'png');
+          req.response.add(req.uri.path == '/wide' ? widePng : coverPng);
+          await req.response.close();
+        });
+      });
+      addTearDown(() => server.close(force: true));
+
+      final coverUrl = 'http://127.0.0.1:${server.port}/cover';
+      final wideUrl = 'http://127.0.0.1:${server.port}/wide';
+      final item = MediaItem(
+        id: 'douban:10801',
+        title: '星海长歌',
+        cover: coverUrl,
+        year: '2026',
+      );
+
+      await t.pumpWidget(
+        _buildHost(
+          brightness: Brightness.dark,
+          child: HomeCinemaView(
+            enabledSources: _sources,
+            currentSource: 'douban',
+            groups: const [
+              ProviderGroup(
+                provider: 'douban',
+                providerName: '豆瓣推荐',
+                sections: [_secHotMovies],
+              ),
+            ],
+            itemsOf: (_, __) => [item],
+            isSectionLoading: (_, __) => false,
+            onRefresh: () async {},
+            onPickSourceAndPlay: (_) {},
+            autoRotateInterval: Duration.zero,
+            random: math.Random(1),
+            fetchHeroBackdrop: (_) async => wideUrl,
+          ),
+        ),
+      );
+
+      final hero = find.byKey(const ValueKey('home-cinema-hero'));
+      List<Image> readHeroImages() => t
+          .widgetList<Image>(
+            find.descendant(of: hero, matching: find.byType(Image)),
+          )
+          .toList();
+
+      await _waitForImage(
+        t,
+        () =>
+            PaintingBinding.instance.imageCache.pendingImageCount == 0 &&
+            readHeroImages().any(
+              (img) => img.alignment == const Alignment(0, -0.6),
+            ),
+        '宽幅 Hero 剧照必须在初始 1200x800 尺寸完成解码',
+      );
+      await t.pump(const Duration(milliseconds: 350));
+
+      ResizeImage wideProviderOf(List<Image> imgs) =>
+          imgs
+                  .singleWhere(
+                    (img) => img.alignment == const Alignment(0, -0.6),
+                  )
+                  .image
+              as ResizeImage;
+
+      ResizeImage blurProviderOf(List<Image> imgs) =>
+          imgs
+                  .singleWhere(
+                    (img) => img.alignment == const Alignment(0, -0.45),
+                  )
+                  .image
+              as ResizeImage;
+
+      final imgs1200 = readHeroImages();
+      expect(imgs1200, isNotEmpty);
+      expect(
+        imgs1200.every((img) => img.gaplessPlayback),
+        isTrue,
+        reason: '所有 Hero Image 必须启用 gaplessPlayback 防止跨档位切换闪空',
+      );
+      final wide1200 = wideProviderOf(imgs1200);
+      final blur1200 = blurProviderOf(imgs1200);
+      final wideKey1200 = await wide1200.obtainKey(ImageConfiguration.empty);
+      final blurKey1200 = await blur1200.obtainKey(ImageConfiguration.empty);
+      expect(wide1200.width, 1440);
+      expect(wide1200.height, isNull);
+      expect(blur1200.width, 480);
+      expect(blur1200.height, isNull);
+
+      // 同档位微调：1200x800 -> 1240x820（仍在 1440 物理像素档位内）
+      t.view.physicalSize = const Size(1240, 820);
+      await t.pump();
+      final imgs1240 = readHeroImages();
+      expect(imgs1240.every((img) => img.gaplessPlayback), isTrue);
+      final wide1240 = wideProviderOf(imgs1240);
+      final blur1240 = blurProviderOf(imgs1240);
+      expect(wide1240, equals(wide1200));
+      expect(
+        await wide1240.obtainKey(ImageConfiguration.empty),
+        equals(wideKey1200),
+      );
+      expect(
+        await blur1240.obtainKey(ImageConfiguration.empty),
+        equals(blurKey1200),
+      );
+
+      // 跨档位放大：1240x820 -> 1920x1080（升入 1920 档位，模糊层仍固定 480）
+      t.view.physicalSize = const Size(1920, 1080);
+      await t.pump();
+      await _waitForImage(
+        t,
+        () => PaintingBinding.instance.imageCache.pendingImageCount == 0,
+        '跨档位 1920 宽幅图片解码完成并结清连接定时器',
+      );
+      final imgs1920 = readHeroImages();
+      expect(imgs1920.every((img) => img.gaplessPlayback), isTrue);
+      final wide1920 = wideProviderOf(imgs1920);
+      final blur1920 = blurProviderOf(imgs1920);
+      expect(wide1920.width, 1920);
+      expect(wide1920.height, isNull);
+      expect(
+        await blur1920.obtainKey(ImageConfiguration.empty),
+        equals(blurKey1200),
+        reason: '28px 高斯模糊层跨窗口尺寸保持固定 480px 解码 key 不重解',
+      );
+
+      // 极端窄窗检验：stageWidth <= heroHeight 时也不翻转到 cacheHeight
+      expect(
+        HomeCinemaView.quantizeHeroDecodeLogicalWidth(420, 500, 1.0),
+        960.0,
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
 }

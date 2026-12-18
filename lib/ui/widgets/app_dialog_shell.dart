@@ -83,57 +83,79 @@ class AppDialogShell extends StatelessWidget {
       ),
     );
     Widget card = Builder(
-      builder: (cardContext) => SizedBox(
-        width: effectiveWidth,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: effectiveHeight),
-          child: ClipRRect(
-            borderRadius: Radii.rLg,
-            child: miuix.MiuixCard(
-              cornerRadius: Radii.lg,
-              child: Material(
-                type: MaterialType.transparency,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _Header(
-                      title: title,
-                      subtitle: subtitle,
-                      onClose: onClose,
-                      headerAction: headerAction,
-                      padding: headerPadding,
-                      icon: icon,
-                      closeEnabled: closeEnabled,
+      builder: (cardContext) {
+        final isDark = Theme.of(cardContext).brightness == Brightness.dark;
+        final borderColor = isDark
+            ? Colors.white.withValues(alpha: 0.08)
+            : Colors.black.withValues(alpha: 0.06);
+        return SizedBox(
+          width: effectiveWidth,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: effectiveHeight),
+            child: DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: ShapeDecoration(
+                shape: miuix.MiuixSquircleBorder(
+                  cornerRadius: Radii.lg,
+                  side: BorderSide(color: borderColor),
+                ),
+              ),
+              child: ClipRRect(
+                borderRadius: Radii.rLg,
+                child: miuix.MiuixCard(
+                  cornerRadius: Radii.lg,
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _Header(
+                          title: title,
+                          subtitle: subtitle,
+                          onClose: onClose,
+                          headerAction: headerAction,
+                          padding: headerPadding,
+                          icon: icon,
+                          closeEnabled: closeEnabled,
+                        ),
+                        Flexible(
+                          child: scrollable
+                              ? SingleChildScrollView(
+                                  clipBehavior: Clip.antiAlias,
+                                  padding:
+                                      contentPadding ??
+                                      const EdgeInsets.fromLTRB(
+                                        Sp.x6,
+                                        0,
+                                        Sp.x6,
+                                        Sp.x2,
+                                      ),
+                                  child: child,
+                                )
+                              : child,
+                        ),
+                        if (footer != null) footer!,
+                        if (actions != null) _ActionBar(child: actions!),
+                      ],
                     ),
-                    Flexible(
-                      child: scrollable
-                          ? SingleChildScrollView(
-                              clipBehavior: Clip.antiAlias,
-                              padding:
-                                  contentPadding ??
-                                  const EdgeInsets.fromLTRB(
-                                    Sp.x6,
-                                    0,
-                                    Sp.x6,
-                                    Sp.x2,
-                                  ),
-                              child: child,
-                            )
-                          : child,
-                    ),
-                    if (footer != null) footer!,
-                    if (actions != null) _ActionBar(child: actions!),
-                  ],
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
+    final ambientTheme = Theme.of(context);
     if (forceDarkCard) {
       card = AppThemeHost(
         data: AppTheme.themeFor(Brightness.dark),
+        child: card,
+      );
+    } else if (miuix.MiuixTheme.maybeOf(context)?.brightness !=
+        ambientTheme.brightness) {
+      card = AppThemeHost(
+        data: ambientTheme,
         child: card,
       );
     }

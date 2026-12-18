@@ -35,6 +35,33 @@ const Duration _kBackdropFetchTimeout = Duration(seconds: 12);
 const Duration _kBackdropDecodeTimeout = Duration(seconds: 15);
 const Alignment _kWideHeroBackdropAlignment = Alignment(0, -0.6);
 const Alignment _kPortraitHeroBackdropAlignment = Alignment(0, -0.45);
+const List<int> _kHeroDecodeBucketsPx = <int>[960, 1440, 1920, 2560, 3840];
+const List<int> _kHeroSidePosterHeightBucketsPx = <int>[480, 780];
+const int _kHeroBlurredBackdropDecodePx = 480;
+
+double _effectiveDpr(double dpr) => dpr.isFinite && dpr > 0 ? dpr : 1.0;
+
+double _heroBlurredDecodeLogicalWidth(double dpr) {
+  final effectiveDpr = _effectiveDpr(dpr);
+  final maxPx = Device.isTv ? kTvCoverDecodeMaxWidthPx : kCoverDecodeMaxPx;
+  final targetPx = _kHeroBlurredBackdropDecodePx.clamp(1, maxPx);
+  return targetPx / effectiveDpr;
+}
+
+double _quantizeHeroSidePosterLogicalHeight(double height, double dpr) {
+  final effectiveDpr = _effectiveDpr(dpr);
+  final maxPx = Device.isTv ? kTvCoverDecodeMaxHeightPx : kCoverDecodeMaxPx;
+  final safeHeight = height.isFinite && height > 0 ? height : 240.0;
+  final neededPx = safeHeight * effectiveDpr;
+  var bucketPx = _kHeroSidePosterHeightBucketsPx.last;
+  for (final candidate in _kHeroSidePosterHeightBucketsPx) {
+    if (candidate >= neededPx) {
+      bucketPx = candidate;
+      break;
+    }
+  }
+  return bucketPx.clamp(1, maxPx) / effectiveDpr;
+}
 
 double _heroStageHeight(Size screenSize, {bool isTv = false}) {
   if (isTv) {
@@ -153,6 +180,30 @@ class HomeCinemaView extends StatefulWidget {
   final Widget? emptyState;
   final bool isTv;
   final ScrollController? scrollController;
+
+  /// Quantizes Hero wide-backdrop decode width upward into fixed physical pixel
+  /// buckets so window resizing reuses the same [ResizeImage] key within a
+  /// bucket and avoids width/height cache axis flips on narrow widths.
+  @visibleForTesting
+  static double quantizeHeroDecodeLogicalWidth(
+    double stageWidth,
+    double heroHeight,
+    double dpr,
+  ) {
+    final effectiveDpr = _effectiveDpr(dpr);
+    final maxPx = Device.isTv ? kTvCoverDecodeMaxWidthPx : kCoverDecodeMaxPx;
+    final safeW = stageWidth.isFinite && stageWidth > 0 ? stageWidth : 0.0;
+    final safeH = heroHeight.isFinite && heroHeight > 0 ? heroHeight : 0.0;
+    final neededPx = math.max(safeW, safeH * 16.0 / 9.0) * effectiveDpr;
+    var bucketPx = _kHeroDecodeBucketsPx.last;
+    for (final candidate in _kHeroDecodeBucketsPx) {
+      if (candidate >= neededPx) {
+        bucketPx = candidate;
+        break;
+      }
+    }
+    return bucketPx.clamp(1, maxPx) / effectiveDpr;
+  }
 
   @override
   State<HomeCinemaView> createState() => _HomeCinemaViewState();
@@ -932,11 +983,16 @@ class _HomeCinemaViewState extends State<HomeCinemaView> {
         ? renderObject.size.width
         : screenSize.width;
     final heroHeight = _heroStageHeight(screenSize, isTv: _isTvMode);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final heroDecodeWidth = HomeCinemaView.quantizeHeroDecodeLogicalWidth(
+      stageWidth,
+      heroHeight,
+      dpr,
+    );
     final provider = coverImage(
       context,
       url: url,
-      layoutWidth: stageWidth,
-      layoutHeight: heroHeight,
+      layoutWidth: heroDecodeWidth,
       preferHighRes: true,
     ).image;
     final stream = provider.resolve(createLocalImageConfiguration(context));
@@ -1926,6 +1982,14 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                     .clamp(240.0, 390.0)
                     .toDouble();
                 final sidePosterWidth = sidePosterHeight * (2 / 3);
+                final dpr = MediaQuery.devicePixelRatioOf(context);
+                final heroWideDecodeWidth =
+                    HomeCinemaView.quantizeHeroDecodeLogicalWidth(
+                      stageWidth,
+                      heroHeight,
+                      dpr,
+                    );
+                final heroBlurDecodeWidth = _heroBlurredDecodeLogicalWidth(dpr);
                 return Stack(
                   fit: StackFit.expand,
                   children: [
@@ -1942,8 +2006,7 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                           ? coverImage(
                               context,
                               url: _lastLoadedBgUrl!,
-                              layoutWidth: stageWidth,
-                              layoutHeight: heroHeight,
+                              layoutWidth: heroWideDecodeWidth,
                               fit: BoxFit.cover,
                               alignment: _kWideHeroBackdropAlignment,
                               preferHighRes: true,
@@ -1960,8 +2023,7 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                                 child: coverImage(
                                   context,
                                   url: _lastLoadedBgUrl!,
-                                  layoutWidth: stageWidth,
-                                  layoutHeight: heroHeight,
+                                  layoutWidth: heroBlurDecodeWidth,
                                   fit: BoxFit.cover,
                                   alignment: _kPortraitHeroBackdropAlignment,
                                   errorBuilder: (_, __, ___) =>
@@ -1995,8 +2057,7 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                                   child: coverImage(
                                     context,
                                     url: coverUrl,
-                                    layoutWidth: stageWidth,
-                                    layoutHeight: heroHeight,
+                                    layoutWidth: heroBlurDecodeWidth,
                                     fit: BoxFit.cover,
                                     alignment: _kPortraitHeroBackdropAlignment,
                                     frameBuilder: (
@@ -2027,8 +2088,7 @@ class _CinemaHeroStageState extends State<_CinemaHeroStage>
                                   ? coverImage(
                                       context,
                                       url: resolvedBackdrop,
-                                      layoutWidth: stageWidth,
-                                      layoutHeight: heroHeight,
+                                      layoutWidth: heroWideDecodeWidth,
                                       fit: BoxFit.cover,
                                       alignment: _kWideHeroBackdropAlignment,
                                       preferHighRes: true,
@@ -2425,6 +2485,12 @@ class _HeroSidePosterState extends State<_HeroSidePoster> {
   @override
   Widget build(BuildContext context) {
     if (_failed) return const SizedBox.shrink();
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final decodeHeight = _quantizeHeroSidePosterLogicalHeight(
+      widget.height,
+      dpr,
+    );
+    final decodeWidth = decodeHeight * (2.0 / 3.0);
     return AnimatedOpacity(
       opacity: _loaded ? 1.0 : 0.0,
       duration: const Duration(milliseconds: 240),
@@ -2451,8 +2517,8 @@ class _HeroSidePosterState extends State<_HeroSidePoster> {
         child: coverImage(
           context,
           url: widget.url,
-          layoutWidth: widget.width,
-          layoutHeight: widget.height,
+          layoutWidth: decodeWidth,
+          layoutHeight: decodeHeight,
           fit: BoxFit.cover,
           frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
             if (wasSynchronouslyLoaded || frame != null) {

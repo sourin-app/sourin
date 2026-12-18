@@ -12,6 +12,12 @@ miuix.MiuixThemeData miuixThemeData(Brightness brightness) {
   return theme.copyWith(colors: colors.copy(
     // Keep small button labels legible in both modes (white/blue >= 4.5:1).
     primary: const Color(0xFF2168D8),
+    primaryContainer: dark
+        ? const Color(0xFF252B38)
+        : const Color(0xFFEBF2FF),
+    onPrimaryContainer: dark
+        ? const Color(0xFFD8E6FF)
+        : const Color(0xFF16439C),
     background: background,
     surface: surface,
     surfaceContainer: surface,

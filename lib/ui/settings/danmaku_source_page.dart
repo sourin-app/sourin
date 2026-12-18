@@ -125,11 +125,11 @@ class _DanmakuSourcePageState extends State<DanmakuSourcePage> {
   bool get _running => _runningSeq != null;
 
   // ── 站源弹幕（T8）──
-  // 开关默认关（MopenDanmuConfig 缺省 false）⇒ 不配置时这条路根本不存在，
-  // 既有来源的一切行为零变化（Owner 批复的默认行为零变化门禁）。
+  // 与其他默认弹幕提供方一致默认开启（MopenDanmuConfig 缺省 true）；
+  // 用户主动关闭后持久化 '0'，重启保持关闭选择。
 
   /// 来源开关（与 [MopenDanmuConfig.enabled] 同一份真相）
-  bool _mopenEnabled = false;
+  bool _mopenEnabled = true;
 
   /// 站源拉取客户端（**页面级字段**：initState 建一次、dispose 关）
   ///
@@ -576,11 +576,11 @@ class _DanmakuSourcePageState extends State<DanmakuSourcePage> {
           ],
         ),
         const SizedBox(height: Sp.x5),
-        // ── 站源弹幕（T8）：开关默认关 ⇒ 不配置时既有来源零变化（Owner 批复）──
+        // ── 站源弹幕（T8）：默认开启，用户可显式关闭 ──
         SettingsBlock(
           title: '站源弹幕（原生接口）',
           trailing: Text(
-            _mopenEnabled ? '已启用' : '默认关',
+            _mopenEnabled ? '已启用' : '已关闭',
             style: TextStyle(
               fontSize: FontSizes.cap,
               color: colors.onSurfaceVariant,

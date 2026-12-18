@@ -649,46 +649,55 @@ class _ProviderImportDialogState extends State<ProviderImportDialog> {
     String label,
     String hint,
   ) {
+    final isDark = colors.brightness == Brightness.dark;
     final active = _mode == mode;
     return Expanded(
-      child: ui.InkWell(
-        onTap: _busy ? null : () => setState(() => _mode = mode),
-        borderRadius: Radii.rMd,
-        child: Container(
-          padding: const EdgeInsets.symmetric(
-            horizontal: Sp.x3,
-            vertical: Sp.x2,
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Sp.x3,
+          vertical: Sp.x2,
+        ),
+        decoration: BoxDecoration(
+          color: colors.surfaceContainerHighest.withValues(
+            alpha: isDark ? 0.36 : 0.55,
           ),
-          decoration: BoxDecoration(
-            color: active
-                ? colors.primaryContainer
-                : colors.surfaceContainerHighest.withValues(alpha: 0.3),
-            borderRadius: Radii.rMd,
-            border: Border.all(
-              color: active ? colors.primary : colors.outlineVariant,
+          borderRadius: Radii.rMd,
+          border: Border.all(
+            color: colors.outlineVariant.withValues(alpha: 0.7),
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              AppIcons.link,
+              size: 18,
+              color: colors.primary,
             ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: FontSizes.sm,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                  color: active ? colors.onPrimaryContainer : colors.onSurface,
-                ),
+            const SizedBox(width: Sp.x2),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: FontSizes.sm,
+                      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                      color: colors.onSurface,
+                    ),
+                  ),
+                  Text(
+                    hint,
+                    style: TextStyle(
+                      fontSize: FontSizes.cap,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
               ),
-              Text(
-                hint,
-                style: TextStyle(
-                  fontSize: FontSizes.cap,
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

@@ -515,13 +515,10 @@ class MopenDanmuClient {
 
 /// 站源弹幕来源的用户配置（UiPrefs，键名前缀与弹幕既有一致）
 ///
-/// # 默认行为零变化（Owner 批复）
-/// ```text
-/// enabled 默认 false ⇒ 不配置时站源这条路**根本不存在**，
-/// 既有弹幕来源（dan-api / 自建 / 本机 / 插件）的一切行为逐字不变。
-/// ```
+/// 与其他默认弹幕提供方一致，未配置时默认开启（缺省 `true`）；
+/// 用户显式关闭时持久化写入 `'0'`，重启后保留关闭状态。
 class MopenDanmuConfig {
-  /// 来源开关（"1"/"0"，缺省 "0"）
+  /// 来源开关（"1"/"0"，缺省未设置时默认开启）
   static const String keyEnabled = 'dsh.danmaku.mopen.enabled';
 
   /// 用户输入的 vid（站源视频 id，可从播放链接提取）
@@ -532,15 +529,9 @@ class MopenDanmuConfig {
 
   const MopenDanmuConfig._();
 
-  static bool get enabled => UiPrefs.get(keyEnabled) == '1';
+  static bool get enabled => UiPrefs.get(keyEnabled) != '0';
 
-  static void setEnabled(bool v) {
-    if (v) {
-      UiPrefs.set(keyEnabled, '1');
-    } else {
-      UiPrefs.remove(keyEnabled);
-    }
-  }
+  static void setEnabled(bool v) => UiPrefs.set(keyEnabled, v ? '1' : '0');
 
   static String get vid => (UiPrefs.get(keyVid) ?? '').trim();
 

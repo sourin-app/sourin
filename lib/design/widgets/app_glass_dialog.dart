@@ -1,10 +1,13 @@
 /// Compact confirmation dialog; the legacy name remains for existing callers.
+library;
+
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_miuix/miuix.dart' as miuix;
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/app_scaffold.dart';
 import '../../ui/tokens.dart';
 import '../../ui/widgets/app_dialog_shell.dart' show TvDialogFocusGuard;
 import '../../ui/widgets/app_miuix_dialog_host.dart';
@@ -28,8 +31,69 @@ class AppGlassDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : Colors.black.withValues(alpha: 0.06);
     final route = ModalRoute.of(context);
+    Widget card = DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: ShapeDecoration(
+        shape: miuix.MiuixSquircleBorder(
+          cornerRadius: Radii.lg,
+          side: BorderSide(color: borderColor),
+        ),
+      ),
+      child: miuix.MiuixCard(
+        cornerRadius: Radii.lg,
+        insideMargin: const EdgeInsets.fromLTRB(
+          Sp.x6,
+          Sp.x5,
+          Sp.x6,
+          Sp.x4,
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: colors.onSurface,
+                  fontSize: FontSizes.lg,
+                  fontWeight: FontWeight.w600,
+                  height: 1.3,
+                ),
+              ),
+              const SizedBox(height: Sp.x3),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: DefaultTextStyle.merge(
+                    style: TextStyle(
+                      color: colors.onSurfaceVariant,
+                      fontSize: FontSizes.sm,
+                      height: 1.45,
+                    ),
+                    textAlign: TextAlign.center,
+                    child: content,
+                  ),
+                ),
+              ),
+              const SizedBox(height: Sp.x4),
+              Align(alignment: Alignment.centerRight, child: actions),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (miuix.MiuixTheme.maybeOf(context)?.brightness != theme.brightness) {
+      card = AppThemeHost(data: theme, child: card);
+    }
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.goBack): () {
@@ -70,50 +134,7 @@ class AppGlassDialog extends StatelessWidget {
               ),
               child: GestureDetector(
                 onTap: () {},
-                child: miuix.MiuixCard(
-                  cornerRadius: Radii.lg,
-                  insideMargin: const EdgeInsets.fromLTRB(
-                    Sp.x6,
-                    Sp.x5,
-                    Sp.x6,
-                    Sp.x4,
-                  ),
-                  child: Material(
-                    type: MaterialType.transparency,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          title,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: colors.onSurface,
-                            fontSize: FontSizes.lg,
-                            fontWeight: FontWeight.w600,
-                            height: 1.3,
-                          ),
-                        ),
-                        const SizedBox(height: Sp.x3),
-                        Flexible(
-                          child: SingleChildScrollView(
-                            child: DefaultTextStyle.merge(
-                              style: TextStyle(
-                                color: colors.onSurfaceVariant,
-                                fontSize: FontSizes.sm,
-                                height: 1.45,
-                              ),
-                              textAlign: TextAlign.center,
-                              child: content,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: Sp.x4),
-                        Align(alignment: Alignment.centerRight, child: actions),
-                      ],
-                    ),
-                  ),
-                ),
+                child: card,
               ),
             ),
           ),

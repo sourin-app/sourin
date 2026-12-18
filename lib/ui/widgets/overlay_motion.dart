@@ -45,6 +45,7 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../app_scaffold.dart';
 import '../tokens.dart';
 import 'motion_prefs.dart';
 
@@ -321,22 +322,37 @@ Future<T?> showAppDialog<T>({
   TraversalEdgeBehavior? traversalEdgeBehavior,
   bool fullscreenDialog = false,
   bool? requestFocus,
-}) => showDialog<T>(
-  context: context,
-  builder: builder,
-  barrierDismissible: barrierDismissible,
-  barrierColor: barrierColor,
-  barrierLabel: barrierLabel,
-  useSafeArea: useSafeArea,
-  useRootNavigator: useRootNavigator,
-  routeSettings: routeSettings,
-  anchorPoint: anchorPoint,
-  traversalEdgeBehavior: traversalEdgeBehavior,
-  fullscreenDialog: fullscreenDialog,
-  requestFocus: requestFocus,
-  // ★ 全仓唯一一处把动效接上 showDialog 的地方
-  animationStyle: overlaySheetAnimationStyle(context),
-);
+}) {
+  // MiuixTheme extends InheritedWidget (not InheritedTheme), so showDialog's
+  // InheritedTheme.capture only forwards Theme and drops MiuixTheme on root
+  // routes. Re-inject AppThemeHost so MiuixTheme tracks the dialog Theme.
+  final callerTheme = Theme.of(context);
+  return showDialog<T>(
+    context: context,
+    builder: (dialogContext) {
+      final dialogTheme = Theme.of(dialogContext);
+      final effectiveTheme = dialogTheme.brightness == callerTheme.brightness
+          ? dialogTheme
+          : callerTheme;
+      return AppThemeHost(
+        data: effectiveTheme,
+        child: Builder(builder: builder),
+      );
+    },
+    barrierDismissible: barrierDismissible,
+    barrierColor: barrierColor,
+    barrierLabel: barrierLabel,
+    useSafeArea: useSafeArea,
+    useRootNavigator: useRootNavigator,
+    routeSettings: routeSettings,
+    anchorPoint: anchorPoint,
+    traversalEdgeBehavior: traversalEdgeBehavior,
+    fullscreenDialog: fullscreenDialog,
+    requestFocus: requestFocus,
+    // ★ 全仓唯一一处把动效接上 showDialog 的地方
+    animationStyle: overlaySheetAnimationStyle(context),
+  );
+}
 
 /// 浮层的**退场**动效：卸载前先淡出 —— task-104
 ///

@@ -604,6 +604,7 @@ Image coverImage(
   ImageErrorWidgetBuilder? errorBuilder,
   double? layoutHeight,
   bool preferHighRes = false,
+  bool gaplessPlayback = true,
 }) {
   final effectiveUrl = preferHighRes ? upgradeDoubanCoverUrl(url) : url;
   final hasHeight =
@@ -632,6 +633,7 @@ Image coverImage(
       ),
       fit: fit,
       alignment: alignment,
+      gaplessPlayback: gaplessPlayback,
       frameBuilder: frameBuilder,
       loadingBuilder: loadingBuilder,
       errorBuilder: errorBuilder,
@@ -642,6 +644,7 @@ Image coverImage(
     effectiveUrl,
     fit: fit,
     alignment: alignment,
+    gaplessPlayback: gaplessPlayback,
     cacheWidth: cacheWidth,
     cacheHeight: cacheHeight,
     frameBuilder: frameBuilder,

@@ -348,9 +348,48 @@ fn temp_dir_cache() -> &'static std::sync::Mutex<Vec<(TempSession, String)>> {
 }
 
 
-/// 浏览器 UA（两端共用；参考实现在轮询/取数上用 Chrome UA）
+/// 浏览器 UA（UC 及通用默认；夸克接口和播放头改用桌面客户端 UA）
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                   (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
+
+// 夸克 file/download 与 CDN 直链对纯浏览器 UA 会返回 23018 或降级画质，对齐桌面客户端 UA。
+const QUARK_CLIENT_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.56 Chrome/100.0.4896.160 Electron/18.3.5.12 Safari/537.36 Channel/pckk_other_ch";
+
+fn video_quality_rank(resolution: &str) -> u8 {
+    match resolution {
+        "4k" => 1,
+        "2k" => 2,
+        "super" => 3,
+        "high" => 4,
+        "normal" => 5,
+        "low" => 6,
+        _ => 7,
+    }
+}
+
+fn video_fallback_height(resolution: &str) -> u64 {
+    match resolution {
+        "4k" => 2160,
+        "2k" => 1440,
+        "super" => 1080,
+        "high" => 720,
+        "normal" => 480,
+        "low" => 360,
+        _ => 0,
+    }
+}
+
+fn video_resolution_label(resolution: &str) -> &'static str {
+    match resolution {
+        "4k" => "4K",
+        "2k" => "2K",
+        "super" => "超清",
+        "high" => "高清",
+        "normal" => "标清",
+        "low" => "流畅",
+        _ => "视频播放",
+    }
+}
 
 /// 夸克 / UC 网盘源（**逻辑只有这一份**）
 ///
@@ -368,12 +407,21 @@ pub struct PanDrive {
 
 impl PanDrive {
 
+    fn effective_ua(&self) -> &'static str {
+        match self.spec.kind {
+            PanKind::Quark => QUARK_CLIENT_UA,
+            _ => PAN_UA,
+        }
+    }
+
     /// Official Quark web 4.6.7 uses this separate API for video playback.
     /// The fallback preserves the selected copied fid; it never reselects a file.
     async fn video_play(&self, fid: &str, cookie: &str) -> Result<Vec<CspPlay>, String> {
         super::pan_playback_guard::check_current()?;
+        let ua = self.effective_ua();
         let response = self.client
             .post(self.api(&format!("file/v2/play?{}", self.spec.pr_fr)))
+            .header("User-Agent", ua)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/plain, */*")
             .header("Referer", self.spec.share_host)
@@ -381,7 +429,7 @@ impl PanDrive {
             .json(&serde_json::json!({
                 "fid": fid,
                 "resolutions": "normal,low,high,super,2k,4k",
-                "supports": "fmp4,m3u8",
+                "supports": "fmp4,fmp4_av,m3u8,dolby_vision",
             }))
             .send().await.map_err(|_| "夸克视频播放请求失败，请稍后重试".to_string())?;
         let status = response.status();
@@ -404,13 +452,32 @@ impl PanDrive {
         let variants = data.get("video_list").and_then(serde_json::Value::as_array)
             .ok_or("夸克视频播放接口缺少画质清单")?;
         let merged = playback_cookie(cookie, &updates);
+        let mut accessible_count = 0usize;
+        let mut summary_items = Vec::new();
         let mut result = Vec::new();
         for variant in variants {
-            if variant.get("accessable").and_then(serde_json::Value::as_bool) != Some(true)
-                || variant.get("trans_status").and_then(serde_json::Value::as_str) != Some("success") {
+            let accessible = variant.get("accessable").and_then(serde_json::Value::as_bool) == Some(true);
+            if accessible {
+                accessible_count += 1;
+            }
+            let trans_status = variant.get("trans_status").and_then(serde_json::Value::as_str).unwrap_or("");
+            let is_raw = trans_status == "raw";
+            let ready = is_raw || trans_status == "success";
+            let resolution = variant.get("resolution").and_then(serde_json::Value::as_str).unwrap_or("");
+            let video_info = variant.get("video_info");
+            let width = video_info
+                .and_then(|info| info.get("width"))
+                .and_then(serde_json::Value::as_u64)
+                .filter(|&w| w > 0);
+            let height = video_info
+                .and_then(|info| info.get("height"))
+                .and_then(serde_json::Value::as_u64)
+                .filter(|&h| h > 0);
+            if !accessible || !ready {
                 continue;
             }
-            let Some(direct) = variant.get("video_info").and_then(|info| info.get("url"))
+            let Some(direct) = video_info
+                .and_then(|info| info.get("url"))
                 .and_then(serde_json::Value::as_str) else { continue };
             let valid = reqwest::Url::parse(direct).ok().is_some_and(|url| {
                 url.scheme() == "https" && url.host_str().is_some()
@@ -418,37 +485,47 @@ impl PanDrive {
                     && !direct.chars().any(char::is_control)
             });
             if !valid { continue; }
-            let resolution = variant.get("resolution").and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let label = match resolution {
-                "normal" => "原画", "low" => "流畅", "high" => "高清", "super" => "超清",
-                "2k" => "2K", "4k" => "4K", _ => "视频播放",
+            let label = if is_raw { "原画" } else { video_resolution_label(resolution) };
+            let effective_height = height.unwrap_or_else(|| video_fallback_height(resolution));
+            let rank = if is_raw { 0u8 } else { video_quality_rank(resolution) };
+            let dim = match (width, height) {
+                (Some(w), Some(h)) => format!("{w}x{h}"),
+                (None, Some(h)) => format!("?x{h}"),
+                _ => "-".to_string(),
             };
-            result.push((resolution, CspPlay {
+            summary_items.push(format!("{resolution}/{trans_status}/{dim}"));
+            result.push((is_raw, effective_height, rank, resolution, CspPlay {
                 url: direct.to_string(),
                 headers: vec![
                     ("Cookie".into(), merged.clone()),
                     ("Referer".into(), self.spec.share_host.to_string()),
-                    ("User-Agent".into(), PAN_UA.to_string()),
+                    ("User-Agent".into(), ua.to_string()),
                 ],
                 label: Some(label.into()),
             }));
         }
+        crate::applog::write_file_log(
+            "PAN",
+            &format!(
+                "video_play 档位摘要 kind={} total={} accessable={} selected={} items=[{}]",
+                self.spec.kind.code(),
+                variants.len(),
+                accessible_count,
+                result.len(),
+                summary_items.join(",")
+            ),
+        );
         if result.is_empty() {
             return Err("夸克视频播放没有可用画质（可能正在转码或账号无权限），请稍后重试或换一条线路".into());
         }
-        let quality_rank = |resolution: &str| match resolution {
-            "normal" => 0u8,
-            "4k" => 1,
-            "2k" => 2,
-            "super" => 3,
-            "high" => 4,
-            "low" => 5,
-            _ => 6,
-        };
         let preferred = data.get("default_resolution").and_then(serde_json::Value::as_str);
-        result.sort_by_key(|(resolution, _)| (quality_rank(resolution), Some(*resolution) != preferred));
-        Ok(result.into_iter().map(|(_, play)| play).collect())
+        result.sort_by_key(|(is_raw, effective_height, rank, resolution, _)| (
+            !*is_raw,
+            std::cmp::Reverse(*effective_height),
+            *rank,
+            Some(*resolution) != preferred,
+        ));
+        Ok(result.into_iter().map(|(_, _, _, _, play)| play).collect())
     }
 
     /// 把分享里的一个文件**转存到我的网盘**，返回转存后的 fid
@@ -1561,6 +1638,7 @@ impl PanDrive {
                 "{base}/1/clouddrive/chat/conv/file/acquire_dl_token?pr=ucpro&fr=pc&sys=darwin&ve=3.19"
             ))
                 .timeout(Duration::from_secs(4))
+                .header("User-Agent", self.effective_ua())
                 .header("Referer", self.spec.share_host)
                 .header("Cookie", cookie)
                 .json(&serde_json::json!({
@@ -1578,6 +1656,35 @@ impl PanDrive {
             Some((Some(token.to_string()), updates))
         }.await;
         result.unwrap_or_default()
+    }
+
+    async fn post_file_download(
+        &self,
+        url: &str,
+        cookie: &str,
+        body: &serde_json::Value,
+    ) -> Result<(reqwest::StatusCode, Vec<String>, String), String> {
+        let mut req = self
+            .client
+            .post(url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Referer", self.spec.share_host)
+            .header("Cookie", cookie);
+        if self.spec.kind == PanKind::Quark {
+            req = req.header("User-Agent", self.effective_ua());
+        }
+        let resp = req
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| format!("{} 取下载地址请求失败：{e}", self.spec.kind.display()))?;
+        let status = resp.status();
+        // ★ 必须**在 text() 之前**收：响应体一读，headers 就没了
+        let set_cookie = response_cookies(resp.headers());
+        let text = resp.text().await.map_err(|e| format!("读响应失败：{e}"))?;
+        super::pan_playback_guard::check_current()?;
+        Ok((status, set_cookie, text))
     }
 
     /// 同次解析的转存、重试和取流沿用原 Cookie；不能在 await 后读取新登录。
@@ -1614,27 +1721,64 @@ impl PanDrive {
         super::pan_playback_guard::check_current()?;
         let (token, token_cookies) = self.download_token(cookie).await;
         super::pan_playback_guard::check_current()?;
-        let cookie = playback_cookie(cookie, &token_cookies);
-        let mut body = serde_json::json!({"fids": [&fid]});
-        if let Some(token) = token { body["token"] = token.into(); }
-        let resp = self
-            .client
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json, text/plain, */*")
-            .header("Referer", self.spec.share_host)
-            .header("Cookie", &cookie)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| format!("{} 取下载地址请求失败：{e}", self.spec.kind.display()))?;
-        let status = resp.status();
-        // ★ 必须**在 text() 之前**收：响应体一读，headers 就没了
-        let set_cookie = response_cookies(resp.headers());
-        let text = resp.text().await.map_err(|e| format!("读响应失败：{e}"))?;
-        super::pan_playback_guard::check_current()?;
-        if self.spec.kind == PanKind::Quark && serde_json::from_str::<serde_json::Value>(&text)
-            .ok().and_then(|value| value.get("code").and_then(serde_json::Value::as_i64)) == Some(23018) {
+        let mut cookie = playback_cookie(cookie, &token_cookies);
+        let plain_body = serde_json::json!({"fids": [&fid]});
+        let has_token = token.is_some();
+        let initial_body = match token {
+            Some(token) => serde_json::json!({
+                "fids": [&fid],
+                "token": token,
+                "speedup_session": "",
+            }),
+            None => plain_body.clone(),
+        };
+        let (mut status, mut set_cookie, mut text) = self
+            .post_file_download(&url, &cookie, &initial_body)
+            .await?;
+        let parsed_code = |raw: &str| {
+            serde_json::from_str::<serde_json::Value>(raw)
+                .ok()
+                .and_then(|value| value.get("code").and_then(serde_json::Value::as_i64))
+        };
+        let is_login_or_missing = |raw: &str, code: Option<i64>| {
+            if is_file_not_found_21001(raw) || code == Some(21001) || code == Some(31001) {
+                return true;
+            }
+            let msg = serde_json::from_str::<serde_json::Value>(raw)
+                .ok()
+                .and_then(|value| value.get("message").and_then(serde_json::Value::as_str).map(str::to_string))
+                .unwrap_or_default();
+            let lower = msg.to_lowercase();
+            lower.contains("login") || msg.contains("登录") || msg.contains("未授权")
+        };
+        if has_token {
+            let code = parsed_code(&text);
+            let failed = !status.is_success() || code != Some(0);
+            if failed && !is_login_or_missing(&text, code) {
+                // 部分场景下带 chat token 的 file/download 会触发异常码或 23018，回退一次纯 fids 请求。
+                cookie = playback_cookie(&cookie, &set_cookie);
+                crate::applog::write_file_log(
+                    "PAN",
+                    &format!(
+                        "file/download 带 token 失败（HTTP {}，code={}）⇒ 回退无 token 重试",
+                        status.as_u16(),
+                        code.map_or("未知".into(), |c| c.to_string()),
+                    ),
+                );
+                let retry = self.post_file_download(&url, &cookie, &plain_body).await?;
+                status = retry.0;
+                set_cookie = retry.1;
+                text = retry.2;
+            }
+        }
+        if self.spec.kind == PanKind::Quark && parsed_code(&text) == Some(23018) {
+            crate::applog::write_file_log(
+                "PAN",
+                &format!(
+                    "file/download 触发 code=23018（HTTP {}，has_token={has_token}）⇒ 回退 file/v2/play",
+                    status.as_u16(),
+                ),
+            );
             return self.video_play(&fid, &playback_cookie(&cookie, &set_cookie)).await
                 .map_err(|error| {
                     if error.starts_with("NEED_LOGIN:") || error == "播放解析请求已过期" { error }
@@ -1705,7 +1849,7 @@ impl PanDrive {
             headers: vec![
                 ("Cookie".to_string(), merged.clone()),
                 ("Referer".to_string(), self.spec.share_host.to_string()),
-                ("User-Agent".to_string(), PAN_UA.to_string()),
+                ("User-Agent".to_string(), self.effective_ua().to_string()),
             ],
             label: Some("原画".to_string()),
         }];

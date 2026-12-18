@@ -68,6 +68,7 @@ fn check_detail(detail: &MediaDetail, marker: &str, kind: PanKind) {
 }
 
 async fn imported_detail(kind: PanKind, pan_share: bool, remote_library: bool, switch_midway: bool) {
+    let _serial = crate::csp::pan_drive::FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let origin = serve(move |request| reply(request, "origin", "", kind, pan_share, remote_library)).await;
     let base = origin.url.clone();
     let second = serve(move |request| reply(request, "second", &base, kind, pan_share, remote_library)).await;
@@ -255,7 +256,8 @@ async fn selected_playback_routes(kind: PanKind, video_fallback: bool, switch_mi
     let media = MediaId::new("fixture-playback","fixture");
     if switch_midway { *switch.lock().unwrap() = Some(store.clone()); }
     let plays = provider.resolve(&media,&req).await.unwrap();
-    assert_eq!(plays.len(),1);
+    let expected_streams = if video_fallback { 1 } else { 2 };
+    assert_eq!(plays.len(), expected_streams);
     assert!(plays[0].url.starts_with("https://first.invalid/"),"full selected playback must use configured proxy: {}",plays[0].url);
     assert!(origin.hits.lock().unwrap().is_empty(),"no direct precheck/list/transfer/download");
     assert!(second.hits.lock().unwrap().is_empty(),"in-flight policy snapshot must survive a settings change");
@@ -381,7 +383,7 @@ async fn seed_hub_import_recover_mirror_and_play_selected_share_file() {
         episode_order: Some(2), source_code: Some(episode.flag.clone()), ..Default::default()
     };
     let streams = provider.resolve(media, &request).await.unwrap();
-    assert_eq!(streams.len(), 1);
+    assert_eq!(streams.len(), 2);
     let stream = &streams[0];
     assert_eq!(stream.url, observed_media.as_deref().unwrap_or("https://seedhub-media.invalid/selected.mp4"));
     let hits = proxy.hits.lock().unwrap();

@@ -3806,6 +3806,34 @@ class SourinApi {
     return m == null ? null : ProviderImportSeed.fromJson(m);
   }
 
+  /// 读取持久化第三方源（TVBox / M3U 直播 / HTTP）的原始配置
+  static Future<ProviderRawConfig?> getProviderRawConfig(String id) async {
+    final r = await SourinCore.callAsync('get_provider_config', {'id': id});
+    final m = jmapOrNull(r);
+    return m == null ? null : ProviderRawConfig.fromJson(m);
+  }
+
+  /// 在线更新持久化第三方源（TVBox / M3U 直播）配置并保持原有启用态与顺序
+  static Future<ProviderManifest> updateProviderConfig({
+    required String id,
+    String? name,
+    String? api,
+    String? url,
+    String? ext,
+    bool? searchable,
+  }) async {
+    final r = await SourinCore.callAsync('update_provider_config', {
+      'id': id,
+      if (name != null) 'name': name,
+      if (api != null) 'api': api,
+      if (url != null) 'url': url,
+      if (ext != null) 'ext': ext,
+      if (searchable != null) 'searchable': searchable,
+    });
+    _notifyProvidersChanged();
+    return ProviderManifest.fromJson(jmap(r)!);
+  }
+
   // ═══════════════════════════════════════════════════════════════════
   //  站点代理 —— 便捷读写（任务 P2 追加）
   // ═══════════════════════════════════════════════════════════════════
@@ -4256,6 +4284,85 @@ class ProviderImportSeed {
               : const {},
         );
 
+      default:
+        return null;
+    }
+  }
+}
+
+/// 持久化第三方源的完整原始配置（支持 tvbox、m3u_live、http）
+///
+/// 不重写 toString()，避免 ext 或 headers 中的凭据进入调试日志。
+class ProviderRawConfig {
+  const ProviderRawConfig({
+    required this.kind,
+    required this.id,
+    this.name = '',
+    this.api = '',
+    this.url = '',
+    this.ext,
+    this.searchable = true,
+    this.parsers = const <String>[],
+    this.baseUrl,
+    this.headers = const <String, String>{},
+  });
+
+  final String kind;
+  final String id;
+  final String name;
+  final String api;
+  final String url;
+  final String? ext;
+  final bool searchable;
+  final List<String> parsers;
+  final String? baseUrl;
+  final Map<String, String> headers;
+
+  bool get isTvbox => kind == 'tvbox';
+  bool get isM3uLive => kind == 'm3u_live';
+  bool get isHttp => kind == 'http';
+
+  static ProviderRawConfig? fromJson(Map<String, dynamic> j) {
+    final kind = j['kind'];
+    final id = j['id'];
+    if (kind is! String || id is! String || id.isEmpty) return null;
+    switch (kind) {
+      case 'tvbox':
+        final rawSearchable = j['searchable'];
+        final searchable = switch (rawSearchable) {
+          final num n => n.toInt() == 1,
+          final bool b => b,
+          _ => true,
+        };
+        final rawParsers = j['parsers'];
+        return ProviderRawConfig(
+          kind: kind,
+          id: id,
+          name: j['name'] is String ? j['name'] as String : '',
+          api: j['api'] is String ? j['api'] as String : '',
+          ext: j['ext'] is String ? j['ext'] as String : null,
+          searchable: searchable,
+          parsers: rawParsers is List
+              ? rawParsers.whereType<String>().toList(growable: false)
+              : const <String>[],
+        );
+      case 'm3u_live':
+        return ProviderRawConfig(
+          kind: kind,
+          id: id,
+          name: j['name'] is String ? j['name'] as String : '',
+          url: j['url'] is String ? j['url'] as String : '',
+        );
+      case 'http':
+        final rawHeaders = j['headers'];
+        return ProviderRawConfig(
+          kind: kind,
+          id: id,
+          baseUrl: j['base_url'] is String ? j['base_url'] as String : null,
+          headers: rawHeaders is Map
+              ? rawHeaders.map((k, v) => MapEntry('$k', '$v'))
+              : const <String, String>{},
+        );
       default:
         return null;
     }

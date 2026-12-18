@@ -1187,3 +1187,563 @@ pub(crate) fn write_plugin_source_meta_locked(state: &AppState, id: &str, url: &
     };
     crate::plugins::write_plugin_meta(&dir, id, &meta)
 }
+
+/// 在线编辑第三方内容源配置（TVBox / M3U 直播）的入参
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UpdateProviderConfigInput {
+    pub id: String,
+    pub name: Option<String>,
+    pub api: Option<String>,
+    pub url: Option<String>,
+    pub ext: Option<String>,
+    pub searchable: Option<bool>,
+}
+
+/// 在线更新已导入的第三方源（TVBox / M3U 直播）配置并落盘保序
+pub async fn update_provider_config(
+    state: &AppState,
+    input: UpdateProviderConfigInput,
+) -> Result<ProviderManifest, String> {
+    let raw_id = input.id.trim();
+    if raw_id.is_empty() {
+        return Err("缺少内容源标识".into());
+    }
+    if raw_id == crate::registry::DEMO_PROVIDER_ID {
+        return Err(crate::registry::DEMO_READONLY_ERR.to_string());
+    }
+
+    let existing = get_provider_config(state, raw_id)?;
+    let Some(existing) = existing else {
+        if let Some(provider) = state.registry.get(raw_id) {
+            let kind = provider.manifest().kind.clone();
+            if kind == "js" {
+                return Err("JS 插件请通过源码编辑器修改".into());
+            }
+            return Err("内置源不支持直接修改基础地址，请使用个性化覆盖规则定制".into());
+        }
+        return Err("内容源已不存在，请刷新列表后重试".into());
+    };
+
+    match existing {
+        PersistedProvider::Tvbox {
+            id: persisted_id,
+            name: old_name,
+            api: old_api,
+            categories: old_categories,
+            searchable: old_searchable,
+            parsers: old_parsers,
+            ext: old_ext,
+        } => {
+            let next_name = match input.name {
+                Some(ref s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        return Err("源显示名称不能为空".into());
+                    }
+                    trimmed.to_owned()
+                }
+                None => old_name.clone(),
+            };
+            let next_api = match input.api {
+                Some(ref s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        return Err("接口地址或 CSP 标识不能为空".into());
+                    }
+                    crate::tvbox::normalize_api_url(trimmed)
+                }
+                None => crate::tvbox::normalize_api_url(&old_api),
+            };
+            let is_csp = crate::csp::is_csp(&next_api);
+            if !is_csp {
+                crate::source_catalog::validated_urls(&next_api, &[])?;
+            }
+            let next_ext = match input.ext {
+                Some(ref s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_owned())
+                    }
+                }
+                None => old_ext.clone(),
+            };
+            let next_searchable = match input.searchable {
+                Some(true) => Some(1),
+                Some(false) => Some(0),
+                None => old_searchable,
+            };
+
+            let old_normalized_api = crate::tvbox::normalize_api_url(&old_api);
+            let mut next_categories = old_categories.clone();
+            if !is_csp && (next_api != old_normalized_api || next_categories.is_empty()) {
+                if let Ok(client) = state.proxy.client_for(&persisted_id, None) {
+                    if let Ok(Ok(probed)) = tokio::time::timeout(
+                        std::time::Duration::from_secs(6),
+                        crate::tvbox::probe_apple_cms(&client, &next_api),
+                    )
+                    .await
+                    {
+                        next_categories = probed.classes;
+                    }
+                }
+            } else if is_csp
+                && (next_api != old_normalized_api || next_ext != old_ext || next_categories.is_empty())
+            {
+                if let Ok(client) = state.proxy.client_for(&persisted_id, None) {
+                    let ext_str = next_ext.as_deref().unwrap_or_default();
+                    if let Ok(Ok(classes)) = tokio::time::timeout(
+                        std::time::Duration::from_secs(6),
+                        crate::csp::provider::probe_categories(
+                            &next_api,
+                            ext_str,
+                            &client,
+                            Some(state.proxy.clone()),
+                        ),
+                    )
+                    .await
+                    {
+                        if !classes.is_empty() {
+                            next_categories = classes;
+                        }
+                    }
+                }
+            }
+
+            let updated_config = PersistedProvider::Tvbox {
+                id: persisted_id.clone(),
+                name: next_name.clone(),
+                api: next_api.clone(),
+                categories: next_categories,
+                searchable: next_searchable,
+                parsers: old_parsers,
+                ext: next_ext,
+            };
+            let (provider, tag) = crate::tvbox::build_persisted_site_provider(
+                &updated_config,
+                state.proxy.clone(),
+            )?;
+
+            let _guard = crate::source_catalog::write_lock()?;
+            {
+                let mut list = state
+                    .third_party
+                    .write()
+                    .map_err(|_| "第三方源列表被污染".to_string())?;
+                let Some(slot) = list.iter_mut().find(|x| x.id() == persisted_id) else {
+                    return Err("内容源已不存在，请刷新列表后重试".into());
+                };
+                *slot = updated_config;
+            }
+            persist_from_registry(state)?;
+            state.registry.register_with_default_enabled_and_health(
+                provider,
+                true,
+                Some(tag),
+            );
+            if let Some(mut meta) = crate::tvbox::read_tvbox_meta(&state.data_dir, &persisted_id) {
+                meta.site_name = next_name.clone();
+                meta.api = next_api;
+                let _ = crate::tvbox::write_tvbox_meta(&state.data_dir, &persisted_id, &meta);
+            }
+            let mut catalog = crate::source_catalog::load(&state.data_dir);
+            let mut catalog_changed = false;
+            for origin in &mut catalog.origins {
+                if origin.kind == "tvbox"
+                    && origin.primary_url.trim().is_empty()
+                    && origin.provider_ids.len() == 1
+                    && origin.provider_ids[0] == persisted_id
+                    && origin.name != next_name
+                {
+                    origin.name = next_name.clone();
+                    catalog_changed = true;
+                }
+            }
+            if catalog_changed {
+                crate::source_catalog::save(&state.data_dir, &catalog)?;
+            }
+            touch_providers(state);
+            drop(_guard);
+            super::commands::list_providers(state)?
+                .into_iter()
+                .find(|m| m.id == persisted_id)
+                .ok_or_else(|| "更新后未找到已注册内容源".into())
+        }
+        PersistedProvider::M3uLive {
+            id: persisted_id,
+            name: old_name,
+            url: old_url,
+        } => {
+            let next_name = match input.name {
+                Some(ref s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        return Err("直播源名称不能为空".into());
+                    }
+                    trimmed.to_owned()
+                }
+                None => old_name.clone(),
+            };
+            let next_url = match input.url.or(input.api) {
+                Some(ref s) => {
+                    let urls = crate::source_catalog::validated_urls(s, &[])?;
+                    urls[0].clone()
+                }
+                None => {
+                    let urls = crate::source_catalog::validated_urls(&old_url, &[])?;
+                    urls[0].clone()
+                }
+            };
+
+            let provider = crate::providers::m3u_live::M3uLiveProvider::new(&next_name, &next_url)
+                .with_context(state.proxy.clone(), state.data_dir.clone());
+            let new_id = provider.manifest().id.clone();
+
+            let _guard = crate::source_catalog::write_lock()?;
+            if new_id != persisted_id && state.registry.get(&new_id).is_some() {
+                return Err("该直播订阅地址已存在，请勿重复配置".into());
+            }
+
+            let manifests = state.registry.manifests();
+            let prev_order: Vec<String> = manifests.iter().map(|m| m.id.clone()).collect();
+            let disabled_before = super::commands::load_disabled(&state.data_dir);
+            let was_enabled = !disabled_before.iter().any(|x| x == &persisted_id);
+
+            {
+                let mut list = state
+                    .third_party
+                    .write()
+                    .map_err(|_| "第三方源列表被污染".to_string())?;
+                let Some(slot) = list.iter_mut().find(|x| x.id() == persisted_id) else {
+                    return Err("直播源已不存在，请刷新列表后重试".into());
+                };
+                *slot = PersistedProvider::M3uLive {
+                    id: new_id.clone(),
+                    name: next_name.clone(),
+                    url: next_url.clone(),
+                };
+            }
+            persist_from_registry(state)?;
+
+            if new_id == persisted_id {
+                state
+                    .registry
+                    .register_with_default_enabled(std::sync::Arc::new(provider), was_enabled);
+            } else {
+                state.registry.unregister(&persisted_id);
+                state
+                    .registry
+                    .register_with_default_enabled(std::sync::Arc::new(provider), was_enabled);
+                let updated_order: Vec<String> = prev_order
+                    .into_iter()
+                    .map(|item_id| {
+                        if item_id == persisted_id {
+                            new_id.clone()
+                        } else {
+                            item_id
+                        }
+                    })
+                    .collect();
+                let actual = state.registry.reorder(&updated_order);
+                super::commands::save_order(&state.data_dir, &actual)?;
+
+                let mut disabled = super::commands::load_disabled(&state.data_dir);
+                let mut disabled_changed = false;
+                for entry in &mut disabled {
+                    if *entry == persisted_id {
+                        *entry = new_id.clone();
+                        disabled_changed = true;
+                    }
+                }
+                if !was_enabled && !disabled.iter().any(|x| x == &new_id) {
+                    disabled.push(new_id.clone());
+                    disabled_changed = true;
+                }
+                if disabled_changed {
+                    super::commands::save_disabled(&state.data_dir, &disabled)?;
+                }
+            }
+
+            let mut catalog = crate::source_catalog::catalog_locked(state)?;
+            let mut catalog_changed = false;
+            for origin in &mut catalog.origins {
+                if origin.kind == "live"
+                    && origin
+                        .provider_ids
+                        .iter()
+                        .any(|pid| pid == &persisted_id || pid == &new_id)
+                {
+                    if origin.name != next_name {
+                        origin.name = next_name.clone();
+                        catalog_changed = true;
+                    }
+                    if origin.primary_url != next_url {
+                        origin.primary_url = next_url.clone();
+                        origin.last_successful_url = None;
+                        origin.last_successful_endpoint = None;
+                        origin.last_success_at = 0;
+                        catalog_changed = true;
+                    }
+                    if new_id != persisted_id {
+                        for pid in &mut origin.provider_ids {
+                            if *pid == persisted_id {
+                                *pid = new_id.clone();
+                                catalog_changed = true;
+                            }
+                        }
+                    }
+                } else if new_id != persisted_id {
+                    for rid in &mut origin.related_provider_ids {
+                        if *rid == persisted_id {
+                            *rid = new_id.clone();
+                            catalog_changed = true;
+                        }
+                    }
+                }
+            }
+            if catalog_changed {
+                crate::source_catalog::save(&state.data_dir, &catalog)?;
+            }
+
+            touch_providers(state);
+            drop(_guard);
+            super::commands::list_providers(state)?
+                .into_iter()
+                .find(|m| m.id == new_id)
+                .ok_or_else(|| "更新后未找到已注册直播源".into())
+        }
+        PersistedProvider::Http { .. } => {
+            Err("HTTP 源请使用 HTTP 导入编辑器修改".into())
+        }
+        PersistedProvider::Declarative { .. } => {
+            Err("旧版声明式源不支持在线编辑".into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod update_provider_config_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn temp_test_dir(tag: &str) -> std::path::PathBuf {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "sourin-update-provider-cfg-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        dir
+    }
+
+    #[tokio::test]
+    async fn updates_tvbox_provider_fields_and_preserves_order_and_disabled_state() {
+        let dir = temp_test_dir("tvbox");
+        crate::persist::save_persisted(
+            &dir,
+            &[
+                PersistedProvider::Tvbox {
+                    id: "tv-first".into(),
+                    name: "一号站".into(),
+                    api: "https://cms-a.invalid/api.php/provide/vod".into(),
+                    categories: vec![crate::model::TvboxCategoryEntry {
+                        id: "1".into(),
+                        name: "电影".into(),
+                        pid: None,
+                    }],
+                    searchable: Some(1),
+                    parsers: vec!["https://jx.invalid/?url=".into()],
+                    ext: Some("{\"token\":\"old\"}".into()),
+                },
+                PersistedProvider::Tvbox {
+                    id: "tv-second".into(),
+                    name: "二号站".into(),
+                    api: "https://cms-b.invalid/api.php/provide/vod".into(),
+                    categories: vec![],
+                    searchable: Some(1),
+                    parsers: vec![],
+                    ext: None,
+                },
+            ],
+        )
+        .expect("seed persisted");
+
+        let state = AppState::bootstrap(dir.clone()).await.expect("bootstrap");
+        set_enabled_persisted(&state, "tv-first", false).expect("disable tv-first");
+        let before_ids: Vec<String> = state.registry.manifests().into_iter().map(|m| m.id).collect();
+        let pos_first = before_ids.iter().position(|x| x == "tv-first").unwrap();
+        let pos_second = before_ids.iter().position(|x| x == "tv-second").unwrap();
+        assert!(pos_first < pos_second);
+
+        let updated = update_provider_config(
+            &state,
+            UpdateProviderConfigInput {
+                id: "tv-first".into(),
+                name: Some("  一号站·改  ".into()),
+                api: Some("https://cms-a-new.invalid/api.php/provide/vod?ac=list".into()),
+                url: None,
+                ext: Some("   ".into()),
+                searchable: Some(false),
+            },
+        )
+        .await
+        .expect("update tvbox config");
+
+        assert_eq!(updated.id, "tv-first");
+        assert_eq!(updated.name, "一号站·改");
+        assert_eq!(updated.enabled, Some(false));
+        assert!(!updated.capabilities.search);
+
+        let after_ids: Vec<String> = state.registry.manifests().into_iter().map(|m| m.id).collect();
+        assert_eq!(before_ids, after_ids, "provider order must stay unchanged");
+
+        let persisted = get_provider_config(&state, "tv-first")
+            .expect("read config")
+            .expect("tv-first exists");
+        match persisted {
+            PersistedProvider::Tvbox {
+                name,
+                api,
+                ext,
+                searchable,
+                parsers,
+                ..
+            } => {
+                assert_eq!(name, "一号站·改");
+                assert_eq!(api, "https://cms-a-new.invalid/api.php/provide/vod");
+                assert_eq!(ext, None, "blank ext normalizes to None");
+                assert_eq!(searchable, Some(0));
+                assert_eq!(parsers, vec!["https://jx.invalid/?url=".to_string()]);
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+
+        let reopened = AppState::bootstrap(dir.clone()).await.expect("reopen");
+        let restored = super::super::commands::list_providers(&reopened)
+            .expect("list_providers")
+            .into_iter()
+            .find(|m| m.id == "tv-first")
+            .expect("tv-first after reopen");
+        assert_eq!(restored.name, "一号站·改");
+        assert_eq!(restored.enabled, Some(false));
+        assert!(!restored.capabilities.search);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn updates_m3u_live_name_and_url_while_preserving_position_and_switch() {
+        let dir = temp_test_dir("m3u");
+        let initial_p = crate::providers::m3u_live::M3uLiveProvider::new(
+            "初始直播",
+            "https://live.invalid/one.m3u",
+        );
+        let initial_id = initial_p.manifest().id.clone();
+        let second_p = crate::providers::m3u_live::M3uLiveProvider::new(
+            "第二直播",
+            "https://live.invalid/two.m3u",
+        );
+        let second_id = second_p.manifest().id.clone();
+
+        crate::persist::save_persisted(
+            &dir,
+            &[
+                PersistedProvider::M3uLive {
+                    id: initial_id.clone(),
+                    name: "初始直播".into(),
+                    url: "https://live.invalid/one.m3u".into(),
+                },
+                PersistedProvider::M3uLive {
+                    id: second_id.clone(),
+                    name: "第二直播".into(),
+                    url: "https://live.invalid/two.m3u".into(),
+                },
+            ],
+        )
+        .expect("seed live");
+
+        let state = AppState::bootstrap(dir.clone()).await.expect("bootstrap");
+        set_enabled_persisted(&state, &initial_id, false).expect("disable initial live");
+        let before_ids: Vec<String> = state.registry.manifests().into_iter().map(|m| m.id).collect();
+        let initial_idx = before_ids.iter().position(|id| id == &initial_id).unwrap();
+
+        assert!(
+            update_provider_config(
+                &state,
+                UpdateProviderConfigInput {
+                    id: initial_id.clone(),
+                    name: Some("新直播".into()),
+                    url: Some("file:///etc/passwd".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .is_err(),
+            "non-http url must be rejected"
+        );
+
+        let updated = update_provider_config(
+            &state,
+            UpdateProviderConfigInput {
+                id: initial_id.clone(),
+                name: Some("高清直播·改".into()),
+                url: Some("https://live.invalid/one-updated.m3u".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("update m3u live");
+
+        let new_id = updated.id.clone();
+        assert_ne!(new_id, initial_id);
+        assert_eq!(updated.name, "高清直播·改");
+        assert_eq!(updated.enabled, Some(false));
+
+        let after_ids: Vec<String> = state.registry.manifests().into_iter().map(|m| m.id).collect();
+        assert_eq!(
+            after_ids.iter().position(|id| id == &new_id),
+            Some(initial_idx),
+            "edited live source must keep its exact slot"
+        );
+        assert!(!after_ids.contains(&initial_id));
+
+        let catalog = crate::source_catalog::catalog(&state).expect("catalog");
+        let live_origin = catalog
+            .origins
+            .iter()
+            .find(|o| o.kind == "live" && o.provider_ids.contains(&new_id))
+            .expect("live origin updated");
+        assert_eq!(live_origin.name, "高清直播·改");
+        assert_eq!(live_origin.primary_url, "https://live.invalid/one-updated.m3u");
+
+        let builtin_err = update_provider_config(
+            &state,
+            UpdateProviderConfigInput {
+                id: "csp-douban".into(),
+                name: Some("改豆瓣".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(builtin_err.contains("个性化覆盖规则"), "unexpected err: {builtin_err}");
+
+        let reopened = AppState::bootstrap(dir.clone()).await.expect("reopen");
+        let reopened_ids: Vec<String> = reopened.registry.manifests().into_iter().map(|m| m.id).collect();
+        assert_eq!(reopened_ids.iter().position(|id| id == &new_id), Some(initial_idx));
+        let restored = super::super::commands::list_providers(&reopened)
+            .expect("list_providers")
+            .into_iter()
+            .find(|m| m.id == new_id)
+            .expect("restored live");
+        assert_eq!(restored.name, "高清直播·改");
+        assert_eq!(restored.enabled, Some(false));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+

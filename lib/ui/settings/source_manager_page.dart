@@ -30,9 +30,15 @@ import '../widgets/source_bar.dart' show sourceDisplayLabel;
 import '../widgets/source_address_fields.dart';
 import '../widgets/source_origin_badge.dart';
 import '../widgets/source_pan_badge.dart';
+import '../widgets/override_editor_dialog.dart';
 import '../widgets/tvbox_source_panel.dart';
+import 'pan_settings_page.dart';
 import 'source_discovery_page.dart';
 import '../widgets/push_link_dialog.dart';
+
+/// 识别应用自研接管的个人网盘目录源（需在账号中心登录对应网盘后浏览与搜索）
+bool isBuiltinPersonalDriveProvider(String providerId) =>
+    providerId.startsWith('csp-pan-') || providerId == 'csp-my-drive';
 
 enum ManagedSourceType {
   all('全部'),
@@ -749,217 +755,568 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     );
   }
 
-  Widget _subscriptionRow(SourceOrigin origin) => Padding(
-            key: ValueKey('subscription-overview-${origin.id}'),
-            padding: const EdgeInsets.only(bottom: Sp.x2),
-            child: Wrap(
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: Sp.x2,
-              runSpacing: Sp.x1,
-              children: [
-                ui.TextButton(
-                  onPressed: () => setState(() => _originId = origin.id),
-                  child: Text(
-                    '${formatOriginShortName(origin)} · ${({...origin.providerIds, ...origin.relatedProviderIds}).length} 个子源',
-                    style: const TextStyle(letterSpacing: 0),
-                  ),
-                ),
-                ui.TextButton(
-                  key: ValueKey('subscription-edit-${origin.id}'),
-                  onPressed: _busy ? null : () => _editOrigin(origin),
-                  child: const Text('编辑地址'),
-                ),
-                ui.TextButton(
-                  key: ValueKey('subscription-update-${origin.id}'),
-                  onPressed: _busy ? null : () => _updateOrigin(origin),
-                  child: const Text('订阅更新'),
-                ),
-              ],
-            ),
-          );
+  Widget _originInlineStatus(SourceOrigin origin, {required String keySuffix}) {
+    final text = _sourceOriginLastUpdateText(origin);
+    if (text == null) return const SizedBox.shrink();
+    final colors = Theme.of(context).colorScheme;
+    final failed = origin.lastUpdateAt > 0 && !origin.lastUpdateOk;
+    final summary = origin.lastUpdateAt > 0 ? origin.lastUpdateSummary : null;
+    final attention = summary?.needsAttention == true;
+    final detail = attention
+        ? [
+            if (summary!.failed > 0) '${summary.failed} 个源请求或配置失败',
+            if (summary.unsupported > 0) '${summary.unsupported} 项尚未兼容',
+            if (summary.pending > 0) '${summary.pending} 项未添加',
+          ].join(' · ')
+        : failed
+        ? '失败原因：${_sourceOriginFailureText(origin)}'
+        : null;
+    return Padding(
+      key: ValueKey('subscription-status-$keySuffix'),
+      padding: const EdgeInsets.only(top: 2),
+      child: Text(
+        detail == null || detail.isEmpty ? text : '$text · $detail',
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: FontSizes.cap,
+          color: failed && !attention ? colors.error : colors.onSurfaceVariant,
+          letterSpacing: 0,
+        ),
+      ),
+    );
+  }
 
-  Widget _filters() => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Wrap(
-        spacing: Sp.x2,
-        runSpacing: Sp.x1,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          for (final type in ManagedSourceType.values)
-            ui.ChoiceChip(
-              key: ValueKey('source-type-${type.name}'),
-              label: Text(type.label),
-              selected: _type == type,
-              onSelected: (_) => setState(() => _type = type),
-            ),
-          SearchableSourceOriginPicker(
-            origins: _catalog?.origins ?? const [],
-            selected: _originId,
-            onSelected: (id) => setState(() => _originId = id),
+  Widget _subscriptionRow(SourceOrigin origin) {
+    final colors = Theme.of(context).colorScheme;
+    final childCount = ({
+      ...origin.providerIds,
+      ...origin.relatedProviderIds,
+    }).length;
+    return Padding(
+      key: ValueKey('subscription-overview-${origin.id}'),
+      padding: const EdgeInsets.only(bottom: Sp.x2),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: colors.surfaceContainerHighest.withValues(alpha: 0.36),
+          borderRadius: BorderRadius.circular(Radii.xs),
+          border: Border.all(
+            color: colors.outlineVariant.withValues(alpha: 0.72),
           ),
-          SizedBox(
-            width: 156,
-            child: Row(
-              children: [
-                const Text('状态：'),
-                Expanded(
-                  child: SettingsDropdown<ManagedSourceStatus>(
-                    key: const ValueKey('source-status-filter'),
-                    value: _status,
-                    options: [
-                      for (final status in ManagedSourceStatus.values)
-                        SettingsDropdownOption(status, status.label),
-                    ],
-                    onChanged: (status) => setState(() => _status = status),
-                  ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Sp.x3,
+            vertical: Sp.x2,
+          ),
+          child: Row(
+            children: [
+              Icon(
+                AppIcons.hub_outlined,
+                size: 16,
+                color: colors.primary,
+              ),
+              const SizedBox(width: Sp.x2),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Wrap(
+                      spacing: Sp.x2,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        ui.TextButton(
+                          onPressed: () => setState(() => _originId = origin.id),
+                          child: Text(
+                            '${formatOriginShortName(origin)} · $childCount 个子源',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 0,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    _originInlineStatus(origin, keySuffix: origin.id),
+                  ],
                 ),
-              ],
-            ),
-          ),
-          _SourceViewModeSwitch(
-            value: _viewMode,
-            onChanged: (mode) => setState(() => _viewMode = mode),
-          ),
-        ],
-      ),
-      if (_selectedOrigin case final origin?) ...[
-        const SizedBox(height: Sp.x2),
-        Wrap(
-          key: const ValueKey('source-origin-summary'),
-          spacing: Sp.x2,
-          runSpacing: Sp.x2,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text(
-              '${formatOriginShortName(origin)} · ${({...origin.providerIds, ...origin.relatedProviderIds}).length} 个源',
-              style: const TextStyle(letterSpacing: 0),
-            ),
-            ui.TextButton(
-              key: const ValueKey('source-origin-edit'),
-              onPressed: _busy ? null : () => _editOrigin(origin),
-              child: const Text('编辑地址'),
-            ),
-            ui.TextButton(
-              key: const ValueKey('source-origin-update'),
-              onPressed: _busy ? null : () => _updateOrigin(origin),
-              child: const Text('订阅更新'),
-            ),
-            _originUpdateStatus(origin),
-          ],
-        ),
-      ],
-      const SizedBox(height: Sp.x2),
-      ui.TextField(
-        key: const ValueKey('source-manager-search'),
-        controller: _searchController,
-        semanticLabel: '搜索源名称',
-        onChanged: (value) => setState(() => _query = value),
-        decoration: const InputDecoration(
-          hintText: '搜索源名称或备注',
-          border: InputBorder.none,
-          prefixIcon: Icon(Icons.search),
-        ),
-      ),
-      const SizedBox(height: Sp.x2),
-      Wrap(
-        spacing: Sp.x2,
-        runSpacing: Sp.x1,
-        children: [
-          ui.FilledButton.icon(
-            onPressed: _busy ? null : () => _run(widget.onImportTvbox),
-            icon: const Icon(Icons.add),
-            label: const Text('导入 TVBox'),
-          ),
-          ui.OutlinedButton(
-            onPressed: _busy ? null : _installJs,
-            child: const Text('安装 JS'),
-          ),
-          ui.OutlinedButton(
-            onPressed: _busy ? null : _importLive,
-            child: const Text('添加直播'),
-          ),
-          ui.OutlinedButton(
-            onPressed: _busy ? null : _openOrder,
-            child: const Text('调整顺序'),
-          ),
-          AppMenuButton<String>(
-            tooltip: '更多操作',
-            onSelected: (value) {
-              if (value == 'local-directory') unawaited(_importLocalDirectory());
-              if (value == 'paste') unawaited(_run(widget.onPasteJs));
-              if (value == 'health' && widget.onHealthCheck != null) {
-                unawaited(_run(widget.onHealthCheck!));
-              }
-              if (value == 'reload' && widget.onReload != null) {
-                unawaited(_run(widget.onReload!));
-              }
-              if (value == 'pan') widget.onPanShare?.call();
-              if (value == 'push-link') unawaited(showPushLinkDialog(context));
-              if (value == 'auto-update' &&
-                  widget.subscriptionSettings != null) {
-                Navigator.of(context).push<void>(
-                  MaterialPageRoute<void>(
-                    builder: (_) => SettingsSubPage(
-                      title: '订阅自动更新',
-                      subtitle: '定时检查 TVBox 订阅并应用更新',
-                      children: [widget.subscriptionSettings!],
-                    ),
+              ),
+              const SizedBox(width: Sp.x2),
+              Wrap(
+                spacing: Sp.x1,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  ui.TextButton(
+                    key: ValueKey('subscription-update-${origin.id}'),
+                    onPressed: _busy ? null : () => _updateOrigin(origin),
+                    child: const Text('订阅更新'),
                   ),
-                );
-              }
-              if (value == 'discover') {
-                Navigator.of(context).push<void>(
-                  MaterialPageRoute<void>(
-                    builder: (_) => SourceDiscoveryPage(
-                      onSourcesChanged: () {
-                        widget.onSourcesChanged();
-                        unawaited(_load());
-                      },
-                    ),
+                  ui.TextButton(
+                    key: ValueKey('subscription-edit-${origin.id}'),
+                    onPressed: _busy ? null : () => _editOrigin(origin),
+                    child: const Text('编辑地址'),
                   ),
-                );
-              }
-            },
-            items: [
-              if (widget.onHealthCheck != null)
-                AppMenuItem(value: 'health', label: '健康检测', enabled: !_busy),
-              if (widget.onReload != null)
-                AppMenuItem(value: 'reload', label: '重新加载 JS', enabled: !_busy),
-              if (widget.subscriptionSettings != null)
-                const AppMenuItem(value: 'auto-update', label: '订阅自动更新'),
-              if (widget.onPanShare != null)
-                const AppMenuItem(value: 'pan', label: '识别网盘链接'),
-              const AppMenuItem(value: 'push-link', label: '打开推送链接'),
-              if (defaultTargetPlatform == TargetPlatform.windows)
-                AppMenuItem(value: 'local-directory', label: '添加本机目录', enabled: !_busy),
-              const AppMenuItem(value: 'paste', label: '粘贴 JS 源码'),
-              const AppMenuItem(value: 'discover', label: 'GitHub 源发现'),
+                ],
+              ),
             ],
           ),
-          ui.OutlinedButton(
-            key: const ValueKey('source-availability-check'),
-            onPressed: _busy ? null : _openAvailabilityCheck,
-            child: const Text('检测可用性'),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSearchField(ColorScheme colors) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: colors.surfaceContainerHighest.withValues(alpha: 0.42),
+      borderRadius: BorderRadius.circular(Radii.xs),
+      border: Border.all(
+        color: colors.outlineVariant.withValues(alpha: 0.78),
+      ),
+    ),
+    child: SizedBox(
+      height: 38,
+      child: Row(
+        children: [
+          Expanded(
+            child: ui.TextField(
+              key: const ValueKey('source-manager-search'),
+              controller: _searchController,
+              semanticLabel: '搜索源名称',
+              onChanged: (value) => setState(() => _query = value),
+              decoration: const InputDecoration(
+                hintText: '搜索源名称、ID 或备注',
+                border: InputBorder.none,
+                isDense: true,
+                contentPadding: EdgeInsets.symmetric(vertical: 8),
+                prefixIcon: Icon(Icons.search, size: 18),
+              ),
+            ),
           ),
-          PluginSpeedTestAllButton(
-            pluginIds: managedSourceList(_providers)
-                .where(
-                  (p) =>
-                      p.enabled &&
-                      p.capabilities.vod &&
-                      !isCatalogOnlyProvider(p) &&
-                      !isDemoProvider(p.id),
-                )
-                .map((p) => p.id)
-                .toList(),
-            onFinished: widget.onSpeedTestFinished,
+          if (_query.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: SizedBox(
+                width: 28,
+                height: 28,
+                child: ui.IconButton(
+                  key: const ValueKey('source-manager-search-clear'),
+                  tooltip: '清空搜索',
+                  padding: EdgeInsets.zero,
+                  icon: Icon(
+                    AppIcons.close,
+                    size: 16,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  onPressed: () {
+                    _searchController.clear();
+                    setState(() => _query = '');
+                  },
+                ),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _buildPrimaryImportBar() => Wrap(
+    spacing: Sp.x2,
+    runSpacing: Sp.x1,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      ui.FilledButton.icon(
+        onPressed: _busy ? null : () => _run(widget.onImportTvbox),
+        icon: const Icon(Icons.add, size: 18),
+        label: const Text('导入 TVBox'),
+      ),
+      ui.OutlinedButton(
+        onPressed: _busy ? null : _installJs,
+        child: const Text('安装 JS'),
+      ),
+      ui.OutlinedButton(
+        onPressed: _busy ? null : _importLive,
+        child: const Text('添加直播'),
+      ),
+    ],
+  );
+
+  Widget _buildToolbarMoreMenu() => AppMenuButton<String>(
+    tooltip: '更多操作',
+    icon: AppIcons.more_horiz,
+    iconSize: 16,
+    compact: true,
+    buttonSize: 32,
+    outlined: true,
+    onSelected: (value) {
+      if (value == 'local-directory') unawaited(_importLocalDirectory());
+      if (value == 'paste') unawaited(_run(widget.onPasteJs));
+      if (value == 'health' && widget.onHealthCheck != null) {
+        unawaited(_run(widget.onHealthCheck!));
+      }
+      if (value == 'reload' && widget.onReload != null) {
+        unawaited(_run(widget.onReload!));
+      }
+      if (value == 'pan') widget.onPanShare?.call();
+      if (value == 'push-link') unawaited(showPushLinkDialog(context));
+      if (value == 'auto-update' && widget.subscriptionSettings != null) {
+        Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => SettingsSubPage(
+              title: '订阅自动更新',
+              subtitle: '定时检查 TVBox 订阅并应用更新',
+              children: [widget.subscriptionSettings!],
+            ),
+          ),
+        );
+      }
+      if (value == 'discover') {
+        Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => SourceDiscoveryPage(
+              onSourcesChanged: () {
+                widget.onSourcesChanged();
+                unawaited(_load());
+              },
+            ),
+          ),
+        );
+      }
+    },
+    items: [
+      if (widget.onHealthCheck != null)
+        AppMenuItem(
+          value: 'health',
+          label: '健康检测',
+          icon: AppIcons.monitor_heart_outlined,
+          enabled: !_busy,
+        ),
+      if (widget.onReload != null)
+        AppMenuItem(
+          value: 'reload',
+          label: '重新加载 JS',
+          icon: AppIcons.refresh,
+          enabled: !_busy,
+        ),
+      if (widget.subscriptionSettings != null)
+        const AppMenuItem(
+          value: 'auto-update',
+          label: '订阅自动更新',
+          icon: AppIcons.schedule,
+        ),
+      if (widget.onPanShare != null)
+        const AppMenuItem(
+          value: 'pan',
+          label: '识别网盘链接',
+          icon: AppIcons.cloud_outlined,
+        ),
+      const AppMenuItem(
+        value: 'push-link',
+        label: '打开推送链接',
+        icon: AppIcons.link,
+      ),
+      if (defaultTargetPlatform == TargetPlatform.windows)
+        AppMenuItem(
+          value: 'local-directory',
+          label: '添加本机目录',
+          icon: AppIcons.folder_open_outlined,
+          enabled: !_busy,
+        ),
+      const AppMenuItem(
+        value: 'paste',
+        label: '粘贴 JS 源码',
+        icon: AppIcons.code,
+      ),
+      const AppMenuItem(
+        value: 'discover',
+        label: 'GitHub 源发现',
+        icon: AppIcons.explore_outlined,
+      ),
+    ],
+  );
+
+  List<Widget> _filterControlItems(ColorScheme colors, {required bool showDivider}) => [
+    for (final type in ManagedSourceType.values)
+      ui.ChoiceChip(
+        key: ValueKey('source-type-${type.name}'),
+        label: Text(type.label),
+        selected: _type == type,
+        onSelected: (_) => setState(() => _type = type),
+      ),
+    if (showDivider)
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        child: ColoredBox(
+          color: colors.outlineVariant.withValues(alpha: 0.75),
+          child: const SizedBox(width: 1, height: 18),
+        ),
+      ),
+    SearchableSourceOriginPicker(
+      origins: _catalog?.origins ?? const [],
+      selected: _originId,
+      onSelected: (id) => setState(() => _originId = id),
+    ),
+    SizedBox(
+      width: 148,
+      child: Row(
+        children: [
+          Text(
+            '状态：',
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          Expanded(
+            child: SettingsDropdown<ManagedSourceStatus>(
+              key: const ValueKey('source-status-filter'),
+              value: _status,
+              options: [
+                for (final status in ManagedSourceStatus.values)
+                  SettingsDropdownOption(status, status.label),
+              ],
+              onChanged: (status) => setState(() => _status = status),
+            ),
           ),
         ],
       ),
-      const SizedBox(height: Sp.x2),
-    ],
-  );
+    ),
+  ];
+
+  List<Widget> _maintenanceControlItems() => [
+    _SourceViewModeSwitch(
+      value: _viewMode,
+      onChanged: (mode) => setState(() => _viewMode = mode),
+    ),
+    ui.OutlinedButton(
+      key: const ValueKey('source-availability-check'),
+      onPressed: _busy ? null : _openAvailabilityCheck,
+      child: const Text('检测可用性'),
+    ),
+    PluginSpeedTestAllButton(
+      pluginIds: managedSourceList(_providers)
+          .where(
+            (p) =>
+                p.enabled &&
+                p.capabilities.vod &&
+                !isCatalogOnlyProvider(p) &&
+                !isDemoProvider(p.id),
+          )
+          .map((p) => p.id)
+          .toList(),
+      onFinished: widget.onSpeedTestFinished,
+    ),
+    ui.OutlinedButton(
+      onPressed: _busy ? null : _openOrder,
+      child: const Text('调整顺序'),
+    ),
+    _buildToolbarMoreMenu(),
+  ];
+
+  Widget _filters() {
+    final colors = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final wideTop = constraints.maxWidth >= 860;
+            final compactViewport = constraints.maxWidth < 600;
+            return DecoratedBox(
+              decoration: BoxDecoration(
+                color: colors.surfaceContainerLow.withValues(alpha: 0.72),
+                borderRadius: BorderRadius.circular(Radii.sm),
+                border: Border.all(
+                  color: colors.outlineVariant.withValues(alpha: 0.72),
+                ),
+              ),
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: compactViewport ? Sp.x2 : Sp.x3,
+                  vertical: compactViewport ? Sp.x1 : Sp.x3,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (wideTop)
+                      Row(
+                        children: [
+                          Expanded(child: _buildSearchField(colors)),
+                          const SizedBox(width: Sp.x3),
+                          _buildPrimaryImportBar(),
+                        ],
+                      )
+                    else if (compactViewport) ...[
+                      Wrap(
+                        spacing: 4,
+                        runSpacing: 2,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          ui.FilledButton.icon(
+                            onPressed: _busy
+                                ? null
+                                : () => _run(widget.onImportTvbox),
+                            icon: const Icon(Icons.add, size: 18),
+                            label: const Text('导入 TVBox'),
+                          ),
+                          ui.OutlinedButton(
+                            onPressed: _busy ? null : _installJs,
+                            child: const Text('安装 JS'),
+                          ),
+                          ui.OutlinedButton(
+                            onPressed: _busy ? null : _importLive,
+                            child: const Text('添加直播'),
+                          ),
+                          ..._filterControlItems(colors, showDivider: false),
+                          ..._maintenanceControlItems(),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      _buildSearchField(colors),
+                    ] else ...[
+                      _buildSearchField(colors),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          ui.FilledButton.icon(
+                            onPressed: _busy
+                                ? null
+                                : () => _run(widget.onImportTvbox),
+                            icon: const Icon(Icons.add, size: 18),
+                            label: const Text('导入 TVBox'),
+                          ),
+                          ui.OutlinedButton(
+                            onPressed: _busy ? null : _installJs,
+                            child: const Text('安装 JS'),
+                          ),
+                          ui.OutlinedButton(
+                            onPressed: _busy ? null : _importLive,
+                            child: const Text('添加直播'),
+                          ),
+                        ],
+                      ),
+                    ],
+                    if (!compactViewport) ...[
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: Sp.x2),
+                        child: ColoredBox(
+                          color: colors.outlineVariant.withValues(alpha: 0.48),
+                          child: const SizedBox(height: 1),
+                        ),
+                      ),
+                      Wrap(
+                        spacing: Sp.x2,
+                        runSpacing: Sp.x2,
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: Sp.x1,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: _filterControlItems(
+                              colors,
+                              showDivider: true,
+                            ),
+                          ),
+                          Wrap(
+                            spacing: Sp.x2,
+                            runSpacing: Sp.x1,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: _maintenanceControlItems(),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        if (_selectedOrigin case final origin?) ...[
+          const SizedBox(height: Sp.x2),
+          DecoratedBox(
+            key: const ValueKey('source-origin-summary'),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerHighest.withValues(alpha: 0.42),
+              borderRadius: BorderRadius.circular(Radii.xs),
+              border: Border.all(
+                color: colors.outlineVariant.withValues(alpha: 0.78),
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: Sp.x3,
+                vertical: Sp.x2,
+              ),
+              child: Wrap(
+                spacing: Sp.x3,
+                runSpacing: Sp.x1,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            AppIcons.hub_outlined,
+                            size: 16,
+                            color: colors.primary,
+                          ),
+                          const SizedBox(width: Sp.x2),
+                          Flexible(
+                            child: Text(
+                              '${formatOriginShortName(origin)} · ${({...origin.providerIds, ...origin.relatedProviderIds}).length} 个源',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 0,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      _originUpdateStatus(origin),
+                    ],
+                  ),
+                  Wrap(
+                    spacing: Sp.x2,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      ui.TextButton(
+                        key: const ValueKey('source-origin-update'),
+                        onPressed: _busy ? null : () => _updateOrigin(origin),
+                        child: const Text('订阅更新'),
+                      ),
+                      ui.TextButton(
+                        key: const ValueKey('source-origin-edit'),
+                        onPressed: _busy ? null : () => _editOrigin(origin),
+                        child: const Text('编辑地址'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: Sp.x2),
+      ],
+    );
+  }
 
   Future<void> _editRemark(ProviderManifest provider) async {
     final saved = await showAppDialog<String?>(
@@ -1053,16 +1410,51 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     ),
   );
 
+  Future<void> _openPanAccountCenter() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => const PanSettingsPage()),
+    );
+    if (mounted) await _load();
+  }
+
+  Future<void> _handleEditProvider(
+    ProviderManifest provider,
+    SourceOrigin? origin,
+  ) async {
+    if (_busy || isDemoProvider(provider.id)) return;
+    if (provider.kind == 'js' || provider.kind == 'http') {
+      await _run(() => widget.onEditProvider(provider));
+      return;
+    }
+    final changed = await openManagedSourceConfigEditor(
+      context,
+      provider: provider,
+      origin: origin,
+    );
+    if (changed && mounted) {
+      widget.onSourcesChanged();
+      await _load();
+    }
+  }
+
   Widget _sourceHealth(ProviderManifest provider) => ListenableBuilder(
     listenable: SourceHealthStore.instance,
     builder: (context, _) {
       final snapshot = SourceHealthStore.instance.snapshot(provider.id);
       final failure = snapshot.latestFailure;
       final checked = snapshot.lastCheckedAt;
-      final color = failure == null
-          ? Theme.of(context).colorScheme.onSurfaceVariant
-          : Theme.of(context).colorScheme.error;
-      final text = failure != null
+      final colors = Theme.of(context).colorScheme;
+      final isPersonalDrive = isBuiltinPersonalDriveProvider(provider.id);
+      final needsPanAuth =
+          isPersonalDrive &&
+          (failure?.failure?.kind == 'unauthorized' ||
+              (failure == null && checked == null));
+      final color = needsPanAuth || failure == null
+          ? colors.onSurfaceVariant
+          : colors.error;
+      final text = needsPanAuth
+          ? '需在账号中心登录对应网盘账号后浏览与搜索'
+          : failure != null
           ? '${failure.operation.label} · ${tvboxShortTime(failure.checkedAt.millisecondsSinceEpoch ~/ 1000)}\n${failure.failure?.safeSummary ?? '本次请求未完成'}'
           : checked == null
           ? SourceHealthStore.instance.projectionStale(provider.id)
@@ -1092,6 +1484,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     required bool isDemo,
     required bool isCatalogOnly,
   }) {
+    final isPersonalDrive = isBuiltinPersonalDriveProvider(provider.id);
     final originBadges = aggregateOriginsForProvider(
       provider.id,
       _catalog?.origins ?? const [],
@@ -1106,6 +1499,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
         final hasAny =
             isDemo ||
             isCatalogOnly ||
+            isPersonalDrive ||
             originBadges.isNotEmpty ||
             availabilityChip != null;
         if (!hasAny) return const SizedBox.shrink();
@@ -1126,6 +1520,12 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                 _SourceMetaChip(
                   key: ValueKey('source-catalog-badge-${provider.id}'),
                   label: '推荐榜单 · 自动寻源',
+                  tone: _SourceMetaTone.info,
+                ),
+              if (isPersonalDrive)
+                _SourceMetaChip(
+                  key: ValueKey('source-personal-drive-badge-${provider.id}'),
+                  label: '个人网盘 · 内置实现',
                   tone: _SourceMetaTone.info,
                 ),
               if (originBadges.length == 1)
@@ -1398,7 +1798,6 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                     ),
                   ),
                 ),
-              if (origin != null) _originUpdateStatus(origin),
               _sourceHealth(provider),
               ListenableBuilder(
                 listenable: SourceHealthStore.instance,
@@ -1436,143 +1835,208 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                   child: Padding(
                     padding: const EdgeInsets.only(top: Sp.x2),
                     child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        if (isDemo)
-                          _CompactSourceActionButton(
-                            key: ValueKey('source-view-demo-${provider.id}'),
-                            icon: AppIcons.code,
-                            label: '查看源码',
-                            outlined: true,
-                            onPressed: _busy
-                                ? null
-                                : () => _openDemoSourceViewer(provider),
-                          )
-                        else
-                          _CompactSourceActionButton(
-                            key: ValueKey('source-configure-${provider.id}'),
-                            icon: AppIcons.tune,
-                            label: '配置',
-                            outlined: true,
-                            onPressed: _busy
-                                ? null
-                                : () async {
-                                    await widget.onConfigureProvider(provider);
-                                    if (mounted) await _load();
-                                  },
+                        Expanded(
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (isDemo)
+                                _CompactSourceActionButton(
+                                  key: ValueKey(
+                                    'source-view-demo-${provider.id}',
+                                  ),
+                                  icon: AppIcons.code,
+                                  label: '查看源码',
+                                  outlined: true,
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _openDemoSourceViewer(provider),
+                                )
+                              else ...[
+                                _CompactSourceActionButton(
+                                  key: ValueKey(
+                                    'source-configure-${provider.id}',
+                                  ),
+                                  icon: AppIcons.tune,
+                                  label: '配置',
+                                  outlined: true,
+                                  onPressed: _busy
+                                      ? null
+                                      : () async {
+                                          await widget.onConfigureProvider(
+                                            provider,
+                                          );
+                                          if (mounted) await _load();
+                                        },
+                                ),
+                                _CompactSourceActionButton(
+                                  key: ValueKey(
+                                    'source-edit-${provider.id}',
+                                  ),
+                                  icon: AppIcons.edit_outlined,
+                                  label: '编辑',
+                                  outlined: true,
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _handleEditProvider(
+                                          provider,
+                                          origin,
+                                        ),
+                                ),
+                              ],
+                              if (isBuiltinPersonalDriveProvider(provider.id))
+                                _CompactSourceActionButton(
+                                  key: ValueKey(
+                                    'source-pan-login-${provider.id}',
+                                  ),
+                                  icon: AppIcons.login,
+                                  label: '去登录',
+                                  onPressed: _busy
+                                      ? null
+                                      : _openPanAccountCenter,
+                                )
+                              else if (hasSubscriptionUpdate)
+                                _CompactSourceActionButton(
+                                  key: ValueKey(
+                                    'source-update-origin-${provider.id}',
+                                  ),
+                                  icon: AppIcons.refresh,
+                                  label: '更新聚合源',
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _updateOrigin(origin),
+                                )
+                              else
+                                _CompactSourceActionButton(
+                                  key: ValueKey(
+                                    'source-remark-edit-${provider.id}',
+                                  ),
+                                  icon: AppIcons.chat_bubble_outline,
+                                  label: '备注',
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _editRemark(provider),
+                                ),
+                            ],
                           ),
-                        const SizedBox(width: Sp.x2),
-                        if (hasSubscriptionUpdate)
-                          _CompactSourceActionButton(
-                            key: ValueKey('source-update-origin-${provider.id}'),
-                            icon: AppIcons.refresh,
-                            label: '更新聚合源',
-                            onPressed: _busy ? null : () => _updateOrigin(origin),
-                          )
-                        else
-                          _CompactSourceActionButton(
-                            key: ValueKey('source-remark-edit-${provider.id}'),
-                            icon: AppIcons.edit_outlined,
-                            label: '备注',
-                            onPressed: _busy ? null : () => _editRemark(provider),
-                          ),
-                        const Spacer(),
+                        ),
+                        const SizedBox(width: 6),
                         ListenableBuilder(
                           listenable: SourceHealthStore.instance,
                           builder: (context, _) {
                             final checked = SourceHealthStore.instance
                                 .snapshot(provider.id)
                                 .lastCheckedAt;
-                            return SizedBox(
-                              width: 30,
-                              height: 28,
-                              child: AppMenuButton<String>(
-                                key: ValueKey('source-more-${provider.id}'),
-                                tooltip: '源操作',
-                                icon: AppIcons.more_horiz,
-                                iconSize: 18,
-                                items: [
-                                  if (isDemo)
-                                    const AppMenuItem(
-                                      value: 'view-demo',
-                                      label: '查看源码',
-                                    ),
+                            return AppMenuButton<String>(
+                              key: ValueKey('source-more-${provider.id}'),
+                              tooltip: '源操作',
+                              icon: AppIcons.more_horiz,
+                              iconSize: 16,
+                              compact: true,
+                              buttonSize: 28,
+                              items: [
+                                if (isDemo)
                                   const AppMenuItem(
-                                    value: 'remark',
-                                    label: '编辑备注',
+                                    value: 'view-demo',
+                                    label: '查看源码',
+                                    icon: AppIcons.code,
+                                  )
+                                else
+                                  AppMenuItem(
+                                    value: 'edit-provider',
+                                    label: provider.kind == 'js'
+                                        ? '编辑 JS'
+                                        : provider.kind == 'http'
+                                        ? '编辑 HTTP'
+                                        : '编辑源',
+                                    icon: AppIcons.edit_outlined,
+                                    enabled: !_busy,
                                   ),
-                                  if (checked != null)
-                                    const AppMenuItem(
-                                      value: 'request-details',
-                                      label: '请求详情',
-                                    ),
-                                  if (!isDemo &&
-                                      !isCatalogOnly &&
-                                      widget.onRetryHomeFailures != null &&
-                                      provider.capabilities.vod)
-                                    AppMenuItem(
-                                      value: 'retry-home',
-                                      label: _retryingHomeSource == provider.id
-                                          ? '正在重试首页失败项…'
-                                          : '重试首页失败项',
-                                      enabled: !_busy && _retryingHomeSource == null,
-                                    ),
-                                  if (origin != null)
-                                    AppMenuItem(
-                                      value: 'edit-origin',
-                                      label: origin.backupUrls.isEmpty
-                                          ? '主地址与备用地址'
-                                          : '地址 · ${origin.backupUrls.length} 个备用',
-                                      enabled: !_busy,
-                                    ),
-                                  if (group != null)
-                                    AppMenuItem(
-                                      value: 'select-providers',
-                                      label:
-                                          '提供方 ${group.selectedProviderIds.length}/${group.providerIds.length}',
-                                      enabled: !_busy,
-                                    ),
-                                  if (!isDemo &&
-                                      (provider.kind == 'js' ||
-                                          provider.kind == 'http'))
-                                    AppMenuItem(
-                                      value: 'edit-provider',
-                                      label: provider.kind == 'js'
-                                          ? '编辑 JS'
-                                          : '编辑 HTTP',
-                                      enabled: !_busy,
-                                    ),
+                                if (isBuiltinPersonalDriveProvider(provider.id))
+                                  AppMenuItem(
+                                    value: 'pan-login',
+                                    label: '账号中心登录',
+                                    icon: AppIcons.login,
+                                    enabled: !_busy,
+                                  ),
+                                const AppMenuItem(
+                                  value: 'remark',
+                                  label: '编辑备注',
+                                  icon: AppIcons.chat_bubble_outline,
+                                ),
+                                if (checked != null)
                                   const AppMenuItem(
-                                    value: 'remove',
-                                    label: '移除源',
-                                    danger: true,
+                                    value: 'request-details',
+                                    label: '请求详情',
+                                    icon: AppIcons.receipt_long_outlined,
                                   ),
-                                ],
-                                onSelected: (value) {
-                                  if (value == 'view-demo') {
-                                    unawaited(_openDemoSourceViewer(provider));
-                                  } else if (value == 'remark') {
-                                    unawaited(_editRemark(provider));
-                                  } else if (value == 'request-details') {
-                                    unawaited(_showRequestDetails(provider));
-                                  } else if (value == 'retry-home') {
-                                    unawaited(_retryHomeFailures(provider));
-                                  } else if (value == 'edit-origin' &&
-                                      origin != null) {
-                                    unawaited(_editOrigin(origin));
-                                  } else if (value == 'select-providers' &&
-                                      group != null) {
-                                    unawaited(_selectProviders(group));
-                                  } else if (value == 'edit-provider') {
-                                    unawaited(
-                                      _run(() => widget.onEditProvider(provider)),
-                                    );
-                                  } else if (value == 'remove') {
-                                    unawaited(
-                                      _confirmAndRemoveProvider(provider),
-                                    );
-                                  }
-                                },
-                              ),
+                                if (!isDemo &&
+                                    !isCatalogOnly &&
+                                    widget.onRetryHomeFailures != null &&
+                                    provider.capabilities.vod)
+                                  AppMenuItem(
+                                    value: 'retry-home',
+                                    label: _retryingHomeSource == provider.id
+                                        ? '正在重试首页失败项…'
+                                        : '重试首页失败项',
+                                    icon: AppIcons.refresh,
+                                    enabled:
+                                        !_busy && _retryingHomeSource == null,
+                                  ),
+                                if (origin != null)
+                                  AppMenuItem(
+                                    value: 'edit-origin',
+                                    label: origin.backupUrls.isEmpty
+                                        ? '主地址与备用地址'
+                                        : '地址 · ${origin.backupUrls.length} 个备用',
+                                    icon: AppIcons.link,
+                                    enabled: !_busy,
+                                  ),
+                                if (group != null)
+                                  AppMenuItem(
+                                    value: 'select-providers',
+                                    label:
+                                        '提供方 ${group.selectedProviderIds.length}/${group.providerIds.length}',
+                                    icon: AppIcons.hub_outlined,
+                                    enabled: !_busy,
+                                  ),
+                                const AppMenuItem(
+                                  value: 'remove',
+                                  label: '移除源',
+                                  icon: AppIcons.delete_outline,
+                                  danger: true,
+                                ),
+                              ],
+                              onSelected: (value) {
+                                if (value == 'view-demo') {
+                                  unawaited(_openDemoSourceViewer(provider));
+                                } else if (value == 'pan-login') {
+                                  unawaited(_openPanAccountCenter());
+                                } else if (value == 'remark') {
+                                  unawaited(_editRemark(provider));
+                                } else if (value == 'request-details') {
+                                  unawaited(_showRequestDetails(provider));
+                                } else if (value == 'retry-home') {
+                                  unawaited(_retryHomeFailures(provider));
+                                } else if (value == 'edit-origin' &&
+                                    origin != null) {
+                                  unawaited(_editOrigin(origin));
+                                } else if (value == 'select-providers' &&
+                                    group != null) {
+                                  unawaited(_selectProviders(group));
+                                } else if (value == 'edit-provider') {
+                                  unawaited(
+                                    _handleEditProvider(provider, origin),
+                                  );
+                                } else if (value == 'remove') {
+                                  unawaited(
+                                    _confirmAndRemoveProvider(provider),
+                                  );
+                                }
+                              },
                             );
                           },
                         ),
@@ -1611,107 +2075,130 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
             horizontal: Sp.x3,
             vertical: Sp.x2,
           ),
-          child: Wrap(
-            spacing: Sp.x2,
-            runSpacing: Sp.x1,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            alignment: WrapAlignment.spaceBetween,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: GestureDetector(
-                  key: ValueKey('source-group-toggle-${group.groupKey}'),
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => setState(() {
-                    if (collapsed) {
-                      _collapsedGroupKeys.remove(group.groupKey);
-                    } else {
-                      _collapsedGroupKeys.add(group.groupKey);
-                    }
-                  }),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: Sp.x1),
-                  child: Wrap(
-                    spacing: Sp.x2,
+              Wrap(
+                spacing: Sp.x2,
+                runSpacing: Sp.x1,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.spaceBetween,
+                children: [
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      key: ValueKey('source-group-toggle-${group.groupKey}'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => setState(() {
+                        if (collapsed) {
+                          _collapsedGroupKeys.remove(group.groupKey);
+                        } else {
+                          _collapsedGroupKeys.add(group.groupKey);
+                        }
+                      }),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: Sp.x1),
+                        child: Wrap(
+                          spacing: Sp.x2,
+                          runSpacing: Sp.x1,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Icon(
+                              collapsed
+                                  ? Icons.chevron_right
+                                  : Icons.expand_more,
+                              size: 20,
+                              color: colors.onSurfaceVariant,
+                            ),
+                            if (group.badgeInfo != null)
+                              SourceOriginBadge(
+                                info: group.badgeInfo!,
+                                compact: false,
+                                maxWidth: 180,
+                              )
+                            else
+                              Icon(
+                                AppIcons.folder_outlined,
+                                size: 16,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            Text(
+                              group.title,
+                              style: TextStyle(
+                                fontSize: FontSizes.base,
+                                fontWeight: FontWeight.w600,
+                                color: colors.onSurface,
+                                letterSpacing: 0,
+                              ),
+                            ),
+                            if (showHost)
+                              Text(
+                                group.hostLabel,
+                                style: TextStyle(
+                                  fontSize: FontSizes.cap,
+                                  color: colors.onSurfaceVariant,
+                                  letterSpacing: 0,
+                                ),
+                              ),
+                            Text(
+                              '已启用 $enabledCount/${group.providers.length}',
+                              key: ValueKey(
+                                'source-group-count-${group.groupKey}',
+                              ),
+                              style: TextStyle(
+                                fontSize: FontSizes.cap,
+                                color: colors.onSurfaceVariant,
+                                letterSpacing: 0,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  Wrap(
+                    spacing: Sp.x1,
                     runSpacing: Sp.x1,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Icon(
-                        collapsed ? Icons.chevron_right : Icons.expand_more,
-                        size: 20,
-                        color: colors.onSurfaceVariant,
-                      ),
-                      if (group.badgeInfo != null)
-                        SourceOriginBadge(
-                          info: group.badgeInfo!,
-                          compact: false,
-                          maxWidth: 180,
-                        )
-                      else
-                        Icon(
-                          AppIcons.folder_outlined,
-                          size: 16,
-                          color: colors.onSurfaceVariant,
+                      ui.TextButton(
+                        key: ValueKey(
+                          'source-group-enable-${group.groupKey}',
                         ),
-                      Text(
-                        group.title,
-                        style: TextStyle(
-                          fontSize: FontSizes.base,
-                          fontWeight: FontWeight.w600,
-                          color: colors.onSurface,
-                          letterSpacing: 0,
-                        ),
+                        onPressed: _busy
+                            ? null
+                            : () => _batchSetGroupEnabled(group, true),
+                        child: const Text('整组启用'),
                       ),
-                      if (showHost)
-                        Text(
-                          group.hostLabel,
-                          style: TextStyle(
-                            fontSize: FontSizes.cap,
-                            color: colors.onSurfaceVariant,
-                            letterSpacing: 0,
+                      ui.TextButton(
+                        key: ValueKey(
+                          'source-group-disable-${group.groupKey}',
+                        ),
+                        onPressed: _busy
+                            ? null
+                            : () => _batchSetGroupEnabled(group, false),
+                        child: const Text('整组停用'),
+                      ),
+                      if (group.origin != null)
+                        ui.TextButton(
+                          key: ValueKey(
+                            'source-group-update-${group.origin!.id}',
                           ),
+                          onPressed: _busy
+                              ? null
+                              : () => _updateOrigin(group.origin!),
+                          child: const Text('订阅更新'),
                         ),
-                      Text(
-                        '已启用 $enabledCount/${group.providers.length}',
-                        key: ValueKey('source-group-count-${group.groupKey}'),
-                        style: TextStyle(
-                          fontSize: FontSizes.cap,
-                          color: colors.onSurfaceVariant,
-                          letterSpacing: 0,
-                        ),
-                      ),
                     ],
                   ),
-                  ),
-                ),
-              ),
-              Wrap(
-                spacing: Sp.x1,
-                runSpacing: Sp.x1,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  ui.TextButton(
-                    key: ValueKey('source-group-enable-${group.groupKey}'),
-                    onPressed: _busy
-                        ? null
-                        : () => _batchSetGroupEnabled(group, true),
-                    child: const Text('整组启用'),
-                  ),
-                  ui.TextButton(
-                    key: ValueKey('source-group-disable-${group.groupKey}'),
-                    onPressed: _busy
-                        ? null
-                        : () => _batchSetGroupEnabled(group, false),
-                    child: const Text('整组停用'),
-                  ),
-                  if (group.origin != null)
-                    ui.TextButton(
-                      key: ValueKey('source-group-update-${group.origin!.id}'),
-                      onPressed: _busy ? null : () => _updateOrigin(group.origin!),
-                      child: const Text('订阅更新'),
-                    ),
                 ],
               ),
+              if (group.origin != null)
+                _originInlineStatus(
+                  group.origin!,
+                  keySuffix: 'group-${group.origin!.id}',
+                ),
             ],
           ),
         ),
@@ -2924,3 +3411,383 @@ class _SourceOrderPageState extends State<SourceOrderPage> {
     ),
   );
 }
+
+/// 统一打开非 JS/HTTP 源（TVBox / M3U 直播 / 内置源）的在线编辑或个性化覆盖规则弹窗
+Future<bool> openManagedSourceConfigEditor(
+  BuildContext context, {
+  required ProviderManifest provider,
+  SourceOrigin? origin,
+}) async {
+  if (isDemoProvider(provider.id)) return false;
+  ProviderRawConfig? raw;
+  try {
+    raw = await SourinApi.getProviderRawConfig(provider.id);
+  } catch (e) {
+    if (context.mounted) showAppToast(context, userErrorText(e));
+    return false;
+  }
+  if (!context.mounted) return false;
+  if (raw == null || (!raw.isTvbox && !raw.isM3uLive)) {
+    final saved = await showAppDialog<bool>(
+      context: context,
+      builder: (_) => OverrideEditorDialog(
+        targetId: provider.id,
+        sourceName: sourceDisplayLabel(provider.name, providerId: provider.id),
+      ),
+    );
+    return saved == true;
+  }
+  SourceOrigin? resolvedOrigin = origin;
+  if (raw.isM3uLive && (resolvedOrigin == null || resolvedOrigin.kind != 'live')) {
+    try {
+      final catalog = await SourinApi.sourceCatalogGet();
+      resolvedOrigin = catalog.origins
+          .where((o) => o.kind == 'live' && o.providerIds.contains(provider.id))
+          .firstOrNull;
+    } catch (_) {}
+  }
+  if (!context.mounted) return false;
+  final saved = await showAppDialog<bool>(
+    context: context,
+    builder: (_) => SourceConfigEditDialog(
+      provider: provider,
+      rawConfig: raw!,
+      liveOrigin: resolvedOrigin?.kind == 'live' ? resolvedOrigin : null,
+    ),
+  );
+  return saved == true;
+}
+
+/// 清爽统一的「编辑源」弹窗（支持 TVBox 点播源与 M3U 直播源在线编辑）
+class SourceConfigEditDialog extends StatefulWidget {
+  const SourceConfigEditDialog({
+    super.key,
+    required this.provider,
+    required this.rawConfig,
+    this.liveOrigin,
+  });
+
+  final ProviderManifest provider;
+  final ProviderRawConfig rawConfig;
+  final SourceOrigin? liveOrigin;
+
+  @override
+  State<SourceConfigEditDialog> createState() => _SourceConfigEditDialogState();
+}
+
+class _SourceConfigEditDialogState extends State<SourceConfigEditDialog> {
+  late final TextEditingController _name = TextEditingController(
+    text: widget.rawConfig.name.isNotEmpty
+        ? widget.rawConfig.name
+        : widget.provider.name,
+  );
+  late final TextEditingController _api = TextEditingController(
+    text: widget.rawConfig.isTvbox
+        ? widget.rawConfig.api
+        : widget.rawConfig.url,
+  );
+  late final TextEditingController _ext = TextEditingController(
+    text: widget.rawConfig.ext ?? '',
+  );
+  late final TextEditingController _backups = TextEditingController(
+    text: widget.liveOrigin?.backupUrls.join('\n') ?? '',
+  );
+  late bool _searchable = widget.rawConfig.searchable;
+  bool _saving = false;
+  String? _error;
+
+  bool get _isTvbox => widget.rawConfig.isTvbox;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _api.dispose();
+    _ext.dispose();
+    _backups.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openOverrides() async {
+    if (_saving) return;
+    await showAppDialog<bool>(
+      context: context,
+      builder: (_) => OverrideEditorDialog(
+        targetId: widget.provider.id,
+        sourceName: sourceDisplayLabel(
+          widget.provider.name,
+          providerId: widget.provider.id,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    final name = _name.text.trim();
+    final endpoint = _api.text.trim();
+    if (name.isEmpty) {
+      setState(() => _error = '请填写显示名称');
+      return;
+    }
+    if (endpoint.isEmpty) {
+      setState(() => _error = _isTvbox ? '请填写接口地址或 CSP 标识' : '请填写直播订阅地址');
+      return;
+    }
+    final backups = _isTvbox ? const <String>[] : sourceBackupUrls(_backups.text);
+    if (backups.length > 8) {
+      setState(() => _error = '备用地址最多 8 个');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      if (_isTvbox) {
+        await SourinApi.updateProviderConfig(
+          id: widget.provider.id,
+          name: name,
+          api: endpoint,
+          ext: _ext.text.trim(),
+          searchable: _searchable,
+        );
+      } else {
+        final updated = await SourinApi.updateProviderConfig(
+          id: widget.provider.id,
+          name: name,
+          url: endpoint,
+        );
+        final liveOrigin = widget.liveOrigin;
+        if (liveOrigin != null) {
+          await SourinApi.sourceCatalogSetOrigin(
+            liveOrigin.id,
+            name: name,
+            primaryUrl: endpoint,
+            backupUrls: backups,
+          );
+        } else if (backups.isNotEmpty) {
+          final catalog = await SourinApi.sourceCatalogGet();
+          final created = catalog.origins
+              .where((o) => o.kind == 'live' && o.providerIds.contains(updated.id))
+              .firstOrNull;
+          if (created != null) {
+            await SourinApi.sourceCatalogSetOrigin(
+              created.id,
+              name: name,
+              primaryUrl: endpoint,
+              backupUrls: backups,
+            );
+          }
+        }
+      }
+      if (!mounted) return;
+      showAppToast(context, '已保存「$name」配置', style: okToastStyle());
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = userErrorText(e);
+        });
+      }
+    }
+  }
+
+  Widget _fieldLabel(String label, {String? hint}) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: FontSizes.sm,
+              fontWeight: FontWeight.w600,
+              color: colors.onSurface,
+            ),
+          ),
+          if (hint != null) ...[
+            const SizedBox(width: Sp.x2),
+            Expanded(
+              child: Text(
+                hint,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final displayTitle = sourceDisplayLabel(
+      widget.provider.name,
+      providerId: widget.provider.id,
+    );
+    return AppDialogShell(
+      key: ValueKey('source-edit-dialog-${widget.provider.id}'),
+      title: '编辑源 · $displayTitle',
+      subtitle: _isTvbox
+          ? 'TVBox 站点参数 · 保存后保留既有启用状态与排序位置'
+          : 'M3U 直播源配置 · 保存后保留既有启用状态与排序位置',
+      width: 520,
+      fill: false,
+      closeEnabled: !_saving,
+      onClose: () => Navigator.of(context).pop(false),
+      actions: Row(
+        children: [
+          if (_isTvbox)
+            ui.TextButton(
+              key: const ValueKey('source-edit-open-override'),
+              onPressed: _saving ? null : _openOverrides,
+              child: const Text('高级：个性化覆盖规则'),
+            ),
+          const Spacer(),
+          ui.TextButton(
+            onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          const SizedBox(width: Sp.x2),
+          ui.FilledButton(
+            key: const ValueKey('source-edit-save'),
+            onPressed: _saving ? null : _save,
+            child: Text(_saving ? '正在保存…' : '保存'),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _fieldLabel(_isTvbox ? '显示名称' : '直播源名称'),
+          ui.TextField(
+            key: const ValueKey('source-edit-name'),
+            controller: _name,
+            enabled: !_saving,
+            semanticLabel: '显示名称',
+            decoration: InputDecoration(
+              hintText: _isTvbox ? '输入站点显示名称' : '输入直播列表名称',
+            ),
+          ),
+          const SizedBox(height: Sp.x3),
+          _fieldLabel(
+            _isTvbox ? '接口地址 / CSP 标识' : '直播订阅地址',
+            hint: _isTvbox ? '支持 CMS HTTP(S) 接口或 csp_ 类名' : '支持 HTTP / HTTPS 播放列表',
+          ),
+          ui.TextField(
+            key: ValueKey(_isTvbox ? 'source-edit-api' : 'source-edit-url'),
+            controller: _api,
+            enabled: !_saving,
+            semanticLabel: _isTvbox ? '接口地址' : '直播订阅地址',
+            decoration: InputDecoration(
+              hintText: _isTvbox
+                  ? 'https://example.com/api.php/provide/vod 或 csp_Xxx'
+                  : 'https://example.com/live.m3u',
+            ),
+          ),
+          if (_isTvbox) ...[
+            const SizedBox(height: Sp.x3),
+            _fieldLabel('扩展参数 (ext)', hint: '可选 JSON 或站点自定义参数，留空清除'),
+            ui.TextField(
+              key: const ValueKey('source-edit-ext'),
+              controller: _ext,
+              enabled: !_saving,
+              minLines: 3,
+              maxLines: 5,
+              semanticLabel: '扩展参数',
+              decoration: const InputDecoration(
+                hintText: '例如 {"site":["https://..."]} 或自定义扩展文本',
+              ),
+            ),
+            const SizedBox(height: Sp.x3),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: colors.surfaceContainerHighest.withValues(alpha: 0.38),
+                borderRadius: BorderRadius.circular(Radii.xs),
+                border: Border.all(
+                  color: colors.outlineVariant.withValues(alpha: 0.65),
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Sp.x3,
+                  vertical: Sp.x2,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '允许参与聚合搜索',
+                            style: TextStyle(
+                              fontSize: FontSizes.sm,
+                              fontWeight: FontWeight.w500,
+                              color: colors.onSurface,
+                            ),
+                          ),
+                          Text(
+                            '关闭后仅用于分类浏览，不响应全局搜索扇出',
+                            style: TextStyle(
+                              fontSize: FontSizes.cap,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    ui.Switch(
+                      key: const ValueKey('source-edit-searchable'),
+                      value: _searchable,
+                      onChanged: _saving
+                          ? null
+                          : (v) => setState(() => _searchable = v),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ] else ...[
+            const SizedBox(height: Sp.x3),
+            _fieldLabel('备用地址（可选）', hint: '每行一个 HTTP/HTTPS 地址，主地址失败时按序回退'),
+            ui.TextField(
+              key: const ValueKey('source-edit-backups'),
+              controller: _backups,
+              enabled: !_saving,
+              minLines: 2,
+              maxLines: 4,
+              semanticLabel: '备用地址',
+              decoration: const InputDecoration(
+                hintText: 'https://backup.example.com/live.m3u',
+              ),
+            ),
+          ],
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: Sp.x3),
+              child: Text(
+                _error!,
+                key: const ValueKey('source-edit-error'),
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  color: colors.error,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+

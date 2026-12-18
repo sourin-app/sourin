@@ -1887,6 +1887,18 @@ async fn dispatch_inner(req: &str) -> String {
             };
             with_state(move |st| crate::commands_provider::get_provider_config(st, &id))
         }
+        "update_provider_config" => {
+            let args = v.get("args").cloned().unwrap_or(serde_json::Value::Null);
+            let input: crate::commands_provider::UpdateProviderConfigInput =
+                match serde_json::from_value(args) {
+                    Ok(input) => input,
+                    Err(_) => return err_json("源配置编辑参数格式错误", "other"),
+                };
+            with_state_async(move |st| async move {
+                crate::commands_provider::update_provider_config(st, input).await
+            })
+            .await
+        }
         "remove_provider" => {
             let id = match a.str("id") {
                 Ok(s) => s.to_string(),

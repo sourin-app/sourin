@@ -233,6 +233,7 @@ import '../core/source_origin_display.dart';
 import 'widgets/plugin_edit_dialog.dart';
 // ★ 第 06 项：源个性化覆盖层编辑器
 import 'widgets/override_editor_dialog.dart';
+import 'widgets/source_bar.dart' show sourceDisplayLabel;
 import 'widgets/settings_home_mode_panel.dart';
 import 'widgets/plugin_speedtest.dart';
 import 'widgets/settings_kit.dart';
@@ -912,29 +913,72 @@ class SettingsPageState extends State<SettingsPage> {
           final plugin = _plugins.plugins
               .where((p) => p.id == provider.id)
               .firstOrNull;
+          final isThirdParty =
+              provider.kind == 'js' ||
+              provider.kind == 'declarative' ||
+              provider.kind == 'http' ||
+              provider.kind == 'tvbox' ||
+              provider.kind == 'm3u_live';
+          final isDemo = isDemoProvider(provider.id);
+          final hasJsUpdate = provider.kind == 'js' &&
+              (_pluginSources[provider.id] ?? '').isNotEmpty;
+          final hasTvboxUpdate =
+              provider.kind == 'tvbox' && _tvboxSources.containsKey(provider.id);
           await showAppDialog<void>(
             context: context,
             builder: (dialogContext) => AppDialogShell(
               key: ValueKey('source-settings-modal-${provider.id}'),
-              title: provider.name,
-              subtitle: '源设置 · 代理、登录与更新',
+              title: sourceDisplayLabel(provider.name, providerId: provider.id),
+              subtitle: '源设置 · 代理、登录与个性化',
+              width: 500,
               fill: false,
               onClose: () => Navigator.of(dialogContext).pop(),
-              child: _ProviderCard(
+              actions: Row(
+                children: [
+                  if (isThirdParty && !isDemo)
+                    ui.TextButton(
+                      key: ValueKey('source-modal-remove-${provider.id}'),
+                      onPressed: () async {
+                        await _removeManagedProvider(provider);
+                        if (dialogContext.mounted &&
+                            !_providers.any((p) => p.id == provider.id)) {
+                          Navigator.of(dialogContext).pop();
+                        }
+                      },
+                      child: Text(
+                        '移除源',
+                        style: TextStyle(
+                          color: Theme.of(dialogContext).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  const Spacer(),
+                  ui.FilledButton(
+                    key: ValueKey('source-modal-done-${provider.id}'),
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                    child: const Text('完成'),
+                  ),
+                ],
+              ),
+              child: _SourceSettingsModalBody(
                 provider: provider,
-                expanded: true,
                 pluginEntry: plugin,
                 tvboxSource: _tvboxSourceOf(provider.id),
-                onCopy: _copy,
                 onEdit: () => _editProvider(provider),
-                onRemove: () => _removeManagedProvider(provider),
-                onConfig: plugin == null ? null : () => _configPlugin(plugin),
-                onOverride: () => _openOverrideEditor(provider.id, provider.name),
-                onPluginUpdate: provider.kind == 'js'
+                onConfig: plugin != null && plugin.config.isNotEmpty
+                    ? () => _configPlugin(plugin)
+                    : null,
+                onOverride: isDemo
+                    ? null
+                    : () => _openOverrideEditor(provider.id, provider.name),
+                onCheckUpdate: hasJsUpdate
                     ? () => _openPluginUpdate(provider.id, provider.name)
-                    : provider.kind == 'tvbox'
+                    : hasTvboxUpdate
                     ? () => _openTvboxUpdate(provider.id, provider.name)
                     : null,
+                onOpenPanAccountCenter: () => _openSubPage(const PanSettingsPage()),
+                onOpenGlobalProxy: () =>
+                    _openSubPage(const GlobalProxySettingsPage()),
               ),
             ),
           );
@@ -1469,8 +1513,20 @@ class SettingsPageState extends State<SettingsPage> {
       return;
     }
 
+    if (isDemoProvider(p.id)) {
+      _flash('示例源仅供查看源码，不支持编辑');
+      return;
+    }
+
     if (p.kind != 'http') {
-      _flash('该源没有可编辑的配置');
+      final changed = await openManagedSourceConfigEditor(
+        context,
+        provider: p,
+      );
+      if (changed && mounted) {
+        widget.onProvidersChanged?.call();
+        await loadAll();
+      }
       return;
     }
 
@@ -7811,3 +7867,378 @@ class _TvboxAutoUpdateRowState extends State<TvboxAutoUpdateRow> {
     );
   }
 }
+
+/// 专用于「源设置」弹窗的现代分组卡片视图（不再塞入带拖拽槽与重复标题的列表项 _ProviderCard）
+class _SourceSettingsModalBody extends StatelessWidget {
+  const _SourceSettingsModalBody({
+    required this.provider,
+    this.pluginEntry,
+    this.tvboxSource,
+    this.onEdit,
+    this.onConfig,
+    this.onOverride,
+    this.onCheckUpdate,
+    required this.onOpenPanAccountCenter,
+    required this.onOpenGlobalProxy,
+  });
+
+  final ProviderManifest provider;
+  final PluginEntry? pluginEntry;
+  final TvboxSourceInfo? tvboxSource;
+  final VoidCallback? onEdit;
+  final VoidCallback? onConfig;
+  final VoidCallback? onOverride;
+  final VoidCallback? onCheckUpdate;
+  final VoidCallback onOpenPanAccountCenter;
+  final VoidCallback onOpenGlobalProxy;
+
+  bool get _tvboxSubscriptionChild => provider.id != kTvboxAggregateId;
+
+  String? get _tvboxUpdatedLine => tvboxLastUpdateText(
+    tvboxSource,
+    subscriptionChild: _tvboxSubscriptionChild,
+  );
+
+  String _kindBadgeLabel() {
+    if (isDemoProvider(provider.id)) return '示例插件 · 仅查看';
+    if (isBuiltinPersonalDriveProvider(provider.id)) return '个人网盘 · 内置';
+    if (isCatalogOnlyProvider(provider)) return '推荐榜单 · 自动寻源';
+    return switch (provider.kind) {
+      'tvbox' => 'TVBox 源',
+      'js' => 'JS 插件',
+      'm3u_live' => 'M3U 直播',
+      'http' => 'HTTP 源',
+      'local' => '本机目录',
+      _ => '内置源',
+    };
+  }
+
+  Widget _pill(
+    ColorScheme colors,
+    String text, {
+    bool highlight = false,
+    bool muted = false,
+  }) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: highlight
+          ? colors.primaryContainer.withValues(alpha: 0.75)
+          : colors.surfaceContainerHighest.withValues(alpha: muted ? 0.45 : 0.78),
+      borderRadius: BorderRadius.circular(6),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: highlight
+              ? colors.onPrimaryContainer
+              : colors.onSurfaceVariant,
+          height: 1.2,
+          letterSpacing: 0,
+        ),
+      ),
+    ),
+  );
+
+  Widget _tvboxUpdatedLineWidget(ColorScheme colors) {
+    final s = tvboxSource!;
+    final failed = tvboxLastUpdateFailed(s);
+    final text = Text(
+      _tvboxUpdatedLine!,
+      key: const ValueKey<String>('tvbox-updated-line'),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: FontSizes.cap,
+        color: failed ? colors.error : colors.onSurfaceVariant,
+        height: 1.4,
+      ),
+    );
+    if (!failed || (s.lastUpdateError ?? '').isEmpty) return text;
+    return ui.Tooltip(
+      message: tvboxLastUpdateFailureHint(
+        s,
+        subscriptionChild: _tvboxSubscriptionChild,
+      ),
+      child: text,
+    );
+  }
+
+  Widget _sectionLabel(ColorScheme colors, String title) => Padding(
+    padding: const EdgeInsets.only(bottom: Sp.x2),
+    child: Text(
+      title,
+      style: TextStyle(
+        fontSize: FontSizes.cap,
+        fontWeight: FontWeight.w600,
+        color: colors.onSurfaceVariant,
+        letterSpacing: 0.2,
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final isDemo = isDemoProvider(provider.id);
+    final isCatalogOnly = isCatalogOnlyProvider(provider);
+    final isPersonalDrive = isBuiltinPersonalDriveProvider(provider.id);
+    final showSpeedTest = !isDemo && !isCatalogOnly && provider.capabilities.vod;
+    final hasSiteLogin = provider.capabilities.showLoginEntry;
+    final showAccountSection =
+        onConfig != null || isPersonalDrive || hasSiteLogin;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 1. 概览信息与配置操作卡片
+        miuix.MiuixCard(
+          cornerRadius: Radii.sm,
+          insideMargin: const EdgeInsets.all(Sp.x3),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  _pill(colors, _kindBadgeLabel(), highlight: true),
+                  _pill(
+                    colors,
+                    isDemo ? '只读参考' : (provider.enabled ? '已启用' : '已停用'),
+                    muted: !provider.enabled,
+                  ),
+                  if (provider.capabilities.vod) _pill(colors, '点播'),
+                  if (provider.capabilities.search) _pill(colors, '聚合搜索'),
+                  if (provider.capabilities.live) _pill(colors, '直播'),
+                  if (pluginEntry != null && pluginEntry!.version.isNotEmpty)
+                    _pill(colors, 'v${pluginEntry!.version}', muted: true),
+                ],
+              ),
+              if (_tvboxUpdatedLine != null) ...[
+                const SizedBox(height: Sp.x2),
+                _tvboxUpdatedLineWidget(colors),
+              ] else if (pluginEntry != null && pluginEntry!.updated.isNotEmpty) ...[
+                const SizedBox(height: Sp.x2),
+                Text(
+                  '上次更新：${pluginEntry!.updated}',
+                  style: TextStyle(
+                    fontSize: FontSizes.cap,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+              if ((!isDemo && onEdit != null) || onOverride != null || onCheckUpdate != null) ...[
+                const SizedBox(height: Sp.x3),
+                Wrap(
+                  spacing: Sp.x2,
+                  runSpacing: Sp.x2,
+                  children: [
+                    if (!isDemo && onEdit != null)
+                      ui.OutlinedButton(
+                        key: ValueKey('source-modal-edit-${provider.id}'),
+                        onPressed: onEdit,
+                        child: const Text('编辑源配置'),
+                      ),
+                    if (onOverride != null)
+                      ui.OutlinedButton(
+                        key: ValueKey('source-modal-override-${provider.id}'),
+                        onPressed: onOverride,
+                        child: const Text('个性化覆盖规则'),
+                      ),
+                    if (onCheckUpdate != null)
+                      ui.OutlinedButton(
+                        key: ValueKey('source-modal-update-${provider.id}'),
+                        onPressed: onCheckUpdate,
+                        child: const Text('检测更新'),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+
+        // 2. 插件参数或站点 / 个人网盘登录区
+        if (showAccountSection) ...[
+          const SizedBox(height: Sp.x3),
+          _sectionLabel(colors, '参数与账号鉴权'),
+          miuix.MiuixCard(
+            cornerRadius: Radii.sm,
+            insideMargin: const EdgeInsets.all(Sp.x3),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (onConfig != null)
+                  Row(
+                    children: [
+                      Icon(
+                        AppIcons.tune,
+                        size: 18,
+                        color: colors.primary,
+                      ),
+                      const SizedBox(width: Sp.x2),
+                      Expanded(
+                        child: Text(
+                          '插件专属配置（${pluginEntry?.config.length ?? 0} 项）',
+                          style: TextStyle(
+                            fontSize: FontSizes.sm,
+                            fontWeight: FontWeight.w500,
+                            color: colors.onSurface,
+                          ),
+                        ),
+                      ),
+                      ui.OutlinedButton(
+                        onPressed: onConfig,
+                        child: const Text('打开配置'),
+                      ),
+                    ],
+                  ),
+                if (onConfig != null && (isPersonalDrive || hasSiteLogin))
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: Sp.x2),
+                    child: ColoredBox(
+                      color: colors.outlineVariant.withValues(alpha: 0.5),
+                      child: const SizedBox(height: 1),
+                    ),
+                  ),
+                if (isPersonalDrive)
+                  Row(
+                    children: [
+                      Icon(
+                        AppIcons.cloud_outlined,
+                        size: 18,
+                        color: colors.primary,
+                      ),
+                      const SizedBox(width: Sp.x2),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '个人网盘账号登录',
+                              style: TextStyle(
+                                fontSize: FontSizes.sm,
+                                fontWeight: FontWeight.w500,
+                                color: colors.onSurface,
+                              ),
+                            ),
+                            Text(
+                              '在账号中心统一维护网盘凭据后即可浏览目录与搜索',
+                              style: TextStyle(
+                                fontSize: FontSizes.cap,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: Sp.x2),
+                      ui.OutlinedButton(
+                        key: ValueKey('source-modal-pan-login-${provider.id}'),
+                        onPressed: onOpenPanAccountCenter,
+                        child: const Text('前往账号中心'),
+                      ),
+                    ],
+                  ),
+                if (hasSiteLogin)
+                  ProviderLoginPanel(
+                    providerId: provider.id,
+                    providerName: provider.name,
+                  ),
+              ],
+            ),
+          ),
+        ],
+
+        // 3. 连接、测速与网络代理区
+        if (!isDemo) ...[
+          const SizedBox(height: Sp.x3),
+          _sectionLabel(colors, '网络连接与测速'),
+          miuix.MiuixCard(
+            cornerRadius: Radii.sm,
+            insideMargin: const EdgeInsets.all(Sp.x3),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (showSpeedTest && !isPersonalDrive) ...[
+                  PluginSpeedTestPanel(
+                    providerId: provider.id,
+                    providerName: provider.name,
+                    enabled: provider.enabled,
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: Sp.x2),
+                    child: ColoredBox(
+                      color: colors.outlineVariant.withValues(alpha: 0.5),
+                      child: const SizedBox(height: 1),
+                    ),
+                  ),
+                ],
+                ui.InkWell(
+                  key: ValueKey('source-modal-proxy-${provider.id}'),
+                  onTap: onOpenGlobalProxy,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      children: [
+                        Icon(
+                          AppIcons.lan_outlined,
+                          size: 18,
+                          color: colors.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: Sp.x2),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '网络代理',
+                                style: TextStyle(
+                                  fontSize: FontSizes.sm,
+                                  fontWeight: FontWeight.w500,
+                                  color: colors.onSurface,
+                                ),
+                              ),
+                              Text(
+                                '跟随全局代理策略 · 点击打开全局代理设置',
+                                style: TextStyle(
+                                  fontSize: FontSizes.cap,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        _ProxyModeSummary(
+                          providerId: provider.id,
+                          colors: colors,
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          AppIcons.chevron_right,
+                          size: 18,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+

@@ -17,6 +17,11 @@ const BoxConstraints kAppMenuConstraints = BoxConstraints(
   maxWidth: 260,
 );
 
+const BoxConstraints _kCompactMenuConstraints = BoxConstraints(
+  minWidth: 168,
+  maxWidth: 224,
+);
+
 /// Kept for historical measurement callers; production menus always use Miuix.
 @visibleForTesting
 bool debugSkipGlassMenu = false;
@@ -131,6 +136,7 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
   final _focusScope = FocusScopeNode(
     traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
   );
+  int? _hoveredIndex;
   bool _show = true;
   T? _result;
 
@@ -214,9 +220,29 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
         _buildPopup(context, constraints.biggest),
   );
 
+  Widget _wrapMenuSurface(BuildContext context, Widget child) {
+    final colors = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(Radii.sm),
+        border: Border.all(
+          color: colors.outlineVariant.withValues(alpha: 0.65),
+        ),
+      ),
+      position: DecorationPosition.foreground,
+      child: miuix.MiuixCard(
+        cornerRadius: Radii.sm,
+        child: child,
+      ),
+    );
+  }
+
   Widget _buildPopup(BuildContext context, Size size) {
+    final bounds = widget.compact
+        ? _kCompactMenuConstraints
+        : kAppMenuConstraints;
     final width = math.min(
-      kAppMenuConstraints.maxWidth,
+      bounds.maxWidth,
       math.max(0.0, size.width - Sp.x4),
     );
     final availableHeight = math.max(0.0, size.height - Sp.x4);
@@ -249,9 +275,26 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
                 padding: const EdgeInsets.symmetric(vertical: Sp.x1),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    for (var i = 0; i < widget.items.length; i++)
+                    for (var i = 0; i < widget.items.length; i++) ...[
+                      if (i > 0 &&
+                          widget.items[i].danger &&
+                          !widget.items[i - 1].danger)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: Sp.x2,
+                            vertical: 3,
+                          ),
+                          child: ColoredBox(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.outlineVariant.withValues(alpha: 0.6),
+                            child: const SizedBox(height: 1),
+                          ),
+                        ),
                       _item(context, i),
+                    ],
                   ],
                 ),
               ),
@@ -289,7 +332,7 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
                 isRightAligned: false,
               ),
               localTransformOrigin: Offset.zero,
-              surfaceBuilder: (_, __, child) => miuix.MiuixCard(child: child),
+              surfaceBuilder: (ctx, __, child) => _wrapMenuSurface(ctx, child),
               child: content,
             ),
           ),
@@ -299,22 +342,20 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
     return miuix.MiuixWindowListPopup(
       show: _show,
       anchorBounds: anchor,
-      alignment: widget.position.left <= widget.position.right
-          ? miuix.MiuixPopupAlign.start
-          : miuix.MiuixPopupAlign.end,
+      alignment: alignment,
       popupPositionProvider: _AppMenuPositionProvider(
         Offset.zero & size,
         width,
       ),
       enableWindowDim: false,
       maxHeight: resolvedMaxHeight,
-      minWidth: math.min(kAppMenuConstraints.minWidth, width),
+      minWidth: math.min(bounds.minWidth, width),
       onDismissRequest: _dismiss,
       onDismissFinished: () {
         if (mounted) Navigator.of(context).pop(_result);
       },
-      surfaceBuilder: (_, __, child) =>
-          widget.themes.wrap(miuix.MiuixCard(child: child)),
+      surfaceBuilder: (ctx, __, child) =>
+          widget.themes.wrap(_wrapMenuSurface(ctx, child)),
       content: content,
     );
   }
@@ -324,18 +365,29 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
     final colors = Theme.of(context).colorScheme;
     final selected =
         widget.initialValue != null && item.value == widget.initialValue;
+    final focused = _nodes[index].hasFocus;
+    final hovered = _hoveredIndex == index && item.enabled;
     final foreground = !item.enabled
         ? colors.onSurface.withValues(alpha: 0.38)
         : item.danger
         ? colors.error
         : (widget.compact && selected ? colors.primary : colors.onSurface);
+    final highlightColor = !item.enabled
+        ? Colors.transparent
+        : selected
+        ? colors.primary.withValues(alpha: 0.11)
+        : (focused || hovered)
+        ? (item.danger
+              ? colors.error.withValues(alpha: 0.10)
+              : colors.onSurface.withValues(alpha: 0.06))
+        : Colors.transparent;
     final content =
         item.child ??
         Row(
           children: [
             if (item.icon != null) ...[
               Icon(item.icon, size: 16, color: foreground),
-              const SizedBox(width: Sp.x3),
+              const SizedBox(width: Sp.x2 + 2),
             ],
             Expanded(
               child: Text(
@@ -345,78 +397,72 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
                 style: TextStyle(
                   fontSize: FontSizes.sm,
                   color: foreground,
-                  fontWeight: widget.compact && selected
-                      ? FontWeight.w600
-                      : FontWeight.w400,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                 ),
               ),
             ),
+            if (widget.compact && selected) ...[
+              const SizedBox(width: Sp.x2),
+              Icon(AppIcons.check, size: 15, color: foreground),
+            ],
           ],
         );
-    final Widget rowChild = widget.compact
-        ? Padding(
-            padding: const EdgeInsets.symmetric(horizontal: Sp.x1, vertical: 1),
-            child: miuix.MiuixPressable(
-              enabled: item.enabled,
-              heldDown: _nodes[index].hasFocus,
-              borderRadius: Radii.rSm,
-              onPressed: item.enabled ? () => _dismiss(item.value) : null,
-              child: Container(
-                constraints: const BoxConstraints(minHeight: 36),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: Sp.x3,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: selected
-                      ? colors.primary.withValues(alpha: 0.10)
-                      : Colors.transparent,
-                  borderRadius: Radii.rSm,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: DefaultTextStyle.merge(
-                        style: TextStyle(
-                          fontSize: FontSizes.sm,
-                          color: foreground,
-                          fontWeight: selected
-                              ? FontWeight.w600
-                              : FontWeight.w400,
-                        ),
-                        child: IconTheme.merge(
-                          data: IconThemeData(color: foreground, size: 16),
-                          child: content,
-                        ),
-                      ),
-                    ),
-                    if (selected) ...[
-                      const SizedBox(width: Sp.x2),
-                      Icon(AppIcons.check, size: 15, color: foreground),
-                    ],
-                  ],
-                ),
+
+    final rowComponent = miuix.MiuixBasicComponent(
+      enabled: item.enabled,
+      holdDownState: focused,
+      insideMargin: EdgeInsets.symmetric(
+        horizontal: widget.compact ? Sp.x3 : Sp.x4,
+        vertical: widget.compact ? 6 : Sp.x2,
+      ),
+      onClick: item.enabled ? () => _dismiss(item.value) : null,
+      content: [
+        ConstrainedBox(
+          constraints: BoxConstraints(minHeight: widget.compact ? 22 : 24),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: DefaultTextStyle.merge(
+              style: TextStyle(
+                fontSize: FontSizes.sm,
+                color: foreground,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+              ),
+              child: IconTheme.merge(
+                data: IconThemeData(color: foreground, size: 16),
+                child: content,
               ),
             ),
-          )
-        : miuix.MiuixBasicComponent(
-            enabled: item.enabled,
-            holdDownState: _nodes[index].hasFocus,
-            insideMargin: const EdgeInsets.symmetric(
-              horizontal: Sp.x4,
-              vertical: Sp.x2,
-            ),
-            onClick: item.enabled ? () => _dismiss(item.value) : null,
-            content: [
-              DefaultTextStyle.merge(
-                style: TextStyle(color: foreground),
-                child: IconTheme.merge(
-                  data: IconThemeData(color: foreground),
-                  child: content,
-                ),
-              ),
-            ],
-          );
+          ),
+        ),
+      ],
+    );
+
+    final decoratedRow = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: Sp.x1, vertical: 1),
+      child: MouseRegion(
+        onEnter: (_) {
+          if (_hoveredIndex != index && mounted) {
+            setState(() => _hoveredIndex = index);
+          }
+        },
+        onExit: (_) {
+          if (_hoveredIndex == index && mounted) {
+            setState(() => _hoveredIndex = null);
+          }
+        },
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: highlightColor,
+            borderRadius: BorderRadius.circular(Radii.xs),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(Radii.xs),
+            child: rowComponent,
+          ),
+        ),
+      ),
+    );
+
     return Focus(
       focusNode: _nodes[index],
       autofocus: index == _initialIndex,
@@ -430,7 +476,7 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
           enabled: item.enabled,
           selected: selected,
           onTap: item.enabled ? () => _dismiss(item.value) : null,
-          child: rowChild,
+          child: decoratedRow,
         ),
       ),
     );
@@ -520,6 +566,9 @@ class AppMenuButton<T> extends StatelessWidget {
     this.iconSize = 17,
     this.showFocusBorder = true,
     this.subtleCircle = false,
+    this.compact = false,
+    this.buttonSize,
+    this.outlined = false,
   });
   final List<AppMenuItem<T>> items;
   final ValueChanged<T> onSelected;
@@ -528,6 +577,9 @@ class AppMenuButton<T> extends StatelessWidget {
   final double iconSize;
   final bool showFocusBorder;
   final bool subtleCircle;
+  final bool compact;
+  final double? buttonSize;
+  final bool outlined;
 
   @override
   Widget build(BuildContext context) => Builder(
@@ -552,6 +604,7 @@ class AppMenuButton<T> extends StatelessWidget {
             Offset.zero & overlay.size,
           ),
           items: items,
+          compact: compact,
         );
         if (result != null && buttonContext.mounted) onSelected(result);
       }
@@ -564,8 +617,8 @@ class AppMenuButton<T> extends StatelessWidget {
         return ui.Tooltip(
           message: tooltip ?? '更多操作',
           child: SizedBox(
-            width: 36,
-            height: 36,
+            width: buttonSize ?? 36,
+            height: buttonSize ?? 36,
             child: Material(
               color: bg,
               shape: const CircleBorder(),
@@ -578,6 +631,45 @@ class AppMenuButton<T> extends StatelessWidget {
                     icon ?? AppIcons.more_vert,
                     size: iconSize,
                     color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      if (buttonSize != null) {
+        final size = buttonSize!;
+        final colors = Theme.of(buttonContext).colorScheme;
+        final radius = BorderRadius.circular(Radii.xs);
+        return ui.Tooltip(
+          message: tooltip ?? '更多操作',
+          child: ConstrainedBox(
+            constraints: BoxConstraints.tightFor(width: size, height: size),
+            child: Material(
+              color: outlined
+                  ? colors.surfaceContainerHighest.withValues(alpha: 0.28)
+                  : Colors.transparent,
+              shape: RoundedRectangleBorder(
+                borderRadius: radius,
+                side: outlined
+                    ? BorderSide(
+                        color: colors.outlineVariant.withValues(alpha: 0.85),
+                      )
+                    : BorderSide.none,
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: items.isEmpty ? null : openMenu,
+                borderRadius: radius,
+                child: Center(
+                  child: Icon(
+                    icon ?? AppIcons.more_horiz,
+                    size: compact && iconSize == 17 ? 16 : iconSize,
+                    color: items.isEmpty
+                        ? colors.onSurface.withValues(alpha: 0.38)
+                        : colors.onSurfaceVariant,
                   ),
                 ),
               ),

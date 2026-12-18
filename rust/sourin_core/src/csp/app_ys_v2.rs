@@ -275,6 +275,7 @@ pub fn home_items_of(v: &Value) -> Vec<CspItem> {
 /// 常见直链媒体扩展名（通用判断，不含任何具体站点名）
 const DIRECT_MEDIA_EXTS: &[&str] = &[
     ".m3u8", ".mp4", ".flv", ".mpd", ".mkv", ".ts", ".webm", ".mov", ".m4v", ".avi",
+    ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".wav",
 ];
 
 fn ends_with_media_ext(value: &str) -> bool {
@@ -1366,6 +1367,21 @@ mod tests {
         assert!(!site.line_has_site_parser("empty_api"));
         assert!(!site.line_has_site_parser("non_http"));
         assert!(!site.line_has_site_parser("missing"));
+    }
+
+    #[test]
+    fn direct_media_url_accepts_audio_extensions() {
+        for url in [
+            "https://cdn.example/audio/track.mp3",
+            "https://cdn.example/audio/track.m4a?token=abc",
+            "https://cdn.example/audio/track.aac#t=10",
+            "https://cdn.example/audio/track.FLAC",
+            "https://cdn.example/audio/track.ogg?v=1",
+            "https://cdn.example/audio/track.wav",
+        ] {
+            assert!(is_direct_media_url(url), "音频直链应直接放行：{url}");
+        }
+        assert!(!is_direct_media_url("https://cdn.example/play/123.html"));
     }
 
     // ── 真网络（CSP_LIVE=1 + --ignored）──

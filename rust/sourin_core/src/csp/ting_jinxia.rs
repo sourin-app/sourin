@@ -430,6 +430,10 @@ impl CspSite for TingJinxia {
         Self::CLASS
     }
 
+    fn is_audio_only(&self) -> bool {
+        true
+    }
+
     async fn home(&self, ext: &str) -> Result<CspHome, String> {
         let host = host_of(ext).ok_or_else(|| "TingJinxia 无法从 ext 得到 host".to_string())?;
         let html = self.get_text(&format!("{host}/")).await?;
@@ -760,6 +764,11 @@ mod tests {
         // nav 里多出来的（不在 DEX 表里的）要被收进来
         assert!(cats.iter().any(|c| c.name == "助眠音频"), "live nav 的新分类要跟上");
         assert_eq!(cats.iter().filter(|c| c.name == "武侠玄幻").count(), 1, "不许重复");
+    }
+
+    #[test]
+    fn site_is_marked_audio_only() {
+        assert!(TingJinxia::new().is_audio_only());
     }
 }
 

@@ -41,6 +41,9 @@ pub struct ExtCfg {
     pub host: String,
     pub client: String,
     pub web_sign: String,
+    pub finger: String,
+    pub aid: String,
+    pub sk: String,
 }
 
 impl YunDuo {
@@ -79,6 +82,9 @@ impl YunDuo {
             client: get("client").unwrap_or_else(|| CLIENT_FALLBACK.to_string()),
             // ⚠️ ext 里的键叫 `sign`，而**请求头**叫 `web-sign`（bundle 里就是这么写的）
             web_sign: get("sign").unwrap_or_else(|| WEB_SIGN_FALLBACK.to_string()),
+            finger: get("finger").unwrap_or_else(|| decode_protocol::FINGER.to_string()),
+            aid: get("aid").unwrap_or_else(|| decode_protocol::APP.to_string()),
+            sk: get("sk").unwrap_or_else(|| decode_protocol::PUBLIC_KEY.to_string()),
         }
     }
 
@@ -134,7 +140,12 @@ impl YunDuo {
     }
 
     async fn decode(&self, cfg: &ExtCfg, line: &str, value: &str) -> Result<String, String> {
-        let body = decode_protocol::request(value, line)?;
+        let decode_cfg = decode_protocol::DecodeClientCfg {
+            finger: &cfg.finger,
+            aid: &cfg.aid,
+            sk: &cfg.sk,
+        };
+        let body = decode_protocol::request_with_cfg(value, line, &decode_cfg)?;
         let mut response = self.client.client()?
             .post(format!("{}/api.php/web/decode/url", cfg.host))
             .timeout(Duration::from_secs(10))
@@ -565,6 +576,51 @@ mod tests {
         assert_eq!(c.client, "8f3d2a1c7b6e5d4c9a0b1f2e3d4c5b6a");
         // ★ ext 的键是 `sign`，请求头名是 `web-sign` —— 映射别写错
         assert_eq!(c.web_sign, "ddtvf65f3a83d6d9ad6f");
+        assert_eq!(c.finger, decode_protocol::FINGER);
+        assert_eq!(c.aid, decode_protocol::APP);
+        assert_eq!(c.sk, decode_protocol::PUBLIC_KEY);
+    }
+
+    #[test]
+    fn cfg_overrides_decode_identity_and_changes_protobuf_signature() {
+        let ext = r#"{"host":"https://a.example","finger":"WF-custom","aid":"com.custom.app","sk":"WEB-custom"}"#;
+        let c = YunDuo::cfg_of(ext);
+        assert_eq!(c.finger, "WF-custom");
+        assert_eq!(c.aid, "com.custom.app");
+        assert_eq!(c.sk, "WEB-custom");
+        let default_bytes = decode_protocol::request_at_with_cfg(
+            "PAN1-test",
+            "PAN1",
+            1794272200982,
+            "74f913d0167165aff37434375a17d3a2",
+            &decode_protocol::DecodeClientCfg {
+                finger: decode_protocol::FINGER,
+                aid: decode_protocol::APP,
+                sk: decode_protocol::PUBLIC_KEY,
+            },
+        );
+        let custom_bytes = decode_protocol::request_at_with_cfg(
+            "PAN1-test",
+            "PAN1",
+            1794272200982,
+            "74f913d0167165aff37434375a17d3a2",
+            &decode_protocol::DecodeClientCfg {
+                finger: &c.finger,
+                aid: &c.aid,
+                sk: &c.sk,
+            },
+        );
+        assert_ne!(default_bytes, custom_bytes);
+        assert!(custom_bytes.windows(c.aid.len()).any(|w| w == c.aid.as_bytes()));
+    }
+
+    #[test]
+    fn decode_response_maps_temporarily_disabled_line_message() {
+        let msg = "线路暂时停用";
+        let mut bytes = vec![8, 0, 18, msg.len() as u8];
+        bytes.extend_from_slice(msg.as_bytes());
+        let err = decode_protocol::response(&bytes).unwrap_err();
+        assert_eq!(err, "当前线路暂时停用，请切换其他线路");
     }
 
     #[test]

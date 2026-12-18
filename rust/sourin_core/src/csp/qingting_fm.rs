@@ -375,6 +375,10 @@ impl CspSite for QingtingFM {
         Self::CLASS
     }
 
+    fn is_audio_only(&self) -> bool {
+        true
+    }
+
     /// 首页：**只给分类表**（DEX `homeContent` 返回 `{"class":[…],"filters":{}}`，不预取条目）
     async fn home(&self, _ext: &str) -> Result<CspHome, String> {
         let categories: Vec<CspCategory> = CATS
@@ -802,6 +806,11 @@ mod tests {
             !ok_ids.is_empty(),
             "★ 前 5 个台里一个音频流都拿不到（bad={bad:?}）⇒ 取流链路有问题（不是单台停播）"
         );
+    }
+
+    #[test]
+    fn site_is_marked_audio_only() {
+        assert!(QingtingFM::new().is_audio_only());
     }
 }
 

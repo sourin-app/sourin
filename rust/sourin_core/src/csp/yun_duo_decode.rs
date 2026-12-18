@@ -3,10 +3,16 @@
 // The fixed values identify that public client; they are not account credentials.
 use ring::{digest, rand::{SecureRandom, SystemRandom}};
 
-const APP: &str = "com.web.player";
-const FINGER: &str = "WF-2c064bc5b3400788f31b848849bc3a60f835423ba2dfe69d7ea93974c216e4f2";
-const PUBLIC_KEY: &str = "WEB-50a8e9c84a1dc05669a692ded99a2dac46527229e607a7be15db88dbc59059d1";
+pub(super) const APP: &str = "com.web.player";
+pub(super) const FINGER: &str = "WF-2c064bc5b3400788f31b848849bc3a60f835423ba2dfe69d7ea93974c216e4f2";
+pub(super) const PUBLIC_KEY: &str = "WEB-50a8e9c84a1dc05669a692ded99a2dac46527229e607a7be15db88dbc59059d1";
 pub(super) const MAX_RESPONSE: usize = 1024 * 1024;
+
+pub(super) struct DecodeClientCfg<'a> {
+    pub finger: &'a str,
+    pub aid: &'a str,
+    pub sk: &'a str,
+}
 
 fn varint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 128 {
@@ -37,8 +43,17 @@ fn hex(bytes: &[u8], uppercase: bool) -> String {
     out
 }
 
-fn request_at(value: &str, line: &str, time: u64, nonce: &str) -> Vec<u8> {
-    let input = format!("finger={FINGER}&id={APP}&nonce={nonce}&sk={PUBLIC_KEY}&time={time}&v=1");
+pub(super) fn request_at_with_cfg(
+    value: &str,
+    line: &str,
+    time: u64,
+    nonce: &str,
+    cfg: &DecodeClientCfg<'_>,
+) -> Vec<u8> {
+    let input = format!(
+        "finger={}&id={}&nonce={nonce}&sk={}&time={time}&v=1",
+        cfg.finger, cfg.aid, cfg.sk
+    );
     let sign = hex(digest::digest(&digest::SHA256, input.as_bytes()).as_ref(), true);
     let mut out = Vec::with_capacity(value.len() + line.len() + 160);
     string(&mut out, 1, value);
@@ -46,12 +61,31 @@ fn request_at(value: &str, line: &str, time: u64, nonce: &str) -> Vec<u8> {
     number(&mut out, 3, time);
     string(&mut out, 4, nonce);
     string(&mut out, 5, &sign);
-    string(&mut out, 6, APP);
+    string(&mut out, 6, cfg.aid);
     number(&mut out, 7, 1);
     out
 }
 
-pub(super) fn request(value: &str, line: &str) -> Result<Vec<u8>, String> {
+#[cfg(test)]
+fn request_at(value: &str, line: &str, time: u64, nonce: &str) -> Vec<u8> {
+    request_at_with_cfg(
+        value,
+        line,
+        time,
+        nonce,
+        &DecodeClientCfg {
+            finger: FINGER,
+            aid: APP,
+            sk: PUBLIC_KEY,
+        },
+    )
+}
+
+pub(super) fn request_with_cfg(
+    value: &str,
+    line: &str,
+    cfg: &DecodeClientCfg<'_>,
+) -> Result<Vec<u8>, String> {
     if value.len() > MAX_RESPONSE || line.len() > 1024 {
         return Err("播放地址参数过长".into());
     }
@@ -60,7 +94,20 @@ pub(super) fn request(value: &str, line: &str) -> Result<Vec<u8>, String> {
     let time = u64::try_from(time).map_err(|_| "播放请求时间无效")?;
     let mut nonce = [0u8; 16];
     SystemRandom::new().fill(&mut nonce).map_err(|_| "无法生成播放请求标识")?;
-    Ok(request_at(value, line, time, &hex(&nonce, false)))
+    Ok(request_at_with_cfg(value, line, time, &hex(&nonce, false), cfg))
+}
+
+#[cfg(test)]
+pub(super) fn request(value: &str, line: &str) -> Result<Vec<u8>, String> {
+    request_with_cfg(
+        value,
+        line,
+        &DecodeClientCfg {
+            finger: FINGER,
+            aid: APP,
+            sk: PUBLIC_KEY,
+        },
+    )
 }
 
 struct Reader<'a> { bytes: &'a [u8], at: usize }
@@ -126,11 +173,15 @@ pub(super) fn response(bytes: &[u8]) -> Result<String, String> {
     }
     if code != 1 {
         // Preserve the server's access decision without reflecting URLs or tokens.
+        let trimmed = message.trim();
+        if trimmed.contains("线路暂时停用") {
+            return Err("当前线路暂时停用，请切换其他线路".to_string());
+        }
         let restriction = [
             ("PLATFORM_NOT_ALLOWED", "当前线路仅支持源站指定客户端，请切换线路"),
             ("LOGIN_REQUIRED", "当前线路需要源站账号，请切换线路"),
             ("VIP_REQUIRED", "当前线路需要源站会员权限，请切换线路"),
-        ].into_iter().find(|(tag, _)| message.trim() == *tag);
+        ].into_iter().find(|(tag, _)| trimmed == *tag);
         return Err(restriction.map(|(_, text)| text.to_string())
             .unwrap_or_else(|| format!("播放地址解析失败（code={code}）")));
     }

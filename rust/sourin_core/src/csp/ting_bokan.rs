@@ -414,6 +414,10 @@ impl CspSite for TingBokan {
         Self::CLASS
     }
 
+    fn is_audio_only(&self) -> bool {
+        true
+    }
+
     /// 首页：18 个分类（来自 DEX 常量）+ 首屏取第一个分类的 24 条
     async fn home(&self, _ext: &str) -> Result<CspHome, String> {
         let categories = Self::CATEGORIES
@@ -776,6 +780,11 @@ mod tests {
             src.contains(".no_proxy()"),
             "★ Client 构造链必须含 `.no_proxy()`（不读系统代理）；             否则装了代理的机器上会把'站点可用'测成'全宕'"
         );
+    }
+
+    #[test]
+    fn site_is_marked_audio_only() {
+        assert!(TingBokan::new().is_audio_only());
     }
 }
 

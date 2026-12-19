@@ -408,7 +408,12 @@ void main() {
 
       final scanBtn = find.byKey(const ValueKey<String>('remote-scan-peers'));
       expect(scanBtn, findsOneWidget);
-      await tester.ensureVisible(scanBtn);
+      await tester.scrollUntilVisible(
+        scanBtn,
+        240,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(scanBtn);
       await tester.pumpAndSettle();
 

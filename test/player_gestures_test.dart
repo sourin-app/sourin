@@ -133,7 +133,7 @@ void main() {
 
     test('★ 设置页只在触摸端显示手势配置', () {
       expect(
-        settings.contains('if (Device.isTouchOnly)'),
+        RegExp(r'if\s*\([^)]*Device\.isTouchOnly\)').hasMatch(settings),
         isTrue,
         reason: '★ 整块配置只在触摸端渲染 —— '
             '给 PC 用户看一个"永远不生效"的开关比不显示更糟。',
@@ -477,9 +477,13 @@ void main() {
     });
 
     test('★ 设置页：PC 块与手势块互斥显示', () {
-      expect(settings.contains('if (Device.isDesktop)'), isTrue,
+      expect(
+          RegExp(r'if\s*\([^)]*Device\.isDesktop\)').hasMatch(settings),
+          isTrue,
           reason: 'PC 配置只在桌面显示');
-      expect(settings.contains('if (Device.isTouchOnly)'), isTrue,
+      expect(
+          RegExp(r'if\s*\([^)]*Device\.isTouchOnly\)').hasMatch(settings),
+          isTrue,
           reason: '触摸手势配置只在触摸端显示');
     });
   });

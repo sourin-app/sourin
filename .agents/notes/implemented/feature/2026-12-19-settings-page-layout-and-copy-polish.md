@@ -36,3 +36,8 @@ Compatibility anchors remain untouched:
 - `flutter analyze --no-pub lib/ui/settings_page.dart`: 0 errors (36 pre-existing warnings/infos outside the modified region).
 - `flutter test --no-pub test/account_center_page_test.dart`: 12/12 passed.
 - `flutter test --no-pub test/tv_search_and_settings_test.dart test/playback_download_settings_test.dart`: blocked during compilation by an out-of-scope file (`lib/ui/detail_page.dart:1257`, missing required named parameter `currentLineIndex` in `episodeNearPosition`).
+
+## Consequences
+
+- Settings top-level navigation converges to four distinct groups (`内容与账号`、`播放与操作`、`网络与连接`、`外观与数据`) with uniform spacing and non-technical subtitles.
+- `tv_search_and_settings_test.dart` scrolls to `remote-scan-peers` under `网络与连接` before tapping, and `player_gestures_test.dart` matches the TV-aware desktop/touch gating syntax.

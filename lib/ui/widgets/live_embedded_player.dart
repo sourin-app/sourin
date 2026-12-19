@@ -1105,11 +1105,11 @@ class LiveEmbeddedPlayerState extends State<LiveEmbeddedPlayer>
     AppLog.write('LIVE', '初始化音量 ⇒ muted=$_muted');
 
     _playingSub = p.stream.playing.listen((v) {
-      if (!mounted) return;
+      if (!mounted || _ready == v) return;
       setState(() => _ready = v);
     });
     _bufferingSub = p.stream.buffering.listen((v) {
-      if (!mounted) return;
+      if (!mounted || _buffering == v) return;
       setState(() => _buffering = v);
     });
     /*

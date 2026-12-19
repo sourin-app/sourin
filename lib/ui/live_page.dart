@@ -2557,6 +2557,7 @@ class LivePageState extends State<LivePage> {
                   'id': c.id,
                   'name': c.name,
                   if (c.logo != null) 'logo': c.logo,
+                  if (c.cover != null) 'cover': c.cover,
                   if (c.group != null) 'group': c.group,
                   if (c.nowPlaying != null) 'now_playing': c.nowPlaying,
                 },
@@ -4311,13 +4312,17 @@ class LivePageState extends State<LivePage> {
       onPlaybackProgress: (url) {
         final selected = _selected;
         if (!mounted || selected == null || _stream?.url != url) return;
+        final provider = _providerOf(selected);
+        final prevHealth = _health.healthOf(provider, selected.id);
         _health.record(
-          provider: _providerOf(selected),
+          provider: provider,
           channelId: selected.id,
           health: LivePlaybackHealth.playable,
         );
         _persistHealth();
-        setState(() {});
+        if (prevHealth != LivePlaybackHealth.playable) {
+          setState(() {});
+        }
       },
       /*
        * ★★ 用户要求【B】：双击进全屏
@@ -4616,101 +4621,22 @@ class LivePageState extends State<LivePage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 // ── 页头 ──
+                // 将缓存快照与探测进度固定收拢进页头副标题单行内，避免在 Expanded 上方
+                // 动态插入/移除提示行造成主体高度跳动与右侧频道列表滚动条闪烁。
                 _PageHead(
                   channelCount: _visibleChannels.length,
                   // ★ 节目单已删 ⇒ 不再显示"支持节目单与回看"提示
                   showEpgHint: false,
+                  subtitleSuffix: _buildHeaderSubtitleSuffix(),
+                  subtitleKey: _cacheHit && _cacheAt != null && !_probed
+                      ? const ValueKey('live-cache-hint')
+                      : null,
                   status: _buildStreamStatusPill(context, isNarrow: isNarrow),
                   // ★★【C】"所有直播"入口（有频道才给 —— 没频道时点开是空面板）
                   onShowAll: allEpisodes.isEmpty
                       ? null
                       : () => setState(() => _allChannelsOpen = true),
                 ),
-
-                /*
-             * ★★★ 2026-10-18：频道搜索框**已从页头移到右栏列表上方**
-             *
-             * # Owner 逐字
-             * ```text
-             * > 直播的搜索框不要放在最上面,放在右侧的列表区域
-             * ```
-             * ⇒ 它现在由 `LiveChannelList` 的 `header:` 槽位承载
-             *   （见 `_buildListHeader()` 与 `LiveChannelList.header`）。
-             *
-             * ⚠️ 页头这里**只留**探测进度 / 缓存提示这类"整页状态"，
-             *   搜索框与命中统计属于**列表**语义 ⇒ 跟着列表走。
-             */
-
-                /*
-             * ★★★ P0：**还没开始**检查时的提示（Lead 要求）
-             *
-             * # 为什么必须有这一段
-             * ```text
-             * 无缓存时，第一轮探测要**延迟 30 秒**才开始（错开启动瞬间，
-             * 免得一进页面就打 1248 个请求 —— Owner「迟早要被拉黑」）。
-             * ⇒ 那 30 秒里 `_probeTotal` 还是 0 ⇒ 上面那段"正在检查 x/y"不显示。
-             * ⇒ 用户看到**一个徽标都没有**，会以为功能坏了。
-             * ⇒ 必须明确告诉他：还没开始，不是坏了。
-             *
-             * ⚠️ 措辞要区分「将稍后开始」和「正在检查」：
-             *    前者是"还没发请求"，后者是"正在发"。混成一句会造成
-             *    "看起来在检查、其实什么都没做"的假象。
-             * ```
-             */
-                if (_probeScheduled)
-                  Padding(
-                    padding: const EdgeInsets.only(top: Sp.x2),
-                    child: Text(
-                      '可用性检查将稍后开始（不影响播放）…',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: FontSizes.cap,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                // ── 探测进度（列表会陆续出现，必须让用户知道为什么）──
-                if (_probed == false && _probeTotal > 0)
-                  Padding(
-                    padding: const EdgeInsets.only(top: Sp.x2),
-                    child: Text(
-                      '正在检查频道可用性 $_probeDone/$_probeTotal …',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: FontSizes.cap,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                /*
-             * ★★★ 第 65 轮批次 D：**"这是缓存，正在刷新"** 的诚实提示
-             *
-             * # 为什么必须显示（而不是默默用缓存）
-             * ```text
-             * 缓存优先上屏解决了"等很久"，但引入了**新的**认知风险：
-             * 用户可能以为列表是最新的，而某个台其实刚下线/刚上线。
-             * ⇒ 明确告诉他"这是 X 分钟前的快照，正在刷新" ——
-             *   他既不会干等，也不会被骗。
-             * ★ 刷新完成后 `_probed` 变 true ⇒ 这条提示自然消失
-             *   （见 `_probeAll` 收尾那个 setState）。
-             * ```
-             */
-                if (_cacheHit &&
-                    _cacheAt != null &&
-                    !_probed &&
-                    !_streamLoadingActive)
-                  Padding(
-                    padding: const EdgeInsets.only(top: Sp.x1),
-                    child: Text(
-                      '正在刷新…（列表是 ${_cacheAgeText()}的快照）',
-                      key: const ValueKey('live-cache-hint'),
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: FontSizes.cap,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
                 const SizedBox(height: Sp.x5),
 
                 /*
@@ -5014,6 +4940,19 @@ class LivePageState extends State<LivePage> {
         },
       ),
     );
+  }
+
+  String? _buildHeaderSubtitleSuffix() {
+    if (_probed == false && _probeTotal > 0) {
+      return '正在检查可用性 $_probeDone/$_probeTotal…';
+    }
+    if (_probeScheduled) {
+      return '可用性检查将稍后开始…';
+    }
+    if (_cacheHit && _cacheAt != null && !_probed) {
+      return '列表是 ${_cacheAgeText()}的快照';
+    }
+    return null;
   }
 
   Widget? _buildStreamStatusPill(
@@ -5690,12 +5629,16 @@ class LiveChannelListState extends State<LiveChannelList> {
             final viewport = RenderAbstractViewport.of(target.box);
             final end = viewport.getOffsetToReveal(target.box, 1).offset;
             if (!end.isFinite) return;
+            final alreadyVisible =
+                end <= target.offset &&
+                position.pixels >= end - 1.0 &&
+                position.pixels <= target.offset + 1.0;
             final offset =
                 (end <= target.offset
                         ? position.pixels.clamp(end, target.offset)
                         : target.offset)
                     .clamp(position.minScrollExtent, position.maxScrollExtent);
-            if ((offset - position.pixels).abs() > .5) {
+            if (!alreadyVisible && (offset - position.pixels).abs() > 1.0) {
               if (!mounted) return;
               final duration = MotionPrefs.duration(context, Motion.medium);
               if (duration == Duration.zero) {
@@ -6339,7 +6282,7 @@ class LiveChannelListState extends State<LiveChannelList> {
                       (availWidth - spacing * (crossAxisCount - 1)) /
                       crossAxisCount;
                   final coverHeight = tileWidth * 9 / 16;
-                  final mainAxisExtent = coverHeight + 76;
+                  final mainAxisExtent = coverHeight + 54;
                   _gridCrossAxisCount = crossAxisCount;
                   _gridRowStride = mainAxisExtent + spacing;
                   return GridView.builder(
@@ -7474,6 +7417,34 @@ class _ChannelTileState extends State<_ChannelTile> {
     super.dispose();
   }
 
+  static bool _isIptvLikeProvider(String provider) {
+    final p = provider.toLowerCase();
+    return p.contains('iptv') || p.contains('m3u');
+  }
+
+  static bool _logoLooksLikeLiveCover(String provider, String logoUrl) {
+    if (logoUrl.isEmpty) return false;
+    final lower = logoUrl.toLowerCase();
+    final pathOnly = Uri.tryParse(lower)?.path ?? lower;
+    if (pathOnly.contains('logo') || pathOnly.contains('icon')) {
+      return false;
+    }
+    if (!_isIptvLikeProvider(provider)) {
+      return true;
+    }
+    const coverHints = [
+      'anchorpost',
+      'live-cover',
+      'room',
+      'snapshot',
+      'screenshot',
+      '.jpg',
+      '.jpeg',
+      '.webp',
+    ];
+    return coverHints.any(lower.contains);
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -7488,8 +7459,11 @@ class _ChannelTileState extends State<_ChannelTile> {
     final showPlatformGroup = platformGroup.isNotEmpty &&
         platformGroup != displaySource &&
         platformGroup != rawTag;
-    final coverUrl = channel.cover?.trim() ?? '';
+    final rawCoverUrl = channel.cover?.trim() ?? '';
     final logoUrl = channel.logo?.trim() ?? '';
+    final coverUrl = rawCoverUrl.isNotEmpty
+        ? rawCoverUrl
+        : (_logoLooksLikeLiveCover(widget.provider, logoUrl) ? logoUrl : '');
     final nowPlaying = channel.nowPlaying?.trim() ?? '';
     final hasCover = coverUrl.isNotEmpty;
     final hasLogo = logoUrl.isNotEmpty;
@@ -7506,23 +7480,36 @@ class _ChannelTileState extends State<_ChannelTile> {
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [
-              palette.surfaceContainerHigh,
-              palette.primary.withValues(alpha: 0.08),
+              colors.surfaceContainerHighest.withValues(alpha: 0.92),
+              colors.surfaceContainerHigh.withValues(alpha: 0.84),
             ],
           ),
         ),
         child: Center(
-          child: SizedBox.square(
-            dimension: 48,
-            child: hasLogo
-                ? coverImage(
-                    context,
-                    url: logoUrl,
-                    layoutWidth: 48,
-                    fit: BoxFit.contain,
-                    errorBuilder: (_, __, ___) => _logoText(colors),
-                  )
-                : _logoText(colors),
+          child: Container(
+            width: 48,
+            height: 48,
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainer.withValues(alpha: 0.88),
+              borderRadius: Radii.rMd,
+              border: Border.all(
+                color: colors.outlineVariant.withValues(alpha: 0.35),
+                width: 0.8,
+              ),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(Radii.md - 3),
+              child: hasLogo
+                  ? coverImage(
+                      context,
+                      url: logoUrl,
+                      layoutWidth: 42,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, __, ___) => _logoText(colors),
+                    )
+                  : _logoText(colors),
+            ),
           ),
         ),
       );
@@ -7572,43 +7559,54 @@ class _ChannelTileState extends State<_ChannelTile> {
                           coverImage(
                             context,
                             url: coverUrl,
-                            layoutWidth: 240,
+                            layoutWidth: 320,
                             fit: BoxFit.cover,
                             errorBuilder: (_, __, ___) => buildFallbackMedia(),
                           )
                         else
                           buildFallbackMedia(),
+                        if (hasCover || showPlatformGroup)
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    stops: const [0.48, 1.0],
+                                    colors: [
+                                      Colors.transparent,
+                                      Colors.black.withValues(alpha: 0.62),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                         if (showPlatformGroup)
                           Positioned(
-                            left: 6,
-                            top: 6,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.58),
-                                borderRadius: Radii.rSm,
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
+                            left: 7,
+                            right: 7,
+                            bottom: 5,
+                            child: IgnorePointer(
+                              child: Text(
+                                platformGroup,
+                                key: ValueKey(
+                                  'live-channel-platform-${widget.provider}-${channel.id}',
                                 ),
-                                child: ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: 96,
-                                  ),
-                                  child: Text(
-                                    platformGroup,
-                                    key: ValueKey(
-                                      'live-channel-platform-${widget.provider}-${channel.id}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  height: 1.15,
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w500,
+                                  shadows: [
+                                    Shadow(
+                                      color: Colors.black54,
+                                      blurRadius: 3,
                                     ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 10,
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
+                                  ],
                                 ),
                               ),
                             ),
@@ -7656,7 +7654,7 @@ class _ChannelTileState extends State<_ChannelTile> {
                                       channel.id,
                                     ),
                                     onPressed: widget.onTogglePin,
-                                    borderRadius: Radii.rSm,
+                                    borderRadius: Radii.rFull,
                                     semanticLabel: widget.pinned
                                         ? '取消置顶'
                                         : '置顶直播间',
@@ -7667,20 +7665,24 @@ class _ChannelTileState extends State<_ChannelTile> {
                                         decoration: BoxDecoration(
                                           color: widget.pinned
                                               ? palette.primary.withValues(
-                                                  alpha: 0.9,
+                                                  alpha: 0.92,
                                                 )
                                               : Colors.black.withValues(
-                                                  alpha: 0.45,
+                                                  alpha: 0.28,
                                                 ),
-                                          borderRadius: Radii.rSm,
+                                          shape: BoxShape.circle,
                                         ),
                                         child: Center(
                                           child: Icon(
                                             widget.pinned
                                                 ? _kLivePinIcon
                                                 : _kLivePinOutlinedIcon,
-                                            size: 13,
-                                            color: Colors.white,
+                                            size: 12,
+                                            color: widget.pinned
+                                                ? Colors.white
+                                                : Colors.white.withValues(
+                                                    alpha: 0.88,
+                                                  ),
                                           ),
                                         ),
                                       ),
@@ -7700,20 +7702,20 @@ class _ChannelTileState extends State<_ChannelTile> {
                     padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Text(
                           channel.name,
-                          maxLines: 2,
+                          maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: FontSizes.sm,
-                            height: 1.25,
-                            fontWeight:
-                                active ? FontWeight.w600 : FontWeight.w500,
+                            height: 1.2,
+                            fontWeight: FontWeight.w600,
                             color: active ? palette.primary : palette.onSurface,
                           ),
                         ),
+                        const SizedBox(height: 4),
                         Row(
                           children: [
                             SourceOriginBadge.forProvider(
@@ -7730,6 +7732,7 @@ class _ChannelTileState extends State<_ChannelTile> {
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontSize: 11,
+                                    height: 1.15,
                                     color: palette.onSurfaceVariantSummary,
                                   ),
                                 ),
@@ -7828,12 +7831,16 @@ class _PageHead extends StatelessWidget {
   const _PageHead({
     required this.channelCount,
     required this.showEpgHint,
+    this.subtitleSuffix,
+    this.subtitleKey,
     this.onShowAll,
     this.status,
   });
 
   final int channelCount;
   final bool showEpgHint;
+  final String? subtitleSuffix;
+  final Key? subtitleKey;
 
   /// ★★ 2026-09-26【C】"所有直播"入口（用户要求"点击出来所有的直播"）
   ///
@@ -7864,12 +7871,32 @@ class _PageHead extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: Sp.x1),
-                Text(
-                  '$channelCount 个频道${showEpgHint ? " · 支持节目单与回看" : ""}',
-                  style: TextStyle(
-                    fontSize: FontSizes.sm,
-                    color: colors.onSurfaceVariant,
-                  ),
+                Row(
+                  children: [
+                    Text(
+                      '$channelCount 个频道${showEpgHint ? " · 支持节目单与回看" : ""}',
+                      style: TextStyle(
+                        fontSize: FontSizes.sm,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                    if (subtitleSuffix != null &&
+                        subtitleSuffix!.isNotEmpty) ...[
+                      const SizedBox(width: Sp.x2),
+                      Flexible(
+                        child: Text(
+                          '· $subtitleSuffix',
+                          key: subtitleKey,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: FontSizes.cap,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ],
             ),

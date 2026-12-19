@@ -253,6 +253,8 @@ void main() {
       500,
       scrollable: scrollable,
     );
+    await tester.ensureVisible(_tile(_otherProvider, _first));
+    await tester.pump();
     await tester.tap(_tile(_otherProvider, _first));
     await _finishReveal(tester);
     _expectSelectedVisibleAndFocused(tester, _otherProvider, _first);

@@ -228,7 +228,7 @@ class SettingsBlock extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: Sp.x8),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           header,
           const SizedBox(height: Sp.x4),
@@ -248,10 +248,13 @@ class SettingsBlock extends StatelessWidget {
           if (!boxed)
             inner
           else
-            miuix.MiuixCard(
-              cornerRadius: Radii.lg,
-              insideMargin: const EdgeInsets.all(Sp.x4),
-              child: Material(type: MaterialType.transparency, child: inner),
+            SizedBox(
+              width: double.infinity,
+              child: miuix.MiuixCard(
+                cornerRadius: Radii.lg,
+                insideMargin: const EdgeInsets.all(Sp.x4),
+                child: Material(type: MaterialType.transparency, child: inner),
+              ),
             ),
         ],
       ),

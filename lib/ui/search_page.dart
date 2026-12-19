@@ -497,6 +497,9 @@ class SearchPageState extends State<SearchPage> {
   /// 「全部」视角下的展示模式：默认按作品聚合，可切换回按源分组。
   SearchViewMode _viewMode = SearchViewMode.byWork;
 
+  /// 「全部」视角下的内容类型筛选：区分影视正片与视频/音乐（UGC/音乐合集/短视频）。
+  SearchContentKind _contentKind = SearchContentKind.all;
+
   /// 本次搜索期间收集的归一化标题 → 去重有效封面池（跨源兜底复用）。
   final Map<String, List<String>> _searchCoverPool = <String, List<String>>{};
 
@@ -822,6 +825,7 @@ class SearchPageState extends State<SearchPage> {
       _hits = [];
       _skipped = [];
       _selectedSource = null;
+      _contentKind = SearchContentKind.all;
       _searchCoverPool.clear();
       _aggChannelNames = const {};
       _searching = false;
@@ -887,6 +891,7 @@ class SearchPageState extends State<SearchPage> {
       _skipped = [];
       // ★ 换词 ⇒ 旧词的选中源对新词无意义，回到「全部」
       _selectedSource = null;
+      _contentKind = SearchContentKind.all;
       _searchCoverPool.clear();
       // ★ 事件的打分基准 —— 必须在清空结果的同时定下来
       _lastKeyword = kw;
@@ -1064,6 +1069,7 @@ class SearchPageState extends State<SearchPage> {
       _hits = [];
       _skipped = [];
       _selectedSource = null; // ★ 与 _doSearch 同一复位（换词回「全部」）
+      _contentKind = SearchContentKind.all;
       _searchCoverPool.clear();
       _lastKeyword = keyword;
     });
@@ -1235,6 +1241,7 @@ class SearchPageState extends State<SearchPage> {
       _hits = [];
       _skipped = [];
       _selectedSource = null; // ★ 清空 ⇒ 回「全部」
+      _contentKind = SearchContentKind.all;
       _searchCoverPool.clear();
       _searched = false;
       _searching = false;
@@ -1327,12 +1334,64 @@ class SearchPageState extends State<SearchPage> {
 
   int get _totalResults => _hits.fold(0, (n, h) => n + h.items.length);
 
+  List<SearchHitGroup> _filterHitGroupsByKind(
+    List<SearchHitGroup> groups,
+    SearchContentKind kind,
+  ) {
+    if (kind == SearchContentKind.all) return groups;
+    final out = <SearchHitGroup>[];
+    for (final group in groups) {
+      final matched = <MediaItem>[
+        for (final item in group.items)
+          if (classifySearchEntryKind(
+                provider: group.provider,
+                sourceName: group.name,
+                item: item,
+              ) ==
+              kind)
+            item,
+      ];
+      if (matched.isNotEmpty) {
+        out.add((provider: group.provider, name: group.name, items: matched));
+      }
+    }
+    return out;
+  }
+
   List<Widget> _buildResultSlivers(
     BuildContext context, {
     required List<AggregatedSearchWork> aggregatedWorks,
     required bool isNarrow,
     required bool showSourceChips,
   }) {
+    final filmTvCount = aggregatedWorks
+        .where((w) => w.contentKind == SearchContentKind.filmTv)
+        .length;
+    final videoMusicCount = aggregatedWorks
+        .where((w) => w.contentKind == SearchContentKind.videoMusic)
+        .length;
+    final showContentKindFilter =
+        _selectedSource == null && videoMusicCount > 0;
+    final effectiveKind =
+        showContentKindFilter ? _contentKind : SearchContentKind.all;
+    final filteredWorks = effectiveKind == SearchContentKind.all
+        ? aggregatedWorks
+        : aggregatedWorks
+              .where((w) => w.contentKind == effectiveKind)
+              .toList(growable: false);
+    final filteredGroups = _selectedSource != null
+        ? _visibleHits
+        : _filterHitGroupsByKind(_visibleHits, effectiveKind);
+    final summarySourceCount = _selectedSource != null
+        ? _visibleHits.length
+        : (effectiveKind == SearchContentKind.all
+              ? _hits.length
+              : filteredGroups.length);
+    final summaryTotalResults = _selectedSource != null
+        ? _totalResults
+        : (effectiveKind == SearchContentKind.all
+              ? _totalResults
+              : filteredGroups.fold(0, (n, h) => n + h.items.length));
     return [
       if (showSourceChips && (_hits.length > 1 || _selectedSource != null)) ...[
         SliverToBoxAdapter(
@@ -1392,9 +1451,9 @@ class SearchPageState extends State<SearchPage> {
               else if (_totalResults > 0) ...[
                 SliverToBoxAdapter(
                   child: _SearchResultSummaryBar(
-                    sourceCount: _hits.length,
-                    workCount: aggregatedWorks.length,
-                    totalResults: _totalResults,
+                    sourceCount: summarySourceCount,
+                    workCount: filteredWorks.length,
+                    totalResults: summaryTotalResults,
                     selectedGroup: _selectedSource != null ||
                             (isNarrow && _hits.length == 1)
                         ? _visibleHits.firstOrNull
@@ -1406,17 +1465,39 @@ class SearchPageState extends State<SearchPage> {
                         setState(() => _viewMode = mode);
                       }
                     },
+                    showContentKindFilter: showContentKindFilter,
+                    contentKind: effectiveKind,
+                    allWorkCount: aggregatedWorks.length,
+                    filmTvCount: filmTvCount,
+                    videoMusicCount: videoMusicCount,
+                    onContentKindChanged: (kind) {
+                      if (_contentKind != kind) {
+                        setState(() => _contentKind = kind);
+                      }
+                    },
                     cachedAt: _cachedAt,
                     onRefresh: _searching ? null : _refreshSearch,
                   ),
                 ),
                 if (_isAggregatedWorkView)
-                  _buildAggregatedWorkSliver(
-                    context,
-                    aggregatedWorks,
-                  )
-                else
+                  if (filteredWorks.isEmpty)
+                    const SliverToBoxAdapter(child: _NoResult())
+                  else
+                    _buildAggregatedWorkSliver(
+                      context,
+                      filteredWorks,
+                    )
+                else if (effectiveKind == SearchContentKind.all)
                   for (final h in _visibleHits)
+                    ..._buildSourceGroupSlivers(
+                      context,
+                      h,
+                      showHeader: _selectedSource == null,
+                    )
+                else if (filteredGroups.isEmpty)
+                  const SliverToBoxAdapter(child: _NoResult())
+                else
+                  for (final h in filteredGroups)
                     ..._buildSourceGroupSlivers(
                       context,
                       h,
@@ -1980,6 +2061,53 @@ class _StickySearchBar extends SliverPersistentHeaderDelegate {
 
 enum SearchViewMode { byWork, bySource }
 
+/// 搜索结果的内容大类：用于在「全部」视角下将影视正片与 UGC/音乐合集/短视频分层筛选。
+enum SearchContentKind { all, filmTv, videoMusic }
+
+final _videoMusicSourcePattern = RegExp(
+  r'(?:音乐|听海|裤峨|短视频|合集|播客|有声|电台|听歌|相声|小品|儿歌|广场舞|k歌|歌单|曲库|戏曲|评书|ugc|mv|kuwo|kugou|music|short|podcast|radio|audio|fm)',
+  caseSensitive: false,
+);
+
+/// 仅含短时长（如 1:23 / 0:45 / 12:34）的 note，常见于短视频/音频切片条目。
+final _shortDurationOnlyPattern = RegExp(
+  r'^(?:0?d|1d|2d|3d|4d|5d):[0-5]d(?:s*|.*)?$',
+);
+
+/// 显式 UP 主 / 小号 / 个人作者类的副标题或来源标记。
+final _ugcCreatorHintPattern = RegExp(
+  r'(?:^|s|·)(?:up主|up[:：s]|作者[:：]|小号|手工|鬼畜|混剪|翻唱|演奏|二创|搬运|剪辑|vlog)',
+  caseSensitive: false,
+);
+
+/// 判断单条搜索命中是否属于「视频/音乐」（UGC、音乐合集、短视频），其余归为「影视」。
+SearchContentKind classifySearchEntryKind({
+  required String provider,
+  required String sourceName,
+  required MediaItem item,
+}) {
+  final effectiveProvider = _entryAvailabilityKey(provider, item.id);
+  final sourceSignal = '$provider $effectiveProvider $sourceName';
+  if (_videoMusicSourcePattern.hasMatch(sourceSignal)) {
+    return SearchContentKind.videoMusic;
+  }
+  final category = item.category?.trim() ?? '';
+  if (category.isNotEmpty && _videoMusicSourcePattern.hasMatch(category)) {
+    return SearchContentKind.videoMusic;
+  }
+  final note = item.note?.trim() ?? '';
+  if (note.isNotEmpty && _shortDurationOnlyPattern.hasMatch(note)) {
+    return SearchContentKind.videoMusic;
+  }
+  if (note.isNotEmpty && _ugcCreatorHintPattern.hasMatch(note)) {
+    return SearchContentKind.videoMusic;
+  }
+  if (_ugcCreatorHintPattern.hasMatch(sourceName)) {
+    return SearchContentKind.videoMusic;
+  }
+  return SearchContentKind.filmTv;
+}
+
 final _trailingTagPattern = RegExp(
   r'(?:\s*[\[(（【]\s*(?:(?:19|20)\d{2}|4k|2k|1080p?|720p?|hd|bd|tc|ts|uhd|hdr|超清|高清|蓝光|标清|枪版)\s*[\])）】])+\s*$',
   caseSensitive: false,
@@ -2026,6 +2154,7 @@ class AggregatedSearchWork {
     required this.releaseStatus,
     required this.badge,
     required this.subtitle,
+    this.contentKind = SearchContentKind.filmTv,
     this.hits = const <SearchHit>[],
   });
 
@@ -2040,6 +2169,7 @@ class AggregatedSearchWork {
   final String? releaseStatus;
   final String? badge;
   final String? subtitle;
+  final SearchContentKind contentKind;
   final List<SearchHit> hits;
 }
 
@@ -2237,6 +2367,23 @@ List<AggregatedSearchWork> aggregateSearchHits(
       addHitEntry(e);
     }
 
+    // 只要聚合桶内有任意一个影视正片源命中，就归为「影视」；仅被视频/音乐源命中才归为「视频/音乐」。
+    var hasFilmTvHit = false;
+    for (final e in entries) {
+      if (classifySearchEntryKind(
+            provider: e.provider,
+            sourceName: e.sourceName,
+            item: e.item,
+          ) ==
+          SearchContentKind.filmTv) {
+        hasFilmTvHit = true;
+        break;
+      }
+    }
+    final contentKind = hasFilmTvHit
+        ? SearchContentKind.filmTv
+        : SearchContentKind.videoMusic;
+
     works.add(
       AggregatedSearchWork(
         normalizedTitle: normTitle,
@@ -2252,15 +2399,45 @@ List<AggregatedSearchWork> aggregateSearchHits(
         releaseStatus: releaseStatus,
         badge: badge,
         subtitle: subtitle,
+        contentKind: contentKind,
         hits: List<SearchHit>.unmodifiable(orderedHits),
       ),
     );
   }
 
-  return stableRankDesc(
-    works,
-    (w) => titleSimilarity(keyword, w.primaryItem.title),
-  );
+  // 「全部」视角按作品排序：
+  // 1) 多源影视正片 > 单源影视 > 视频/音乐（避免单源音乐合集/短视频挤占第一排）
+  // 2) 同大类内仍严格按标题匹配度降序，同分保持到达顺序（稳定排序）。
+  final ranked = works.indexed.toList()
+    ..sort((a, b) {
+      final kindRankA = a.$2.contentKind == SearchContentKind.filmTv ? 0 : 1;
+      final kindRankB = b.$2.contentKind == SearchContentKind.filmTv ? 0 : 1;
+      if (kindRankA != kindRankB) return kindRankA.compareTo(kindRankB);
+
+      if (a.$2.contentKind == SearchContentKind.filmTv) {
+        final multiA = a.$2.sourceCount > 1 ? 0 : 1;
+        final multiB = b.$2.sourceCount > 1 ? 0 : 1;
+        if (multiA != multiB) {
+          final simA = titleSimilarity(keyword, a.$2.primaryItem.title);
+          final simB = titleSimilarity(keyword, b.$2.primaryItem.title);
+          // 多源正片显著优先于单源，除非单源与关键词完全精确匹配而多源完全不沾边。
+          if (simA > 0 && simB > 0) {
+            return multiA.compareTo(multiB);
+          }
+        }
+      }
+
+      final simCmp = titleSimilarity(
+        keyword,
+        b.$2.primaryItem.title,
+      ).compareTo(titleSimilarity(keyword, a.$2.primaryItem.title));
+      if (simCmp != 0) return simCmp;
+      if (a.$2.sourceCount != b.$2.sourceCount) {
+        return b.$2.sourceCount.compareTo(a.$2.sourceCount);
+      }
+      return a.$1.compareTo(b.$1);
+    });
+  return [for (final item in ranked) item.$2];
 }
 
 String _entryAvailabilityKey(String provider, String itemId) {
@@ -2338,6 +2515,12 @@ class _SearchResultSummaryBar extends StatelessWidget {
     required this.showViewMode,
     required this.viewMode,
     required this.onViewModeChanged,
+    this.showContentKindFilter = false,
+    this.contentKind = SearchContentKind.all,
+    this.allWorkCount = 0,
+    this.filmTvCount = 0,
+    this.videoMusicCount = 0,
+    this.onContentKindChanged,
     this.cachedAt,
     this.onRefresh,
   });
@@ -2349,6 +2532,12 @@ class _SearchResultSummaryBar extends StatelessWidget {
   final bool showViewMode;
   final SearchViewMode viewMode;
   final ValueChanged<SearchViewMode> onViewModeChanged;
+  final bool showContentKindFilter;
+  final SearchContentKind contentKind;
+  final int allWorkCount;
+  final int filmTvCount;
+  final int videoMusicCount;
+  final ValueChanged<SearchContentKind>? onContentKindChanged;
   final DateTime? cachedAt;
   final VoidCallback? onRefresh;
 
@@ -2419,34 +2608,48 @@ class _SearchResultSummaryBar extends StatelessWidget {
                 color: colors.onSurfaceVariant,
               ),
             ),
-          if (showViewMode || cachedAt != null)
-            Row(
-              mainAxisSize: MainAxisSize.min,
+          if (showContentKindFilter || showViewMode || cachedAt != null)
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: Sp.x2,
+              runSpacing: Sp.x2,
               children: [
-                if (cachedAt != null) ...[
-                  Text(
-                    WorkSearchCache.formatAgeLabel(cachedAt!),
-                    key: const ValueKey<String>('search-cache-age'),
-                    style: TextStyle(
-                      fontSize: FontSizes.cap,
-                      letterSpacing: 0,
-                      color: colors.onSurfaceVariant,
-                    ),
+                if (showContentKindFilter && onContentKindChanged != null)
+                  _ContentKindSegment(
+                    key: const ValueKey<String>('search-content-kind-switch'),
+                    kind: contentKind,
+                    allCount: allWorkCount,
+                    filmTvCount: filmTvCount,
+                    videoMusicCount: videoMusicCount,
+                    onChanged: onContentKindChanged!,
                   ),
-                  const SizedBox(width: Sp.x1),
-                  ui.IconButton(
-                    key: const ValueKey<String>('search-cache-refresh'),
-                    tooltip: '重新搜索',
-                    showFocusBorder: false,
-                    onPressed: onRefresh,
-                    icon: Icon(
-                      AppIcons.refresh,
-                      size: 16,
-                      color: colors.onSurfaceVariant,
-                    ),
+                if (cachedAt != null)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        WorkSearchCache.formatAgeLabel(cachedAt!),
+                        key: const ValueKey<String>('search-cache-age'),
+                        style: TextStyle(
+                          fontSize: FontSizes.cap,
+                          letterSpacing: 0,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(width: Sp.x1),
+                      ui.IconButton(
+                        key: const ValueKey<String>('search-cache-refresh'),
+                        tooltip: '重新搜索',
+                        showFocusBorder: false,
+                        onPressed: onRefresh,
+                        icon: Icon(
+                          AppIcons.refresh,
+                          size: 16,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ),
-                  if (showViewMode) const SizedBox(width: Sp.x2),
-                ],
                 if (showViewMode)
                   _ViewModeSegment(
                     key: const ValueKey<String>('search-view-mode-switch'),
@@ -2456,6 +2659,118 @@ class _SearchResultSummaryBar extends StatelessWidget {
               ],
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _ContentKindSegment extends StatelessWidget {
+  const _ContentKindSegment({
+    super.key,
+    required this.kind,
+    required this.allCount,
+    required this.filmTvCount,
+    required this.videoMusicCount,
+    required this.onChanged,
+  });
+
+  final SearchContentKind kind;
+  final int allCount;
+  final int filmTvCount;
+  final int videoMusicCount;
+  final ValueChanged<SearchContentKind> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final trackColor = isDark
+        ? colors.onSurface.withValues(alpha: 0.08)
+        : colors.onSurface.withValues(alpha: 0.06);
+    final activeColor = isDark
+        ? colors.surfaceContainerHigh
+        : colors.surfaceContainerLowest;
+
+    Widget buildTab({
+      required Key key,
+      required String label,
+      required int count,
+      required SearchContentKind target,
+    }) {
+      final active = kind == target;
+      return Semantics(
+        key: key,
+        button: true,
+        selected: active,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: () => onChanged(target),
+            behavior: HitTestBehavior.opaque,
+            child: AnimatedContainer(
+              duration: Motion.fast,
+              curve: Motion.easeOut,
+              padding: const EdgeInsets.symmetric(
+                horizontal: Sp.x3,
+                vertical: 5,
+              ),
+              decoration: BoxDecoration(
+                color: active ? activeColor : Colors.transparent,
+                borderRadius: BorderRadius.circular(Radii.sm),
+                boxShadow: active && !isDark
+                    ? [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.06),
+                          blurRadius: 4,
+                          offset: const Offset(0, 1),
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Text(
+                '$label $count',
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                  color: active ? colors.onSurface : colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: trackColor,
+        borderRadius: BorderRadius.circular(Radii.sm + 2),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            buildTab(
+              key: const ValueKey<String>('search-content-kind-all'),
+              label: '全部',
+              count: allCount,
+              target: SearchContentKind.all,
+            ),
+            buildTab(
+              key: const ValueKey<String>('search-content-kind-film-tv'),
+              label: '影视',
+              count: filmTvCount,
+              target: SearchContentKind.filmTv,
+            ),
+            buildTab(
+              key: const ValueKey<String>('search-content-kind-video-music'),
+              label: '视频/音乐',
+              count: videoMusicCount,
+              target: SearchContentKind.videoMusic,
+            ),
+          ],
+        ),
       ),
     );
   }

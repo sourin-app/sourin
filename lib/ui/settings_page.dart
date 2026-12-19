@@ -2882,23 +2882,10 @@ class SettingsPageState extends State<SettingsPage> {
             // ── 4. 外观与数据 ──
             const SizedBox(height: Sp.x3),
             const SettingsGroupLabel(text: '外观与数据'),
+            // 三个独立卡片区块连续排列，块间统一由 SettingsBlock 自身 bottom(Sp.x8) 控制，
+            // 末尾「界面模式」的 bottom(Sp.x8) 自然拉开与下方入口行组的统一间距。
             const SettingsHomeModePanel(),
-            const SizedBox(height: Sp.x3),
             const SettingsMotionPanel(),
-            const SizedBox(height: Sp.x3),
-            SettingsEntryRow(
-              icon: AppIcons.palette_outlined,
-              title: '外观',
-              subtitle: '当前：${AppTheme.mode.label} · 切换主题模式',
-              onTap: () => _openSubPage(const ThemeSettingsPage()),
-            ),
-            if (!_isTvMode)
-              SettingsEntryRow(
-                icon: Icons.web_outlined,
-                title: '自定义 HTML 首页',
-                subtitle: '自定义首页内容与页面模板',
-                onTap: () => _openSubPage(const WebHomeSettingsPage()),
-              ),
             ValueListenableBuilder<DeviceKind>(
               valueListenable: Device.kindNotifier,
               builder: (context, _, _) => _Block(
@@ -2923,6 +2910,19 @@ class SettingsPageState extends State<SettingsPage> {
                 ],
               ),
             ),
+            SettingsEntryRow(
+              icon: AppIcons.palette_outlined,
+              title: '外观',
+              subtitle: '当前：${AppTheme.mode.label} · 切换主题模式',
+              onTap: () => _openSubPage(const ThemeSettingsPage()),
+            ),
+            if (!_isTvMode)
+              SettingsEntryRow(
+                icon: Icons.web_outlined,
+                title: '自定义 HTML 首页',
+                subtitle: '自定义首页内容与页面模板',
+                onTap: () => _openSubPage(const WebHomeSettingsPage()),
+              ),
             SettingsEntryRow(
               icon: AppIcons.cloud_sync_outlined,
               title: '备份与恢复',
@@ -5861,24 +5861,28 @@ class _RemoteBlockState extends State<_RemoteBlock> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return SettingsDisclosure(
-      title: '局域网遥控',
-      summary: _collapsedSubtitle,
-      expanded: _shouldOpen,
-      onChanged: _setOpen,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            '开启后，手机浏览器打开下面的网址，即可搜索、选集和切换线路。',
-            style: TextStyle(
-              fontSize: FontSizes.sm,
-              color: colors.onSurfaceVariant,
+    // 与相邻 SettingsEntryRow 共用 Sp.x2 底部间距，避免与下方「全局代理」0px 紧贴。
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Sp.x2),
+      child: SettingsDisclosure(
+        title: '局域网遥控',
+        summary: _collapsedSubtitle,
+        expanded: _shouldOpen,
+        onChanged: _setOpen,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '开启后，手机浏览器打开下面的网址，即可搜索、选集和切换线路。',
+              style: TextStyle(
+                fontSize: FontSizes.sm,
+                color: colors.onSurfaceVariant,
+              ),
             ),
-          ),
-          const SizedBox(height: Sp.x4),
-          widget.child,
-        ],
+            const SizedBox(height: Sp.x4),
+            widget.child,
+          ],
+        ),
       ),
     );
   }

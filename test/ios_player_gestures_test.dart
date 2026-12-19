@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sourin_spike/core/device.dart';
@@ -130,6 +131,30 @@ void main() {
   testWidgets(
     '画面拖动只在松手跳转，左侧亮度与右侧应用音量分离',
     (t) async {
+      const systemAvChannel = MethodChannel('sourin/system_av');
+      final brightnessCalls = <double>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(systemAvChannel, (call) async {
+        switch (call.method) {
+          case 'getBrightness':
+            return 1.0;
+          case 'setBrightness':
+            final v = (call.arguments as Map)['value'] as num;
+            brightnessCalls.add(v.toDouble());
+            return true;
+          case 'resetBrightness':
+            return true;
+          case 'getVolume':
+            return null;
+          case 'setVolume':
+            return false;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(systemAvChannel, null);
+      });
       final seeks = <int>[];
       final volumes = <double>[];
       final zooms = <(double, bool)>[];
@@ -192,7 +217,9 @@ void main() {
       expect(find.text('亮度 50%'), findsOneWidget);
       await dim.up();
       await t.pump();
-      expect(t.widget<ColoredBox>(find.byType(ColoredBox)).color.a, 0.5);
+      expect(find.byType(ColoredBox), findsNothing);
+      expect(brightnessCalls, isNotEmpty);
+      expect(brightnessCalls.last, closeTo(0.5, 0.02));
       expect(volumes, isEmpty);
       final volume = await t.startGesture(right);
       await volume.moveBy(const Offset(0, -113));

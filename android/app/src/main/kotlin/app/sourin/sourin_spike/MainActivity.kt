@@ -6,8 +6,10 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Rational
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -219,6 +221,78 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        /* ── 通道四：系统亮度与媒体音量 ── */
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "sourin/system_av"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getBrightness" -> result.success(getSystemBrightness())
+                "setBrightness" -> {
+                    val v = call.argument<Double>("value")
+                    if (v == null) {
+                        result.success(false)
+                    } else {
+                        val clamped = v.coerceIn(0.0, 1.0).toFloat()
+                        window.attributes = window.attributes.apply {
+                            screenBrightness = clamped
+                        }
+                        result.success(true)
+                    }
+                }
+                "resetBrightness" -> {
+                    window.attributes = window.attributes.apply {
+                        screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    }
+                    result.success(true)
+                }
+                "getVolume" -> result.success(getSystemMusicVolume())
+                "setVolume" -> {
+                    val v = call.argument<Double>("value")
+                    if (v == null) {
+                        result.success(false)
+                    } else {
+                        result.success(setSystemMusicVolume(v))
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun getSystemBrightness(): Double {
+        val current = window.attributes.screenBrightness
+        if (current >= 0f) {
+            return current.toDouble().coerceIn(0.0, 1.0)
+        }
+        return try {
+            val raw = Settings.System.getInt(
+                contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS,
+                128
+            )
+            (raw / 255.0).coerceIn(0.0, 1.0)
+        } catch (_: Exception) {
+            0.5
+        }
+    }
+
+    private fun getSystemMusicVolume(): Double? {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return null
+        val cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        return (cur.toDouble() / max.toDouble()).coerceIn(0.0, 1.0)
+    }
+
+    private fun setSystemMusicVolume(value: Double): Boolean {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return false
+        val target = Math.round(value.coerceIn(0.0, 1.0) * max).toInt().coerceIn(0, max)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+        return true
     }
 
     /** 当前持有的组播锁；null = 没持有（扫描结束后归 null） */

@@ -449,6 +449,7 @@ class PlayerBottomBar extends StatelessWidget {
     this.videoZoom = 100,
     this.onVideoZoom,
     this.onZoomToggle,
+    this.onLockControls,
     this.fade,
     this.buffered,
     this.bufferedListenable,
@@ -553,6 +554,7 @@ class PlayerBottomBar extends StatelessWidget {
   final double videoZoom;
   final ValueChanged<double>? onVideoZoom;
   final VoidCallback? onZoomToggle;
+  final VoidCallback? onLockControls;
 
   final Animation<double>? fade;
   final PlayerBufferedRange? buffered;
@@ -589,6 +591,9 @@ class PlayerBottomBar extends StatelessWidget {
   static const Key danmakuSettingsKey = ValueKey<String>(
     't27-danmaku-settings',
   );
+  static const Key lockControlsKey = ValueKey<String>(
+    'player-lock-controls',
+  );
 
   List<PopoverOption<double>> rateOptions() => [
     for (final r in kRates)
@@ -621,6 +626,14 @@ class PlayerBottomBar extends StatelessWidget {
   }) {
     final isTouch = MediaQuery.of(context).size.shortestSide < 600;
     return [
+      if (touchOnly && onLockControls != null)
+        _BarAction(
+          group: 0,
+          key: lockControlsKey,
+          icon: AppIcons.lock_outline,
+          tooltip: '锁屏',
+          onTap: onLockControls,
+        ),
       if (hasLiveChannels)
         _BarAction(
           group: 0,

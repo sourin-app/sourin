@@ -1225,20 +1225,73 @@ class _DetailPageState extends State<DetailPage> {
   bool _epsLoading = false;
   int _episodeLoadGeneration = 0;
 
+  Episode? _findEpisodeByIdAcrossCatalogue(String? episodeId) {
+    if (episodeId == null || episodeId.isEmpty) return null;
+    for (final episode in _episodes) {
+      if (episode.id == episodeId) return episode;
+    }
+    final matches = _detail?.episodes
+            .where((episode) => episode.id == episodeId)
+            .toList() ??
+        const <Episode>[];
+    if (matches.length == 1) return matches.single;
+    return null;
+  }
+
+  Episode? _fallbackMatchEpisodeIn(List<Episode> candidates, String? episodeId) {
+    if (episodeId == null || episodeId.isEmpty || candidates.isEmpty) {
+      return null;
+    }
+    final exact = candidates.where((e) => e.id == episodeId).firstOrNull;
+    if (exact != null) return exact;
+    final reference = _findEpisodeByIdAcrossCatalogue(episodeId) ??
+        (_resume != null &&
+                (_resume!.episodeId == episodeId ||
+                    (_resume!.episodeTitle?.trim().isNotEmpty ?? false))
+            ? Episode(
+                id: episodeId,
+                title: _resume!.episodeTitle?.trim() ?? '',
+              )
+            : null);
+    if (reference == null) return null;
+    return episodeNearPosition(reference, candidates, currentLineIndex: -1);
+  }
+
   // The displayed list is filtered by source. Use the full detail catalogue
   // to follow a player selection that belongs to another declared source.
   String? _sourceForPlayerEpisode(String? episodeId) {
     if (widget.isLocalFile || episodeId == null) return null;
+    final allEpisodes = _detail?.episodes ?? const <Episode>[];
     final flags = <String?>{
-      for (final episode in _detail?.episodes ?? const <Episode>[])
+      for (final episode in allEpisodes)
         if (episode.id == episodeId) episode.flag,
     };
-    if (flags.length != 1) return null;
-    final flag = flags.single;
-    if (flag == null || flag.isEmpty) return null;
-    for (final source in _sourceNodes) {
-      if (source.flattened.any((entry) => entry.code == flag)) return flag;
+    if (flags.length == 1) {
+      final flag = flags.single;
+      if (flag != null && flag.isNotEmpty) {
+        for (final source in _sourceNodes) {
+          if (source.flattened.any((entry) => entry.code == flag)) return flag;
+        }
+      }
     }
+    // 跨 4K 渠道切换后不同渠道同集 id 可能不同：按集号/集名在当前渠道与声明渠道中兜底匹配
+    if (_activeSource.isNotEmpty) {
+      final activeLine =
+          allEpisodes.where((e) => e.flag == _activeSource).toList();
+      if (_fallbackMatchEpisodeIn(activeLine, episodeId) != null) {
+        return _activeSource;
+      }
+    }
+    final fallbackFlags = <String>{};
+    for (final source in _sourceNodes) {
+      for (final entry in source.flattened) {
+        final line = allEpisodes.where((e) => e.flag == entry.code).toList();
+        if (_fallbackMatchEpisodeIn(line, episodeId) != null) {
+          fallbackFlags.add(entry.code);
+        }
+      }
+    }
+    if (fallbackFlags.length == 1) return fallbackFlags.single;
     return null;
   }
 
@@ -1649,6 +1702,11 @@ class _DetailPageState extends State<DetailPage> {
   String? get _activeEpisodeId {
     final fromPlayer = widget.currentEpisodeId;
     if (fromPlayer != null) {
+      if (_episodes.any((e) => e.id == fromPlayer)) {
+        return fromPlayer;
+      }
+      final matched = _fallbackMatchEpisodeIn(_episodes, fromPlayer);
+      if (matched != null) return matched.id;
       return fromPlayer;
     }
     return _pickedEpisodeId ?? _selectedEpisodeId;

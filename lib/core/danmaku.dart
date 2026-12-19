@@ -1329,7 +1329,7 @@ class DanmakuConfig {
 
   // ---- 显示参数的取值范围（UI 滑块与这里共用，别在两处写死） ----
 
-  static const double fontScaleMin = 0.6;
+  static const double fontScaleMin = 0.4;
   static const double fontScaleMax = 2.0;
   static const double opacityMin = 0.2;
   static const double opacityMax = 1.0;

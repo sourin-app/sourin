@@ -661,24 +661,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
           cover: cover,
         );
       }
-      final existing = _candidatesByKey[key];
-      if (existing != null) {
-        if (sim > existing.similarity) {
-          _candidatesByKey[key] = existing.copyWith(
-            providerName: displayName,
-            rawItem: hit.item,
-            title: hit.item.title.trim().isNotEmpty
-                ? hit.item.title.trim()
-                : existing.title,
-            cover: firstNonEmptyCover([hit.item.cover, existing.cover]),
-            note: hit.item.note ?? existing.note,
-            year: hit.item.year ?? existing.year,
-            similarity: sim,
-          );
-        }
-        continue;
-      }
-      _candidatesByKey[key] = _DetailSourceCandidate(
+      final incoming = _DetailSourceCandidate(
         key: key,
         provider: provider,
         availabilityKey: availKey,
@@ -695,6 +678,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
         arrivalOrder: _arrivalCounter++,
         isPreferred: isPreferred,
       );
+      _upsertCandidate(incoming);
       if (hit.providerName.trim().isEmpty ||
           hit.providerName.trim() == provider ||
           hit.providerName.trim() == availKey) {
@@ -757,10 +741,143 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
     }
   }
 
+  static String _normCandidateMeta(String? raw) =>
+      (raw ?? '').trim().toLowerCase().replaceAll(RegExp(r'\s+'), '');
+
+  static int _episodeHintScore(String? note) {
+    if (note == null || note.trim().isEmpty) return 0;
+    final m = RegExp(r'(\d+)').firstMatch(note);
+    if (m != null) {
+      return int.tryParse(m.group(1) ?? '') ?? 1;
+    }
+    return 1;
+  }
+
+  static bool _isSameWorkVersion(
+    _DetailSourceCandidate a,
+    _DetailSourceCandidate b,
+  ) {
+    if (_normCandidateMeta(a.title) != _normCandidateMeta(b.title)) {
+      return false;
+    }
+    final yearA = _normCandidateMeta(a.year);
+    final yearB = _normCandidateMeta(b.year);
+    if (yearA.isNotEmpty && yearB.isNotEmpty && yearA != yearB) {
+      return false;
+    }
+    final noteA = _normCandidateMeta(a.note);
+    final noteB = _normCandidateMeta(b.note);
+    if (noteA.isNotEmpty && noteB.isNotEmpty && noteA != noteB) {
+      return false;
+    }
+    return true;
+  }
+
+  static bool _isBetterSameProviderCandidate(
+    _DetailSourceCandidate incoming,
+    _DetailSourceCandidate existing,
+  ) {
+    if (incoming.isPreferred != existing.isPreferred) {
+      return incoming.isPreferred;
+    }
+    if ((incoming.similarity - existing.similarity).abs() > 0.001) {
+      return incoming.similarity > existing.similarity;
+    }
+    final incomingHint = _episodeHintScore(incoming.note);
+    final existingHint = _episodeHintScore(existing.note);
+    if (incomingHint != existingHint) {
+      return incomingHint > existingHint;
+    }
+    return false;
+  }
+
+  bool _upsertCandidate(_DetailSourceCandidate incoming) {
+    final existing = _candidatesByKey[incoming.key];
+    if (existing != null) {
+      if (incoming.similarity > existing.similarity) {
+        _candidatesByKey[incoming.key] = existing.copyWith(
+          providerName: incoming.providerName,
+          rawItem: incoming.rawItem,
+          title: incoming.title.trim().isNotEmpty
+              ? incoming.title.trim()
+              : existing.title,
+          cover: firstNonEmptyCover([incoming.cover, existing.cover]),
+          note: incoming.note ?? existing.note,
+          year: incoming.year ?? existing.year,
+          similarity: incoming.similarity,
+        );
+        return true;
+      }
+      return false;
+    }
+
+    // 同源（同 provider / availabilityKey）命中多条不同 item.id 时：
+    // 若为同版本重复条目则按相关性与集数信息收敛去重；若为不同版本则保留并在展示名标注区分。
+    _DetailSourceCandidate? duplicate;
+    for (final other in _candidatesByKey.values) {
+      if (other.provider == incoming.provider &&
+          other.availabilityKey == incoming.availabilityKey &&
+          _isSameWorkVersion(other, incoming)) {
+        duplicate = other;
+        break;
+      }
+    }
+    if (duplicate != null) {
+      if (_isBetterSameProviderCandidate(incoming, duplicate)) {
+        _candidatesByKey.remove(duplicate.key);
+        _candidatesByKey[incoming.key] = incoming.copyWith(
+          cover: firstNonEmptyCover([incoming.cover, duplicate.cover]),
+          note: incoming.note ?? duplicate.note,
+          year: incoming.year ?? duplicate.year,
+        );
+        if (_selectedKey == duplicate.key) {
+          _selectedKey = incoming.key;
+        }
+        return true;
+      }
+      return false;
+    }
+
+    _candidatesByKey[incoming.key] = incoming;
+    return true;
+  }
+
   String _displayNameFor(_DetailSourceCandidate candidate) {
     final resolved = _resolvedProviderNames[candidate.availabilityKey];
-    if (resolved != null && resolved.isNotEmpty) return resolved;
-    return candidate.providerName;
+    final baseName = (resolved != null && resolved.isNotEmpty)
+        ? resolved
+        : candidate.providerName;
+    final siblings = _candidatesByKey.values
+        .where(
+          (c) =>
+              c.provider == candidate.provider &&
+              c.availabilityKey == candidate.availabilityKey,
+        )
+        .toList(growable: false);
+    if (siblings.length <= 1) return baseName;
+
+    final mainTitleNorm = _normCandidateMeta(widget.item.title);
+    final titleClean = candidate.title.trim();
+    final noteClean = candidate.note?.trim() ?? '';
+    final yearClean = candidate.year?.trim() ?? '';
+
+    String? qualifier;
+    if (titleClean.isNotEmpty &&
+        _normCandidateMeta(titleClean) != mainTitleNorm) {
+      qualifier = titleClean;
+    } else if (noteClean.isNotEmpty &&
+        siblings.any((s) => _normCandidateMeta(s.note) != _normCandidateMeta(noteClean))) {
+      qualifier = noteClean;
+    } else if (yearClean.isNotEmpty &&
+        siblings.any((s) => _normCandidateMeta(s.year) != _normCandidateMeta(yearClean))) {
+      qualifier = yearClean;
+    } else if (noteClean.isNotEmpty) {
+      qualifier = noteClean;
+    } else if (yearClean.isNotEmpty) {
+      qualifier = yearClean;
+    }
+    if (qualifier == null || qualifier.isEmpty) return baseName;
+    return '$baseName ($qualifier)';
   }
 
   Future<void> _loadHistoryAndLibrary() async {
@@ -979,23 +1096,7 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
             rawName,
             providerId: availKey,
           );
-          final existing = _candidatesByKey[key];
-          if (existing != null) {
-            if (sim > existing.similarity) {
-              _candidatesByKey[key] = existing.copyWith(
-                providerName: displayName,
-                rawItem: hit,
-                title: hit.title.trim().isNotEmpty ? hit.title : existing.title,
-                cover: firstNonEmptyCover([hit.cover, existing.cover]),
-                note: hit.note ?? existing.note,
-                year: hit.year ?? existing.year,
-                similarity: sim,
-              );
-              changed = true;
-            }
-            continue;
-          }
-          _candidatesByKey[key] = _DetailSourceCandidate(
+          final incoming = _DetailSourceCandidate(
             key: key,
             provider: provider,
             availabilityKey: availKey,
@@ -1010,8 +1111,10 @@ class _WorkSourceDetailPageState extends State<WorkSourceDetailPage> {
             arrivalOrder: _arrivalCounter++,
             isPreferred: false,
           );
-          unawaited(_resolveProviderDisplayName(availKey));
-          changed = true;
+          if (_upsertCandidate(incoming)) {
+            unawaited(_resolveProviderDisplayName(availKey));
+            changed = true;
+          }
         }
       }
 

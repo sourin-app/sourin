@@ -798,7 +798,7 @@ async fn file_gateway_cache_waits_for_slow_range_headers_and_streams_body() {
     let url = format!("http://{}/movie.mkv", listener.local_addr().unwrap());
     let upstream = Router::new().route("/movie.mkv", get(|headers: HeaderMap| async move {
         assert_eq!(headers[header::RANGE], "bytes=0-3");
-        tokio::time::sleep(std::time::Duration::from_millis(3_500)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(6_500)).await;
         let (tx, rx) = tokio::sync::mpsc::channel(2);
         tx.send(Ok(bytes::Bytes::from_static(b"mk"))).await.unwrap();
         tokio::spawn(async move {
@@ -840,7 +840,7 @@ async fn file_gateway_cache_waits_for_slow_range_headers_and_streams_body() {
         addresses.push(registration["url"].as_str().unwrap().to_string());
     }
     let client = reqwest::Client::builder().no_proxy()
-        .timeout(std::time::Duration::from_secs(8)).build().unwrap();
+        .timeout(std::time::Duration::from_secs(12)).build().unwrap();
     let fetch = |url: &str| client.get(url).header(header::RANGE, "bytes=0-3").send();
     let (discovered, webdav, alist, ordinary) = tokio::join!(
         fetch(&addresses[0]), fetch(&addresses[1]), fetch(&addresses[2]), fetch(&addresses[3]),

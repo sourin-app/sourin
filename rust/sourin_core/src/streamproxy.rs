@@ -514,9 +514,10 @@ pub struct StreamProxy {
 /// ⚠️ 别再引入"整请求超时"常量：下一个人会以为有第三层，并把长流切断。
 /// ```
 const UPSTREAM_CONNECT_SECS: u64 = 3;
-/// 等**响应头**的上限（拿到头就立刻交给播放器；超时按"连接类失败"走回退）
-const UPSTREAM_HEADER_SECS: u64 = 3;
-/// 封面转发独立的响应头超时，避免慢图床和首次 TLS 握手被媒体 3s 窗口误杀
+/// 等**响应头**的上限（拿到头就立刻交给播放器；超时按"连接类失败"走回退；
+/// 放宽至 6s，避免慢速 4K 源首包响应头刚点开就触发 502 timeout）
+const UPSTREAM_HEADER_SECS: u64 = 6;
+/// 封面转发独立的响应头超时，避免慢图床和首次 TLS 握手被媒体 6s 窗口误杀
 const COVER_HEADER_SECS: u64 = 10;
 // AList keeps its existing budget. WebDAV registrations give the player a matching
 // longer budget; both deadlines cover headers only, never the long response body.

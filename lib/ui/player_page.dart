@@ -127,6 +127,7 @@ import '../core/danmaku.dart';
 import '../core/danmaku_cache.dart';
 import '../core/danmaku_binding_controls.dart';
 import '../core/device.dart';
+import '../core/system_av.dart';
 import '../core/live_quality.dart';
 import '../core/native_media_transport.dart';
 import '../core/playback_disk_cache.dart';
@@ -1831,6 +1832,9 @@ class _PlayerPageState extends State<PlayerPage>
     _attemptAbort?.complete(const PlaybackAttemptCancelled());
     _attemptAbort = null;
     _syncAttemptWatchdog();
+    if (_shouldAutoFallbackFromCache()) {
+      _scheduleAutoFallbackFromCache();
+    }
   }
 
   Future<void> _retryCurrentAttempt() async {
@@ -8401,6 +8405,39 @@ class _PlayerPageState extends State<PlayerPage>
         row.nativeId == contentId && row.episodeId == episodeId).singleOrNull ?? latest;
   }
 
+  int? _cacheAutoFallbackSessionGen;
+  bool _forceBypassCacheNextLoad = false;
+
+  bool _shouldAutoFallbackFromCache() {
+    if (!mounted || _playClosed || _exiting || _isLive || widget.localPath != null) {
+      return false;
+    }
+    final current = _current;
+    if (current == null || _cacheOnlyCandidates[current] == null) {
+      return false;
+    }
+    if (_cacheAutoFallbackSessionGen == _playSessionGen) {
+      return false;
+    }
+    return true;
+  }
+
+  void _scheduleAutoFallbackFromCache() {
+    final sessionGen = _playSessionGen;
+    _cacheAutoFallbackSessionGen = sessionGen;
+    _forceBypassCacheNextLoad = true;
+    AppLog.write(
+      'PLAY',
+      'cache_only 候选起播失败或提前 EOF，自动静默回退网络解析（bypass=true）',
+    );
+    Future.microtask(() {
+      if (!mounted || _playClosed || _exiting || _playSessionGen != sessionGen) {
+        return;
+      }
+      unawaited(_retryCurrentAttempt());
+    });
+  }
+
   Future<StreamCandidate?> _reopenCurrentEpisode(
     PlayRequest request,
     int attemptToken, {
@@ -8459,10 +8496,13 @@ class _PlayerPageState extends State<PlayerPage>
     final rejectedResume = _attempt.unconfirmedResumePosition ??
         (_resumeFailureAttempt == _attempt.token ? _pendingSeek : null);
     if (rejectedResume != null) _pendingSeek = rejectedResume;
+    final forceBypass = _forceBypassCacheNextLoad;
+    _forceBypassCacheNextLoad = false;
     final networkRetry =
-        (_error != null || _earlyEndAttempt == _attempt.token) &&
-        _current != null &&
-        _cacheOnlyCandidates[_current!] != null;
+        forceBypass ||
+        ((_error != null || _earlyEndAttempt == _attempt.token) &&
+            _current != null &&
+            _cacheOnlyCandidates[_current!] != null);
     // Cancel the previous resume waiter before resolving a replacement stream.
     ++_seekToken;
     final generation = _beginPlayResolve();
@@ -17068,10 +17108,13 @@ class _PlayerPageState extends State<PlayerPage>
 
   Future<void> _reload() async {
     if (!mounted || _playClosed) return;
+    final forceBypass = _forceBypassCacheNextLoad;
+    _forceBypassCacheNextLoad = false;
     final networkRetry =
-        (_error != null || _earlyEndAttempt == _attempt.token) &&
-        _current != null &&
-        _cacheOnlyCandidates[_current!] != null;
+        forceBypass ||
+        ((_error != null || _earlyEndAttempt == _attempt.token) &&
+            _current != null &&
+            _cacheOnlyCandidates[_current!] != null);
     final generation = _beginPlayResolve();
     _markAttemptTarget(
       provider: _provider,
@@ -17914,7 +17957,55 @@ class _PlayerPageState extends State<PlayerPage>
   bool get _touchDoubleTapSeekEnabled =>
       PlayerGestures.doubleTapEnabledFor(isTouch: _isTouchGestureTarget);
 
+  bool _controlsLocked = false;
+  bool _unlockButtonVisible = false;
+  Timer? _unlockHideTimer;
+
+  void _armUnlockHideTimer() {
+    _unlockHideTimer?.cancel();
+    _unlockHideTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted || !_controlsLocked || !_unlockButtonVisible) return;
+      setState(() => _unlockButtonVisible = false);
+    });
+  }
+
+  void _lockControls() {
+    if (!mounted || _controlsLocked) return;
+    _popover.close();
+    _hideTimer?.cancel();
+    _collapseControlsForSheet();
+    setState(() {
+      _controlsLocked = true;
+      _unlockButtonVisible = true;
+    });
+    _armUnlockHideTimer();
+  }
+
+  void _unlockControls() {
+    if (!mounted || !_controlsLocked) return;
+    _unlockHideTimer?.cancel();
+    _unlockHideTimer = null;
+    setState(() {
+      _controlsLocked = false;
+      _unlockButtonVisible = false;
+    });
+    _showControls();
+  }
+
+  void _onLockedSurfaceTap() {
+    if (!mounted) return;
+    final next = !_unlockButtonVisible;
+    setState(() => _unlockButtonVisible = next);
+    if (next) {
+      _armUnlockHideTimer();
+    } else {
+      _unlockHideTimer?.cancel();
+      _unlockHideTimer = null;
+    }
+  }
+
   bool get _doubleTapEnabled =>
+      !_controlsLocked &&
       !_anySheetOpen &&
       !_sheetGuardHold &&
       (_touchDoubleTapSeekEnabled || _touchDoubleTapPauseEnabled);
@@ -17949,7 +18040,7 @@ class _PlayerPageState extends State<PlayerPage>
     );
     if (!_isTouchGestureTarget) return video;
     return TouchVideoGestures(
-      enabled: !_anySheetOpen && !_sheetGuardHold,
+      enabled: !_controlsLocked && !_anySheetOpen && !_sheetGuardHold,
       canSeek: !_isLive && _duration > Duration.zero,
       volume: _muted ? 0 : _volume,
       zoom: _videoZoomPct,
@@ -19241,7 +19332,7 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   void _showControls() {
-    if (!mounted) return;
+    if (!mounted || _controlsLocked) return;
     /*
      * ★★★ task-72【④】值没变就**不要** setState
      *
@@ -21660,6 +21751,9 @@ class _PlayerPageState extends State<PlayerPage>
 
   @override
   void dispose() {
+    _unlockHideTimer?.cancel();
+    _unlockHideTimer = null;
+    unawaited(SystemAv.resetBrightness());
     ProxyCache.revision.removeListener(_onLiveStreamProxyChanged);
     UiPrefs.removeDanmakuConnectionListener(_onDanmakuConnectionChanged);
     _clearInitialCachedIdentity();
@@ -23382,6 +23476,7 @@ class _PlayerPageState extends State<PlayerPage>
                         trackGroups: _trackPopoverGroups(),
                         onPickTrack: _pickTrackFromPopover,
                         moreGroups: _moreMenuGroups(context),
+                        onLockControls: widget.isTouchOnly ? _lockControls : null,
                         onBuilt: (b) => _bottomBarWidget = b,
                         /*
                          * ★★★ 2026-10-18（第 66 轮 Owner 第 1 条）：
@@ -23416,6 +23511,44 @@ class _PlayerPageState extends State<PlayerPage>
                             : null,
                       ),
                     ),
+                    if (_controlsLocked)
+                      Positioned.fill(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: _onLockedSurfaceTap,
+                        ),
+                      ),
+                    if (_controlsLocked && _unlockButtonVisible)
+                      Positioned(
+                        left: 16,
+                        top: 0,
+                        bottom: 0,
+                        child: SafeArea(
+                          child: Center(
+                            child: Tooltip(
+                              message: '解锁',
+                              child: Material(
+                                color: Colors.black.withValues(alpha: 0.55),
+                                shape: const CircleBorder(),
+                                clipBehavior: Clip.antiAlias,
+                                child: InkWell(
+                                  key: const ValueKey('player_unlock_controls_button'),
+                                  onTap: _unlockControls,
+                                  child: const SizedBox(
+                                    width: 44,
+                                    height: 44,
+                                    child: Icon(
+                                      Icons.lock_open,
+                                      color: Colors.white,
+                                      size: 22,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     /*
                      * ★★★ 缺陷②（2026-10-25）：三条横幅**必须排在 `_BottomBar` 之后**
                      *
@@ -24406,6 +24539,7 @@ class _TouchVideoGesturesState extends State<TouchVideoGestures> {
   Offset _origin = Offset.zero;
   final _activePointers = <int>{};
   bool _cancelled = false;
+  static const Duration _systemAvThrottle = Duration(milliseconds: 32);
   double _brightness = 100;
   double _startBrightness = 100;
   double _startVolume = 0;
@@ -24413,6 +24547,11 @@ class _TouchVideoGesturesState extends State<TouchVideoGestures> {
   int? _preview;
   Timer? _longPressTimer;
   bool _longPressStarted = false;
+  bool _systemVolumeAvailable = false;
+  int _pointerSession = 0;
+  Timer? _avThrottleTimer;
+  double? _pendingBrightness;
+  double? _pendingVolume;
 
   @override
   void didUpdateWidget(TouchVideoGestures oldWidget) {
@@ -24438,7 +24577,29 @@ class _TouchVideoGesturesState extends State<TouchVideoGestures> {
   @override
   void dispose() {
     _longPressTimer?.cancel();
+    _avThrottleTimer?.cancel();
     super.dispose();
+  }
+
+  void _scheduleSystemAv({double? brightness, double? volume}) {
+    if (brightness != null) _pendingBrightness = brightness;
+    if (volume != null) _pendingVolume = volume;
+    if (_avThrottleTimer?.isActive ?? false) return;
+    _flushSystemAv();
+    _avThrottleTimer = Timer(_systemAvThrottle, _flushSystemAv);
+  }
+
+  void _flushSystemAv() {
+    final b = _pendingBrightness;
+    final v = _pendingVolume;
+    _pendingBrightness = null;
+    _pendingVolume = null;
+    if (b != null) unawaited(SystemAv.setBrightness(b));
+    if (v != null) {
+      unawaited(SystemAv.setVolume(v).then((ok) {
+        if (mounted && ok) _systemVolumeAvailable = true;
+      }));
+    }
   }
 
   void _update(ScaleUpdateDetails event) {
@@ -24466,7 +24627,13 @@ class _TouchVideoGesturesState extends State<TouchVideoGestures> {
       _preview = next;
       if (_mode == _VideoDrag.brightness) _brightness = next.toDouble();
     });
-    if (_mode == _VideoDrag.zoom) widget.onZoom(next.toDouble(), save: false);
+    if (_mode == _VideoDrag.brightness) {
+      _scheduleSystemAv(brightness: next / 100.0);
+    } else if (_mode == _VideoDrag.volume) {
+      _scheduleSystemAv(volume: next / 100.0);
+    } else if (_mode == _VideoDrag.zoom) {
+      widget.onZoom(next.toDouble(), save: false);
+    }
   }
 
   void _end(ScaleEndDetails event) {
@@ -24482,8 +24649,16 @@ class _TouchVideoGesturesState extends State<TouchVideoGestures> {
     } else if (event.pointerCount == 0) {
       if (mode == _VideoDrag.seek && widget.canSeek && value != 0) {
         widget.onSeek(value);
-      } else if (mode == _VideoDrag.volume && value != _startVolume.round()) {
-        widget.onVolume(value.toDouble());
+      } else if (mode == _VideoDrag.brightness) {
+        _pendingBrightness = value / 100.0;
+        _flushSystemAv();
+      } else if (mode == _VideoDrag.volume) {
+        if (_systemVolumeAvailable) {
+          _pendingVolume = value / 100.0;
+          _flushSystemAv();
+        } else if (value != _startVolume.round()) {
+          widget.onVolume(value.toDouble());
+        }
       }
     }
   }
@@ -24511,6 +24686,20 @@ class _TouchVideoGesturesState extends State<TouchVideoGestures> {
         _startVolume = widget.volume;
         _startBrightness = _brightness;
         _longPressStarted = false;
+        final session = ++_pointerSession;
+        if (widget.enabled) {
+          unawaited(SystemAv.getBrightness().then((b) {
+            if (!mounted || session != _pointerSession || b == null) return;
+            final pct = (b * 100).clamp(0.0, 100.0);
+            _brightness = pct;
+            if (_mode == null) _startBrightness = pct;
+          }));
+          unawaited(SystemAv.getVolume().then((v) {
+            if (!mounted || session != _pointerSession || v == null) return;
+            _systemVolumeAvailable = true;
+            if (_mode == null) _startVolume = (v * 100).clamp(0.0, 100.0);
+          }));
+        }
         if (widget.enabled && widget.longPressEnabled) {
           final position = event.localPosition;
           _longPressTimer = Timer(kLongPressTimeout, () {
@@ -24565,8 +24754,6 @@ class _TouchVideoGesturesState extends State<TouchVideoGestures> {
           fit: StackFit.expand,
           children: [
             widget.child,
-            if (_brightness < 100)
-              ColoredBox(color: Colors.black.withValues(alpha: 1 - _brightness / 100)),
             if (value != null)
               Center(
                 child: _TipBubble(text: switch (_mode!) {
@@ -29918,6 +30105,7 @@ class _BottomBar extends StatelessWidget {
     this.videoZoom = 100,
     this.onVideoZoom,
     this.onZoomToggle,
+    this.onLockControls,
     /*
      * ★★★ task-32 ②：投屏（**全部带默认值**，与上面 task-22 那一组同理）
      *
@@ -30081,6 +30269,7 @@ class _BottomBar extends StatelessWidget {
 
   /// 开 / 收那条滑动条（短按或长按缩放按钮）
   final VoidCallback? onZoomToggle;
+  final VoidCallback? onLockControls;
 
   /// 投屏按钮被按下（宿主自己的 `_openCast`；为 null ⇒ **不画**投屏按钮）
   final VoidCallback? onCast;
@@ -30189,6 +30378,7 @@ class _BottomBar extends StatelessWidget {
       videoZoom: videoZoom,
       onVideoZoom: onVideoZoom,
       onZoomToggle: onZoomToggle,
+      onLockControls: onLockControls,
       fade: fade,
       bufferedListenable: bufferedListenable,
       bufferBarKey: bufferBarKey,

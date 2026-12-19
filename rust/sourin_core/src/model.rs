@@ -804,6 +804,9 @@ pub struct LiveChannel {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logo: Option<String>,
+    /// 直播间 16:9 封面/预览图（若源仅提供台标则为 None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     /// 当前节目名（若已知）

@@ -45,6 +45,9 @@ class _LiveReadFixture {
           },
       ];
     }
+    if (command == 'source_catalog_get') {
+      return <String, dynamic>{'origins': const <dynamic>[]};
+    }
     if (command == 'get_live_stream') {
       streams.add((
         provider: args!['provider'] as String,
@@ -61,7 +64,7 @@ class _LiveReadFixture {
 
 Finder _list() => find.descendant(
   of: find.byType(LiveChannelList),
-  matching: find.byType(ListView),
+  matching: find.byType(GridView),
 );
 
 Finder _tile(String provider, String id) =>

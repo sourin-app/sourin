@@ -233,10 +233,13 @@ void main() {
       reason: '文字不在高亮容器内部 ⇒ 高亮是另起一层盖在内容上（会遮字）',
     );
     expect(
-      find.descendant(of: hlFinder, matching: find.byType(Stack)),
+      find.ancestor(
+        of: find.text('频道二'),
+        matching: find.descendant(of: hlFinder, matching: find.byType(Stack)),
+      ),
       findsNothing,
-      reason: '★ 高亮容器里出现了 Stack ⇒ "高亮"变成了叠在内容上的层；'
-          '正确形态是 MiuixCard 的装饰背景（背景先画、内容后画）',
+      reason: '★ 频道名文字被包裹在高亮容器内的 Stack 里 ⇒ "高亮"变成了叠在内容上的层；'
+          '正确形态是 MiuixCard 的装饰背景（封面区角标 Stack 与下方文字区分离）',
     );
   });
 
@@ -401,7 +404,7 @@ void main() {
 
     await t.pumpWidget(build('n0'));
     await t.pumpAndSettle();
-    expect(find.byType(ListView), findsOneWidget);
+    expect(find.byType(GridView), findsOneWidget);
     expect(_highlightedRows(t), {'n0'});
 
     // 鼠标滚轮往下滚（计划要求的"滚动后"）
@@ -431,7 +434,7 @@ void main() {
     await t.pumpAndSettle();
 
     expect(n0, findsOneWidget, reason: '滚回顶部后 n0 必须重新挂载');
-    final listRect = t.getRect(find.byType(ListView));
+    final listRect = t.getRect(find.byType(GridView));
     final n0Rect = t.getRect(n0);
     expect(n0Rect.top, greaterThanOrEqualTo(listRect.top - 1),
         reason: '★ 滚回顶部后选中行 $n0Rect 不在列表可视区 $listRect 内');

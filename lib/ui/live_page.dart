@@ -5550,6 +5550,8 @@ class LiveChannelListState extends State<LiveChannelList> {
   bool _requestRevealFocus = false;
   Set<FocusNode> _revealFocusOwners = const {};
   int? _drivenReveal;
+  int _gridCrossAxisCount = 1;
+  double _gridRowStride = 0;
 
   void _attachRow(_ChannelTileState row) {
     _mountedRows[row.identity] = row;
@@ -5736,23 +5738,29 @@ class LiveChannelListState extends State<LiveChannelList> {
 
           // Inspect only the mounted window, excluding offscreen focus keepalive
           // geometry. No all-channel widget/key walk occurs during these frames.
-          ({int index, RenderBox box, double offset})? first, last;
-          for (final entry in _mountedRows.entries) {
-            final row = _rowGeometry(entry.key, entry.value);
-            if (row == null) continue;
-            if (first == null || row.index < first.index) first = row;
-            if (last == null || row.index > last.index) last = row;
+          final double estimate;
+          if (index == 0) {
+            estimate = position.minScrollExtent;
+          } else if (index == _shownKeys.length - 1) {
+            estimate = position.maxScrollExtent;
+          } else if (_gridRowStride > 0 && _gridCrossAxisCount > 0) {
+            final targetRow = index ~/ _gridCrossAxisCount;
+            estimate = Sp.x3 + targetRow * _gridRowStride;
+          } else {
+            ({int index, RenderBox box, double offset})? first, last;
+            for (final entry in _mountedRows.entries) {
+              final row = _rowGeometry(entry.key, entry.value);
+              if (row == null) continue;
+              if (first == null || row.index < first.index) first = row;
+              if (last == null || row.index > last.index) last = row;
+            }
+            if (first == null || last == null) return;
+            final spacing = last.index > first.index
+                ? (last.offset - first.offset) / (last.index - first.index)
+                : first.box.size.height;
+            if (!spacing.isFinite || spacing <= 0) return;
+            estimate = first.offset + (index - first.index) * spacing;
           }
-          if (first == null || last == null) return;
-          final spacing = last.index > first.index
-              ? (last.offset - first.offset) / (last.index - first.index)
-              : first.box.size.height;
-          if (!spacing.isFinite || spacing <= 0) return;
-          final estimate = index == 0
-              ? position.minScrollExtent
-              : index == _shownKeys.length - 1
-              ? position.maxScrollExtent
-              : first.offset + (index - first.index) * spacing;
           final offset = estimate.clamp(
             position.minScrollExtent,
             position.maxScrollExtent,
@@ -6281,21 +6289,75 @@ class LiveChannelListState extends State<LiveChannelList> {
            */
           const SizedBox(key: ValueKey('live-filterbar-gap'), height: Sp.x3),
 
-          // ── 频道（★ task-42：平铺；task-1013：按当前筛选过滤）──
+          // ── 频道（★ task-42：平铺；task-1013：按当前筛选过滤；2026-12-19：自适应 16:9 封面栅格）──
           Expanded(
             child: NotificationListener<ScrollNotification>(
               onNotification: _observeChannelScroll,
-              child: ListView.builder(
-                controller: _channelScroll,
-                clipBehavior: Clip.antiAlias,
-                padding: const EdgeInsets.all(Sp.x3),
-                itemCount: shown.isEmpty ? 1 : shown.length,
-                findChildIndexCallback: (key) =>
-                    key is ValueKey<String> ? _shownIndexes[key.value] : null,
-                itemBuilder: (context, index) {
-                  if (shown.isNotEmpty) {
-                    final entry = shown[index];
-                    return _ChannelTile(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  if (shown.isEmpty) {
+                    return ListView(
+                      controller: _channelScroll,
+                      clipBehavior: Clip.antiAlias,
+                      padding: const EdgeInsets.all(Sp.x3),
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.all(Sp.x5),
+                          child: Text(
+                            widget.searchQuery.trim().isNotEmpty
+                                ? '没有频道名匹配「${widget.searchQuery.trim()}」。\n'
+                                      '换个关键词试试，或清空搜索框看全部频道。'
+                                : groupIsEmpty
+                                ? '「$_sourceGroupFilter」这个分组里还没有频道。\n'
+                                      '点筛选条右侧的管理按钮，把常看的频道挑进来。'
+                                : filtering
+                                ? '这个筛选下没有频道。\n'
+                                      '换一个源或分类，或点「全部源」「全部分类」看全部。'
+                                : '这些直播源的频道都没有可播放的画面'
+                                      '（视频线路受内容方保护）。',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: FontSizes.cap,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  }
+                  final availWidth =
+                      (constraints.maxWidth - Sp.x3 * 2).clamp(120.0, 4000.0);
+                  final crossAxisCount = availWidth >= 960
+                      ? 4
+                      : availWidth >= 680
+                      ? 3
+                      : availWidth >= 260
+                      ? 2
+                      : 1;
+                  const spacing = Sp.x2;
+                  final tileWidth =
+                      (availWidth - spacing * (crossAxisCount - 1)) /
+                      crossAxisCount;
+                  final coverHeight = tileWidth * 9 / 16;
+                  final mainAxisExtent = coverHeight + 76;
+                  _gridCrossAxisCount = crossAxisCount;
+                  _gridRowStride = mainAxisExtent + spacing;
+                  return GridView.builder(
+                    controller: _channelScroll,
+                    clipBehavior: Clip.antiAlias,
+                    padding: const EdgeInsets.all(Sp.x3),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: crossAxisCount,
+                      crossAxisSpacing: spacing,
+                      mainAxisSpacing: spacing,
+                      mainAxisExtent: mainAxisExtent,
+                    ),
+                    itemCount: shown.length,
+                    findChildIndexCallback: (key) =>
+                        key is ValueKey<String> ? _shownIndexes[key.value] : null,
+                    itemBuilder: (context, index) {
+                      final entry = shown[index];
+                      return _ChannelTile(
                       key: ValueKey(
                         liveChannelRowKey(entry.provider, entry.channel.id),
                       ),
@@ -6333,47 +6395,7 @@ class LiveChannelListState extends State<LiveChannelList> {
                           ? widget.onPickEntry!(entry)
                           : widget.onPickChannel(entry.channel),
                     );
-                  }
-                  /*
-                   * ★ 全被剔除时的空态 —— 不能只留一片空白
-                   *
-                   * 否则用户看到"列表是空的"，第一反应是"源坏了"。
-                   */
-                  return Padding(
-                    padding: const EdgeInsets.all(Sp.x5),
-                    child: Text(
-                      // ★★ task-1013：空态文案**分两种**（用户要求"明确的空态"）
-                      //    · 有筛选生效 ⇒ 说清"是这个筛选下没有"，**并告诉怎么退出**
-                      //      （否则用户以为整个功能坏了 / 以为源没了）
-                      //    · 没筛选（源本身没频道）⇒ 原来那句（视频线受保护）
-                      //
-                      // ★★★ 第 65 轮批次 D：搜索是**第三种**空态。
-                      //   它比筛选更"急"—— 用户刚打的字，必须告诉他
-                      //   "是这个词没搜到"而不是"这个筛选下没有频道"
-                      //   （后者会让他以为要去改筛选，其实改筛选也没用）。
-                      widget.searchQuery.trim().isNotEmpty
-                          ? '没有频道名匹配「${widget.searchQuery.trim()}」。\n'
-                                '换个关键词试试，或清空搜索框看全部频道。'
-                          : groupIsEmpty
-                          /*
-                               * ★★★ 2026-10-18：分组存在但没成员 —— 说清
-                               *   "是你这个组还是空的"，并直接给出**怎么加**。
-                               *   改前这种情况会被兜底成"显示全部"，用户根本
-                               *   不知道自己的分组是空的（Owner 的投诉正是这个）。
-                               */
-                          ? '「$_sourceGroupFilter」这个分组里还没有频道。\n'
-                                '点筛选条右侧的管理按钮，把常看的频道挑进来。'
-                          : filtering
-                          ? '这个筛选下没有频道。\n'
-                                '换一个源或分类，或点「全部源」「全部分类」看全部。'
-                          : '这些直播源的频道都没有可播放的画面'
-                                '（视频线路受内容方保护）。',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: FontSizes.cap,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
+                  },
                   );
                 },
               ),
@@ -7466,16 +7488,64 @@ class _ChannelTileState extends State<_ChannelTile> {
     final showPlatformGroup = platformGroup.isNotEmpty &&
         platformGroup != displaySource &&
         platformGroup != rawTag;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
-      child: Semantics(
-        selected: active,
-        child: miuix.MiuixPressable(
-          key: liveChannelTileKey(widget.provider, channel.id),
-          onPressed: widget.onTap,
-          focusNode: _node,
-          borderRadius: Radii.rMd,
-          semanticLabel: channel.name,
+    final coverUrl = channel.cover?.trim() ?? '';
+    final logoUrl = channel.logo?.trim() ?? '';
+    final nowPlaying = channel.nowPlaying?.trim() ?? '';
+    final hasCover = coverUrl.isNotEmpty;
+    final hasLogo = logoUrl.isNotEmpty;
+    final subtitleText = nowPlaying.isNotEmpty
+        ? nowPlaying
+        : (displaySource != null && displaySource.isNotEmpty
+              ? displaySource
+              : '');
+
+    Widget buildFallbackMedia() {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              palette.surfaceContainerHigh,
+              palette.primary.withValues(alpha: 0.08),
+            ],
+          ),
+        ),
+        child: Center(
+          child: SizedBox.square(
+            dimension: 48,
+            child: hasLogo
+                ? coverImage(
+                    context,
+                    url: logoUrl,
+                    layoutWidth: 48,
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, __, ___) => _logoText(colors),
+                  )
+                : _logoText(colors),
+          ),
+        ),
+      );
+    }
+
+    return Semantics(
+      selected: active,
+      child: miuix.MiuixPressable(
+        key: liveChannelTileKey(widget.provider, channel.id),
+        onPressed: widget.onTap,
+        focusNode: _node,
+        borderRadius: Radii.rMd,
+        semanticLabel: channel.name,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: Radii.rMd,
+            border: Border.all(
+              color: active
+                  ? palette.primary
+                  : palette.outline.withValues(alpha: 0.14),
+              width: active ? 1.5 : 1,
+            ),
+          ),
           child: miuix.MiuixCard(
             key: liveChannelHighlightKey(widget.provider, channel.id),
             cornerRadius: Radii.md,
@@ -7485,151 +7555,192 @@ class _ChannelTileState extends State<_ChannelTile> {
                   : palette.surfaceContainer,
               contentColor: active ? palette.primary : palette.onSurface,
             ),
-            insideMargin: const EdgeInsets.symmetric(
-              horizontal: Sp.x3,
-              vertical: 7,
-            ),
-            child: Row(
+            insideMargin: EdgeInsets.zero,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SizedBox.square(
-                  dimension: 28,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(7),
-                    child: channel.logo != null && channel.logo!.isNotEmpty
-                        ? coverImage(
-                            context,
-                            url: channel.logo!,
-                            layoutWidth: 28,
-                            fit: BoxFit.contain,
-                            errorBuilder: (_, __, ___) => _logoText(colors),
-                          )
-                        : _logoText(colors),
+                ClipRRect(
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(Radii.md - 1),
                   ),
-                ),
-                const SizedBox(width: Sp.x3),
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        channel.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: FontSizes.sm,
-                          fontWeight:
-                              active ? FontWeight.w600 : FontWeight.w400,
-                          color: active ? palette.primary : palette.onSurface,
-                        ),
-                      ),
-                      if (showPlatformGroup)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            platformGroup,
-                            key: ValueKey(
-                              'live-channel-platform-${widget.provider}-${channel.id}',
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: palette.onSurfaceVariantSummary,
+                  child: AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (hasCover)
+                          coverImage(
+                            context,
+                            url: coverUrl,
+                            layoutWidth: 240,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => buildFallbackMedia(),
+                          )
+                        else
+                          buildFallbackMedia(),
+                        if (showPlatformGroup)
+                          Positioned(
+                            left: 6,
+                            top: 6,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.58),
+                                borderRadius: Radii.rSm,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 96,
+                                  ),
+                                  child: Text(
+                                    platformGroup,
+                                    key: ValueKey(
+                                      'live-channel-platform-${widget.provider}-${channel.id}',
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 10,
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
+                        Positioned(
+                          right: 6,
+                          top: 6,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (_healthLabel.isNotEmpty)
+                                ui.Tooltip(
+                                  message: _healthLabel,
+                                  child: miuix.MiuixBadge(
+                                    key: ValueKey(
+                                      'live-health-${channel.id}',
+                                    ),
+                                    containerColor: _healthColor(colors)
+                                        .withValues(alpha: 0.88),
+                                    contentColor: Colors.white,
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 68,
+                                      ),
+                                      child: Text(
+                                        _healthLabel,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 10,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              if (widget.onTogglePin != null) ...[
+                                if (_healthLabel.isNotEmpty)
+                                  const SizedBox(width: 4),
+                                ui.Tooltip(
+                                  message: widget.pinned ? '取消置顶' : '置顶直播间',
+                                  child: miuix.MiuixPressable(
+                                    key: liveChannelPinKey(
+                                      widget.provider,
+                                      channel.id,
+                                    ),
+                                    onPressed: widget.onTogglePin,
+                                    borderRadius: Radii.rSm,
+                                    semanticLabel: widget.pinned
+                                        ? '取消置顶'
+                                        : '置顶直播间',
+                                    child: SizedBox(
+                                      width: 22,
+                                      height: 22,
+                                      child: DecoratedBox(
+                                        decoration: BoxDecoration(
+                                          color: widget.pinned
+                                              ? palette.primary.withValues(
+                                                  alpha: 0.9,
+                                                )
+                                              : Colors.black.withValues(
+                                                  alpha: 0.45,
+                                                ),
+                                          borderRadius: Radii.rSm,
+                                        ),
+                                        child: Center(
+                                          child: Icon(
+                                            widget.pinned
+                                                ? _kLivePinIcon
+                                                : _kLivePinOutlinedIcon,
+                                            size: 13,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(left: Sp.x1),
-                  child: SourceOriginBadge.forProvider(
-                    widget.provider,
-                    compact: true,
-                    maxWidth: 72,
-                  ),
-                ),
-                if (displaySource != null && displaySource.isNotEmpty) ...[
-                  const SizedBox(width: Sp.x2),
-                  miuix.MiuixBadge(
-                    containerColor: palette.surfaceContainerHigh,
-                    contentColor: palette.onSurfaceVariantSummary,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 64),
-                      child: Text(
-                        displaySource,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: palette.onSurfaceVariantSummary,
-                        ),
-                      ),
+                      ],
                     ),
                   ),
-                ],
-                if (_healthLabel.isNotEmpty) ...[
-                  const SizedBox(width: Sp.x2),
-                  ui.Tooltip(
-                    message: _healthLabel,
-                    child: miuix.MiuixBadge(
-                      key: ValueKey('live-health-${channel.id}'),
-                      containerColor: _healthColor(colors)
-                          .withValues(alpha: 0.1),
-                      contentColor: _healthColor(colors),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 72),
-                        child: Text(
-                          _healthLabel,
-                          maxLines: 1,
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          channel.name,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 11,
-                            color: _healthColor(colors),
+                            fontSize: FontSizes.sm,
+                            height: 1.25,
+                            fontWeight:
+                                active ? FontWeight.w600 : FontWeight.w500,
+                            color: active ? palette.primary : palette.onSurface,
                           ),
                         ),
-                      ),
-                    ),
-                  ),
-                ],
-                if (widget.onTogglePin != null) ...[
-                  const SizedBox(width: Sp.x1),
-                  ui.Tooltip(
-                    message: widget.pinned ? '取消置顶' : '置顶直播间',
-                    child: miuix.MiuixPressable(
-                      key: liveChannelPinKey(widget.provider, channel.id),
-                      onPressed: widget.onTogglePin,
-                      borderRadius: Radii.rSm,
-                      semanticLabel: widget.pinned ? '取消置顶' : '置顶直播间',
-                      child: SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: widget.pinned
-                                ? palette.primary.withValues(alpha: 0.14)
-                                : Colors.transparent,
-                            borderRadius: Radii.rSm,
-                          ),
-                          child: Center(
-                            child: Icon(
-                              widget.pinned
-                                  ? _kLivePinIcon
-                                  : _kLivePinOutlinedIcon,
-                              size: 14,
-                              color: widget.pinned
-                                  ? palette.primary
-                                  : palette.onSurfaceVariantSummary.withValues(
-                                      alpha: 0.65,
-                                    ),
+                        Row(
+                          children: [
+                            SourceOriginBadge.forProvider(
+                              widget.provider,
+                              compact: true,
+                              maxWidth: 60,
                             ),
-                          ),
+                            if (subtitleText.isNotEmpty) ...[
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  subtitleText,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: palette.onSurfaceVariantSummary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
-                      ),
+                      ],
                     ),
                   ),
-                ],
+                ),
               ],
             ),
           ),

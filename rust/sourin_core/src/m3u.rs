@@ -269,6 +269,7 @@ fn make_channel(
         id: format!("{source_key}::{index}::{}", short_hash(url)),
         name: name.to_string(),
         logo: attrs.logo.clone().filter(|s| !s.is_empty()),
+        cover: None,
         group: attrs.group.clone().filter(|s| !s.is_empty()),
         now_playing: None,
     }

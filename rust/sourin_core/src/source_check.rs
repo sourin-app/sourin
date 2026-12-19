@@ -437,6 +437,7 @@ mod tests {
                     id: "ch1".into(),
                     name: "Live 1".into(),
                     logo: None,
+                    cover: None,
                     group: None,
                     now_playing: None,
                 }]),

@@ -830,7 +830,7 @@ impl MediaProvider for CspProvider {
         for item in home.items {
             if seen.insert(item.id.clone()) {
                 channels.push(LiveChannel {
-                    id: item.id, name: item.title, logo: item.cover,
+                    id: item.id, name: item.title, logo: item.cover.clone(), cover: item.cover,
                     group: Some("推荐".into()), now_playing: item.subtitle,
                 });
             }
@@ -841,7 +841,7 @@ impl MediaProvider for CspProvider {
                 Ok(page) => for item in page.items {
                     if seen.insert(item.id.clone()) {
                         channels.push(LiveChannel {
-                            id: item.id, name: item.title, logo: item.cover,
+                            id: item.id, name: item.title, logo: item.cover.clone(), cover: item.cover,
                             group: Some(category.name.clone()), now_playing: item.subtitle,
                         });
                     }

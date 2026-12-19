@@ -1690,6 +1690,7 @@ class LiveChannel {
     required this.id,
     required this.name,
     this.logo,
+    this.cover,
     this.group,
     this.nowPlaying,
   });
@@ -1697,6 +1698,9 @@ class LiveChannel {
   final String id;
   final String name;
   final String? logo;
+
+  /// 直播间封面/预览图（16:9 卡片主视觉；若源仅提供台标则为空）
+  final String? cover;
 
   /// 频道分组（如「某电视台」「卫视」）—— 列表按它分栏
   final String? group;
@@ -1706,10 +1710,18 @@ class LiveChannel {
   /// ⚠️ 这是**源自己报的**，不一定有；真正的节目单要调 `get_epg`。
   final String? nowPlaying;
 
+  static String? _nonEmptyString(Object? value) {
+    final text = value is String ? value.trim() : '';
+    return text.isEmpty ? null : text;
+  }
+
   factory LiveChannel.fromJson(Map<String, dynamic> j) => LiveChannel(
         id: j['id']?.toString() ?? '',
         name: j['name'] as String? ?? '',
-        logo: j['logo'] as String?,
+        logo: _nonEmptyString(j['logo']),
+        cover: _nonEmptyString(j['cover']) ??
+            _nonEmptyString(j['poster']) ??
+            _nonEmptyString(j['snapshot']),
         group: j['group'] as String?,
         nowPlaying: j['now_playing'] as String?,
       );

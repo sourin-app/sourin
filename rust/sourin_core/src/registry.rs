@@ -2576,6 +2576,7 @@ mod tests {
             id: id.to_string(),
             name: format!("Channel {id}"),
             logo: None,
+            cover: None,
             group: Some("Test".into()),
             now_playing: None,
         }

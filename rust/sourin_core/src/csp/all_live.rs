@@ -484,7 +484,11 @@ pub fn parse_platform_a_list(v: &Value) -> Result<Vec<CspItem>, String> {
         out.push(CspItem {
             id: format!("hu\u{79}a@{room}"),
             title,
-            cover: s_of(it, "screenshot"),
+            cover: s_of(it, "screenshot")
+                .or_else(|| s_of(it, "cover"))
+                .or_else(|| s_of(it, "room_src"))
+                .or_else(|| s_of(it, "roomSrc"))
+                .or_else(|| s_of(it, "poster")),
             subtitle: match (s_of(it, "nick"), s_of(it, "totalCount")) {
                 (Some(n), Some(c)) => Some(format!("{n} · {c}")),
                 (Some(n), None) => Some(n),
@@ -512,7 +516,11 @@ pub fn parse_platform_b_list(v: &Value) -> Result<Vec<CspItem>, String> {
         out.push(CspItem {
             id: format!("dou\u{79}u@{rid}"),
             title,
-            cover: s_of(it, "rs16"),
+            cover: s_of(it, "rs16")
+                .or_else(|| s_of(it, "room_src"))
+                .or_else(|| s_of(it, "roomSrc"))
+                .or_else(|| s_of(it, "cover"))
+                .or_else(|| s_of(it, "poster")),
             subtitle: match (s_of(it, "nn"), id_str(it, "ol")) {
                 (Some(n), Some(ol)) => Some(format!("{n} · {ol}")),
                 (Some(n), None) => Some(n),
@@ -539,7 +547,10 @@ pub fn parse_wangyi_list(v: &Value) -> Result<Vec<CspItem>, String> {
         out.push(CspItem {
             id: format!("wangyi@{cid}"),
             title,
-            cover: s_of(it, "cover"),
+            cover: s_of(it, "cover")
+                .or_else(|| s_of(it, "room_src"))
+                .or_else(|| s_of(it, "roomSrc"))
+                .or_else(|| s_of(it, "poster")),
             subtitle: s_of(it, "nickname"),
         });
     }

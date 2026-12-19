@@ -2619,166 +2619,34 @@ class SettingsPageState extends State<SettingsPage> {
              * ⇒ 每一块之前都先给它自己的组标签：组标签的 `top` 间距
              *   会自然把上一组推开，第一组由下面那个 Sp.x8 兜住。
              */
-            if (!Device.isTouchOnly) ...[
-              const SettingsGroupLabel(text: '远程'),
-              _RemoteBlock(
-                running: _remote?.running == true,
-                autoStart: _remoteAutoStart,
-                busy: _remoteBusy,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    /*
-                   * ★ 开机自启放在状态区**之上**
-                   *
-                   * 原版注释：
-                   * > 这是「它会不会自己起来」的开关，
-                   * > 比「现在开着没有」更该先被看到。
-                   */
-                    ui.SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: _remoteAutoStart,
-                      onChanged: _toggleRemoteAutoStart,
-                      title: const Text('开机自动开启'),
-                      subtitle: Text(
-                        '开启后每次启动程序都自动挂上遥控，不用再手动点。'
-                        '关掉遥控会自动取消这个勾选。',
-                        style: TextStyle(
-                          fontSize: FontSizes.cap,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-
-                    if (_remote?.running != true)
-                      /*
-                     * ★ 2026-10-01：按钮与提示在窄屏改为**上下两行**。
-                     *   原来 `Row(按钮 + Spacer文字)` 在 363 dp 内容区里
-                     *   会把「默认端口 8642」挤成两行、或与按钮贴住。
-                     *   宽屏仍是一行（`Wrap` 放得下就不换行 ⇒ 观感不变）。
-                     */
-                      Wrap(
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: Sp.x3,
-                        runSpacing: Sp.x1,
-                        children: [
-                          ui.FilledButton(
-                            onPressed: _remoteBusy ? null : _startRemote,
-                            child: Text(_remoteBusy ? '启动中…' : '开启遥控'),
-                          ),
-                          Text(
-                            '默认端口 8642',
-                            style: TextStyle(
-                              fontSize: FontSizes.cap,
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      )
-                    else
-                      _RemotePanel(
-                        status: _remote!,
-                        busy: _remoteBusy,
-                        onStop: _stopRemote,
-                        onRefreshPin: _refreshPin,
-                        onSetFixedPin: _setFixedPin,
-                        onCopy: _copy,
-                        peers: _remotePeers,
-                        peersBusy: _remotePeersBusy,
-                        peersScanned: _remotePeersScanned,
-                        peersHint: _remotePeersHint,
-                        onScanPeers: _scanRemotePeers,
-                      ),
-                  ],
-                ),
-              ),
-            ],
-            // ── JS 插件（二级页入口，task-43）──
-            /*
-             * ★★★ 用户原话：
-             * > js插件药放在二级页面
-             *
-             * 这一块原先是一级页的**整个区块**（370 行：6 个按钮 +
-             * 26 张源卡片 + 失败插件列表）。现在整块进二级页，
-             * 一级页只留这一行入口。
-             *
-             * ⚠️ 副标题必须能看出「里面有什么」—— 只写「JS 插件 ›」
-             *    用户不知道里面还有安装 / 更新 / 排序 / 代理这些能力。
-             *    条数用 `_providers.length` 实时算（与二级页一致）。
-             */
-            /*
-             * ★★★ 2026-10-01：给「JS 插件」补上**分组标签**（Owner 报「排版混乱」）
-             *
-             * # 症状（手机截图，`.probe\n4_before_js.png`）
-             * ```text
-             * ┌ 局域网遥控 ──────────────────┐   ← SettingsBlock 标题（20px）
-             * │  ……                          │
-             * └──────────────────────────────┘
-             * ┌ JS 插件              › ──────┐   ← ★ 孤立：上无组、下无组
-             * └──────────────────────────────┘
-             *   播放与观看                     ← 组标签（12px 小字）
-             * ┌ 片头片尾             › ──────┐
-             * └──────────────────────────────┘
-             *   播放手势                       ← ★ 20px 大字，与「局域网遥控」同号
-             * ```
-             * # 乱在哪（三层字号互相打架）
-             * ```text
-             * 20px  SettingsBlock 标题（局域网遥控 / 播放手势 / 动画效果）
-             * 12px  SettingsGroupLabel（播放与观看 / 数据与外观）
-             * ```
-             * ⇒ **12px 的"组"里装着 20px 的"块"** ⇒ 视觉上级别倒挂；
-             *   而且「播放手势」「动画效果」与顶层的「局域网遥控」**同号同色**，
-             *   看起来像三个平级大区块，实际前两者是「播放与观看」的下级。
-             *   再加上「JS 插件」**一个组都没有** ⇒ 读起来没有结构。
-             *
-             * # 本次只做**最小**修复：把孤儿归组
-             * ★ 给「JS 插件」补一个 `SettingsGroupLabel`，让它与下面两组同构。
-             * ⚠️ **不动**字号层级（那是更大的改动，会牵动
-             *   `task44_*` 三条像素断言与 `SettingsBlock` 的公开契约）——
-             *   本次目标是"排版不乱"，不是重做设计系统。
-             * ⚠️ 组标签必须放在 `SettingsEntryRow` **之前**，
-             *   且**不能**插进 `SettingsBlock` 内部（它自带 padding）。
-             */
-            const SettingsGroupLabel(text: '内容源与插件'),
-            /*
-             * ══════════════════════════════════════════════════════════════
-             * ★★★ Owner 第 7 条：弹幕源入口（dan-api）
-             * ══════════════════════════════════════════════════════════════
-             *
-             * Owner 原话：
-             * > 配置页没看到,既然弹弹play不行,就换成dan-api
-             *
-             * # 这是一次「发现性」缺陷，不是功能缺失
-             * ```text
-             * 能力早就全实现了（DanmakuEndpoint / 两个偏好键 / 地址框 /
-             * 测试按钮，全在 widgets/danmaku_settings_dialog.dart 里），
-             * 但那是个**播放页**的二级弹窗 —— 用户在设置页翻到底
-             * 也看不到一个「弹幕」字样，于是以为「没这个功能」。
-             * ```
-             * ★ 与本文件 :151-160 记的那条教训同型：
-             *   「代码写完了」与「功能可用了」之间差一次**接线**。
-             *
-             * # 为什么在「内容源与插件」组里
-             * ```text
-             * 弹幕源就是**内容源的一种**（它提供弹幕，和 JS 插件提供片源
-             * 是同一层的事）。放在「JS 插件 / 直播分组 / Emby」这一组，
-             * 用户找内容源类配置时自然扫到。
-             * ```
-             *
-             * ⚠️ 副标题**必须**带当前状态 —— 这是本条的验收核心：
-             *    用户不点进去也要能看出「我配没配」。
-             */
+            // ── 1. 内容与账号 ──
+            const SettingsGroupLabel(text: '内容与账号'),
+            SettingsEntryRow(
+              icon: AppIcons.extension_outlined,
+              title: '源',
+              subtitle: '共 ${_providers.length} 个源 · 管理与排序',
+              onTap: _openPluginsPage,
+            ),
+            SourceDiscoveryEntry(
+              onSourcesChanged: () {
+                loadAll();
+                widget.onProvidersChanged?.call();
+              },
+            ),
+            SettingsEntryRow(
+              icon: AppIcons.person_outline,
+              title: '账号中心',
+              subtitle: '管理网盘与站点登录',
+              onTap: () => _openSubPage(const PanSettingsPage()),
+            ),
             SettingsEntryRow(
               icon: AppIcons.subtitles_outlined,
               title: '弹幕源',
               subtitle: _danmakuEndpointSubtitle(),
               onTap: _openDanmakuSourcePage,
             ),
-
-            // 未填写地址时已有内置实例；只有连默认端点也没有才需要配置引导。
             if (_danmakuShouldGuide()) ...[
-              const SizedBox(height: Sp.x1),
+              const SizedBox(height: Sp.x2),
               Container(
                 padding: const EdgeInsets.all(Sp.x3),
                 decoration: BoxDecoration(
@@ -2823,279 +2691,52 @@ class SettingsPageState extends State<SettingsPage> {
               ),
             ],
             SettingsEntryRow(
-              icon: AppIcons.extension_outlined,
-              /*
-               * ★★★ N8a（2026-10-27）：入口标题「JS 插件」→「源」
-               *
-               * Owner 原话（逐字）：
-               * > 设置页的js插件应该改名叫 聚合源 或者 源
-               *
-               * Owner 2026-10-27 已定案（计划 §「Owner 已拍板的 4 条答复」第 4 条）：
-               * > 名称：就叫「源」（N8a 定案）
-               *
-               * # 为什么是「源」而不是「聚合源」
-               * ```text
-               * 「聚合源」只是**其中一类**（TVBox 聚合那一条）。
-               * 这一页装的是**全部形态的内容源**（见 N8b-4 的五分类：
-               * TVBox 源 / JS 插件 / 声明式 / TVBox 聚合源 / 直播）。
-               * 用「聚合源」当总名会把总称与子类同名 —— 用户更分不清。
-               * ```
-               *
-               * ⚠️ 只是**面向用户的入口名**变了 ——
-               *    `kind` 取值、id、注册表、落盘格式**一个字节都没动**，
-               *    收藏/进度/弹幕绑定的 `provider:<id>` 路由完全不变。
-               */
-              title: '源',
-              /*
-               * ★ 副标题**保持不变**（`个内容源`），只改标题。
-               *
-               * 判据：N8a 的靶子是**「JS 插件」这个串**，副标题里没有它
-               * ⇒ 不在本项范围内。而且 `task43_plugins_subpage_test.dart:586`
-               * 逐字钉了这条副标题（该文件不在 Lead 授权的锚点清单里）
-               * ⇒ 改了会打断既有门禁，收益为零。
-               * 「内容源」是**类别描述**（这一页装的是内容源），
-               * 与入口名「源」不冲突 —— 见上面的长注释。
-               */
-              subtitle: '${_providers.length} 个内容源 · 安装 / 编辑 / 更新 / 排序 / 代理',
-              onTap: _openPluginsPage,
-            ),
-            SourceDiscoveryEntry(
-              onSourcesChanged: () {
-                loadAll();
-                widget.onProvidersChanged?.call();
-              },
-            ),
-            SettingsEntryRow(
-              icon: AppIcons.settings_outlined,
-              title: '全局代理',
-              subtitle: '所有内容源、直播源与弹幕服务共用的网络代理',
-              onTap: () => _openSubPage(const GlobalProxySettingsPage()),
-            ),
-            if (!_isTvMode)
-              SettingsEntryRow(
-                icon: Icons.web_outlined,
-                title: '自定义 HTML 首页',
-                subtitle: '首页配置',
-                onTap: () => _openSubPage(const WebHomeSettingsPage()),
-              ),
-            /*
-             * ★★★ 2026-10-06（task-33 ⑦）：Emby 二级页入口 —— 补上**缺失的接线**
-             *
-             * # 为什么必须补（这是一次真缺陷，不是「锦上添花」）
-             * ```text
-             * `settings/emby_page.dart` 717 行、task-35 写完并测过，
-             * 但全仓 `EmbySettingsPage` 只在它**自己文件里**出现 ⇒
-             * 没有任何一行代码能把用户送进去。
-             * 首页那张 Emby 卡片点进去看到的是**内容源**，不是配置页。
-             * ```
-             * 这正是本文件 :151-160 记过的坑：
-             * > 两个二级页都写好了，一级页一行入口都没有 ⇒ 功能对用户完全不可见。
-             *
-             * # 为什么放在「内容源」组里、紧跟「JS 插件」
-             * Emby 的接入形态**就是**一个 JS 插件（emby.js），
-             * 而这一组管的正是「这台设备上有哪些内容源、怎么配」。
-             * 放在这里，用户从「JS 插件」往下看一行就能找到它。
-             *
-             * ⚠️ 副标题按本页规矩写清「里面有什么」（同 JS 插件那条）：
-             *    安装插件 / 填服务器地址账号密码 / 连接自检。
-             * ⚠️ 它**不**显示「已启用/未启用」——那要读 `_providers`，
-             *    而 Emby 页自己会读插件状态（`plugin_config_get`），
-             *    这里再算一次等于两份真相。
-             */
-            /*
-             * ★★★ Owner 第 12 条：直播分组入口
-             *
-             * # 为什么在**设置页**而不是直播页（task-53 纪律）
-             * ```text
-             * task-53 用户否定的正是「配置长在内容页」：
-             * > 配置该在设置页，不该长在内容页
-             * ⇒ 直播页只保留**筛选**（纯视图、点一下只改内存字段）；
-             *   建组 / 改组 / 删组这些**写配置**的动作收在本页。
-             * ```
-             *
-             * # 为什么放在「内容源与插件」组里、紧跟 JS 插件
-             * ```text
-             * 分组分的就是「JS 插件」里那些**直播源** ——
-             * 用户从「JS 插件」往下看一行就能找到它，
-             * 与 Emby 那条同理（同一组的两个二级页入口）。
-             * ```
-             *
-             * ⚠️ 副标题按本页规矩写清「里面有什么」，并点明建完组去哪用——
-             *    否则用户建完组不知道要回**直播页右侧**切分组。
-             */
-            SettingsEntryRow(
               icon: AppIcons.playlist_add_check_circle_outlined,
               title: '直播分组',
-              subtitle: '把常用的直播源分组 · 直播页右侧可一键只看某一组',
+              subtitle: '管理直播频道分组与筛选',
               onTap: () => _openSubPage(const LiveGroupsPage()),
             ),
             SettingsEntryRow(
               icon: AppIcons.album_outlined,
               title: 'Emby',
-              subtitle: '媒体服务器 · 安装插件 / 服务器地址 / 连接自检',
+              subtitle: '连接个人媒体服务器',
               onTap: () => _openSubPage(const EmbySettingsPage()),
             ),
-            /*
-             * ★★★ N8b-3（2026-10-27，Lead 接线）：**网盘账号**入口
-             *
-             * # 为什么由 Lead 接（页面自己写明了）
-             * ```text
-             * pan_settings_page.dart:61 逐字：
-             *   「打开网盘账号配置页（设置页入口一行调用它；接线点在
-             *     settings_page.dart，由 Lead 统一接）」
-             * ⇒ 页面与门禁都已就绪，只是**少一级入口**。
-             * ```
-             *
-             * # 为什么必须接（不是"锦上添花"）
-             * ```text
-             * 它是**弹窗**形态（`showPanSettingsPage` → `showAppDialog`），
-             * 不是路由二级页 ⇒ 没有入口行，用户在设置页**根本到不了它**。
-             * 更硬的一条：`t94_emby_entry_test` 的通用守卫会扫出
-             * 「每个页面/面板/弹层/对话框类都必须被外部引用」——
-             * 未接线的页面被那条门禁直接判红
-             * （实测：`Actual: ['PanSettingsPage (lib/ui/settings/pan_settings_page.dart)']`）。
-             * 那条守卫的用途正是「防下一个漏接」。
-             * ```
-             *
-             * ⚠️ 注意：上面那行**不能**把四类后缀用斜杠加星号连写 ——
-             *    Dart 的块注释**可嵌套**，`斜杠+星号` 会开一层新注释，
-             *    于是整份文件在结尾报「unterminated multi-line comment」
-             *    （实测踩过：连带报出二十多条假的 undefined 错误）。
-             *
-             * # Owner 口径（计划 N8b-3）
-             * ```text
-             * 「网盘没有单独的配置页面」（Owner 原话）⇒ 本行就是那个入口；
-             * 账号本身**由 Owner 在场扫码登录**提供（计划「已拍板 4 条」第 2 条），
-             * 所以这里只做"能进去、能扫码、能看登录态"，不在本批取直链。
-             * ```
-             */
+
+            // ── 2. 播放与操作 ──
+            const SizedBox(height: Sp.x3),
+            const SettingsGroupLabel(text: '播放与操作'),
             SettingsEntryRow(
-              icon: AppIcons.person_outline,
-              title: '账号中心',
-              subtitle: '网盘账号、站点源登录与登录态复用',
-              /*
-               * ⚠️ 这里**直接构造** `PanSettingsPage`（而不是调该文件的
-               *    `showPanSettingsPage(context)` 便捷函数）—— 两条理由：
-               * ```text
-               * ① 与兄弟入口同一形态：Emby / 直播分组 都是
-               *    `_openSubPage(const XxxPage())`，本仓只用一套写法；
-               * ② ★ `t94` 的通用守卫用**词边界**正则
-               *    `(?<![\w\$])PanSettingsPage(?![\w\$])` 数"有没有人引用它"。
-               *    而 `showPanSettingsPage` 里那个类名前面挨着 `w`（单词字符）
-               *    ⇒ **不匹配** ⇒ 门禁仍报"这个页面没人接"
-               *    （实测：`Actual: ['PanSettingsPage (...)']`）。
-               *    直接构造就会命中。这是那条守卫的真实口径，不是它坏了。
-               * ```
-               */
-              onTap: () => _openSubPage(const PanSettingsPage()),
+              icon: AppIcons.download_outlined,
+              title: '播放与下载',
+              subtitle: '缓存大小、下载与反馈',
+              onTap: () => _openSubPage(const PlaybackSettingsPage()),
             ),
-
-            /*
-             * ══════════════════════════════════════════════════════════════
-             * ★★★ 2026-09-28：「直播源」独立区块**已删除**，并入 JS 插件
-             * ══════════════════════════════════════════════════════════════
-             *
-             * Owner 原话（两句，第二句推翻了第一句的形态）：
-             * ```text
-             * 直播源的配置也放到二级去
-             * 直播源还是跟js源合并吧,毕竟也是插件提供的,开关也方便
-             * ```
-             *
-             * # 为什么合并是**消重**而不是移植
-             * ```text
-             * 本机 26 个源**全是 JS 插件**，而"直播源"只是其中
-             * `capabilities.live` 为真的那批 —— 同一批源。
-             * 启停又都走 `setProviderEnabled` → `disabled-providers.json`
-             * ⇒ 原先两个区块的两个开关，本来就是**同一个开关**。
-             * ```
-             *
-             * # 能力一条都没少（合并后去哪找）
-             * ```text
-             * 开关    → JS 插件二级页，每张源卡片的「启用 / 停用」
-             * 认直播  → 卡片上的「直播」能力 chip（`_capLabels`）
-             * 看总数  → JS 插件块头的 `直播 N/M` chip（本次新增）
-             * ```
-             * ★ 直播页那两处「去 设置 → 直播源 配置」的提示已同步改成
-             *   「设置 → JS 插件」—— 不改的话用户按提示找过去会**扑空**。
-             */
-
-            /*
-             * ── 云盘同步 ── ★ 2026-09-29 整块搬走
-             *
-             * 用户原话：
-             * > 云盘同步合并到备份二级页去
-             *
-             * 原来这里是 `_Block(title: '云盘同步', …)`，含「配置云盘 /
-             * 测试连接 / 立即同步 / 断开」四个按钮和后端信息。
-             * 现在它在 `lib/ui/widgets/sync_panel.dart` 里，挂在
-             * 「备份与恢复」二级页（`settings/backup_page.dart`）的
-             * 第二个区块 —— 一级页只剩下面「数据与外观」分组里的入口行。
-             *
-             * ⚠️ 这也是**方案 A 的延续**：原注释（见上）把「云盘同步」
-             *    列进了"一级页保留"清单，但它是低频配置项 ——
-             *    配一次就不再点，正该和备份一样藏深一层。
-             */
-
-            // ── 二级页入口（2026-09-25 任务 ㉙ 方案 A）──
-            SettingsGroupLabel(text: '播放与观看'),
             SettingsEntryRow(
               icon: AppIcons.content_cut_outlined,
               title: '片头片尾',
               subtitle: _skipMarkers.isEmpty
-                  ? '还没有设置过 · 在播放器底栏可以设置'
-                  : '${_skipMarkers.length} 个作品已设置 · 查看 / 管理',
+                  ? '暂无片头片尾，可在播放器设置'
+                  : '已设置 ${_skipMarkers.length} 部作品的跳过点',
               onTap: () => _openSubPage(const SkipMarkersSettingsPage()),
             ),
             if (!_isTvMode && Device.isDesktop)
               SettingsEntryRow(
                 icon: AppIcons.keyboard_outlined,
                 title: 'PC 播放手势',
-                subtitle: '方向键单击/长按 · 鼠标左右半屏',
+                subtitle: '键盘方向键与鼠标快捷操作',
                 onTap: () => _openSubPage(const PcGesturesSettingsPage()),
               ),
-            // ★ task-18：③④⑤ 的二级页（片段下载并发 / 缓存上限 / 分享日志）。
-            //   标题「播放与下载」是**刻意**与播放器里那个「播放设置」面板
-            //   区分的 —— 面板管字幕/音轨/倍速，这一页管下载与缓存。
-            SettingsEntryRow(
-              icon: AppIcons.download_outlined,
-              title: '播放与下载',
-              /*
-               * ★ 2026-10-09：副标题跟着 log-dev 的改名走
-               *
-               * 他按 Owner 的要求把那一页的区块从「分享日志」重做成
-               * 「**日志与反馈**」（并加了场景引导句「出问题时请把这份日志
-               * 发给作者」+ 环境信息一键复制）——
-               * ⇒ 一级页这行副标题若不跟着改，用户在这里看到的是旧名，
-               *    点进去却找不到「分享日志」四个字（入口名与页内名不一致）。
-               *
-               * ⚠️ 只改**副标题**，标题「播放与下载」一个字不动 ——
-               *    `test/task18_entry_test.dart` 把「一级页恰好一个
-               *    『播放与下载』入口」钉成断言，不能新增同名入口。
-               */
-              subtitle: '片段下载并发 · 缓存上限 · 日志与反馈',
-              onTap: () => _openSubPage(const PlaybackSettingsPage()),
-            ),
-            // ★ task-18 ①②：触摸手势的第二个入口（完整版）。
-            //   ⚠️ 它和下面那个 `if (Device.isTouchOnly)` 的「播放手势」
-            //   区块**是同一批设置的两个入口** —— 两边都读写
-            //   `PlayerGestures` 的同一组键（`player.gesture.doubleTap.seconds`
-            //   等），不存在两份状态，改哪边另一边的 `_GestureChoice` 都
-            //   会在下一次 `setState` 时读到新值。
-            //   这里**不**再用 `Device.isTouchOnly` 判断：触摸手势页自己
-            //   会在非触摸端渲染一段「仅在触摸端可用」的说明（见
-            //   `lib/ui/settings/touch_gestures_page.dart:72-92`），
-            //   比把入口整个藏掉更容易让用户明白为什么没有档位可选。
             if (!_isTvMode)
               SettingsEntryRow(
                 icon: AppIcons.touch_app_outlined,
                 title: '触摸手势',
-                subtitle: '播放与暂停 · 双击快进快退 · 长按倍速',
+                subtitle: '单击、双击快进与长按倍速',
                 onTap: () async {
                   await _openSubPage(const TouchGesturesSettingsPage());
                   if (mounted && Device.isTouchOnly) setState(() {});
                 },
               ),
-
             if (!_isTvMode && Device.isTouchOnly)
               _Block(
                 title: '播放手势',
@@ -3111,9 +2752,6 @@ class SettingsPageState extends State<SettingsPage> {
                     onChanged: (v) => setState(() => PlayerGestures.setTouchPauseGesture(v)),
                   ),
                   const SizedBox(height: Sp.x5),
-                  /*
-                   * ── ① 双击左右侧快进快退 ──
-                   */
                   _GestureToggle(
                     label: '双击左右侧快进快退',
                     hint: '左侧快退、右侧快进',
@@ -3134,14 +2772,9 @@ class SettingsPageState extends State<SettingsPage> {
                       }),
                     ),
                   ],
-
                   const SizedBox(height: Sp.x5),
                   ui.Divider(color: colors.outlineVariant, height: 1),
                   const SizedBox(height: Sp.x5),
-
-                  /*
-                   * ── ② 长按左右侧倍速播放 ──
-                   */
                   _GestureToggle(
                     label: '长按左右两侧：快进快退',
                     hint:
@@ -3164,13 +2797,6 @@ class SettingsPageState extends State<SettingsPage> {
                       }),
                     ),
                     const SizedBox(height: Sp.x4),
-                    /*
-                     * ★ 手机自己的“连续快退”每步秒数
-                     *
-                     * 之前这个值**只能在 PC 那块改**，而手机长按又在读它
-                     * —— 手机用户根本看不到自己的快退步长在哪里。
-                     * 现在两端各自一个键，互不影响。
-                     */
                     _GestureChoice<int>(
                       label: '长按左侧每步（连续快退）',
                       options: PlayerGestures.longPressRewindStepOptions,
@@ -3184,93 +2810,95 @@ class SettingsPageState extends State<SettingsPage> {
                 ],
               ),
 
-            /*
-             * ══════════════════════════════════════════════════════════
-             * ★★ task-55：动画效果（用户可选、可切换）
-             * ══════════════════════════════════════════════════════════
-             *
-             * 用户原话（逐字）：
-             * > 6.动画效果加一下,多个动画效果
-             * > 然后还有个动画效果,我说让你多做几个**我来切换的**,这个你也没做
-             *
-             * ★ 关键在「**多个**」+「**我来切换的**」：
-             *   我上一轮只"在某处加了一个淡入" ⇒ 只有一个效果、用户**不能选**
-             *   ⇒ 用户说"没做"（他说得对）
-             * ⇒ 这里给出 **6 种可选风格**，点了**立刻生效**并持久化。
-             *
-             * # 为什么放在「数据与外观」组**之前**
-             * ```text
-             * 它是**外观**类设置（与"主题"同类），
-             * ★ 但比"主题"更常被调整（用户会来回试几种效果）
-             * ⇒ 放在组内第一个位置，离"播放与观看"组近，容易找到
-             * ```
-             *
-             * # 为什么用 `SettingsGestureChoice`（现成组件）
-             * ```text
-             * `lib/ui/widgets/settings_kit.dart` L240 已有通用的
-             * "从 N 个里选 1 个"组件（`label`/`options`/`value`/`labelOf`/`onChanged`）
-             * ⇒ ★ 复用它：外观与其它设置项**一致**，且零新组件
-             *   （判据⑤"用惯用法"）
-             * ```
-             *
-             * # 「立刻生效」是怎么做到的
-             * ```text
-             * `PageTransitionStyleStore.set(s)`：
-             *   ① 更新 `ValueNotifier` ⇒ ★ shell 里监听它的
-             *      `ValueListenableBuilder` **立刻重建** ⇒ 下次切 tab 用新风格
-             *   ② `UiPrefs.set(key, s.name)` ⇒ 自动落盘（重启后仍在）
-             * ⇒ 两者都在 `set()` 里，调用方只需一行
-             * ```
-             *
-             * ⚠️ 我只**新增**这一个区块 —— 不碰本页任何既有区块
-             *    （片头片尾 / 直播源配置 / JS 插件 / 云存储 / 主题 / 关于）
-             */
-            const SettingsGroupLabel(text: '外观'),
-            const SettingsHomeModePanel(),
-            const SizedBox(height: Sp.x4),
-            const SettingsMotionPanel(),
+            // ── 3. 网络与连接 ──
+            const SizedBox(height: Sp.x3),
+            const SettingsGroupLabel(text: '网络与连接'),
+            if (!Device.isTouchOnly)
+              _RemoteBlock(
+                running: _remote?.running == true,
+                autoStart: _remoteAutoStart,
+                busy: _remoteBusy,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ui.SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: _remoteAutoStart,
+                      onChanged: _toggleRemoteAutoStart,
+                      title: const Text('开机自动开启'),
+                      subtitle: Text(
+                        '开启后每次启动程序都自动挂上遥控，不用再手动点。'
+                        '关掉遥控会自动取消这个勾选。',
+                        style: TextStyle(
+                          fontSize: FontSizes.cap,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    if (_remote?.running != true)
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: Sp.x3,
+                        runSpacing: Sp.x1,
+                        children: [
+                          ui.FilledButton(
+                            onPressed: _remoteBusy ? null : _startRemote,
+                            child: Text(_remoteBusy ? '启动中…' : '开启遥控'),
+                          ),
+                          Text(
+                            '默认端口 8642',
+                            style: TextStyle(
+                              fontSize: FontSizes.cap,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      )
+                    else
+                      _RemotePanel(
+                        status: _remote!,
+                        busy: _remoteBusy,
+                        onStop: _stopRemote,
+                        onRefreshPin: _refreshPin,
+                        onSetFixedPin: _setFixedPin,
+                        onCopy: _copy,
+                        peers: _remotePeers,
+                        peersBusy: _remotePeersBusy,
+                        peersScanned: _remotePeersScanned,
+                        peersHint: _remotePeersHint,
+                        onScanPeers: _scanRemotePeers,
+                      ),
+                  ],
+                ),
+              ),
+            SettingsEntryRow(
+              icon: AppIcons.settings_outlined,
+              title: '全局代理',
+              subtitle: '统一配置源与弹幕网络代理',
+              onTap: () => _openSubPage(const GlobalProxySettingsPage()),
+            ),
 
-            /*
-             * 布局骨架选择器已移除（Owner 2026-10-17 第 13 条）
-             *
-             * 原话：
-             * > 布局骨架删除,只保留底栏这一种布局
-             *
-             * 改前：三选一（bottomBar / sideRail / topBar），两套独立实现共 523 行。
-             * 改后：只剩底栏式；side_rail_layout.dart 与 top_bar_layout.dart
-             *       已物理删除，本选择器一并移除（没有可选项时留着只会误导）。
-             *
-             * 老用户 ui-prefs.json 里的 shellLayout 键不清：
-             * ShellPage._currentLayout() 已不读它，留着是无害的历史值；
-             * 主动去删反而要在启动路径上加一次写盘。
-             */
-            SettingsGroupLabel(text: '数据与外观'),
-            SettingsEntryRow(
-              icon: AppIcons.cloud_sync_outlined,
-              title: '备份与恢复',
-              subtitle: '导出 / 导入本机数据（合并，不覆盖）',
-              onTap: () => _openSubPage(const BackupSettingsPage()),
-            ),
-            /*
-             * ★ Owner 第 14 条（2026-10-17）：
-             * > 设置也加一个数据管理,可以对缓存的数据等等数据进行整理删除,
-             * > 可以看到那些数据占了空间进行删除或者优化整理,可以精 细化处理
-             *
-             * 与「备份与恢复」并排：同属「数据」类，但职责不同 ——
-             * 那个管**导出/导入**（搬迁），这个管**占用与清理**（瘦身）。
-             */
-            SettingsEntryRow(
-              icon: AppIcons.storage_outlined,
-              title: '数据管理',
-              subtitle: '查看日志 / 备份 / 缓存占用，按类清理',
-              onTap: () => _openSubPage(const DataManagePage()),
-            ),
+            // ── 4. 外观与数据 ──
+            const SizedBox(height: Sp.x3),
+            const SettingsGroupLabel(text: '外观与数据'),
+            const SettingsHomeModePanel(),
+            const SizedBox(height: Sp.x3),
+            const SettingsMotionPanel(),
+            const SizedBox(height: Sp.x3),
             SettingsEntryRow(
               icon: AppIcons.palette_outlined,
               title: '外观',
-              subtitle: '当前：${AppTheme.mode.label} · 跟随系统 / 浅色 / 深色',
+              subtitle: '当前：${AppTheme.mode.label} · 切换主题模式',
               onTap: () => _openSubPage(const ThemeSettingsPage()),
             ),
+            if (!_isTvMode)
+              SettingsEntryRow(
+                icon: Icons.web_outlined,
+                title: '自定义 HTML 首页',
+                subtitle: '自定义首页内容与页面模板',
+                onTap: () => _openSubPage(const WebHomeSettingsPage()),
+              ),
             ValueListenableBuilder<DeviceKind>(
               valueListenable: Device.kindNotifier,
               builder: (context, _, _) => _Block(
@@ -3294,6 +2922,18 @@ class SettingsPageState extends State<SettingsPage> {
                   ),
                 ],
               ),
+            ),
+            SettingsEntryRow(
+              icon: AppIcons.cloud_sync_outlined,
+              title: '备份与恢复',
+              subtitle: '导入导出本机数据与云同步',
+              onTap: () => _openSubPage(const BackupSettingsPage()),
+            ),
+            SettingsEntryRow(
+              icon: AppIcons.storage_outlined,
+              title: '数据管理',
+              subtitle: '查看空间占用并按类清理',
+              onTap: () => _openSubPage(const DataManagePage()),
             ),
             SettingsEntryRow(
               icon: AppIcons.info_outline,

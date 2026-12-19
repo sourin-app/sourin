@@ -2,6 +2,8 @@
 
 Status: implemented
 
+Related: consolidates settings groups introduced alongside [2026-12-18-android-tv-search-remote-multidevice-m3.md](2026-12-18-android-tv-search-remote-multidevice-m3.md) and [2026-12-18-source-manager-ux-edit-and-menu-polish.md](2026-12-18-source-manager-ux-edit-and-menu-polish.md).
+
 Applies: 2026-12-19, `lib/ui/settings_page.dart` top-level `SettingsPage.build`.
 
 ## Problem

@@ -2,6 +2,8 @@
 
 Status: implemented
 
+Related: extends [2026-11-22-cached-entry-resume-identity.md](2026-11-22-cached-entry-resume-identity.md) and [../feature/2026-11-21-persistent-playback-cache-fifo.md](../feature/2026-11-21-persistent-playback-cache-fifo.md).
+
 ## Problem
 
 在 4K 慢速片源起播、跨渠道切换选集以及聚合选源场景中，存在 4 处紧密关联的体验与稳定性缺陷：

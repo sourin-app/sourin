@@ -2,6 +2,8 @@
 
 Status: implemented
 
+Related: extends [../bug-fix/2026-11-11-live-keyboard-lazy-channel-reveal.md](../bug-fix/2026-11-11-live-keyboard-lazy-channel-reveal.md) (grid-stride keyboard reveal) and [2026-10-18-live-channel-groups-and-cold-start.md](2026-10-18-live-channel-groups-and-cold-start.md).
+
 Applies: 2026-12-19, Rust live channel schema/providers and Flutter live channel list / portrait layout.
 
 ## Problem

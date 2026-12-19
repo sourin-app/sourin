@@ -2,6 +2,8 @@
 
 Status: implemented
 
+Independent: Introduces the native `sourin/system_av` brightness/volume channel, touch screen-lock overlay, and lower `DanmakuConfig.fontScaleMin` without superseding a prior system-AV or lock-screen decision.
+
 Applies: 2026-12-19, Flutter mobile player (Android / iOS) and danmaku configuration.
 
 ## Problem

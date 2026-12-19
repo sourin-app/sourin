@@ -23476,7 +23476,6 @@ class _PlayerPageState extends State<PlayerPage>
                         trackGroups: _trackPopoverGroups(),
                         onPickTrack: _pickTrackFromPopover,
                         moreGroups: _moreMenuGroups(context),
-                        onLockControls: widget.isTouchOnly ? _lockControls : null,
                         onBuilt: (b) => _bottomBarWidget = b,
                         /*
                          * ★★★ 2026-10-18（第 66 轮 Owner 第 1 条）：
@@ -23511,6 +23510,29 @@ class _PlayerPageState extends State<PlayerPage>
                             : null,
                       ),
                     ),
+                    if (widget.isTouchOnly &&
+                        !_controlsLocked &&
+                        !_anySheetOpen &&
+                        !_bottomOccupied &&
+                        !_waitingForTouchControls)
+                      Positioned(
+                        right: 16,
+                        top: 0,
+                        bottom: 0,
+                        child: SafeArea(
+                          child: Center(
+                            child: ListenableBuilder(
+                              listenable: _controlsLive,
+                              builder: (context, _) => TouchPlayerLockButton(
+                                locked: false,
+                                visible: _controlsVisible,
+                                fade: _controlsFade,
+                                onTap: _lockControls,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     if (_controlsLocked)
                       Positioned.fill(
                         child: GestureDetector(
@@ -23518,33 +23540,17 @@ class _PlayerPageState extends State<PlayerPage>
                           onTap: _onLockedSurfaceTap,
                         ),
                       ),
-                    if (_controlsLocked && _unlockButtonVisible)
+                    if (widget.isTouchOnly && _controlsLocked && _unlockButtonVisible)
                       Positioned(
-                        left: 16,
+                        right: 16,
                         top: 0,
                         bottom: 0,
                         child: SafeArea(
                           child: Center(
-                            child: Tooltip(
-                              message: '解锁',
-                              child: Material(
-                                color: Colors.black.withValues(alpha: 0.55),
-                                shape: const CircleBorder(),
-                                clipBehavior: Clip.antiAlias,
-                                child: InkWell(
-                                  key: const ValueKey('player_unlock_controls_button'),
-                                  onTap: _unlockControls,
-                                  child: const SizedBox(
-                                    width: 44,
-                                    height: 44,
-                                    child: Icon(
-                                      Icons.lock_open,
-                                      color: Colors.white,
-                                      size: 22,
-                                    ),
-                                  ),
-                                ),
-                              ),
+                            child: TouchPlayerLockButton(
+                              locked: true,
+                              visible: _unlockButtonVisible,
+                              onTap: _unlockControls,
                             ),
                           ),
                         ),
@@ -30105,7 +30111,6 @@ class _BottomBar extends StatelessWidget {
     this.videoZoom = 100,
     this.onVideoZoom,
     this.onZoomToggle,
-    this.onLockControls,
     /*
      * ★★★ task-32 ②：投屏（**全部带默认值**，与上面 task-22 那一组同理）
      *
@@ -30269,7 +30274,6 @@ class _BottomBar extends StatelessWidget {
 
   /// 开 / 收那条滑动条（短按或长按缩放按钮）
   final VoidCallback? onZoomToggle;
-  final VoidCallback? onLockControls;
 
   /// 投屏按钮被按下（宿主自己的 `_openCast`；为 null ⇒ **不画**投屏按钮）
   final VoidCallback? onCast;
@@ -30378,7 +30382,6 @@ class _BottomBar extends StatelessWidget {
       videoZoom: videoZoom,
       onVideoZoom: onVideoZoom,
       onZoomToggle: onZoomToggle,
-      onLockControls: onLockControls,
       fade: fade,
       bufferedListenable: bufferedListenable,
       bufferBarKey: bufferBarKey,
@@ -31505,5 +31508,67 @@ void debugPlayerSetControlsVisibleForProbe(bool visible) {
     s._showControls();
   } else {
     s._hideControlsForTvBack();
+  }
+}
+
+/// 手机端触屏播放器右侧中间圆形锁屏/解锁按钮。
+class TouchPlayerLockButton extends StatelessWidget {
+  const TouchPlayerLockButton({
+    super.key,
+    required this.locked,
+    required this.visible,
+    required this.onTap,
+    this.fade,
+  });
+
+  static const Key lockKey = ValueKey('player_lock_controls_button');
+  static const Key unlockKey = ValueKey('player_unlock_controls_button');
+
+  final bool locked;
+  final bool visible;
+  final VoidCallback onTap;
+  final Animation<double>? fade;
+
+  @override
+  Widget build(BuildContext context) {
+    final button = Tooltip(
+      message: locked ? '解锁' : '锁屏',
+      child: Material(
+        color: Colors.black.withValues(alpha: 0.55),
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: locked ? unlockKey : lockKey,
+          onTap: onTap,
+          child: SizedBox(
+            width: 44,
+            height: 44,
+            child: Icon(
+              locked ? Icons.lock : Icons.lock_open,
+              color: Colors.white,
+              size: 22,
+            ),
+          ),
+        ),
+      ),
+    );
+    final anim = fade;
+    if (anim != null) {
+      return AnimatedBuilder(
+        animation: anim,
+        child: button,
+        builder: (context, child) {
+          final opacity = visible ? anim.value.clamp(0.0, 1.0) : 0.0;
+          return IgnorePointer(
+            ignoring: opacity == 0,
+            child: Opacity(opacity: opacity, child: child),
+          );
+        },
+      );
+    }
+    return IgnorePointer(
+      ignoring: !visible,
+      child: Opacity(opacity: visible ? 1.0 : 0.0, child: button),
+    );
   }
 }

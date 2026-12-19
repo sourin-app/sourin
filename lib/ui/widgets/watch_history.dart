@@ -55,7 +55,52 @@ Future<WatchHistoryLoad> loadWatchHistory({
   return (preview: preview, progress: progress);
 }
 
+final RegExp _kTrailingBracketYearOrQuality = RegExp(
+  r'(?:\s*[(\[（【](?:(?:19|20)\d{2}|4k|2k|2160p|1080p|720p|480p|uhd|hdr|hd|bd|蓝光(?:版)?|超清(?:版)?|高清(?:版)?|标清|国语(?:版)?|粤语(?:版)?|原声(?:版)?|中字|中文字幕|双语|未删减(?:版)?|无删减(?:版)?|完整版|修复版)[)\]）】])+$',
+  caseSensitive: false,
+);
+
+final RegExp _kTrailingQualityOrYearToken = RegExp(
+  r'(?:[\s\-_.·]+(?:(?:19|20)\d{2}|4k|2k|2160p|1080p|720p|480p|uhd|hdr|bluray|blu-?ray|remux|web-?dl|hd|bd|蓝光(?:版)?|超清(?:版)?|高清(?:版)?|标清|国语(?:版)?|粤语(?:版)?|原声(?:版)?|中字|中文字幕|双语|未删减(?:版)?|无删减(?:版)?|完整版|修复版))+$',
+  caseSensitive: false,
+);
+
+/// 将全角 ASCII 字符折叠为半角，便于同名不同源作品归一化匹配。
+String _foldFullWidthAscii(String input) {
+  final buf = StringBuffer();
+  for (final unit in input.codeUnits) {
+    if (unit == 0x3000) {
+      buf.writeCharCode(0x20);
+    } else if (unit >= 0xFF01 && unit <= 0xFF5E) {
+      buf.writeCharCode(unit - 0xFEE0);
+    } else {
+      buf.writeCharCode(unit);
+    }
+  }
+  return buf.toString();
+}
+
+/// 归一化作品名：去除首尾空白、统一全半角与大小写、剥离尾部年份/画质标签。
+/// 无有效标题或裸视频文件名无法归类时返回 null（调用方退回 `(provider, nativeId)`）。
+String? normalizeHistoryWorkTitle(String title) {
+  final raw = _foldFullWidthAscii(title).trim();
+  if (raw.isEmpty || isVideoFileName(raw)) return null;
+  var cleaned = raw;
+  while (true) {
+    final next = cleaned
+        .replaceFirst(_kTrailingBracketYearOrQuality, '')
+        .replaceFirst(_kTrailingQualityOrYearToken, '')
+        .trim();
+    if (next == cleaned || next.isEmpty) break;
+    cleaned = next;
+  }
+  final key = cleaned.replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+  return key.isEmpty ? null : key;
+}
+
 // 两个查询均按时间降序返回。分集进度还包含跨设备同步的记录和原集 ID。
+// 在线历史按规范化作品名合并不同源的重复作品，保留最新记录并回填封面与集名；
+// 本地记录（provider == 'local'）或无有效标题记录退回 (provider, nativeId) 不误合并。
 WatchHistory watchHistoryPreview({
   required List<HistoryEntry> history,
   required List<Progress> progress,
@@ -69,10 +114,8 @@ WatchHistory watchHistoryPreview({
       localEpisodes.update(p.nativeId, (_) => null, ifAbsent: () => p);
     }
   }
-  final candidates = <(String, String)>{...latest.keys.take(limit)};
   for (final entry in history) {
     final key = (entry.provider, entry.nativeId);
-    candidates.add(key);
     final p = latest[key];
     if (p != null && p.updatedAt >= entry.watchedAt) {
       if (p.updatedAt == entry.watchedAt && entry.cover != null) {
@@ -93,15 +136,69 @@ WatchHistory watchHistoryPreview({
       updatedAt: entry.watchedAt,
     );
   }
-  final rows = [
-    for (final key in candidates)
-      if (key.$1 == kProgressLocalProvider)
-        _restoreLocalEpisode(latest[key]!, localEpisodes[key.$2])
+  final resolved = <Progress>[
+    for (final entry in latest.entries)
+      if (entry.key.$1 == kProgressLocalProvider)
+        _restoreLocalEpisode(entry.value, localEpisodes[entry.key.$2])
       else
-        latest[key]!,
+        entry.value,
   ];
-  rows.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-  return (rows: rows.take(limit).toList(), count: latest.length);
+  resolved.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+
+  final merged = <Object, Progress>{};
+  for (final item in resolved) {
+    final groupKey = _historyMergeKey(item);
+    final existing = merged[groupKey];
+    if (existing == null) {
+      merged[groupKey] = item;
+    } else {
+      merged[groupKey] = _mergeHistoryDuplicate(existing, item);
+    }
+  }
+  final rows = merged.values.toList();
+  return (rows: rows.take(limit).toList(), count: merged.length);
+}
+
+Object _historyMergeKey(Progress item) {
+  if (item.provider == kProgressLocalProvider) {
+    return (item.provider, item.nativeId);
+  }
+  final normalized = normalizeHistoryWorkTitle(item.title);
+  if (normalized == null) {
+    return (item.provider, item.nativeId);
+  }
+  return ('work', normalized);
+}
+
+Progress _mergeHistoryDuplicate(Progress primary, Progress secondary) {
+  final hasPrimaryCover = primary.cover?.trim().isNotEmpty ?? false;
+  final hasSecondaryCover = secondary.cover?.trim().isNotEmpty ?? false;
+  final hasPrimaryEpisode = primary.episodeTitle?.trim().isNotEmpty ?? false;
+  final hasSecondaryEpisode = secondary.episodeTitle?.trim().isNotEmpty ?? false;
+
+  final nextCover = hasPrimaryCover
+      ? primary.cover
+      : (hasSecondaryCover ? secondary.cover : primary.cover);
+  final nextEpisodeTitle = hasPrimaryEpisode
+      ? primary.episodeTitle
+      : (hasSecondaryEpisode ? secondary.episodeTitle : primary.episodeTitle);
+
+  if (nextCover == primary.cover && nextEpisodeTitle == primary.episodeTitle) {
+    return primary;
+  }
+  return Progress(
+    key: primary.key,
+    provider: primary.provider,
+    nativeId: primary.nativeId,
+    title: primary.title,
+    cover: nextCover,
+    episodeId: primary.episodeId,
+    episodeTitle: nextEpisodeTitle,
+    position: primary.position,
+    duration: primary.duration,
+    finished: primary.finished,
+    updatedAt: primary.updatedAt,
+  );
 }
 
 Progress _restoreLocalEpisode(Progress latest, Progress? original) {

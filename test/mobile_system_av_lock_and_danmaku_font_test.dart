@@ -4,7 +4,9 @@ import 'package:sourin_spike/core/danmaku.dart';
 import 'package:sourin_spike/core/system_av.dart';
 import 'package:sourin_spike/ui/player/player_bottom_bar.dart';
 import 'package:sourin_spike/ui/player/player_popover.dart';
-import 'package:sourin_spike/ui/player_page.dart' show TouchVideoGestures;
+import 'dart:io';
+import 'package:sourin_spike/ui/player_page.dart'
+    show TouchPlayerLockButton, TouchVideoGestures;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -146,9 +148,8 @@ void main() {
     });
   });
 
-  group('PlayerBottomBar touch lock button', () {
-    testWidgets('仅在触屏模式且提供 onLockControls 时显示锁屏按钮', (t) async {
-      var locked = 0;
+  group('Touch right-center lock/unlock button', () {
+    testWidgets('底栏不再渲染锁屏按钮', (t) async {
       final pos = ValueNotifier<Duration>(Duration.zero);
       final pop = PopoverController();
       addTearDown(() {
@@ -156,49 +157,121 @@ void main() {
         pop.dispose();
       });
 
-      Widget buildBar({required bool touchOnly}) => MaterialApp(
+      await t.pumpWidget(MaterialApp(
         home: Scaffold(
           body: Stack(
             children: [
               PlayerBottomBar(
-              touchOnly: touchOnly,
-              controller: pop,
-              playing: true,
-              positionListenable: pos,
-              duration: const Duration(minutes: 10),
-              isLive: false,
-              rate: 1.0,
-              volume: 50,
-              muted: false,
-              fullscreen: true,
-              onTogglePlay: () {},
-              onSeek: (_) {},
-              onVolume: (_) {},
-              onToggleMute: () {},
-              onRate: (_) {},
-              onToggleFullscreen: () {},
-              hasEpisodes: false,
-              onEpisodes: () {},
-              showEpisodeNav: false,
-              hasNext: false,
-              onNext: () {},
-              more: const PlayerMoreMenuData(groups: []),
-              onLockControls: touchOnly ? () => locked++ : null,
-            ),
+                touchOnly: true,
+                controller: pop,
+                playing: true,
+                positionListenable: pos,
+                duration: const Duration(minutes: 10),
+                isLive: false,
+                rate: 1.0,
+                volume: 50,
+                muted: false,
+                fullscreen: true,
+                onTogglePlay: () {},
+                onSeek: (_) {},
+                onVolume: (_) {},
+                onToggleMute: () {},
+                onRate: (_) {},
+                onToggleFullscreen: () {},
+                hasEpisodes: false,
+                onEpisodes: () {},
+                showEpisodeNav: false,
+                hasNext: false,
+                onNext: () {},
+                more: const PlayerMoreMenuData(groups: []),
+              ),
             ],
+          ),
+        ),
+      ));
+
+      expect(find.byTooltip('锁屏'), findsNothing);
+      expect(find.byKey(TouchPlayerLockButton.lockKey), findsNothing);
+      expect(find.byKey(TouchPlayerLockButton.unlockKey), findsNothing);
+    });
+
+    testWidgets('TouchPlayerLockButton 在右侧中间切换锁屏与解锁并响应显隐', (t) async {
+      var locked = false;
+      var visible = true;
+      var lockTaps = 0;
+      var unlockTaps = 0;
+
+      Widget buildHost() => MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => SizedBox(
+              width: 800,
+              height: 400,
+              child: Stack(
+                children: [
+                  Positioned(
+                    right: 16,
+                    top: 0,
+                    bottom: 0,
+                    child: SafeArea(
+                      child: Center(
+                        child: TouchPlayerLockButton(
+                          locked: locked,
+                          visible: visible,
+                          onTap: () => setState(() {
+                            if (!locked) {
+                              lockTaps++;
+                              locked = true;
+                            } else {
+                              unlockTaps++;
+                              locked = false;
+                            }
+                          }),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       );
 
-      await t.pumpWidget(buildBar(touchOnly: true));
-      final lockBtn = find.byKey(PlayerBottomBar.lockControlsKey);
+      await t.pumpWidget(buildHost());
+      final lockBtn = find.byKey(const ValueKey('player_lock_controls_button'));
       expect(lockBtn, findsOneWidget);
+      final lockRect = t.getRect(lockBtn);
+      expect(lockRect.right, closeTo(800 - 16, 1));
+      expect(lockRect.center.dy, closeTo(200, 1));
+
       await t.tap(lockBtn);
       await t.pump();
-      expect(locked, 1);
+      expect(lockTaps, 1);
+      final unlockBtn = find.byKey(const ValueKey('player_unlock_controls_button'));
+      expect(unlockBtn, findsOneWidget);
+      final unlockRect = t.getRect(unlockBtn);
+      expect(unlockRect.center, lockRect.center);
 
-      await t.pumpWidget(buildBar(touchOnly: false));
-      expect(find.byKey(PlayerBottomBar.lockControlsKey), findsNothing);
+      await t.tap(unlockBtn);
+      await t.pump();
+      expect(unlockTaps, 1);
+      expect(lockBtn, findsOneWidget);
+
+      visible = false;
+      await t.pumpWidget(buildHost());
+      await t.tap(lockBtn, warnIfMissed: false);
+      await t.pump();
+      expect(lockTaps, 1);
+    });
+
+    test('player_page.dart 将锁屏与解锁按钮均锚定在右侧中间 SafeArea', () {
+      final src = File('lib/ui/player_page.dart').readAsStringSync();
+      expect(src, contains('right: 16,'));
+      expect(src, contains('TouchPlayerLockButton('));
+      expect(src, contains("ValueKey('player_lock_controls_button')"));
+      expect(src, contains("ValueKey('player_unlock_controls_button')"));
+      expect(src, isNot(contains('onLockControls:')));
     });
   });
 }

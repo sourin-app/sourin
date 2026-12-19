@@ -167,6 +167,19 @@ class _MiuixSegmentedTabsState extends State<MiuixSegmentedTabs> {
   }
 
   void _select(int index) {
+    final mode = FocusManager.instance.highlightMode;
+    final items = _group.traversalDescendants.toList();
+    if (mode == FocusHighlightMode.traditional) {
+      if (index >= 0 && index < items.length) {
+        items[index].requestFocus();
+      }
+    } else if (_group.hasFocus) {
+      for (final node in items) {
+        if (node.hasPrimaryFocus) {
+          node.unfocus();
+        }
+      }
+    }
     widget.onSelected(index);
     _ensureVisible(index);
   }

@@ -3689,6 +3689,7 @@ fn default_client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/143.0.0.0")
+        .no_proxy()
         .build()
         .expect("build http client")
 }
@@ -3704,6 +3705,7 @@ fn raw_decompress_off_client() -> reqwest::Client {
         .no_gzip()
         .no_deflate()
         .no_brotli()
+        .no_proxy()
         .build()
         .expect("build raw http client")
 }
@@ -8601,6 +8603,68 @@ globalThis.plugin = { id: 'old', capabilities: { vod: true, search: true } };
             //   换成硬断言会在不支持的环境里红，反而掩盖了事实。
             assert!(!msg.is_empty(), "错误消息不该为空");
         });
+    }
+
+    #[test]
+    fn direct_fallback_clients_disable_ambient_proxy() {
+        let src = include_str!("mod.rs");
+        let impl_only = src
+            .split("\n#[cfg(test)]\nmod tests {")
+            .next()
+            .expect("plugins/mod.rs 实现段必须在");
+
+        for sig in [
+            "fn default_client() -> reqwest::Client {",
+            "fn raw_decompress_off_client() -> reqwest::Client {",
+        ] {
+            let start = impl_only
+                .find(sig)
+                .unwrap_or_else(|| panic!("找不到函数定义: {sig}"));
+            let after_sig = &impl_only[start..];
+            let end = after_sig
+                .find("\n}")
+                .unwrap_or_else(|| panic!("找不到函数结束: {sig}"));
+            let body = &after_sig[..end];
+            let builder_at = body
+                .find("reqwest::Client::builder()")
+                .unwrap_or_else(|| panic!("{sig} 必须使用 reqwest::Client::builder()"));
+            let no_proxy_at = body
+                .find(".no_proxy()")
+                .unwrap_or_else(|| panic!("{sig} 必须显式调用 .no_proxy() 绕过系统环境代理"));
+            let build_at = body
+                .find(".build()")
+                .unwrap_or_else(|| panic!("{sig} 必须调用 .build()"));
+            assert!(
+                builder_at < no_proxy_at && no_proxy_at < build_at,
+                "{sig} 的 .no_proxy() 必须位于 Client::builder() 与 .build() 之间:\n{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_fallback_clients_reach_loopback_without_proxy_store() {
+        let app = axum::Router::new().fallback(axum::routing::get(|| async { "direct-ok" }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/direct", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let headers = HashMap::new();
+        let body_none = do_http(&None, "direct-none", "GET", &url, &headers, None).await;
+        assert_eq!(body_none, "direct-ok");
+
+        let direct_store = Some(Arc::new(crate::proxy::ProxyStore::new()));
+        let body_direct = do_http(&direct_store, "direct-store", "GET", &url, &headers, None).await;
+        assert_eq!(body_direct, "direct-ok");
+
+        let raw_resp = raw_decompress_off_client()
+            .get(&url)
+            .send()
+            .await
+            .expect("raw_decompress_off_client 应直连成功");
+        assert_eq!(raw_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(raw_resp.text().await.unwrap(), "direct-ok");
+
+        server.abort();
     }
 
 }

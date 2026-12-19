@@ -181,6 +181,7 @@ impl HttpProvider {
 
         let client = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
+            .no_proxy()
             .build()
             .map_err(|e| ProviderError::new(ErrorKind::Other, format!("构建客户端失败: {e}")))?;
 
@@ -595,5 +596,23 @@ mod tests {
         assert_eq!(one(), "1.0.0");
         assert_eq!(one_u32(), SUPPORTED_API_VERSION);
         assert!(t());
+    }
+
+    #[test]
+    fn http_provider_client_disables_ambient_proxy() {
+        let flat = crate::csp::shared::impl_src_only(include_str!("http.rs"));
+        let mut checked = 0usize;
+        for chunk in flat.split("reqwest::Client::builder()").skip(1) {
+            let chain = chunk
+                .split(".build()")
+                .next()
+                .expect("Client::builder() 链必须包含 .build()");
+            assert!(
+                chain.contains(".no_proxy()"),
+                "HttpProvider::connect 必须显式调用 .no_proxy(): {chain}"
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 1, "http.rs 预期检查 1 处 Client::builder()，实际 {checked}");
     }
 }

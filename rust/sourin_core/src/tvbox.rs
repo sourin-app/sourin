@@ -1647,6 +1647,7 @@ pub fn probe_client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(TVBOX_UA)
         .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+        .no_proxy()
         .build()
         .expect("build tvbox http client")
 }
@@ -1969,6 +1970,7 @@ impl TvboxAppleCmsProvider {
         let client = reqwest::Client::builder()
             .user_agent(TVBOX_UA)
             .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .no_proxy()
             .build()
             .map_err(|e| format!("HTTP 客户端创建失败：{e}"))?;
         let capabilities = Capabilities {
@@ -12789,5 +12791,31 @@ mod t_ext_import {
             drop(state);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn production_direct_clients_disable_ambient_proxy() {
+        let src = include_str!("tvbox.rs");
+        let impl_only = src
+            .split("\n#[cfg(test)]\nmod tests {")
+            .next()
+            .expect("tvbox.rs 实现段必须在");
+
+        let mut checked = 0usize;
+        for chunk in impl_only.split("reqwest::Client::builder()").skip(1) {
+            let chain = chunk
+                .split(".build()")
+                .next()
+                .expect("每个 Client::builder() 链必须包含 .build()");
+            assert!(
+                chain.contains(".no_proxy()"),
+                "tvbox.rs 生产 Client::builder() 必须显式调用 .no_proxy()，避免直连模式误走系统代理:\n{chain}"
+            );
+            checked += 1;
+        }
+        assert_eq!(
+            checked, 2,
+            "tvbox.rs 预期检查 2 处生产 Client::builder()（probe_client 与 TvboxAppleCmsProvider::new），实际 {checked}"
+        );
     }
 }

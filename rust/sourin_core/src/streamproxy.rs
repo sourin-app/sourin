@@ -625,12 +625,13 @@ impl StreamProxy {
             .build()
             .expect("流代理无法创建 HTTP 客户端（TLS 后端初始化失败）");
         /*
-         * ★ 回退用：与主 client 同一超时，但**读系统代理**（不写 `.no_proxy()`）。
-         *   只在主 client（直连）**连接类**失败后使用 —— 被墙/跨界的源需要它。
+         * ★ 回退用：与主 client 同一超时，默认直连不隐式读取系统环境代理；
+         *   生产路径走 `ProxyStore`，测试可通过 `new_with_proxy_for_test` 显式注入代理。
          */
         let proxied = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(UPSTREAM_CONNECT_SECS))
             .referer(false)
+            .no_proxy()
             .build()
             .expect("流代理无法创建（经代理）HTTP 客户端");
         Self {
@@ -5501,7 +5502,7 @@ mod tests {
             block.contains(".no_proxy()"),
             "★★★ `StreamProxy::new()` 的主 client 必须 `.no_proxy()`：\n{block}"
         );
-        // 回退那个 client 不许加 no_proxy（它就是要读系统代理）
+        // 回退那个 client 也必须显式加 no_proxy（不隐式读取系统环境代理）
         /*
          * ★ 2026-10-26 修的**第三个**坑（这条判据自己咬了自己三次，值得记）：
          *   ① 找 `// ★ 回退用…` —— 实现里那句在**块注释**里（行首是 ` * `），找不到 ⇒ panic；
@@ -5518,8 +5519,8 @@ mod tests {
             .expect("回退 client 的 .build() 必须在");
         let prow: String = src[k..].chars().take(end).collect();
         assert!(
-            !prow.contains(".no_proxy()"),
-            "★ 回退 client 不该 `.no_proxy()`（它要读 HTTP_PROXY 才能救被墙的源）:\n{prow}"
+            prow.contains(".no_proxy()"),
+            "★ StreamProxy::new() 的默认 client 均须显式 `.no_proxy()`，不隐式读取系统代理:\n{prow}"
         );
     }
 

@@ -235,6 +235,7 @@ impl DeclarativeProvider {
         let client = reqwest::Client::builder()
             .user_agent(ua)
             .timeout(Duration::from_secs(20))
+            .no_proxy()
             .build()
             .map_err(|e| ProviderError::network(format!("构建客户端失败: {e}")))?;
 
@@ -1335,6 +1336,24 @@ mod tests {
             !hc_body.contains("self.apply_layer("),
             "★ health_check 不该套覆盖层（探活不是数据方法，与 JS 路径白名单同理）"
         );
+    }
+
+    #[test]
+    fn declarative_client_disables_ambient_proxy() {
+        let flat = crate::csp::shared::impl_src_only(include_str!("declarative.rs"));
+        let mut checked = 0usize;
+        for chunk in flat.split("reqwest::Client::builder()").skip(1) {
+            let chain = chunk
+                .split(".build()")
+                .next()
+                .expect("Client::builder() 链必须包含 .build()");
+            assert!(
+                chain.contains(".no_proxy()"),
+                "DeclarativeProvider::new 必须显式调用 .no_proxy(): {chain}"
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 1, "declarative.rs 预期检查 1 处 Client::builder()，实际 {checked}");
     }
 
 

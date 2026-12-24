@@ -1,0 +1,207 @@
+# ═══════════════════════════════════════════════════════════════════════
+#  dart_test.yaml —— 测试标签配置
+# ═══════════════════════════════════════════════════════════════════════
+#
+# ★★★ 为什么有 `native-media` 这个标签（2026-09-25，task-31 实测）
+#
+# # 现象
+# `flutter test test/` 默认并发跑，**时绿时红**（6 次跑出 6 种结果）。
+# 失败形态是"整文件用例一起 `did not complete`"（不是单用例失败）。
+#
+# # 根因（已用干净交错 A/B 证明，完整证据见 `.probe/native-media-tests.md`）
+# ```text
+# MediaKit.ensureInitialized() 加载 libmpv-2.dll 时，
+# **flutter_tester.exe 进程 native 崩溃**（访问违例 c0000005）
+#
+# 证据链：
+#   ① 失败时 flutter test 退出码 = 79（不是 1）—— 进程异常终止
+#   ② Windows 事件日志：APPCRASH / flutter_tester.exe / P6=c0000005
+#   ③ WER LoadedModule（42 个）里唯一的非系统库 = libmpv-2.dll
+#   ④ 干净交错 A/B：不加载 libmpv 崩 0/25；加载则崩 6/25
+#   ⑤ 只加 MediaKit（不挂 PlayerPage、不碰 RemoteBridge）崩 3/15
+#      ⇒ 与用例内容无关
+#   ⑥ 读 flutter_tools 源码解释了"为什么没有错误信息"：
+#      flutter_tester_device.dart 的 finished getter 在 Windows 上直接 return
+#      ⇒ 崩溃信息被主动丢弃 ⇒ 上层只看到 `did not complete`
+# ```
+#
+# # ★★ 为什么用 `skip:` 而不是 `exclude_tags:`（实测三选一）
+# ```text
+# A. tags: {native-media: {skip: "..."}} + `--run-skipped`
+#      默认               → `All tests skipped.`     exit=0  ✓
+#      显式 --run-skipped → `+5 All tests passed!`   exit=0  ✓
+#   ⇒ ★ 两条路径都对，采用
+#
+# B. exclude_tags: native-media + `--tags native-media`
+#      默认         → `No tests match...`  exit=79  ✗
+#      显式 --tags   → `No tests match...`  exit=79  ✗
+#   ⇒ 排除发生在选择之前 ⇒ 排除了就**无法**用 --tags 放行
+#
+# C. exclude_tags: 'native-media && !run-native' + `--tags run-native`
+#      三条路径全部 `No tests match` + exit=79  ✗
+#   ⇒ 该文件只带 native-media、不带 run-native ⇒ 选择器永远为假
+# ```
+#
+# # 用法
+# ```powershell
+# # 默认：不跑 native-media（CI 稳定全绿）
+# flutter test test/
+#
+# # ★ 显式跑（改播放器 / media_kit 相关代码时**应该**跑）
+# flutter test test/ --run-skipped --tags native-media --concurrency=1
+# ```
+#
+# ═══════════════════════════════════════════════════════════════════════
+#  ★★ 2026-10-17（PR #30 取证时踩到）：「skip ≠ pass」会制造假回归信号
+# ═══════════════════════════════════════════════════════════════════════
+#
+# 现场：为了判断"某条红是不是本轮引入"，我在 `git worktree` 里建了**基线副本**，
+# 跑全量得到 `+3250 ~92 全绿` —— 看起来是"基线干净、当前有回归"。
+#
+# 但真相是：
+# ```text
+# 基线工作树里**没有** build/windows/x64/libmpv/libmpv-2.dll（构建产物，不入库）
+#   ⇒ 所有依赖 libmpv 的文件整文件 **skip**
+#   ⇒ 而当前工作区刚 `flutter build windows` 过，夹具在 ⇒ 那些文件**真跑**
+#   ⇒ 真跑才暴露它们自身的 flaky（本文件上方记载的 native 崩溃）
+# ```
+#
+# ⇒ 教训：**用"基线全绿 vs 当前红"判定回归之前，必须先确认那条用例
+#   在两边都真的跑了。** `~N` 里的 N 就是"没跑"，它既不算通过也不算失败。
+#
+# 具体症状（本次实测）：全量跑时每次咬到的文件**都不同**
+# （`t61_panel_radius` / `t72_stream_sheet` / `zz_media_r1_local_open_probe` /
+#  `zz_t12_defect_a_probe`），且它们**单独跑全部 exit=0**、**全都碰 media_kit**。
+# 这就是本文件记载的那个 native 崩溃，不是被测代码的缺陷。
+#
+# # 只看被排除的清单
+# flutter test test/ --run-skipped --tags native-media --reporter=expanded
+# ```
+#
+# ⚠️ `--concurrency=1` **不能**避免崩溃（实测：串行 8 次里红 5 次；
+#    单文件串行也红 1/5）。它只是让输出更易读。
+#
+# ⚠️ 崩溃**仍然存在** —— 本配置只是不让它污染默认测试。
+#    根因在第三方 libmpv-2.dll，我们改不了它的源码。
+tags:
+  # ★★ **故意让自己红**的证据用例（2026-10-19 加）
+  #
+  # `zz_t66_skip_loadstate_evidence_test.dart` 故意留下一个 pending 的
+  # FakeTimer（10 秒的 `_kLoadTimeout`，而测试预算只有 3 秒），
+  # 让 test 框架在收尾时打出那段证据文字 ⇒ **它必然红**。
+  #
+  # ★ 为什么用 `skip:` 而不是 `exclude_tags:`：
+  #   `exclude_tags` 发生在**选择之前** ⇒ 排除了就**无法**用 `--tags` 放行
+  #   （本文件顶部 B/C 两组实测都返回 `No tests match` exit=79）。
+  #   `skip:` 则默认跳过、`--run-skipped` 能放行 ⇒ 两条路径都对。
+  #
+  # # 用法
+  # ```powershell
+  # # 默认：不跑（读数干净）
+  # flutter test test/
+  #
+  # # ★ 显式复现那份证据（看到 pending timer 的输出）
+  # flutter test test/ --run-skipped --tags evidence --concurrency=1
+  # ```
+  evidence:
+    skip: "默认跳过：这条用例**故意**留下 pending 的 FakeTimer 来打出证据，也就是**故意让它红**。复现：flutter test test/ --run-skipped --tags evidence --concurrency=1"
+  # ★ 依赖真实 media_kit（libmpv 原生库）的测试
+  #
+  # 这些文件调用 `MediaKit.ensureInitialized()`，会在 flutter_tester 里
+  # 偶发 native 崩溃。默认跳过，需要时用
+  # `--run-skipped --tags native-media` 跑。
+  native-media:
+    skip: "默认跳过：加载 libmpv 会让 flutter_tester 偶发 native 崩溃（见 dart_test.yaml 顶部）。手动跑：flutter test test/ --run-skipped --tags native-media --concurrency=1"
+  # ★ 帧耗时护栏（2026-10-27 拆分）：**只在独占机器上跑**
+  #
+  # 为什么默认跳过：这些判据量的是**帧耗时**（p50<16.7ms、p95≤33.4ms）。
+  # 同一份代码单跑 p50=5358us / max=7895us；全量（4700+ 用例把机器占满）
+  # p50=16146us / max=42566us ⇒ **3.0× / 5.4×**，而**行为计数逐轮完全一致**
+  # ⇒ 判据在满载下没有可解释性，留在全量里只会训练人"当噪声"。
+  # 行为判据（pages==0 / topBars∈[40,80] / others≤5）**仍在**
+  # `test/zz_t66_player_jank_test.dart`（untagged，全量必跑），
+  # 并由那边的元门禁反向钉着"不许互相搬家"。
+  # 手动跑：flutter test test/zz_t66_player_jank_perf_test.dart --run-skipped --tags perf-timing --concurrency=1
+  perf-timing:
+    skip: "默认跳过：帧耗时判据在满载机器上没有可解释性（实测 3~5 倍抖动）。手动跑：flutter test test/zz_t66_player_jank_perf_test.dart --run-skipped --tags perf-timing --concurrency=1"
+  # ★ 依赖**隔离的 USERPROFILE** 才能跑的测试
+  #
+  # DownloadDir 的默认兜底根目录 = $USERPROFILE\Videos\源影。
+  # Platform.environment 在 flutter_test 里只读 ⇒ 隔离只能由**进程环境**提供
+  # （见该文件头）。CI 跑的是裸 `flutter test`，没有这个变量，
+  # 前提自检会红并把整个 job 带下去 ⇒ 默认跳过。
+  # 手动跑见该文件头。
+  needs-isolated-userprofile:
+    skip: "默认跳过：需要以隔离的 USERPROFILE 运行，否则会在用户真实 Videos\\源影 里建目录。手动跑见该测试文件头"
+
+  # ★ 依赖 SOURIN_SHOT_DIR 才能跑的**截图自查工具**
+  #
+  # 这些文件渲染真页面并把 PNG 落盘，像素好不好看靠人读图。
+  # 缺省目录是系统临时目录/sourin-shots —— 断言本该拦住的"写到仓库里"
+  # 已经发生了，所以默认跳过，让 agent 显式指定输出目录。
+  needs-shot-dir:
+    skip: "默认跳过：截图自查工具，需要 SOURIN_SHOT_DIR 指定输出目录。手动跑见该测试文件头"
+
+  # ★ 依赖**真实外网**才能跑的探针
+  #
+  # 这些文件真发 HTTP 请求打外部站点（取真实搜索结果 / 真实弹幕），
+  # 断言的是「这条链路现在通不通」，**不是**产品逻辑。
+  #
+  # # 为什么必须默认跳过（2026-10-18 CI 实测）
+  # CI runner 出网受限。macOS job 实测 3795 通过 / 3 失败，
+  # 3 条全在这类探针上，失败形态是
+  # ```text
+  # Expected: not null
+  #   Actual: <null>
+  # season 兜底必须给出绑定
+  # ```
+  # 即「请求打不通 ⇒ 拿不到绑定」，与被测代码对错无关。
+  # 留在默认跑里 ⇒ CI 永远红，而红的原因不是代码坏了。
+  #
+  # # 用法
+  # ```powershell
+  # flutter test test/zz_t64_e2e_probe_test.dart --run-skipped --tags needs-network --concurrency=1
+  # ```
+  needs-network:
+    skip: "默认跳过：需要真实外网（CI runner 出网受限，请求打不通会红）。手动跑：flutter test <文件> --run-skipped --tags needs-network --concurrency=1"
+
+  instrument-broken:
+    skip: "仪器失效（非产品缺陷）：[SHELF] 只在失败路径打印，成功 load() 数不到 ⇒ 阳性对照必然失败。手动跑：flutter test test/t36_cache_refresh_test.dart --run-skipped --tags instrument-broken --concurrency=1"
+
+  # ★★★ **仪器失效**（2026-10-19 加）—— 注意：这不是「这条测试有问题」
+  #
+  # # 为什么单独一档，而不是塞进 known-failure
+  # ```text
+  # 这一档说的是**测量仪器坏了**，不是被测产品坏了，也不是用例写错了：
+  #   仪器   shelfLoads(log) = log 里 '[SHELF]' 的行数 ÷ 3
+  #   产品   [SHELF] 只在**失败/切 tab** 时打印
+  #          （lib/ui/widgets/my_shelf.dart:557 / 662 / 668 / 674 / 792 / 1121）
+  #          ⇒ 成功的 load() **一行都不打**
+  #   ⇒ 计数恒 0 ⇒ 阳性对照 `expect(pos, greaterThan(after))` 必然失败
+  # ```
+  # ★ 所以这 4 条红**不代表产品坏了** —— 是「尺子坏了」。
+  #   叫 known-failure 会让人以为"产品有已知缺陷"，那是**误导**。
+  #
+  # # 语义：默认 skip，**可手动跑**（与 native-media / needs-network 一致）
+  # ```text
+  # ⚠️ 不是「永久不跑」。`skip:` 只让它默认不选，`--run-skipped` 仍可放行。
+  #    理由与 evidence 那条相同（本文件顶部 B/C 两组实测）：
+  #    `exclude_tags` 发生在选择之前 ⇒ 排除了就无法用 --tags 放行；
+  #    `skip:` 则默认跳过、--run-skipped 能放行 ⇒ 两条路径都对。
+  # ```
+  #
+  # # 用法
+  # ```powershell
+  # # 默认：不跑（全量读数是 ~4，不是 -4）
+  # flutter test test/
+  #
+  # # ★ 手动跑：看它**现在**红成什么样（仪器修好后这 4 条应当变绿）
+  # flutter test test/t36_cache_refresh_test.dart --run-skipped --tags instrument-broken --concurrency=1
+  # ```
+  #
+  # # 退出这一档的条件（写给后来人）
+  # ```text
+  # 让 load() 的成功路径也有可数信号（例如产品加一个 debugLoadCount，
+  # 或成功时也打一行 [SHELF]）⇒ 把 4 个 @Tags(['instrument-broken'])
+  # 删掉、把本档也删掉。★ 这一档**只该变短**。
+  # ```

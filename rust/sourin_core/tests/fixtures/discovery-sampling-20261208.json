@@ -1,0 +1,1609 @@
+{
+  "capturedAt": "2026-12-08T11:35:52+08:00",
+  "fixtureNote": "已脱敏的 GitHub 发现离线抽样夹具。仓库、路径、索引名称和地址使用替代标识。capturedAt 和 provenance 记录采样时间及各次响应的 SHA-256 和字节数，不是本文件的校验信息。",
+  "provenance": {
+    "query-1": {
+      "sha256": "cdff346587caabcdbefc147ee120c039ae0d7c1d86a7d30c8968e71d4f1edc4c",
+      "bytes": 44338
+    },
+    "query-2": {
+      "sha256": "de97cfa6c32dcd251f7c9497f7e2de022941de88727fad774481b9cdfdabfeca",
+      "bytes": 40253
+    },
+    "query-4": {
+      "sha256": "e161244b3c07c6b42fe9560a0af9337e65f21b9997310be80e390c44253520ee",
+      "bytes": 36449
+    },
+    "tree": {
+      "sha256": "78094993e33a7dcbd2e3af7168d4e2c9e2e4ea91da28575f866b3b886e944020",
+      "bytes": 359212
+    },
+    "index": {
+      "sha256": "5602849b25ac28557360a3a12f950f696f4bbfef674c5f59acb93342dbb3cc33",
+      "bytes": 3364
+    }
+  },
+  "queries": [
+    {
+      "items": [
+        {
+          "full_name": "owner-01.invalid/repo-01",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-02.invalid/repo-02",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-03.invalid/repo-03",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-04.invalid/repo-04",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-05.invalid/repo-05",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-06.invalid/repo-06",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-07.invalid/repo-07",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-08.invalid/repo-08",
+          "default_branch": "main",
+          "private": false
+        }
+      ]
+    },
+    {
+      "items": [
+        {
+          "full_name": "owner-09.invalid/repo-09",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-10.invalid/repo-10",
+          "default_branch": "master",
+          "private": false
+        },
+        {
+          "full_name": "owner-07.invalid/repo-07",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-11.invalid/repo-04",
+          "default_branch": "master",
+          "private": false
+        },
+        {
+          "full_name": "owner-12.invalid/repo-11",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-13.invalid/repo-12",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-14.invalid/repo-13",
+          "default_branch": "master",
+          "private": false
+        },
+        {
+          "full_name": "owner-15.invalid/repo-12",
+          "default_branch": "main",
+          "private": false
+        }
+      ]
+    },
+    {
+      "items": [
+        {
+          "full_name": "owner-16.invalid/repo-14",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-17.invalid/repo-15",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-18.invalid/repo-04",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-19.invalid/repo-16",
+          "default_branch": "master",
+          "private": false
+        },
+        {
+          "full_name": "owner-20.invalid/repo-17",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-21.invalid/repo-04",
+          "default_branch": "main",
+          "private": false
+        },
+        {
+          "full_name": "owner-22.invalid/repo-18",
+          "default_branch": "main",
+          "private": false
+        }
+      ]
+    }
+  ],
+  "tree": {
+    "tree": [
+      {
+        "path": "group-03/file-001.json",
+        "type": "blob",
+        "size": 27516
+      },
+      {
+        "path": "group-03/config.json",
+        "type": "blob",
+        "size": 27516
+      },
+      {
+        "path": "group-17/config.json",
+        "type": "blob",
+        "size": 19790
+      },
+      {
+        "path": "group-17/file-004.json",
+        "type": "blob",
+        "size": 19790
+      },
+      {
+        "path": "group-08/config.json",
+        "type": "blob",
+        "size": 23678
+      },
+      {
+        "path": "group-08/ext/file-006.json",
+        "type": "blob",
+        "size": 48
+      },
+      {
+        "path": "group-08/file-007.json",
+        "type": "blob",
+        "size": 23678
+      },
+      {
+        "path": "group-14/ext/file-008.json",
+        "type": "blob",
+        "size": 16245
+      },
+      {
+        "path": "group-14/ext/条目-009.json",
+        "type": "blob",
+        "size": 1655
+      },
+      {
+        "path": "group-14/ext/file-010.json",
+        "type": "blob",
+        "size": 89373
+      },
+      {
+        "path": "group-14/ext/file-011.json",
+        "type": "blob",
+        "size": 17130
+      },
+      {
+        "path": "group-14/ext/file-012.json",
+        "type": "blob",
+        "size": 24182
+      },
+      {
+        "path": "group-14/ext/file-013.json",
+        "type": "blob",
+        "size": 16241
+      },
+      {
+        "path": "group-14/ext/file-014.json",
+        "type": "blob",
+        "size": 3855
+      },
+      {
+        "path": "group-14/ext/file-015.json",
+        "type": "blob",
+        "size": 5435
+      },
+      {
+        "path": "group-14/ext/file-016.json",
+        "type": "blob",
+        "size": 1864
+      },
+      {
+        "path": "group-14/file-017.json",
+        "type": "blob",
+        "size": 27752
+      },
+      {
+        "path": "group-14/file-018.json",
+        "type": "blob",
+        "size": 27724
+      },
+      {
+        "path": "group-09/config.json",
+        "type": "blob",
+        "size": 40744
+      },
+      {
+        "path": "group-09/ext/file-020.txt",
+        "type": "blob",
+        "size": 30015
+      },
+      {
+        "path": "group-09/ext/file-021.json",
+        "type": "blob",
+        "size": 3038
+      },
+      {
+        "path": "group-09/ext/file-022.txt",
+        "type": "blob",
+        "size": 143
+      },
+      {
+        "path": "group-09/ext/file-023.json",
+        "type": "blob",
+        "size": 14
+      },
+      {
+        "path": "group-09/ext/file-024.txt",
+        "type": "blob",
+        "size": 739
+      },
+      {
+        "path": "group-09/ext/file-025.txt",
+        "type": "blob",
+        "size": 469
+      },
+      {
+        "path": "group-09/ext/file-026.txt",
+        "type": "blob",
+        "size": 210585
+      },
+      {
+        "path": "group-09/ext/file-027.txt",
+        "type": "blob",
+        "size": 100753
+      },
+      {
+        "path": "group-09/ext/file-028.txt",
+        "type": "blob",
+        "size": 62455
+      },
+      {
+        "path": "group-09/ext/file-029.json",
+        "type": "blob",
+        "size": 1185
+      },
+      {
+        "path": "group-09/ext/条目-030.txt",
+        "type": "blob",
+        "size": 131462
+      },
+      {
+        "path": "group-09/file-031.json",
+        "type": "blob",
+        "size": 40744
+      },
+      {
+        "path": "group-11/config.json",
+        "type": "blob",
+        "size": 44044
+      },
+      {
+        "path": "group-11/ext/file-033.txt",
+        "type": "blob",
+        "size": 518714
+      },
+      {
+        "path": "group-11/ext/file-034.json",
+        "type": "blob",
+        "size": 4711
+      },
+      {
+        "path": "group-11/ext/条目-035.txt",
+        "type": "blob",
+        "size": 513042
+      },
+      {
+        "path": "group-11/ext/条目-036.txt",
+        "type": "blob",
+        "size": 14
+      },
+      {
+        "path": "group-11/ext/file-037.txt",
+        "type": "blob",
+        "size": 970
+      },
+      {
+        "path": "group-11/ext/file-038.txt",
+        "type": "blob",
+        "size": 889928
+      },
+      {
+        "path": "group-11/ext/file-039.json",
+        "type": "blob",
+        "size": 1991
+      },
+      {
+        "path": "group-11/ext/file-040.json",
+        "type": "blob",
+        "size": 2752
+      },
+      {
+        "path": "group-11/ext/条目-041.txt",
+        "type": "blob",
+        "size": 1311089
+      },
+      {
+        "path": "group-11/ext/条目-042.txt",
+        "type": "blob",
+        "size": 60991
+      },
+      {
+        "path": "group-11/ext/条目-043.txt",
+        "type": "blob",
+        "size": 332215
+      },
+      {
+        "path": "group-11/ext/条目-044.txt",
+        "type": "blob",
+        "size": 2446
+      },
+      {
+        "path": "group-11/ext/条目-045.txt",
+        "type": "blob",
+        "size": 304573
+      },
+      {
+        "path": "group-11/ext/条目-046.txt",
+        "type": "blob",
+        "size": 632724
+      },
+      {
+        "path": "group-11/ext/条目-047.txt",
+        "type": "blob",
+        "size": 4798
+      },
+      {
+        "path": "group-11/ext/条目-048.txt",
+        "type": "blob",
+        "size": 6538
+      },
+      {
+        "path": "group-11/ext/条目-049.txt",
+        "type": "blob",
+        "size": 2546
+      },
+      {
+        "path": "group-11/ext/条目-050.txt",
+        "type": "blob",
+        "size": 304586
+      },
+      {
+        "path": "group-11/ext/条目-051.txt",
+        "type": "blob",
+        "size": 78178
+      },
+      {
+        "path": "group-11/ext/条目-052.txt",
+        "type": "blob",
+        "size": 56907
+      },
+      {
+        "path": "group-11/ext/条目-053.txt",
+        "type": "blob",
+        "size": 217996
+      },
+      {
+        "path": "group-11/ext/条目-054.txt",
+        "type": "blob",
+        "size": 1306
+      },
+      {
+        "path": "group-11/file-055.json",
+        "type": "blob",
+        "size": 44156
+      },
+      {
+        "path": "group-05/config.json",
+        "type": "blob",
+        "size": 45036
+      },
+      {
+        "path": "group-05/ext/file-057.json",
+        "type": "blob",
+        "size": 9032
+      },
+      {
+        "path": "group-05/ext/file-058.json",
+        "type": "blob",
+        "size": 5971
+      },
+      {
+        "path": "group-05/ext/file-059.json",
+        "type": "blob",
+        "size": 252
+      },
+      {
+        "path": "group-05/ext/file-060.json",
+        "type": "blob",
+        "size": 198
+      },
+      {
+        "path": "group-05/ext/file-061.json",
+        "type": "blob",
+        "size": 266
+      },
+      {
+        "path": "group-05/ext/file-062.json",
+        "type": "blob",
+        "size": 789
+      },
+      {
+        "path": "group-05/ext/file-063.json",
+        "type": "blob",
+        "size": 13861
+      },
+      {
+        "path": "group-05/ext/file-064.json",
+        "type": "blob",
+        "size": 6395
+      },
+      {
+        "path": "group-05/ext/file-065.json",
+        "type": "blob",
+        "size": 6900
+      },
+      {
+        "path": "group-05/file-066.json",
+        "type": "blob",
+        "size": 45036
+      },
+      {
+        "path": "group-06/config.json",
+        "type": "blob",
+        "size": 69432
+      },
+      {
+        "path": "group-06/file-068.json",
+        "type": "blob",
+        "size": 69432
+      },
+      {
+        "path": "group-06/lib/file-069.json",
+        "type": "blob",
+        "size": 14
+      },
+      {
+        "path": "group-07/config.json",
+        "type": "blob",
+        "size": 6152
+      },
+      {
+        "path": "group-07/ext/file-071.txt",
+        "type": "blob",
+        "size": 256
+      },
+      {
+        "path": "group-07/ext/file-072.json",
+        "type": "blob",
+        "size": 2812
+      },
+      {
+        "path": "group-07/ext/file-073.txt",
+        "type": "blob",
+        "size": 756199
+      },
+      {
+        "path": "group-07/file-074.json",
+        "type": "blob",
+        "size": 6152
+      },
+      {
+        "path": "group-15/config.json",
+        "type": "blob",
+        "size": 10067
+      },
+      {
+        "path": "group-15/ext/file-076.json",
+        "type": "blob",
+        "size": 3038
+      },
+      {
+        "path": "group-15/ext/sources.json",
+        "type": "blob",
+        "size": 41533
+      },
+      {
+        "path": "group-15/ext/file-078.txt",
+        "type": "blob",
+        "size": 68072
+      },
+      {
+        "path": "group-15/ext/条目-079.txt",
+        "type": "blob",
+        "size": 50285
+      },
+      {
+        "path": "group-15/ext/条目-080.txt",
+        "type": "blob",
+        "size": 2645
+      },
+      {
+        "path": "group-15/file-081.json",
+        "type": "blob",
+        "size": 10067
+      },
+      {
+        "path": "group-04/config.json",
+        "type": "blob",
+        "size": 41831
+      },
+      {
+        "path": "group-04/ext/file-063.json",
+        "type": "blob",
+        "size": 23953
+      },
+      {
+        "path": "group-04/ext/file-065.json",
+        "type": "blob",
+        "size": 1537
+      },
+      {
+        "path": "group-04/file-085.json",
+        "type": "blob",
+        "size": 33397
+      },
+      {
+        "path": "group-04/file-018.json",
+        "type": "blob",
+        "size": 41831
+      },
+      {
+        "path": "group-12/ext/file-087.json",
+        "type": "blob",
+        "size": 46427
+      },
+      {
+        "path": "group-12/ext/file-088.json",
+        "type": "blob",
+        "size": 41230
+      },
+      {
+        "path": "group-12/ext/file-089.json",
+        "type": "blob",
+        "size": 30934
+      },
+      {
+        "path": "group-12/ext/file-090.json",
+        "type": "blob",
+        "size": 60365
+      },
+      {
+        "path": "group-12/ext/file-091.json",
+        "type": "blob",
+        "size": 24271
+      },
+      {
+        "path": "group-12/ext/file-023.json",
+        "type": "blob",
+        "size": 14442
+      },
+      {
+        "path": "group-12/ext/file-093.json",
+        "type": "blob",
+        "size": 121611
+      },
+      {
+        "path": "group-12/ext/file-094-sources.json",
+        "type": "blob",
+        "size": 39172
+      },
+      {
+        "path": "group-12/ext/file-095.json",
+        "type": "blob",
+        "size": 18645
+      },
+      {
+        "path": "group-12/ext/file-096.json",
+        "type": "blob",
+        "size": 13956
+      },
+      {
+        "path": "group-12/ext/file-097.json",
+        "type": "blob",
+        "size": 39071
+      },
+      {
+        "path": "group-12/file-007.json",
+        "type": "blob",
+        "size": 36766
+      },
+      {
+        "path": "group-12/nested-01/file-099.json",
+        "type": "blob",
+        "size": 733
+      },
+      {
+        "path": "group-12/file-100.json",
+        "type": "blob",
+        "size": 36766
+      },
+      {
+        "path": "group-01/README.txt",
+        "type": "blob",
+        "size": 8068
+      },
+      {
+        "path": "group-01/file-102.json",
+        "type": "blob",
+        "size": 40213
+      },
+      {
+        "path": "group-01/lib/file-103.txt",
+        "type": "blob",
+        "size": 57745
+      },
+      {
+        "path": "group-01/lib/file-104.txt",
+        "type": "blob",
+        "size": 979
+      },
+      {
+        "path": "group-01/lib/file-105.txt",
+        "type": "blob",
+        "size": 7645
+      },
+      {
+        "path": "group-01/lib/file-106.ebook.txt",
+        "type": "blob",
+        "size": 2556
+      },
+      {
+        "path": "group-01/lib/file-107.txt",
+        "type": "blob",
+        "size": 727
+      },
+      {
+        "path": "group-01/lib/file-108.example.json",
+        "type": "blob",
+        "size": 168
+      },
+      {
+        "path": "group-01/lib/file-109.txt",
+        "type": "blob",
+        "size": 21475
+      },
+      {
+        "path": "group-01/lib/file-110.json",
+        "type": "blob",
+        "size": 3547
+      },
+      {
+        "path": "group-01/lib/file-023.json",
+        "type": "blob",
+        "size": 20775
+      },
+      {
+        "path": "group-01/lib/file-112.json",
+        "type": "blob",
+        "size": 15730
+      },
+      {
+        "path": "group-01/lib/file-113.json",
+        "type": "blob",
+        "size": 2050
+      },
+      {
+        "path": "group-01/lib/file-114.json",
+        "type": "blob",
+        "size": 7548
+      },
+      {
+        "path": "group-01/lib/file-115.json",
+        "type": "blob",
+        "size": 12442
+      },
+      {
+        "path": "group-01/lib/file-116.json",
+        "type": "blob",
+        "size": 9888
+      },
+      {
+        "path": "group-01/lib/file-117.template.json",
+        "type": "blob",
+        "size": 135
+      },
+      {
+        "path": "group-01/lib/file-118.txt",
+        "type": "blob",
+        "size": 955
+      },
+      {
+        "path": "group-01/lib/file-119.txt",
+        "type": "blob",
+        "size": 1600
+      },
+      {
+        "path": "group-01/lib/file-120.template.txt",
+        "type": "blob",
+        "size": 58
+      },
+      {
+        "path": "group-01/lib/file-121.json",
+        "type": "blob",
+        "size": 4192
+      },
+      {
+        "path": "group-01/lib/file-122.json",
+        "type": "blob",
+        "size": 794
+      },
+      {
+        "path": "group-01/lib/file-123.txt",
+        "type": "blob",
+        "size": 912
+      },
+      {
+        "path": "group-01/lib/file-124.json",
+        "type": "blob",
+        "size": 2772
+      },
+      {
+        "path": "group-01/lib/file-125.txt",
+        "type": "blob",
+        "size": 408
+      },
+      {
+        "path": "group-01/lib/file-126.example.json",
+        "type": "blob",
+        "size": 230
+      },
+      {
+        "path": "group-01/lib/file-127.json",
+        "type": "blob",
+        "size": 4459
+      },
+      {
+        "path": "group-01/lib/file-096.json",
+        "type": "blob",
+        "size": 24975
+      },
+      {
+        "path": "group-01/lib/file-129.json",
+        "type": "blob",
+        "size": 39234
+      },
+      {
+        "path": "group-01/lib/file-130.json",
+        "type": "blob",
+        "size": 16953
+      },
+      {
+        "path": "group-01/file-131.json",
+        "type": "blob",
+        "size": 40213
+      },
+      {
+        "path": "tvbox-index.json",
+        "type": "blob",
+        "size": 3364
+      },
+      {
+        "path": "group-02/README.txt",
+        "type": "blob",
+        "size": 19926
+      },
+      {
+        "path": "group-02/file-134.json",
+        "type": "blob",
+        "size": 19157
+      },
+      {
+        "path": "group-02/json/file-103.txt",
+        "type": "blob",
+        "size": 7304
+      },
+      {
+        "path": "group-02/json/file-104.txt",
+        "type": "blob",
+        "size": 356
+      },
+      {
+        "path": "group-02/json/file-105.txt",
+        "type": "blob",
+        "size": 7645
+      },
+      {
+        "path": "group-02/json/file-107.txt",
+        "type": "blob",
+        "size": 180
+      },
+      {
+        "path": "group-02/json/file-139.json",
+        "type": "blob",
+        "size": 953
+      },
+      {
+        "path": "group-02/json/file-140.txt",
+        "type": "blob",
+        "size": 63
+      },
+      {
+        "path": "group-02/json/file-141.json",
+        "type": "blob",
+        "size": 32417
+      },
+      {
+        "path": "group-02/json/file-142.json",
+        "type": "blob",
+        "size": 5601
+      },
+      {
+        "path": "group-02/json/file-143.json",
+        "type": "blob",
+        "size": 15669
+      },
+      {
+        "path": "group-02/json/file-144.json",
+        "type": "blob",
+        "size": 16307
+      },
+      {
+        "path": "group-02/json/config.json",
+        "type": "blob",
+        "size": 73
+      },
+      {
+        "path": "group-02/json/file-023.json",
+        "type": "blob",
+        "size": 14001
+      },
+      {
+        "path": "group-02/json/file-147.json",
+        "type": "blob",
+        "size": 2983
+      },
+      {
+        "path": "group-02/json/file-113.json",
+        "type": "blob",
+        "size": 866
+      },
+      {
+        "path": "group-02/json/file-149.txt",
+        "type": "blob",
+        "size": 108
+      },
+      {
+        "path": "group-02/json/file-150.json",
+        "type": "blob",
+        "size": 10241
+      },
+      {
+        "path": "group-02/json/file-114.json",
+        "type": "blob",
+        "size": 2617
+      },
+      {
+        "path": "group-02/json/file-152.json",
+        "type": "blob",
+        "size": 575
+      },
+      {
+        "path": "group-02/json/file-153-tv.json",
+        "type": "blob",
+        "size": 32372
+      },
+      {
+        "path": "group-02/json/file-154.json",
+        "type": "blob",
+        "size": 5020
+      },
+      {
+        "path": "group-02/json/file-155.json",
+        "type": "blob",
+        "size": 565
+      },
+      {
+        "path": "group-02/json/file-156.json",
+        "type": "blob",
+        "size": 22364
+      },
+      {
+        "path": "group-02/json/file-119.txt",
+        "type": "blob",
+        "size": 2279
+      },
+      {
+        "path": "group-02/json/file-158.json",
+        "type": "blob",
+        "size": 212
+      },
+      {
+        "path": "group-02/json/file-123.txt",
+        "type": "blob",
+        "size": 2195
+      },
+      {
+        "path": "group-02/json/file-125.txt",
+        "type": "blob",
+        "size": 117
+      },
+      {
+        "path": "group-02/json/file-161.json",
+        "type": "blob",
+        "size": 422
+      },
+      {
+        "path": "group-02/json/file-096.json",
+        "type": "blob",
+        "size": 15555
+      },
+      {
+        "path": "group-02/json/file-163.json",
+        "type": "blob",
+        "size": 15674
+      },
+      {
+        "path": "group-02/json/file-164.json",
+        "type": "blob",
+        "size": 533
+      },
+      {
+        "path": "group-02/file-165.json",
+        "type": "blob",
+        "size": 19157
+      },
+      {
+        "path": "group-02/nested-02/file-166.json",
+        "type": "blob",
+        "size": 2052
+      },
+      {
+        "path": "group-02/nested-02/html/file-167.json",
+        "type": "blob",
+        "size": 1285
+      },
+      {
+        "path": "group-02/nested-03/条目-168.json",
+        "type": "blob",
+        "size": 2461
+      },
+      {
+        "path": "group-02/nested-03/条目-169.json",
+        "type": "blob",
+        "size": 2140
+      },
+      {
+        "path": "group-02/nested-03/条目-170.json",
+        "type": "blob",
+        "size": 1749
+      },
+      {
+        "path": "group-02/nested-03/条目-171.json",
+        "type": "blob",
+        "size": 1674
+      },
+      {
+        "path": "group-18/config.json",
+        "type": "blob",
+        "size": 32517
+      },
+      {
+        "path": "group-18/ext/file-173.txt",
+        "type": "blob",
+        "size": 6160
+      },
+      {
+        "path": "group-18/file-174.json",
+        "type": "blob",
+        "size": 32517
+      },
+      {
+        "path": "group-10/JSON/条目-175.json",
+        "type": "blob",
+        "size": 41230
+      },
+      {
+        "path": "group-10/JSON/条目-176.json",
+        "type": "blob",
+        "size": 30934
+      },
+      {
+        "path": "group-10/JSON/条目-177.json",
+        "type": "blob",
+        "size": 12537
+      },
+      {
+        "path": "group-10/JSON/条目-178.json",
+        "type": "blob",
+        "size": 46427
+      },
+      {
+        "path": "group-10/nested-04/条目-179.json",
+        "type": "blob",
+        "size": 3445
+      },
+      {
+        "path": "group-10/nested-04/条目-180.json",
+        "type": "blob",
+        "size": 6626
+      },
+      {
+        "path": "group-10/file-181.json",
+        "type": "blob",
+        "size": 50639
+      },
+      {
+        "path": "group-10/file-182.json",
+        "type": "blob",
+        "size": 50639
+      },
+      {
+        "path": "group-16/config.json",
+        "type": "blob",
+        "size": 95634
+      },
+      {
+        "path": "group-16/lib/file-184.json",
+        "type": "blob",
+        "size": 671
+      },
+      {
+        "path": "group-16/lib/file-185.json",
+        "type": "blob",
+        "size": 576
+      },
+      {
+        "path": "group-16/lib/file-186.json",
+        "type": "blob",
+        "size": 1165
+      },
+      {
+        "path": "group-16/lib/file-187.json",
+        "type": "blob",
+        "size": 3180
+      },
+      {
+        "path": "group-16/lib/条目-188.json",
+        "type": "blob",
+        "size": 798
+      },
+      {
+        "path": "group-16/lib/条目-189.json",
+        "type": "blob",
+        "size": 711
+      },
+      {
+        "path": "group-16/lib/条目-190.json",
+        "type": "blob",
+        "size": 2672
+      },
+      {
+        "path": "group-16/lib/条目-191.json",
+        "type": "blob",
+        "size": 754
+      },
+      {
+        "path": "group-16/lib/条目-192.json",
+        "type": "blob",
+        "size": 3093
+      },
+      {
+        "path": "group-16/lib/条目-193.json",
+        "type": "blob",
+        "size": 514
+      },
+      {
+        "path": "group-16/lib/file-194.json",
+        "type": "blob",
+        "size": 2527
+      },
+      {
+        "path": "group-16/lib/条目-195.json",
+        "type": "blob",
+        "size": 1328
+      },
+      {
+        "path": "group-16/lib/file-196.json",
+        "type": "blob",
+        "size": 619
+      },
+      {
+        "path": "group-16/lib/file-197.json",
+        "type": "blob",
+        "size": 758
+      },
+      {
+        "path": "group-16/lib/file-198.json",
+        "type": "blob",
+        "size": 746
+      },
+      {
+        "path": "group-16/lib/条目-199.json",
+        "type": "blob",
+        "size": 760
+      },
+      {
+        "path": "group-16/lib/file-200.json",
+        "type": "blob",
+        "size": 609
+      },
+      {
+        "path": "group-16/lib/file-201.json",
+        "type": "blob",
+        "size": 606
+      },
+      {
+        "path": "group-16/lib/file-202.json",
+        "type": "blob",
+        "size": 573
+      },
+      {
+        "path": "group-16/lib/file-203.json",
+        "type": "blob",
+        "size": 1027
+      },
+      {
+        "path": "group-16/lib/file-204.json",
+        "type": "blob",
+        "size": 5640
+      },
+      {
+        "path": "group-16/lib/file-205.json",
+        "type": "blob",
+        "size": 573
+      },
+      {
+        "path": "group-16/lib/file-206.json",
+        "type": "blob",
+        "size": 1087
+      },
+      {
+        "path": "group-16/lib/file-023.json",
+        "type": "blob",
+        "size": 20775
+      },
+      {
+        "path": "group-16/lib/条目-208.json",
+        "type": "blob",
+        "size": 1618
+      },
+      {
+        "path": "group-16/lib/file-209.json",
+        "type": "blob",
+        "size": 1303
+      },
+      {
+        "path": "group-16/lib/条目-210.json",
+        "type": "blob",
+        "size": 826
+      },
+      {
+        "path": "group-16/lib/条目-211.json",
+        "type": "blob",
+        "size": 809
+      },
+      {
+        "path": "group-16/lib/条目-212.json",
+        "type": "blob",
+        "size": 558
+      },
+      {
+        "path": "group-16/lib/条目-213.json",
+        "type": "blob",
+        "size": 1409
+      },
+      {
+        "path": "group-16/lib/条目-214.json",
+        "type": "blob",
+        "size": 534
+      },
+      {
+        "path": "group-16/lib/条目-215.json",
+        "type": "blob",
+        "size": 716
+      },
+      {
+        "path": "group-16/lib/条目-216.json",
+        "type": "blob",
+        "size": 3301
+      },
+      {
+        "path": "group-16/lib/条目-217.json",
+        "type": "blob",
+        "size": 781
+      },
+      {
+        "path": "group-16/lib/条目-218.json",
+        "type": "blob",
+        "size": 493
+      },
+      {
+        "path": "group-16/lib/条目-219.json",
+        "type": "blob",
+        "size": 570
+      },
+      {
+        "path": "group-16/lib/条目-220.json",
+        "type": "blob",
+        "size": 874
+      },
+      {
+        "path": "group-16/lib/条目-221.json",
+        "type": "blob",
+        "size": 519
+      },
+      {
+        "path": "group-16/lib/条目-222.json",
+        "type": "blob",
+        "size": 1343
+      },
+      {
+        "path": "group-16/lib/条目-223.json",
+        "type": "blob",
+        "size": 542
+      },
+      {
+        "path": "group-16/lib/条目-224.json",
+        "type": "blob",
+        "size": 2035
+      },
+      {
+        "path": "group-16/lib/条目-225.json",
+        "type": "blob",
+        "size": 709
+      },
+      {
+        "path": "group-16/lib/条目-226.json",
+        "type": "blob",
+        "size": 4278
+      },
+      {
+        "path": "group-16/lib/条目-227.json",
+        "type": "blob",
+        "size": 633
+      },
+      {
+        "path": "group-16/lib/条目-228.json",
+        "type": "blob",
+        "size": 743
+      },
+      {
+        "path": "group-16/lib/条目-229.json",
+        "type": "blob",
+        "size": 705
+      },
+      {
+        "path": "group-16/lib/条目-230.json",
+        "type": "blob",
+        "size": 745
+      },
+      {
+        "path": "group-16/lib/条目-231.json",
+        "type": "blob",
+        "size": 653
+      },
+      {
+        "path": "group-16/lib/条目-232.json",
+        "type": "blob",
+        "size": 664
+      },
+      {
+        "path": "group-16/lib/条目-233.json",
+        "type": "blob",
+        "size": 913
+      },
+      {
+        "path": "group-16/lib/条目-234.json",
+        "type": "blob",
+        "size": 754
+      },
+      {
+        "path": "group-16/lib/条目-235.json",
+        "type": "blob",
+        "size": 969
+      },
+      {
+        "path": "group-16/lib/条目-236.json",
+        "type": "blob",
+        "size": 1965
+      },
+      {
+        "path": "group-16/lib/条目-237.json",
+        "type": "blob",
+        "size": 789
+      },
+      {
+        "path": "group-16/lib/条目-238.json",
+        "type": "blob",
+        "size": 879
+      },
+      {
+        "path": "group-16/lib/条目-239.json",
+        "type": "blob",
+        "size": 1227
+      },
+      {
+        "path": "group-16/lib/条目-240-tv.json",
+        "type": "blob",
+        "size": 698
+      },
+      {
+        "path": "group-16/lib/条目-241.json",
+        "type": "blob",
+        "size": 805
+      },
+      {
+        "path": "group-16/lib/条目-242.json",
+        "type": "blob",
+        "size": 592
+      },
+      {
+        "path": "group-16/lib/条目-243.json",
+        "type": "blob",
+        "size": 757
+      },
+      {
+        "path": "group-16/lib/条目-244.json",
+        "type": "blob",
+        "size": 1012
+      },
+      {
+        "path": "group-16/lib/条目-245.json",
+        "type": "blob",
+        "size": 49415
+      },
+      {
+        "path": "group-16/lib/条目-246.json",
+        "type": "blob",
+        "size": 737
+      },
+      {
+        "path": "group-16/lib/条目-247.json",
+        "type": "blob",
+        "size": 80
+      },
+      {
+        "path": "group-16/lib/条目-248.json",
+        "type": "blob",
+        "size": 724
+      },
+      {
+        "path": "group-16/lib/条目-249.json",
+        "type": "blob",
+        "size": 1870
+      },
+      {
+        "path": "group-16/lib/条目-250.json",
+        "type": "blob",
+        "size": 1076
+      },
+      {
+        "path": "group-16/lib/条目-251.json",
+        "type": "blob",
+        "size": 1992
+      },
+      {
+        "path": "group-16/lib/条目-252.json",
+        "type": "blob",
+        "size": 604
+      },
+      {
+        "path": "group-16/lib/条目-253.json",
+        "type": "blob",
+        "size": 730
+      },
+      {
+        "path": "group-16/lib/条目-254.json",
+        "type": "blob",
+        "size": 824
+      },
+      {
+        "path": "group-16/lib/条目-255.json",
+        "type": "blob",
+        "size": 625
+      },
+      {
+        "path": "group-16/lib/条目-256.json",
+        "type": "blob",
+        "size": 15858
+      },
+      {
+        "path": "group-16/lib/条目-257.json",
+        "type": "blob",
+        "size": 731
+      },
+      {
+        "path": "group-16/lib/条目-258.json",
+        "type": "blob",
+        "size": 2037
+      },
+      {
+        "path": "group-16/lib/条目-259.json",
+        "type": "blob",
+        "size": 877
+      },
+      {
+        "path": "group-16/file-260.json",
+        "type": "blob",
+        "size": 95634
+      },
+      {
+        "path": "group-13/file-261.json",
+        "type": "blob",
+        "size": 18158
+      },
+      {
+        "path": "group-13/json/file-139.json",
+        "type": "blob",
+        "size": 1132
+      },
+      {
+        "path": "group-13/json/file-010.json",
+        "type": "blob",
+        "size": 1251
+      },
+      {
+        "path": "group-13/json/file-023.json",
+        "type": "blob",
+        "size": 20675
+      },
+      {
+        "path": "group-13/json/file-114.json",
+        "type": "blob",
+        "size": 6730
+      },
+      {
+        "path": "group-13/json/file-266.json",
+        "type": "blob",
+        "size": 600
+      },
+      {
+        "path": "group-13/json/file-267.json",
+        "type": "blob",
+        "size": 601
+      },
+      {
+        "path": "group-13/json/file-268.json",
+        "type": "blob",
+        "size": 1676
+      },
+      {
+        "path": "group-13/json/file-096.json",
+        "type": "blob",
+        "size": 14976
+      },
+      {
+        "path": "group-13/json/file-129.json",
+        "type": "blob",
+        "size": 44473
+      },
+      {
+        "path": "group-13/json/条目-271.json",
+        "type": "blob",
+        "size": 980
+      },
+      {
+        "path": "group-13/file-272.txt",
+        "type": "blob",
+        "size": 847
+      },
+      {
+        "path": "group-13/readme.txt",
+        "type": "blob",
+        "size": 15317
+      },
+      {
+        "path": "group-13/file-274.json",
+        "type": "blob",
+        "size": 18158
+      }
+    ]
+  },
+  "index": {
+    "urls": [
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-17/file-004.json",
+        "name": "分组 17"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-08/file-007.json",
+        "name": "分组 08"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-04/file-085.json",
+        "name": "分组 04"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-18/file-174.json",
+        "name": "分组 18"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-12/file-100.json",
+        "name": "分组 12"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-10/file-182.json",
+        "name": "分组 10"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-05/file-066.json",
+        "name": "分组 05"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-03/file-001.json",
+        "name": "分组 03"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-07/file-074.json",
+        "name": "分组 07"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-15/file-081.json",
+        "name": "分组 15"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-02/file-165.json",
+        "name": "分组 02"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-01/file-131.json",
+        "name": "分组 01"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-13/file-274.json",
+        "name": "分组 13"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-09/file-031.json",
+        "name": "分组 09"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-06/file-068.json",
+        "name": "分组 06🔞"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-16/file-260.json",
+        "name": "分组 16🔞"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-11/file-055.json",
+        "name": "分组 11🔞"
+      },
+      {
+        "url": "https://mirror.invalid/https://raw.invalid/owner-21.invalid/repo-04/refs/heads/main/group-14/file-017.json",
+        "name": "分组 14🔞"
+      },
+      {
+        "url": "https://external.invalid/https://raw.invalid/owner-23.invalid/repo-19/main/file-275.json",
+        "name": "外部弹幕"
+      }
+    ]
+  }
+}

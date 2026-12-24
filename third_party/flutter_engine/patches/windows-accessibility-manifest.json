@@ -1,0 +1,26 @@
+{
+  "baseFrameworkCommit": "6a19cca56475dbfba1478ee68d7bd0c2ef891da1",
+  "patch": "0001-windows-accessibility-text-and-scroll.patch",
+  "patchSHA256": "12DEFEB107BCE309E9359A258DB75194DBA2DE2814B9220A5A2A8CBF65BA3CDD",
+  "members": [
+    {
+      "relative": "engine/src/flutter/shell/platform/common/accessibility_bridge.cc",
+      "sha256": "F245B739D54603362C163E6D0D6782BC1ECF334C25AFD7F574B92E82CEA2C13A"
+    },
+    {
+      "relative": "engine/src/flutter/shell/platform/windows/accessibility_bridge_windows_unittests.cc",
+      "sha256": "CF1A086C64D4A1BA23AEAB4C0822D5C7FBB078FDAD4C2CA3DCEFA0AB63268FD8"
+    },
+    {
+      "relative": "engine/src/flutter/shell/platform/windows/flutter_platform_node_delegate_windows.cc",
+      "sha256": "15DF3CE0A220E0E1015AF132F00C7A04DC4A8F63E24A978CDBCB845CB8393F31"
+    },
+    {
+      "relative": "engine/src/flutter/shell/platform/windows/flutter_platform_node_delegate_windows.h",
+      "sha256": "93A0C2A0787F7A18642D9CB85E399F9393E117231475941A3E954596664AE785"
+    }
+  ],
+  "includesPriorSetTextFix": true,
+  "buildToolchainAdjustmentExcluded": true,
+  "license": "Flutter BSD-style license; upstream copyright headers retained"
+}

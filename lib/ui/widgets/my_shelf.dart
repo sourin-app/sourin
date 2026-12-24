@@ -1,0 +1,2281 @@
+// ═══════════════════════════════════════════════════════════════════════
+//  「我的」三合一版块 —— 对齐原版 MyShelf.vue（655 行）
+// ═══════════════════════════════════════════════════════════════════════
+//
+// 最近追更 / 最近收藏 / 播放历史。
+//
+// # 为什么合成一个版块（原版注释）
+//
+// > 这三者都是「用户自己的数据」（独立平面），且**高度重叠** ——
+// > 同一部番可能同时出现在收藏和历史里。分成三个横排区块会让首页
+// > 变成一长条重复内容，故用 **tabs 切换**：一次只展示一类，
+// > 密度高、扫视快。
+//
+// # ★★★ 三个必须保持的修复（都是真 bug）
+//
+// ## ① 收藏与追更要**分别查**（2026-09-21）
+//
+// 原版注释：
+// > 原先只调一次 `list(false)`，然后从同一个数组里用 `filter` 切出两个 tab。
+// > 但 `list(false)` 在后端是 `list_favorites(false)`，其 SQL 是
+// > `WHERE favorited=1` —— 它**只返回收藏过的行**。于是 `following`
+// > 那份永远拿不到「**只追更不收藏**」的条目：
+// > ```text
+// > 用户在详情页只点了「追更」、没点「收藏」
+// >   → DB: favorited=0, following=1, deleted=0
+// >   → 后端 list_favorites 查不到它
+// >   → ★ 首页「最近追更」里看不到它
+// > ```
+//
+// ## ② 两个 tab 的判据字段必须分开
+//
+// ```text
+// 收藏看 favorited
+// 追更看 following
+// ```
+// **绝不能再用 `deleted`** —— 它的语义是"两个状态都没了"
+//（`deleted=1 ⇔ !favorited && !following`）。
+//
+// ## ③ 刷新时**不要**把 loading 置回 true（原版实测踩到的滚动 bug）
+//
+// 原版注释：
+// > 本区块被 keep-alive 保活，每次回首页都会重取一次。
+// > 若置 true，内容会瞬间塌缩成骨架 → 容器高度骤降 →
+// > 浏览器把 `.app-main` 的 scrollTop 钳到新的最大值（实测被钳到 261），
+// > 于是「滚动位置记忆」永远恢复不到用户离开时的位置。
+// >
+// > 正确做法：只在**首次**加载显示骨架，之后的刷新静默替换数据。
+//
+// # ★ 「清空历史」的二次确认（功能闭环补完，2026-09-19）
+//
+// 原版注释：
+// > 审计发现：后端有 `clear_history` 命令、前端 API 也包好了，
+// > 但**全项目 0 个调用点** —— 「删除历史」功能**实际不存在**。
+// > 播放历史的隐私属性比收藏/追更强，没有清空入口是个真实缺口。
+
+import 'compact_shelf_card.dart';
+import '../../core/library_cover_recovery.dart';
+
+import 'dart:async';
+
+import 'shelf_tabs.dart';
+import 'watch_history.dart';
+
+import 'package:material_ui/material_ui.dart';
+
+import 'miuix_controls.dart' as ui;
+
+import '../../core/disk_cache.dart';
+import '../../core/json_utils.dart' show jmapOrNull;
+import '../../core/progress_origin.dart' show kProgressLocalProvider;
+import '../../core/snapshot_cover_codec.dart';
+import '../../core/sourin_api.dart';
+import '../open_detail.dart';
+import '../tokens.dart';
+import 'poster_card.dart';
+import 'press_feedback.dart';
+import 'sourin_scroll_behavior.dart';
+import '../../design/icons/app_icons.dart';
+
+/// tab 类型
+enum ShelfTab { following, favorites, history }
+
+/// 「我的」三份数据的磁盘缓存文件名（Owner 2026-10-15 要求持久化）
+///
+/// # 为什么三份**合成一个文件**（与首页的「每源一个文件」相反）
+/// ```text
+/// 首页：一个源一个文件 —— 因为每个源独立刷新、独立失效
+/// 我的：三份数据**永远一起取、一起画**（load() 里是 Future.wait）
+///        ⇒ 分开存只会多两次 I/O，还得处理"三份时间戳不一致"
+/// ```
+/// 体积也不大：收藏/追更/历史各几十条（历史只取 12 条）。
+const String kShelfCacheFile = 'shelf-cache.json';
+
+/// ★ 仅供 OPS 探针做**同一次 run 内**因果 A/B 用的运行时开关。
+///   置 true 后 `refreshOnReturn()` 不拉数据（回到「没修」的观感基线）。
+///   生产恒为 false。
+bool abDisableShelfRefresh = false;
+
+/// ★ 仅供 OPS 探针：置 true 时**恢复旧行为** —— 重新建立对 `_ModalScopeStatus`
+///   的依赖（即在返回帧同步重建本子树）。用来在同一次 run 内对照「改前 vs 改后」。
+///   生产恒为 false。
+bool abLegacyShelfRouteDependency = false;
+
+/// 旧行为复刻：依赖 `_ModalScopeStatus`（探针 A/B 用；生产走不到这里）。
+void abLegacyShelfDidChangeDependencies(BuildContext context) {
+  ModalRoute.isCurrentOf(context);
+}
+
+/// ★ 仅供测试：注入 `load()` 的三路取数（生产恒 null ⇒ 走真实 `SourinApi`）。
+///
+/// # 为什么需要它（本仓铁律：判据必须能**真的**验证行为，不能只测字符串）
+///
+/// `load()` 的"数据没变就不 setState"守卫（2026-10-11 卡顿修复）
+/// 有两个必须**同时**守住的方向：
+/// ```text
+/// ① 数据没变 ⇒ **不**重建（性能：这是本次修复的交付物）
+/// ② 数据变了 ⇒ **必须**重建（正确性：刷新语义不许被守卫吃掉）
+/// ```
+/// 而 `flutter_test` 里 FFI 恒失败（无 `sourin_core.dll`）⇒ 三路永远返回
+/// `null` ⇒ 数据**永远不变** ⇒ 只能测方向 ①，测不到方向 ②（漏刷新的 bug
+/// 正是最容易藏在这种"只测了一半"里的）。
+///
+/// ⇒ 留这个口子让测试能**直接喂数据**（成功路径），从而两个方向都能量。
+///   与 `follow_page.dart` 的 `backfillOverride` 同一手法。
+///
+/// 返回 `(收藏, 追更, 历史)`；任何一项为 `null` = 那一路"失败"（保留旧值）。
+@visibleForTesting
+Future<(List<Favorite>?, List<Favorite>?, List<Progress>?)> Function()?
+debugShelfLoadOverride;
+
+@visibleForTesting
+Future<CacheEntry?> Function()? debugShelfPreloadOverride;
+
+/// ★★★ Owner 2026-10-11 第 2 条：「从播放页返回还是非常卡顿」
+///
+/// **路由依赖的重建边界**：一个只做「检测 + 回调」、不做渲染的小壳。
+///
+/// # 为什么需要它（一句话）
+/// ```text
+/// 「返回时自动刷新」要求本页依赖 `ModalRoute`（`_ModalScopeStatus`）。
+/// 若**整棵「我的」子树所在的那个 State** 去依赖它，那么路由 isCurrent
+/// 一变（从播放页/详情页返回），框架就会在**返回帧同步重建整棵子树**
+/// （液态玻璃 tab + 卡片 SliverList）—— 实测 550 个元素。
+///
+/// 把依赖挪到**这个小壳**上，它的 `build` 直接 `return widget.child;`
+/// ⇒ 框架 `Element.updateChild` 看到 `child.widget == newWidget`
+///   （**同一个实例**，见 flutter/framework.dart `updateChild` 的
+///   `if (hasSameSuperclass && child.widget == newWidget)` 短路）
+///   ⇒ **子树完全不重建**。依赖触发的那次重建只剩这个小壳自己。
+/// ```
+///
+/// ⚠️ 与 `test/t36_cache_refresh_test.dart` 的契约**兼容**：那条用例
+///    独立挂 `MyShelf`（不经过 shell）也能过 —— 检测仍在 MyShelf 内部，
+///    只是换了个更省的落点。
+///
+/// ⚠️ 为什么 `child` 用构造参数传入（而不是在本壳里现造）：
+///    只有"同一个 widget 实例"才能触发上面那条短路。本壳重建时
+///    `widget.child` 仍是**上一次**传进来的实例（父 State 没重建）
+///    ⇒ 短路成立。父 State 一旦 `setState`（数据变了）会传**新**实例
+///    ⇒ 子树正常重建（那正是我们想要的刷新）。
+class _RouteGate extends StatefulWidget {
+  const _RouteGate({required this.child, required this.onReturn});
+
+  final Widget child;
+
+  /// 从「被盖住」重新变回「最上层」时回调一次。
+  final VoidCallback onReturn;
+
+  @override
+  State<_RouteGate> createState() => _RouteGateState();
+}
+
+class _RouteGateState extends State<_RouteGate> {
+  bool _wasCovered = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final isCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    if (!isCurrent) {
+      _wasCovered = true;
+      return;
+    }
+    if (_wasCovered) {
+      _wasCovered = false;
+      /*
+       * ⚠️ **必须推到帧边界之后**再回调刷新，理由是"不能踩 build 阶段"：
+       *   `didChangeDependencies` 跑在**构建阶段**，而刷新最终会走到
+       *   `MyShelfState.setState`（首屏加载失败时 `_loadedOnce==false`，
+       *   `load()` 头一行就是 setState）—— 在构建阶段 setState 别的
+       *   element 会触发 "setState() called during build" 断言。
+       *   `addPostFrameCallback` 把回调放到**本帧画完之后**，既避开构建
+       *   阶段，也顺带把刷新推离「返回帧」（与 OPS-12 ⑦ 同一纪律）。
+       */
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            (ModalRoute.isCurrentOf(context) ?? true) &&
+            TickerMode.getValuesNotifier(context).value.enabled) {
+          widget.onReturn();
+        }
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // ★ 返回**同一个** child 实例 ⇒ 子树不因路由依赖变化而重建（见类注释）。
+    return widget.child;
+  }
+}
+
+/// 「我的」版块
+class MyShelf extends StatefulWidget {
+  const MyShelf({
+    super.key,
+    this.onPlay,
+    this.onOpenDetail,
+    this.onOpenProgressDetail,
+    this.onOpenLocalHistory,
+    this.isTv = false,
+    this.onSeeAll,
+    this.compact = false,
+  });
+
+  /// 点卡片 → 进播放器（续播）
+  final void Function(
+    String provider,
+    String id,
+    String title,
+    String? cover,
+    String? episodeId,
+  )?
+  onPlay;
+
+  final void Function(String provider, String id)? onOpenDetail;
+
+  /// Opens the same detail route while retaining the clicked history episode.
+  final void Function(String provider, String id, String episodeId)?
+      onOpenProgressDetail;
+  final ValueChanged<Progress>? onOpenLocalHistory;
+
+  final bool isTv;
+  final bool compact;
+
+  /// ★★ task-65：「查看更多」被点击 —— 参数是**追更页的 tab key**
+  ///
+  /// # 为什么参数是 key 而不是"第几个 tab"（Owner 原话）
+  ///
+  /// > 首页的 追更，历史，收藏 应该有一个**查看更多**按钮……
+  /// > 点一下就跳转到 追更页面，**激活对应的 tab**
+  ///
+  /// 传的字符串与 `follow_page.dart` 的 `_FollowTab.key` **同一套**：
+  /// ```text
+  /// 'following'  追更
+  /// 'all'        收藏
+  /// 'continue'   历史
+  /// ```
+  /// ★ 不传 `ShelfTab` 枚举：那会让 `my_shelf.dart` 与 `follow_page.dart`
+  ///   互相 import（`follow_page` 已 import `my_shelf` 的兄弟组件 ⇒ 会成环）。
+  ///   字符串 key 是两边**已经共用**的契约（`_FollowTab.key` 有说明）。
+  ///
+  /// ★ 为什么是**一个**入口而不是"三块各一个"：
+  ///   本组件是 **tabs 切换**的（同一时刻只显示一个 tab，见文件头），
+  ///   屏幕上只有一块内容 ⇒ 放**标题行右侧**，跟随当前 tab。
+  ///   （"三个独立版块各一个"要拆掉 tabs，属于结构改版，未做。）
+  final void Function(String tabKey)? onSeeAll;
+
+  @override
+  State<MyShelf> createState() => MyShelfState();
+}
+
+/// `ShelfTab` → 追更页的 tab key（**唯一映射处**）
+///
+/// ★ 与 `follow_page.dart::_FollowTab.key` 必须一致。提成函数是为了
+///   让"映射"只有一处 —— 本仓反复踩过"两处同构必然漂"。
+String shelfTabToFollowKey(ShelfTab t) => switch (t) {
+  ShelfTab.following => 'following',
+  ShelfTab.favorites => 'all',
+  ShelfTab.history => 'continue',
+};
+
+class MyShelfState extends State<MyShelf> {
+  ShelfTab _tab = ShelfTab.following;
+  bool _loading = true;
+  // Tab/route refreshes can overlap in this retained State.
+  int _loadGeneration = 0;
+
+  bool _ownsLoad(int generation) => mounted && generation == _loadGeneration;
+
+  // Read the effective page activity without subscribing this whole subtree.
+  // A retained, hidden Home must not start network work when another tab pops.
+  bool get _canRunRemoteWork =>
+      mounted && TickerMode.getValuesNotifier(context).value.enabled;
+
+  /// 是否已完成首次加载
+  ///
+  /// ★ 之后的刷新**不再显示骨架**（见文件头 ③ 的说明）。
+  /// ⚠️ 注意它**不是**"骨架是否显示过"—— 它只在**有一路取数成功**时才置位
+  ///    （见 `load()`），所以后端一直失败时它恒 false。骨架的"只显示一次"
+  ///    由下面的 `_skeletonShown` 独立记着（fix/return-jank-signature ③）。
+  bool _loadedOnce = false;
+
+  /// 骨架是否**曾经显示过**（fix/return-jank-signature ③）
+  ///
+  /// 「只显示一次」的判据 —— 与 `_loadedOnce` 分开，因为后者在"取数一直失败"
+  /// 时恒 false，会导致每次返回都重新 setState(_loading=true) 白重建。
+  /// ⚠️ 一旦置位**永不回落**（本组件生命周期内）。
+  bool _skeletonShown = false;
+
+  List<Favorite> _following = [];
+  List<Favorite> _favorites = [];
+  List<Progress> _history = [];
+  int? _historyCount;
+  bool _freshFavorites = false;
+  bool _freshFollowing = false;
+  bool _freshHistory = false;
+  bool _freshHistoryCount = false;
+
+  /// 「清空历史」的二次确认态
+  ///
+  /// ```text
+  /// 第一次点 → 变成「再点一次确认清空」
+  /// 第二次点 → 真的清空
+  /// ```
+  /// ⚠️ 3 秒内没点第二次就自动复位 ——
+  ///    否则用户点一下走开、回来再点就无意中清空了。
+  bool _clearingConfirm = false;
+  bool _clearResetScheduled = false;
+
+  /// 本区块是否曾经**被别的路由盖住**过
+  ///
+  /// # 为什么需要它（task-36：用户要求「切换页面应该要自动刷新」）
+  ///
+  /// 原版 `MyShelf.vue:255` 靠 **Vue Router 的路由监听**刷新：
+  /// ```js
+  /// watch(() => route.path, (p) => { if (p === "/") void load(); })
+  /// ```
+  /// Flutter 侧没有等价钩子：首页在 `IndexedStack` 里常驻，
+  /// 从详情页/播放页返回时**不会**重建、也不会触发 `initState`。
+  ///
+  /// ★ 2026-10-11：原先「被盖住」的本地标记 + `didChangeDependencies` 依赖
+  ///   一起挪进了 `_RouteGate`：依赖还在（契约不变），但重建边界收窄到
+  ///   那个小壳 —— 从详情页/播放页返回时**不再重建整棵本子树**。
+  ///   见 `_RouteGate` 与 `refreshOnReturn()` 的长注释。
+
+  /// ★ 从详情页 / 播放页返回时刷新 —— 信号源在 `_RouteGate`（见下方那个类）
+  ///
+  /// ═══════════════════════════════════════════════════════════════════
+  /// ★★★ Owner 2026-10-11 第 2 条：「从播放页返回还是非常卡顿」
+  /// ═══════════════════════════════════════════════════════════════════
+  ///
+  /// # 原实现与它的代价
+  /// ```text
+  /// 原来在**本 State** 的 `didChangeDependencies` 里调
+  /// `ModalRoute.isCurrentOf(context)` ⇒ 本 State **依赖 `_ModalScopeStatus`**。
+  /// 路由 isCurrent 一变（从播放页/详情页返回），框架就把**本元素**标脏
+  /// ⇒ 在**返回帧同步**重建整棵「我的」子树（液态玻璃 tab + 卡片 SliverList）。
+  ///
+  /// 实测（`.probe/ops/zz_ops_return_probe2_test.dart`，同 run 因果 A/B，
+  /// 已注入 12 条卡片数据）：
+  ///   返回帧重建元素：生产(依赖本 State) = 550；把依赖挪进 `_RouteGate` = 181
+  /// ```
+  ///
+  /// # 现在改成什么：把「依赖」锁进一个**只做检测、不渲染**的小壳 `_RouteGate`
+  /// ```text
+  /// `_RouteGate` 自己依赖 `_ModalScopeStatus`；它的 `build` 直接
+  /// `return widget.child;` —— 返回**同一个** child 实例
+  /// ⇒ 框架的 `Element.updateChild` 见 `child.widget == newWidget`（identical）
+  ///   会**跳过**重建 ⇒ 依赖触发的那次重建只重建 `_RouteGate` 这个小壳，
+  ///   **不再波及**整棵「我的」子树。
+  ///
+  /// 真正要刷新时（covered→current）由 `_RouteGate` 回调 `refreshOnReturn()`，
+  /// 那是走 `load()` → `setState` 的**正常数据刷新**路径（异步、落在返回帧之后）。
+  /// ```
+  ///
+  /// ⚠️ 为什么**不能**简单删掉依赖改由 shell 推送（走过这条路，被拦下）：
+  ///    `test/t36_cache_refresh_test.dart` 把「**独立挂载** MyShelf → pop 回来
+  ///    必须刷新」钉成契约（那条用例**不经过 shell**，没有 NavigatorObserver）。
+  ///    所以检测必须**留在 MyShelf 自己内部** —— 只是换成一个不重建子树的壳。
+  @override
+  void initState() {
+    super.initState();
+    /*
+     * ★★★ 磁盘缓存预热（Owner 2026-10-15）
+     *
+     * Owner 原话：
+     * ```text
+     * > 我希望这个页面的数据可以缓存,而不是每次打开都是彻底的请求重载,
+     * > 太影响观感,可以缓存然后异步
+     * > （追加）对的,我就是希望持久化的,而不是重启软件就没了
+     * ```
+     *
+     * # 顺序：**先读盘（同步语义上"立刻有数据"）→ 再 load() 拉新的**
+     * ```text
+     * 预热拿到数据 ⇒ 先画缓存卡片（只注册本地封面，不等远端列表）
+     * load() 照常发（本方法下面那行，**逐字不变**）
+     *   ⇒ 拿到新数据后按渲染指纹决定要不要 setState（task-36 那套）
+     * ```
+     * ⚠️ 预热**不 setState**：它只填 `_favorites/_following/_history` 三个字段，
+     *    而 `load()` 紧接着就会发；用 setState 会多排一帧重建
+     *    （正是 task-36 修掉的那类浪费）。
+     *    首个真正需要画的帧由 load() 的守卫负责 —— 那时字段已经有值了。
+     *
+     * ★ 读盘失败/文件坏 ⇒ 静默降级（DiskCache 内部全程 try/catch）。
+     */
+    unawaited(_preloadFromDisk());
+    WidgetsBinding.instance.addPostFrameCallback((_) => load());
+  }
+
+  /// 从磁盘预热三份数据（Owner 要的"重启后还在"）
+  ///
+  /// Cover registration is local to the current core; this never reloads media
+  /// lists and does not participate in task-36's `[SHELF]` load instrument.
+  Future<void> _preloadFromDisk() async {
+    try {
+      final e =
+          await (debugShelfPreloadOverride?.call() ??
+              DiskCache.read(kShelfCacheFile));
+      final raw = jmapOrNull(e?.data);
+      if (raw == null || !mounted) return;
+      final m = await SnapshotCoverCodec.shelfToDisplay(raw);
+      final fav = _favListFrom(m['favorites']);
+      final fol = _favListFrom(m['following']);
+      final his = _progListFrom(m['history']);
+      final count = (m['historyCount'] as num?)?.toInt();
+      if (!mounted) return;
+      if (fav.isEmpty && fol.isEmpty && his.isEmpty) return;
+      // Recheck after both disk I/O and native registration: live data and
+      // intentionally empty successful lanes always win over cached records.
+      final useFav = !_freshFavorites && fav.isNotEmpty;
+      final useFol = !_freshFollowing && fol.isNotEmpty;
+      final useHis = !_freshHistory && his.isNotEmpty;
+      final useCount = !_freshHistoryCount && count != null;
+      if (!useFav && !useFol && !useHis && !useCount) return;
+      setState(() {
+        if (useFav) _favorites = fav;
+        if (useFol) _following = fol;
+        if (useHis) _history = his;
+        if (useCount) _historyCount = count;
+        if (_progressByKey.isEmpty) {
+          _progressByKey = latestProgressByFavoriteKey(
+            favorites: <Favorite>[..._following, ..._favorites],
+            allProgress: const <Progress>[],
+            fallbackHistory: _history,
+          );
+        }
+        // ★ 有数据就算"加载过" ⇒ 骨架不闪（用户已经看到内容了）
+        _loadedOnce = true;
+        _loading = false;
+      });
+      debugPrint(
+        '[SHELF-DISK] 预热：收藏=${fav.length} 追更=${fol.length} '
+        '历史=${his.length}（存了 ${e!.ageFrom(DateTime.now()).inMinutes} 分钟）',
+      );
+    } catch (e) {
+      debugPrint('[SHELF-DISK] 预热失败（当作无缓存）: $e');
+    }
+  }
+
+  static List<Favorite> _favListFrom(Object? raw) {
+    if (raw is! List) return const [];
+    final out = <Favorite>[];
+    for (final e in raw) {
+      final m = jmapOrNull(e);
+      if (m == null) continue;
+      try {
+        out.add(Favorite.fromJson(m));
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  static List<Progress> _progListFrom(Object? raw) {
+    if (raw is! List) return const [];
+    final out = <Progress>[];
+    for (final e in raw) {
+      final m = jmapOrNull(e);
+      if (m == null) continue;
+      try {
+        out.add(Progress.fromJson(m));
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  /// 把三份数据写盘（只在**有成功的一路**时写）
+  ///
+  /// ★ 用 `?? 旧值` 而不是 `?? 空列表`：那三路失败时 load() 会保留旧数据
+  ///   （见 load() 里"保留旧数据"那段），写盘也要保持同一语义 ——
+  ///   否则一次瞬时失败会把盘上好好的缓存**清成空**。
+  Future<void> _persistToDisk() {
+    final at = DateTime.now();
+    return SnapshotCacheWrites.run(
+      name: kShelfCacheFile,
+      write: (data) => DiskCache.write(kShelfCacheFile, data, at: at),
+      convert: SnapshotCoverCodec.shelfToDurable,
+      snapshot: <String, dynamic>{
+        'favorites': [for (final f in _favorites) f.toJson()],
+        'following': [for (final f in _following) f.toJson()],
+        'history': [for (final p in _history) p.toJson()],
+        'historyCount': _historyCount,
+      },
+    );
+  }
+
+  /// 从子页返回时刷新（由 `_RouteGate` 回调；语义与旧 `didChangeDependencies` 版等价）。
+  ///
+  /// ⚠️ 不 await（`load()` 是独立数据平面），但内部判 `mounted`。
+  void refreshOnReturn() {
+    if (abDisableShelfRefresh) return; // A/B 实验开关（生产恒 false）
+    if (!_canRunRemoteWork) return;
+    unawaited(load());
+  }
+
+  /// 注入三份数据（**只给测试用**），跳过 FFI 取数
+  ///
+  /// # 为什么需要这个缝隙
+  ///
+  /// `load()` 走 `SourinApi` → FFI `sourin_core.dll`，在 `flutter test` 里
+  /// 必然加载失败（`error code: 126`），于是**三份数据永远是空的** →
+  /// 卡片一个都不渲染 → 就**没法验证"点卡片进详情页"**这件事本身。
+  ///
+  /// 而「点卡片走详情页还是播放页」正是用户报的缺陷（任务㉑ ②），
+  /// 必须有能真的渲染 + 真的点击的测试盯着，否则下次又会改回去。
+  ///
+  /// ⚠️ 用 `@visibleForTesting` 标注：生产代码调用它会得到 lint 警告。
+  ///    它**不改变任何生产行为**，只是把 `_following/_favorites/_history`
+  ///    三个私有字段填上 —— 与 `load()` 成功后的状态完全一致。
+  @visibleForTesting
+  void debugSetData({
+    List<Favorite>? following,
+    List<Favorite>? favorites,
+    List<Progress>? history,
+    ShelfTab? tab,
+    /*
+     * ★ task-40 追加：允许测试直接注入"每部还剩几集"
+     *
+     * # 为什么必须加这个口子
+     *
+     * `_remainingByKey` 由 `_refreshRemaining()` 从
+     * `SourinApi.listAllProgress()` 算出来 —— 而那条路要 FFI，
+     * 在 `flutter test` 里**必然失败**（error code: 126）。
+     * ⇒ 不注入的话，测试里 `_remainingOf(f)` **永远是 0**
+     *   ⇒ 徽标永远不画 ⇒ "徽标显示还剩几集"这件事**根本没法验证**。
+     *
+     * ★ 我实测踩到：`zz_t40b_label_test.dart` 抓的 PNG 里
+     *   **看不到徽标**，因为 `debugSetData` 当时没这个参数。
+     *
+     * ⚠️ 传 null = 不动（与上面三个数据字段同一约定）。
+     *    传一个 map = 直接用它当算好的结果。
+     */
+    Map<String, int>? remaining,
+    List<Progress>? allProgress,
+  }) {
+    setState(() {
+      if (following != null) _following = following;
+      if (favorites != null) _favorites = favorites;
+      if (history != null) {
+        _history = history;
+        _historyCount = history.length;
+      }
+      if (tab != null) _tab = tab;
+      if (remaining != null) _remainingByKey = remaining;
+      if (following != null ||
+          favorites != null ||
+          history != null ||
+          allProgress != null) {
+        _progressByKey = latestProgressByFavoriteKey(
+          favorites: <Favorite>[..._following, ..._favorites],
+          allProgress: allProgress ?? const <Progress>[],
+          fallbackHistory: _history,
+        );
+      }
+      _loading = false;
+      _loadedOnce = true;
+    });
+  }
+
+  /// 切换 tab —— **先切、再静默重拉**
+  ///
+  /// # 用户要求（task-36）
+  ///
+  /// > 还有，每个页面不应该每次点进去都是完全新的状态，页面应该有缓存
+  /// > 但是像首页的。追更收藏历史  还有。追更页面的这三个，
+  /// > **切换页面应该要自动刷新的**
+  ///
+  /// # ★ 这是**超出原版**的增强，不是照抄
+  ///
+  /// 原版 `MyShelf.vue:301` 是 `@click="tab = t.key"` —— **只切 tab，
+  /// 不重新 load**。理由是它的 `load()` 一次拉三份（`Future.wait`），
+  /// 三份数据已经在内存里了，切 tab 只是换渲染哪一份。
+  ///
+  /// 但数据**会过期**：在详情页点了收藏、在播放页看完一集（进度变了）、
+  /// 在别处取消了追更 —— 这些都不会反映到已加载的三份数组里。
+  /// 用户要的正是「切过去就能看到最新的」。
+  ///
+  /// # 三个必须守住的约束
+  ///
+  /// ```text
+  /// ① 必须重拉        —— 否则"自动刷新"是假的
+  /// ② 不能闪骨架      —— load() 在 _loadedOnce 之后不置 _loading
+  ///                      （文件头 ③ 记着这是一条修过的滚动 bug）
+  /// ③ 不能卡住交互    —— 用 unawaited 而非 await：
+  ///                      load() 是 3 个并发 FFI 调用，await 会让
+  ///                      "点下去到 tab 变色"之间插进一次网络往返
+  /// ```
+  ///
+  /// ★ 顺序是 **先 setState 再 load**：tab 的视觉反馈必须立刻发生，
+  ///   数据后到。反过来会让点击看起来"没反应"。
+  ///
+  /// # ★★ 「点**当前** tab 也刷新」是**设计决定**，不是用户明确要求
+  ///
+  /// 用户原话只说「切换页面应该要自动刷新的」—— **没有**说点当前 tab
+  /// 要不要刷新。这里做成也刷新，理由是"想看看有没有新的"是最自然的
+  /// 解读之一，且代价小（3 个并发 FFI 调用，`_loadedOnce` 防骨架闪烁）。
+  ///
+  /// Lead 2026-09-25 裁决：**保留**。
+  ///
+  /// ⚠️ 若将来要撤（比如用户嫌流量）：把下面那行 `unawaited(load());`
+  ///    移进 `if (t != _tab)` 的花括号里即可。
+  ///    ★ `follow_page.dart` 的 `_selectTab` 是**同一套写法** ——
+  ///      两处必须一起改（本项目已踩过"一个页面对、一个页面不对"的坑，
+  ///      见 `test/shelf_card_opens_detail_test.dart` 文件头）。
+  void _selectTab(ShelfTab t) {
+    /*
+     * ★ 记一行日志 —— 这是「切 tab 到底有没有触发刷新」的**唯一**运行期证据
+     *
+     * # 为什么必须有（2026-09-25 task-36）
+     *
+     * 成功的 `load()` **什么都不打印**（只有失败路径有 `[SHELF] ...失败`）。
+     * 于是"切 tab 刷新了没有"在真机日志里**完全看不出来** ——
+     * 而本任务的核心交付就是这个行为。
+     *
+     * 与项目里其它探针同一个思路（`[HOME] loadAll 开始` / `[NAV] a -> b`）：
+     * 把不可见的行为变成**可观测**的。
+     */
+    debugPrint('[SHELF] 切 tab: ${_tab.name} -> ${t.name}（随后静默重拉）');
+    if (t != _tab) setState(() => _tab = t);
+    /*
+     * ★ 即使点的是**当前** tab 也刷新 —— 那正是用户"想看看有没有新的"
+     *   时最自然的动作（下拉刷新之外的第二条路径）。
+     *   ⚠️ 这是**设计决定**（用户未明确要求），Lead 裁决保留；
+     *      要撤就把这一行挪进上面的 if 里（见方法头注释）。
+     */
+    unawaited(load());
+  }
+
+  /// 拉取三份数据
+  Future<void> load() async {
+    if (!mounted) return;
+    final generation = ++_loadGeneration;
+    // ⚠️ 刷新时**不要**把 _loading 置回 true（见文件头 ③）
+    //
+    // ★ fix/return-jank-signature ③：这里的 setState 加了**真正的首屏守卫**。
+    //
+    // # 原写法为什么是每次返回都白重建
+    // ```dart
+    // if (!_loadedOnce && mounted) setState(() => _loading = true);  // 旧
+    // ```
+    // `_loadedOnce` 只在**至少有一路成功**时才置位（见下面 setState 里那句）。
+    // 于是**后端慢 / 无核心库 / 一直失败**时它恒为 false，而 `finally` 每次
+    // 结束都把 `_loading` 抹回 false ⇒ 下一次 load() 又满足 `!_loadedOnce
+    // && !_loading` ⇒ **每次返回都 setState 一次**，白重建整棵子树
+    // （实测该帧 134 元素）。这正是一次"看起来像首屏、其实是重复"的重建。
+    //
+    // # 修法：骨架**这辈子只显示一次**（`_skeletonShown`）
+    // ```text
+    // 骨架的语义 = "还没拿到任何数据、先占位"
+    // ⇒ 只在**从未显示过骨架**时置 `_loading = true`；
+    //   显示过一次（无论后来成没成功）就绝不再闪 —— 用户已经看过内容了，
+    //   再闪一次骨架纯粹是"每次返回都白重建"。
+    // ```
+    // ⚠️ 这**不**放宽任何与"刷新语义"有关的断言：数据变了照样 setState
+    //    （见下面指纹比对）。它只去掉"重复显示骨架"这一个无意义重建。
+    if (!_skeletonShown && mounted) {
+      _skeletonShown = true;
+      if (!_loading) setState(() => _loading = true);
+    }
+
+    try {
+      /*
+       * ★★★ 收藏与追更要**分别查**（见文件头 ①）
+       *
+       * ```text
+       * listFavorites(followingOnly: false)  收藏（WHERE favorited=1）
+       * listFavorites(followingOnly: true)   追更（WHERE deleted=0 AND following=1）
+       * loadWatchHistory(12)                 历史和分集进度
+       * ```
+       * 原版用 `Promise.all` 并发 —— 这里同样。
+       *
+       * ⚠️ 每个都单独 catch —— 一个失败不该让另外两个也空掉。
+       */
+      /*
+       * ★★★ 每个查询各自记下"**到底成没成功**"（task-36 补）
+       *
+       * # 为什么必须区分（这是一个真实的数据丢失 bug）
+       *
+       * 原来三个 `.catchError` 都返回**空列表** —— 于是"查失败"与
+       * "确实是空的"在下游**完全同形**，都会被写进 `_favorites` 等字段。
+       *
+       * 在只有"首次加载一次"的时候这不明显（失败就是空的，没得比）。
+       * 但 task-36 让**切 tab / 从详情页返回都重拉**之后，它就变成一个
+       * 真 bug：
+       * ```text
+       * 用户有 20 条收藏 → 切个 tab 触发重拉 → 核心正忙/瞬时失败
+       *   → catchError 返回 [] → setState 把 20 条**覆盖成空**
+       *   → ★ 界面显示"还没有收藏"，而用户的数据明明还在
+       * ```
+       * ★ 实测复现：`.probe/probe_tests/zz_t36_repro_test.dart`
+       *   `B_texts_after_tap` 从「收藏片」变成「还没有收藏 —— 在详情页
+       *   点「收藏」保存想看的内容」（那是 `_emptyText`，不是真实状态）。
+       *
+       * # 修法：失败的那一路**保留旧值**
+       *
+       * 每个 catchError 返回 `null` 作为"失败"标记，下面按 `null` 判断
+       * 是否覆盖。这样：
+       * ```text
+       * 成功 → 用新数据（哪怕真的是空的 —— 那是真实的空）
+       * 失败 → 保留旧数据（宁可显示稍旧的，也不清空）
+       * ```
+       * ⚠️ 注意 `null` 与"空列表"必须能区分 —— 这正是原代码丢掉的信息。
+       */
+      /*
+       * ⚠️ `Future.wait` 要求**同一个元素类型**，而三份数据的类型不同
+       *    （`List<Favorite>` / `List<Favorite>` / `List<Progress>`）。
+       *    所以统一用 `Object?` 装箱，下面各自 `as` 回来。
+       *    `null` = 那一路失败（见上面"保留旧数据"的说明）。
+       */
+      /*
+       * ★ 测试注入口（生产 `debugShelfLoadOverride == null` ⇒ 走下面真实 FFI 路径）。
+       *   见 `debugShelfLoadOverride` 的注释：为的是让"数据变了必须重建"这个
+       *   方向在 flutter_test 里**也能被验证**（FFI 恒失败测不到它）。
+       */
+      final List<Object?> results;
+      List<Progress>? allProgress;
+      final ov = debugShelfLoadOverride;
+      if (ov != null) {
+        final (f, fo, h) = await ov();
+        results = <Object?>[f, fo, h, h?.length];
+      } else {
+        final values = await Future.wait<Object?>([
+          SourinApi.listFavorites(followingOnly: false)
+              .then<Object?>((v) => v)
+              .catchError((e) {
+                debugPrint('[SHELF] 取收藏失败（保留旧数据）: $e');
+                return null;
+              }),
+          SourinApi.listFavorites(followingOnly: true)
+              .then<Object?>((v) => v)
+              .catchError((e) {
+                debugPrint('[SHELF] 取追更失败（保留旧数据）: $e');
+                return null;
+              }),
+          loadWatchHistory(limit: 12, logTag: 'SHELF'),
+        ]);
+        final loaded = values[2] as WatchHistoryLoad;
+        allProgress = loaded.progress;
+        results = [values[0], values[1], loaded.preview?.rows, loaded.preview?.count];
+      }
+
+      if (!_ownsLoad(generation)) return;
+      /*
+       * ══════════════════════════════════════════════════════════════════
+       * ★★★ Owner 2026-10-11 第 2 条（第三次报）：「从播放页返回还是非常卡顿」
+       *      + Owner 追加：「缓存下来不用重建，是不是能缓冲很大压力」
+       * ══════════════════════════════════════════════════════════════════
+       *
+       * # 根因（同 run 因果 A/B 实测，`.probe/zz_return_quant_probe_test.dart`）
+       * ```text
+       * 从播放页 pop 回来：返回帧 182 个元素（`_RouteGate` 那轮已修好），
+       * 但**紧接着的第 2 帧**重建 **458** 个元素（墙钟 25~42ms）——
+       * 点击"返回"后用户看到的那一下卡顿，正是这一帧。
+       *
+       * 关掉本刷新（abDisableShelfRefresh=true）：第 2 帧 458 → **61**（−87%），
+       * 墙钟 25~42ms → 6~9ms。
+       * ⇒ 这 397 个元素**全部**来自下面这个 `setState`：
+       *   数据其实**一个字节都没变**（刚看完片返回），却把整棵
+       *   液态玻璃 tab + 卡片 SliverList **无条件重建**了一遍。
+       * ```
+       *
+       * # 修法：数据没变就**不 setState**（Owner 说的"缓存下来不用重建"）
+       * ```text
+       * 旧行为：load() 无论数据变没变，尾巴上**无条件** setState
+       *         ⇒ 每次返回都全量重建本子树。
+       * 新行为：先算一份"渲染指纹"（只含**真正会被画出来**的字段），
+       *         指纹相同 ⇒ 数据等价 ⇒ **跳过 setState**（子树一帧都不重建）；
+       *         指纹不同 ⇒ 照常 setState（刷新语义**逐字不变**）。
+       * ```
+       *
+       * # 为什么是"渲染指纹"而不是 `list == list`
+       * ```text
+       * 后端每次都返回**新 List + 新对象**（FFI 反序列化）⇒ 引用比较恒不等。
+       * 而 `Favorite` / `Progress` 没有 `==`（本仓模型是纯数据类，
+       * 加 `==` 会影响别处，超出本次范围）。
+       * ⇒ 只比**本组件真正读的那几个字段**（见 _shelfSignature）——
+       *   既不误报"变了"（白重建），也不漏报"变了"（漏刷新）。
+       *   `_remainingByKey`（"还剩几集"徽标）一并入指纹。
+       * ```
+       *
+       * # 为什么**不**破坏 task-36 契约
+       * ```text
+       * t36 的仪器 = 「`[SHELF]` 日志行数 ÷ 3 = load() 被调次数」，
+       * 判据落在"**load() 有没有被调用**"（= 有没有真的重拉），
+       * **不是**"状态变没变"。本改动不碰任何 SourinApi 调用、不碰 load()
+       * 的调用点 ⇒ t36 的用例逐字不变（实测 10/10 绿）。刷新语义
+       * （重拉 + 变了就更新）完整保留。
+       * ```
+       */
+      final fav = results[0] as List<Favorite>?;
+      final fol = results[1] as List<Favorite>?;
+      final his = results[2] as List<Progress>?;
+      final count = results[3] as int?;
+      _freshFavorites = _freshFavorites || fav != null;
+      _freshFollowing = _freshFollowing || fol != null;
+      _freshHistory = _freshHistory || his != null;
+      _freshHistoryCount = _freshHistoryCount || count != null;
+      // 只有成功的那几路才参与比对（null = 失败 = 保留旧值，那不影响"变没变"）
+      final nextFav = fav ?? _favorites;
+      final nextFol = fol ?? _following;
+      final nextHis = his ?? _history;
+      final nextProgressByKey = (allProgress != null || his != null || fav != null || fol != null)
+          ? latestProgressByFavoriteKey(
+              favorites: <Favorite>[...nextFol, ...nextFav],
+              allProgress: allProgress ?? const <Progress>[],
+              fallbackHistory: nextHis,
+            )
+          : _progressByKey;
+      final sigBefore = _shelfSignature(
+        _favorites,
+        _following,
+        _history,
+        _remainingByKey,
+        _progressByKey,
+        _tab,
+      );
+      final sigAfter = _shelfSignature(
+        nextFav,
+        nextFol,
+        nextHis,
+        _remainingByKey,
+        nextProgressByKey,
+        _tab,
+      );
+      final nextCount = count ?? _historyCount;
+      final dataChanged = sigBefore != sigAfter || nextCount != _historyCount;
+      final loadedOnceWillSet =
+          (fav != null || fol != null || his != null) && !_loadedOnce;
+      if (dataChanged || loadedOnceWillSet) {
+        setState(() {
+          if (fav != null) _favorites = fav;
+          if (fol != null) _following = fol;
+          if (his != null) _history = his;
+          _progressByKey = nextProgressByKey;
+          _historyCount = nextCount;
+          /*
+           * ⚠️ 后端已各自过滤好了，这里**不需要再 filter** ——
+           *    多加一层 `!deleted` 只会掩盖问题
+           *    （它在两个查询里都恒为真）。
+           */
+          /*
+           * ★ `_loadedOnce` 只在**至少有一路成功**时置位 ——
+           *   全失败还置位的话，骨架会消失但内容是空的，
+           *   用户看到"加载完了，什么都没有"，比一直转圈更误导。
+           */
+          if (fav != null || fol != null || his != null) _loadedOnce = true;
+        });
+      } else {
+        // Sync non-current tab data in memory even when the visible tab's
+        // render signature did not change, so _persistToDisk() and subsequent
+        // tab switches never retain stale coverless records.
+        if (fav != null) _favorites = fav;
+        if (fol != null) _following = fol;
+        if (his != null) _history = his;
+        _progressByKey = nextProgressByKey;
+        _historyCount = nextCount;
+      }
+      _rememberShelfCovers(
+        favorites: fav,
+        following: fol,
+        history: his,
+      );
+      /*
+       * ★★★ 落盘（Owner 要的"重启后还在"）
+       *
+       * ⚠️ 放在这个 if **之后、外面** —— 即使上面跳过了 setState
+       *    （数据没变、task-36 那个指纹守卫），也**照样写盘**：
+       *    "数据没变"不等于"盘上有一份"（可能是本次会话第一次成功加载）。
+       *
+       * ⚠️ 只在**至少有一路成功**时写：全失败时 _favorites 等还是旧值
+       *    （load() 的语义就是保留旧值），此时写盘等于把旧值又抄一遍 ——
+       *    无害但没意义。更重要的是**绝不能**写成空（见 _persistToDisk 注释）。
+       */
+      if (fav != null || fol != null || his != null || count != null) {
+        unawaited(_persistToDisk());
+      }
+      /*
+       * ★★ 上面这个 `if` 是本次卡顿修复的**唯一**行为改动。
+       *   ⚠️ 注意：即使这里**跳过** setState，下面的 `_refreshRemaining()`
+       *      仍会跑（"还剩几集"可能变）—— 它自己按需 setState（见那个方法）。
+       */
+
+      /*
+       * ★★ 算「每部追更还剩几集」（task-40）—— 必须在上面 setState
+       *    **之后**：`_refreshRemaining` 读的是 `_following`，
+       *    而 `_following` 刚在上一行才被写入。
+       *    ★ 单独一个 await（不塞进 Future.wait）—— 见方法头
+       *      "仪器兼容性"那段：那三个查询的**数量**是 task-36
+       *      仪器的除数，不能动。
+       */
+      if (ov != null || allProgress != null) {
+        await _refreshRemaining(generation, allProgress);
+      }
+      if (!_ownsLoad(generation)) return;
+      unawaited(_repairCoversAfterFrame(generation));
+    } catch (e) {
+      if (!_ownsLoad(generation)) return;
+      debugPrint('[SHELF] 加载失败: $e');
+    } finally {
+      /*
+       * ★ 本次卡顿修复配套：只在 `_loading` **真的**还是 true 时才 setState。
+       *
+       * 原写法无条件 `setState(() => _loading = false)` ⇒ 即使 `_loading`
+       * 本来就是 false（刷新路径，`_loadedOnce` 已置位的常见情况），
+       * 也会多排一次重建 —— 与上面那个数据指纹守卫是**同一类**浪费
+       * （每次返回都白重建一次本子树）。
+       * ⚠️ 语义不变：`_loading` 为 true 时照样置 false（首屏骨架会消失）。
+       */
+      if (_ownsLoad(generation) && _loading) {
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  Future<void> _repairCoversAfterFrame(int generation) async {
+    // A shell tab change can start local reads before its TickerMode updates.
+    // Admit remote work only after the selected page has actually rendered.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!_ownsLoad(generation) || !_canRunRemoteWork) return;
+    final changed = await LibraryCoverRecovery.repair();
+    if (changed > 0 && _ownsLoad(generation) && _canRunRemoteWork) {
+      await load();
+    }
+  }
+
+  /// 每部追更剧「还剩几集没看」（task-40）—— 与底部徽标/追更页**同一算法**
+  ///
+  /// # 用户原话
+  ///
+  /// > 首页的追更  底部的追更 追更页面的追更   这几个都应该按照这个追更
+  /// > 这个剧还有多少集没看来显示这个徽标，比如 12集，只看了一集 就显示11
+  ///
+  /// # ⚠️ 为什么单独一个方法，而不是塞进 `load()`
+  ///
+  /// **仪器兼容性**（这不是洁癖，是硬约束）：
+  /// ```text
+  /// task-36 的测试（test/t36_cache_refresh_test.dart）用
+  ///   「'[SHELF]' 行数 ÷ 3 = load() 调用次数」
+  /// 当仪器。若把第 4 个查询塞进 load()，那个除数就不对了
+  /// ⇒ 已通过 8/8 红度证明的仪器会**失准**。
+  /// ⇒ 所以这里单独一个方法，且日志 tag 用 `[SHELF-REM]`
+  ///   （该字符串**不含** '[SHELF]' 子串，不会污染那个仪器）。
+  /// ```
+  ///
+  /// ⚠️ 必须在 `_following` 已经填充之后调用（否则算出来全是 0）。
+  ///
+  /// ⚠️ 用 `listAllProgress()` 而**不是** `continueWatching()`：
+  ///    后者带 `WHERE finished=0 AND position > 5`（store.rs:909），
+  ///    会把"已看完"的行滤掉 ⇒ 看完最后一集徽标**不消失**。
+  Map<String, int> _remainingByKey = const {};
+  Map<String, Progress> _progressByKey = const {};
+
+  /// 某部剧还剩几集（拿不到 ⇒ 0 ⇒ `PosterCard` 不显示徽标）
+  int _remainingOf(Favorite f) => _remainingByKey[f.key] ?? 0;
+
+  /// 某部追更/收藏匹配到的最新观看进度（无记录 ⇒ null）
+  Progress? _progressOf(Favorite f) => _progressByKey[f.key];
+
+  /// 拉全部进度 → 算每部追更的"还剩几集"与每部追更/收藏的最新观看进度
+  Future<void> _refreshRemaining(int generation, List<Progress>? progress) async {
+    try {
+      final all = progress ?? await SourinApi.listAllProgress();
+      if (!_ownsLoad(generation)) return;
+      final byKey = followRemainingByKey(
+        following: _following,
+        allProgress: all,
+      );
+      final progressByKey = latestProgressByFavoriteKey(
+        favorites: <Favorite>[..._following, ..._favorites],
+        allProgress: all,
+        fallbackHistory: _history,
+      );
+      /*
+       * ★ 本次卡顿修复配套（与 `load()` 里那个数据指纹守卫同一纪律）：
+       *   算出来和旧值**一样**就不 setState —— 否则每次返回都会因为
+       *   这一次 setState 白重建整棵「我的」子树。
+       *   ⚠️ 用 Map 内容比较（不是引用比较）：`followRemainingByKey`
+       *      每次都返回新 Map，引用恒不等。
+       */
+      final remChanged = !_sameStringIntMap(_remainingByKey, byKey);
+      final progChanged = !sameProgressMap(_progressByKey, progressByKey);
+      if (remChanged || progChanged) {
+        setState(() {
+          _remainingByKey = byKey;
+          _progressByKey = progressByKey;
+        });
+      }
+    } catch (e) {
+      // ★ 失败保留旧值（与"失败不许清空"同一原则）
+      debugPrint('[SHELF-REM] 取进度失败（保留旧值）: $e');
+    }
+  }
+
+  /// Map<String,int> 内容相等（用于"没变就不 setState"的守卫）
+  static bool _sameStringIntMap(Map<String, int> a, Map<String, int> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (final e in a.entries) {
+      if (b[e.key] != e.value) return false;
+    }
+    return true;
+  }
+
+  /// ★ 仅供测试：读当前「渲染指纹」（用于验证"变了 ⇒ 指纹必须变"）。
+  /// ⚠️ 指纹现在**按当前 tab 分栏**（fix/return-jank-signature ②）⇒ 这里
+  ///    也传 `_tab` —— 否则测试读的是"三份合起来的旧指纹"，与实际判据不符。
+  @visibleForTesting
+  String debugSignatureForTest() => _shelfSignature(
+    _favorites,
+    _following,
+    _history,
+    _remainingByKey,
+    _progressByKey,
+    _tab,
+  );
+
+  /// 「我的」**当前 tab** 那份列表 + "还剩几集"的**渲染指纹**
+  /// （详见 `load()` 里的长注释）。
+  ///
+  /// 只包含**会被画出来**的字段 —— 这是"数据没变就不重建"的判据。
+  /// ⚠️ 字段清单必须与 `_buildBody`/`_cards` 真正读的字段一致：
+  ///    Favorite（following/favorites tab）→ key/title/cover/lastEpisodeTitle/
+  ///      lastEpisodeCount/unreadCount
+  ///    Progress（history tab）→ key/title/episodeTitle/cover/**percent**/duration
+  ///    （`_remainingByKey` 也入指纹 —— 它决定"还剩几集"徽标，**只在该 tab**）
+  /// 漏字段 ⇒ 该字段变了却不重建（漏刷新）；多字段 ⇒ 无谓重建（性能）。两处要同步改。
+  ///
+  /// ★ fix/return-jank-signature ②：`tab` **自己**也进指纹（`b.write(tab.index)`）
+  /// —— 因为本函数只纳入当前 tab 那份，切 tab 时"看到的数据"变了，
+  ///   但数组没变 ⇒ 不把 `tab` 写进去就会**漏刷新**（切过去还是旧的渲染）。
+  ///   详见函数体内注释。
+  ///
+  /// ★★★ 2026-10-12 fix/return-jank-signature ①：**裸 `position` 摘掉了**
+  ///
+  /// # 为什么（这是「返回卡顿」的**最大头**）
+  ///
+  /// `_cards`（history 分支）读的是 `pct: p.percent`，而
+  /// `Progress.percent = ((position * 100) ~/ duration)`。
+  /// 把**秒级** `position` 直接写进指纹 ⇒ 播完一集回到「我的」，
+  /// 只要进度多走了 **1 秒**，指纹就判"变了" ⇒ `setState` ⇒ 整棵子树重建
+  /// （实测 F1 = 442 元素 / 26~33ms）。
+  /// 卡片按进度百分比和剩余时间文案判断是否需要刷新。
+  ///
+  /// # 所以：把 `position` 换成**同一来源的 `percent`**
+  ///
+  /// ```text
+  /// 旧：..write(p.position)        ← 秒级 ⇒ 每次都判"变了"（假阳性）
+  /// 新：..write(percentOf(p))      ← 卡片真读的那一个量 ⇒ 精确
+  /// ```
+  ///
+  /// ⚠️ 为什么是 `percent` 而不是删掉/量化到分钟：
+  /// ```text
+  /// 删掉        ⇒ 进度从 4%→12% 也不重建 ⇒ 漏刷新（卡片停在旧进度）
+  /// 量化到分钟  ⇒ 一条 40 分钟的片子，percent 只覆盖 0~100 ⇒ 一"分钟档"
+  ///               跨好几个 percent ⇒ 量化到分钟仍会**漏刷新**真实进度
+  ///               剩余时间单独按显示文案比较。
+  /// ⇒ 直接拿卡片真正渲染的 `percent` 当指纹的一部分：既无假阳性、也无漏报。
+  /// ```
+  /// 把 `percent` 的计算下沉成 `percentOf`（与 `Progress.percent` **同一公式**），
+  /// 以免指纹与渲染各算一份、将来漂移。
+  ///
+  /// ★ 进度百分比 —— **与 `Progress.percent` 同一公式**（`models.dart`），
+  /// 是卡片进度条的**唯一**渲染输入。拎出来是为了让「指纹」与「渲染」
+  /// 共用**同一份**计算，不各算一份（否则将来公式一改、指纹还在比另一个量
+  /// ⇒ 静默漏刷新 / 白重建）。
+  static int percentOf(Progress p) =>
+      p.duration > 0 ? ((p.position * 100) ~/ p.duration).clamp(0, 100) : 0;
+
+  ///
+  /// ★ 收藏与追更**共用 `Favorite` 类型但读的字段不同**：
+  ///   收藏分支的副标题是 `f.kind == 'series' ? '剧集' : '影片'`，
+  ///   而追更分支**不读** `kind` ⇒ 两条循环的字段清单**必须分开列**
+  ///   （这正是 `kind` 一度漏掉的原因：把两条循环当成"同一份字段"了）。
+  ///   ★ 本仓实现：两个 tab 各走一个写函数（`_writeFavs` 的 `withKind` 开关）。
+  String _shelfSignature(
+    List<Favorite> favs,
+    List<Favorite> fols,
+    List<Progress> his,
+    Map<String, int> remaining,
+    Map<String, Progress> progressByKey,
+    ShelfTab tab,
+  ) {
+    final b = StringBuffer();
+    /*
+     * ★★★ 2026-10-12 fix/return-jank-signature ②：**只把当前 tab 那份入指纹**
+     *
+     * # 为什么（纯浪费）
+     *
+     * `_cards`（:907）**只按 `_tab` 渲染当前那一栏** —— 在「追更」tab 上
+     * 根本不读 `_history`。但旧指纹把 favs/fols/his 三份**全**纳入
+     * ⇒ 「追更」tab 上「历史」某条的进度变了，也会判"变了" ⇒ 整页重建
+     * （那 10 项全是屏幕上看不见的东西）。
+     *
+     * ⇒ 只比**当前 tab 对应的那一份**；另两份留到切到该 tab 时再比。
+     *
+     * # ⚠️ 为什么切 tab **仍然**会刷新（不引入"切 tab 不刷新"回归）
+     *
+     * 切 tab 的动作 = `_selectTab()`（:428）：先 `setState(_tab = t)`
+     * **再** `load()`。load() 里 `_tab` 已经是新的了 ⇒ 新指纹用的是**新
+     * tab 的那一份** ⇒ 与上一次 load()（旧 tab 那一份）自然不同
+     * ⇒ `dataChanged == true` ⇒ 照常 setState 显示新 tab 的数据。
+     * ★ 也就是说"切 tab 必重建"不再依赖"三份一起比"，而是靠 `_tab` 本身
+     *   进了比对 —— 本函数把 `tab` 写进指纹（下面 `b.write(tab.index)`）正是
+     *   为此：**同一份数据、只换了 tab，也必须重建**。
+     */
+    b.write(tab.index);
+    b.write('\u0003');
+    switch (tab) {
+      case ShelfTab.following:
+        _writeFavs(b, fols, withKind: false, progressByKey: progressByKey);
+      case ShelfTab.favorites:
+        _writeFavs(b, favs, withKind: true, progressByKey: progressByKey);
+      case ShelfTab.history:
+        _writeProgress(b, his);
+        if (widget.compact) {
+          for (final p in his) {
+            b
+              ..write(_historyReleaseStatus(p, favs, fols) ?? '')
+              ..write('\u0002');
+          }
+        }
+    }
+    /*
+     * ★ `remaining`（"还剩几集"徽标）**只在 following tab** 被渲染
+     *   （`_cards` 的 following 分支用 `_remainingOf(f)`；favorites/history
+     *   分支不传 unread）。所以也只在该 tab 入指纹。
+     */
+    if (tab == ShelfTab.following) {
+      final keys = remaining.keys.toList()..sort();
+      for (final k in keys) {
+        b
+          ..write(k)
+          ..write('=')
+          ..write(remaining[k])
+          ..write('\u0002');
+      }
+    }
+    /*
+     * ══════════════════════════════════════════════════════════════════
+     * ★★★ 三个 tab 的**条数**必须**无条件**入指纹（CodeRabbit PR #11）
+     * ══════════════════════════════════════════════════════════════════
+     *
+     * 上面那段按 tab 分流是对的（只哈希**当前** tab 的字段明细，省掉
+     * "看不见的东西也重建"）。但**条数**不一样：
+     *
+     * ```text
+     * `_ShelfTabs`（:1548）对**三个** tab 都读 `_countOf` ⇒ 每个 tab 头
+     *   上都画着条数徽标。`_countOf`（:1195）读的是
+     *   `_following.length` / `_favorites.length` / `_history.length`。
+     *
+     * ⇒ 停在 following tab 时，若这次 load() 把 `_favorites` 从 3 条变成 4 条：
+     *   指纹里**只有 following 那份** ⇒ 判"没变" ⇒ 跳过 setState
+     *   ⇒ `_favorites` 字段仍是旧的 3 条 ⇒ **收藏 tab 的徽标停在 3**。
+     * ⇒ 同理 `_refreshRemaining()`（:717）传的 `following: _following`
+     *   也会用**过期的**那份算「还剩几集」。
+     * ```
+     *
+     * ★ 为什么加"长度"就够、且**不**违背上面的分流初衷：
+     *   长度是 **O(1) 的标量**，不是把另外两份列表**逐字段哈希** ——
+     *   本轮省的是"另一个 tab 里每个字段的细节"，那部分照样没入指纹。
+     *   星标/封面变了但**条数没变**时，仍是切到那个 tab 才刷新（符合原意）。
+     */
+    b
+      ..write('\u0004')
+      ..write(favs.length)
+      ..write('\u0001')
+      ..write(fols.length)
+      ..write('\u0001')
+      ..write(his.length)
+      ..write('\u0004');
+    return b.toString();
+  }
+
+  /// 写收藏 / 追更两个 tab 的指纹。
+  ///
+  /// ⚠️ [withKind] 必须按 tab 区分 —— 收藏卡的副标题读 `f.kind`（剧集/影片），
+  ///    而追更卡**不读** `kind`。两条字段清单**不可合并**，
+  ///    否则要么漏刷新（收藏改类型不重建），要么白重建（追更被无关字段触发）。
+  static void _writeFavs(
+    StringBuffer b,
+    List<Favorite> favs, {
+    required bool withKind,
+    Map<String, Progress> progressByKey = const {},
+  }) {
+    for (final f in favs) {
+      final p = progressByKey[f.key];
+      b
+        ..write(f.key)
+        ..write('\u0001')
+        ..write(f.title)
+        ..write('\u0001')
+        ..write(f.cover ?? '')
+        ..write('\u0001');
+      // ★ 只有**收藏** tab 需要 `kind`（副标题「剧集/影片」）——
+      //   漏了它：同一 key 的 `kind` 从 movie 变 series（如详情回填后
+      //   更正类型），其余字段全同 ⇒ 指纹不变 ⇒ `load()` 跳过 setState
+      //   ⇒ 卡片**继续显示「影片」**直到别的字段变。
+      //   ★ 追更 tab 不读 `kind` ⇒ 有意不写（写了就是无谓重建）。
+      if (withKind) {
+        b
+          ..write(f.kind)
+          ..write('\u0001');
+      }
+      b
+        ..write(f.lastEpisodeTitle ?? '')
+        ..write('\u0001')
+        ..write(f.lastEpisodeCount)
+        ..write('\u0001')
+        ..write(f.unreadCount)
+        ..write('\u0001')
+        ..write(p?.episodeTitle ?? '')
+        ..write('\u0001')
+        ..write(p == null ? -1 : percentOf(p))
+        ..write('\u0001')
+        ..write(p == null ? '' : historyRemaining(p))
+        ..write('\u0002');
+    }
+  }
+
+  static void _writeProgress(StringBuffer b, List<Progress> his) {
+    for (final p in his) {
+      b
+        ..write(p.key)
+        ..write('\u0001')
+        ..write(p.title)
+        ..write('\u0001')
+        ..write(p.episodeTitle ?? '')
+        ..write('\u0001')
+        ..write(p.cover ?? '')
+        ..write('\u0001')
+        ..write(percentOf(p))
+        ..write('\u0001')
+        ..write(historyRemaining(p))
+        ..write('\u0001')
+        ..write(p.duration)
+        ..write('\u0002');
+    }
+  }
+
+  /// 清空播放历史（二次确认）
+  ///
+  /// # 为什么加这个（功能闭环补完）
+  ///
+  /// 原版注释：
+  /// > 审计发现：后端有 `clear_history` 命令、前端 API 也包好了，
+  /// > 但**全项目 0 个调用点** —— 「删除历史」功能**实际不存在**。
+  /// > 播放历史的隐私属性比收藏/追更强（它反映用户看过什么），
+  /// > 没有清空入口是个真实缺口。
+  Future<void> _clearHistory() async {
+    if (!_clearingConfirm) {
+      // 第一次点 → 进入确认态，3 秒后自动复位
+      setState(() => _clearingConfirm = true);
+      if (!_clearResetScheduled) {
+        _clearResetScheduled = true;
+        Future.delayed(const Duration(seconds: 3), () {
+          _clearResetScheduled = false;
+          if (mounted && _clearingConfirm) {
+            setState(() => _clearingConfirm = false);
+          }
+        });
+      }
+      return;
+    }
+
+    // 第二次点 → 真的清空
+    setState(() => _clearingConfirm = false);
+
+    try {
+      await SourinApi.clearHistory();
+      if (mounted) {
+        setState(() {
+          _history = [];
+          _historyCount = 0;
+        });
+      }
+      /*
+       * ⚠️ 清完要**重新拉一次**而不是只清本地数组 ——
+       *    后端可能保留了部分记录（比如其它设备同步过来的），
+       *    只清本地会让界面与实际不一致。
+       */
+      await load();
+    } catch (e) {
+      debugPrint('[SHELF] 清空历史失败: $e');
+      /*
+       * 失败也要刷新 —— 让界面反映真实状态，
+       * 而不是留一个"看起来清空了但实际没有"的假象。
+       */
+      await load();
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  //  卡片数据（三个 tab 统一成一种形状）
+  // ═══════════════════════════════════════════════════════════════════
+
+  void _openCardDetail(_Card card) {
+    final progress = card.progress;
+    final openLocal = widget.onOpenLocalHistory;
+    if (_tab == ShelfTab.history &&
+        progress != null &&
+        progress.provider == kProgressLocalProvider &&
+        openLocal != null) {
+      openLocal(progress);
+      return;
+    }
+    final episodeId = progress?.episodeId;
+    final openProgress = widget.onOpenProgressDetail;
+    if (_tab == ShelfTab.history && episodeId != null &&
+        episodeId.isNotEmpty && openProgress != null) {
+      openProgress(card.provider, card.id, episodeId);
+      return;
+    }
+    widget.onOpenDetail?.openWork(card.provider, card.id, card.title);
+  }
+
+  static String? _validHttpCover(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return null;
+    final scheme = uri.scheme.toLowerCase();
+    if ((scheme != 'http' && scheme != 'https') || uri.host.isEmpty) {
+      return null;
+    }
+    return trimmed;
+  }
+
+  static void _rememberShelfCover({
+    required String provider,
+    required String id,
+    required String title,
+    required String? cover,
+  }) {
+    final valid = _validHttpCover(cover);
+    if (valid == null) return;
+    // Do not overwrite an already cached title cover (e.g. from Douban home or
+    // search) with a potentially stale stored cover from history/favorites.
+    if (WorkCoverCache.lookup(title: title) != null) return;
+    WorkCoverCache.remember(
+      provider: provider,
+      id: id,
+      title: title,
+      cover: valid,
+    );
+  }
+
+  static void _rememberShelfCovers({
+    List<Favorite>? favorites,
+    List<Favorite>? following,
+    List<Progress>? history,
+  }) {
+    if (favorites != null) {
+      for (final f in favorites) {
+        _rememberShelfCover(
+          provider: f.provider,
+          id: f.nativeId,
+          title: f.title,
+          cover: f.cover,
+        );
+      }
+    }
+    if (following != null) {
+      for (final f in following) {
+        _rememberShelfCover(
+          provider: f.provider,
+          id: f.nativeId,
+          title: f.title,
+          cover: f.cover,
+        );
+      }
+    }
+    if (history != null) {
+      for (final p in history) {
+        _rememberShelfCover(
+          provider: p.provider,
+          id: p.nativeId,
+          title: p.title,
+          cover: p.cover,
+        );
+      }
+    }
+  }
+
+  static String? _resolveCardCover({
+    required String provider,
+    required String id,
+    required String title,
+    required String? cover,
+  }) {
+    final valid = _validHttpCover(cover);
+    if (valid != null) return valid;
+    return _validHttpCover(
+      WorkCoverCache.lookup(
+        provider: provider,
+        id: id,
+        title: title,
+      ),
+    );
+  }
+
+  static List<String> _fallbackCardCovers({
+    required String provider,
+    required String id,
+    required String title,
+    required String? primaryCover,
+  }) {
+    return WorkCoverCache.lookupAll(provider: provider, id: id, title: title)
+        .where((url) => url != primaryCover && _validHttpCover(url) != null)
+        .toList(growable: false);
+  }
+
+  List<_Card> get _cards {
+    switch (_tab) {
+      case ShelfTab.following:
+        return _following
+            .map(
+              (f) {
+                final cover = _resolveCardCover(
+                  provider: f.provider,
+                  id: f.nativeId,
+                  title: f.title,
+                  cover: f.cover,
+                );
+                final progress = _progressOf(f);
+                return _Card(
+                  title: f.title,
+                  cover: cover,
+                  fallbackCovers: _fallbackCardCovers(
+                    provider: f.provider,
+                    id: f.nativeId,
+                    title: f.title,
+                    primaryCover: cover,
+                  ),
+                  releaseStatus: _favoriteReleaseStatus(f),
+                  // 追更卡片有观看进度时与历史卡片统一（看到第几集 · 剩余时长 + 进度条），
+                  // 无观看记录时保留原有 lastEpisodeTitle（不回退「追更中」）。
+                  subtitle: favoriteProgressSubtitle(
+                    f,
+                    progress: progress,
+                    fallbackSubtitle: (f.lastEpisodeTitle?.isNotEmpty ?? false)
+                        ? f.lastEpisodeTitle
+                        : null,
+                  ),
+                  pct: progress?.percent,
+                  progress: progress,
+                  // ★ 徽标 = 还剩几集没看（task-40，用户要求；
+                  //   原来是 f.unreadCount = "巡检新增了几集"，语义不同）
+                  unread: _remainingOf(f),
+                  provider: f.provider,
+                  id: f.nativeId,
+                );
+              },
+            )
+            .toList();
+
+      case ShelfTab.favorites:
+        return _favorites
+            .map(
+              (f) {
+                final cover = _resolveCardCover(
+                  provider: f.provider,
+                  id: f.nativeId,
+                  title: f.title,
+                  cover: f.cover,
+                );
+                final progress = _progressOf(f);
+                return _Card(
+                  title: f.title,
+                  cover: cover,
+                  fallbackCovers: _fallbackCardCovers(
+                    provider: f.provider,
+                    id: f.nativeId,
+                    title: f.title,
+                    primaryCover: cover,
+                  ),
+                  // 收藏卡片有观看进度时与历史卡片统一，无观看记录时显示类型。
+                  subtitle: favoriteProgressSubtitle(
+                    f,
+                    progress: progress,
+                    fallbackSubtitle: f.kind == 'series' ? '剧集' : '影片',
+                  ),
+                  releaseStatus: _favoriteReleaseStatus(f),
+                  pct: progress?.percent,
+                  progress: progress,
+                  provider: f.provider,
+                  id: f.nativeId,
+                );
+              },
+            )
+            .toList();
+
+      case ShelfTab.history:
+        return _history
+            .map(
+              (p) {
+                final cover = _resolveCardCover(
+                  provider: p.provider,
+                  id: p.nativeId,
+                  title: p.title,
+                  cover: p.cover,
+                );
+                return _Card(
+                /*
+                   * ══════════════════════════════════════════════════
+                   * ★★★ task-63：标题为空时**逐级兜底**，绝不把空串传下去
+                   * ══════════════════════════════════════════════════
+                   *
+                   * # Owner 原话（逐字）
+                   * ```text
+                   * > 还有，播放记录多了几个 显示 ？ 的记录，
+                   * > 没有封面没有名字点进去才知道是什么
+                   * ```
+                   * ★ 那个「？」是三层叠加的结果，本行是**第 2 层**：
+                   * ```text
+                   * 第 1 层（数据）`_saveProgress` 写空标题  ⇒ lead 已修
+                   * 第 2 层（传参）★ 本行把空串原样传给 PosterCard
+                   * 第 3 层（渲染）`poster_card.dart` 空标题画 '?' ⇒ 已改成中性图标
+                   * ```
+                   *
+                   * # 兜底顺序（★ 为什么是这个顺序）
+                   * ```text
+                   * ① p.title        源给的正式名（最好，直接显示）
+                   * ② p.episodeTitle 退而求其次：至少告诉用户"看到哪一集"
+                   * ③ '（标题未知）'  ★ 中性、不假装、不像 bug
+                   * ```
+                   * ⚠️ ③ **必须存在**，不能只靠 ②：
+                   *    实测用户库里那 3 条坏记录 `episode_title` **也是 NULL**
+                   *    （`.probe/t63_read_db.py` 读数：
+                   *      `360:86969` / `srca:3862` / `srca:3841` 三条全为 None）
+                   *    ⇒ 只做 ② 的话那三条**仍然是空**，等于没修。
+                   */
+                title: _historyTitle(p),
+                cover: cover,
+                fallbackCovers: _fallbackCardCovers(
+                  provider: p.provider,
+                  id: p.nativeId,
+                  title: p.title,
+                  primaryCover: cover,
+                ),
+                /*
+                   * ⚠️ 副标题**不能与标题重复** ——
+                   *    当标题为空、用 `episodeTitle` 兜底时，
+                   *    下面这行原本也会输出同一个 `episodeTitle`
+                   *    ⇒ 卡片上会出现**两遍同样的字**（"第01集" / "第01集"）。
+                   *    ★ 这是我加兜底时**新引入**的边角情况，必须一起处理。
+                   */
+                subtitle: _historySubtitle(p),
+                badge: p.provider == kProgressLocalProvider ? '本地' : null,
+                releaseStatus: _historyReleaseStatus(p, _favorites, _following),
+                pct: p.percent,
+                provider: p.provider,
+                id: p.nativeId,
+                progress: p,
+              );
+              },
+            )
+            .toList();
+    }
+  }
+
+  // These values describe source updates. Favorite.note is a user note and
+  // Progress.finished describes one watched episode, so neither is used here.
+  static String? _favoriteReleaseStatus(Favorite f) =>
+      PosterCard.releaseStatusFor(
+        note: f.lastEpisodeTitle,
+        episodeCount: f.lastEpisodeCount,
+      );
+
+  static String? _historyReleaseStatus(
+    Progress p,
+    List<Favorite> favorites,
+    List<Favorite> following,
+  ) {
+    for (final entries in [following, favorites]) {
+      for (final f in entries) {
+        if (f.provider == p.provider && f.nativeId == p.nativeId) {
+          final status = _favoriteReleaseStatus(f);
+          if (status != null) return status;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// ★★★ task-63：播放记录的**显示标题**（逐级兜底，永不返回空串）
+  ///
+  /// ```text
+  /// p.title → p.episodeTitle → '（标题未知）'
+  /// ```
+  ///
+  /// # 为什么必须有它（三层根因的第 2 层）
+  /// ```text
+  /// Owner：「播放记录多了几个 显示 ？ 的记录，没有封面没有名字」
+  /// ★ 用户库里那 3 条坏记录 title='' 且 episode_title=NULL
+  ///   （`.probe/t63_read_db.py` 实测读数）
+  ///   ⇒ 没有这一层，空串会一路传到 `PosterCard` ⇒ 渲染出「？」
+  /// ```
+  ///
+  /// ★★★ task-63：播放记录的标题（三层兜底，**永不返回空串**）
+  ///
+  /// ★★ task-74 ① 的取舍：**这里刻意不发任何网络请求**
+  ///
+  /// ```text
+  /// 「我的」在**首页**、且是启动路径上的组件
+  /// ⇒ 进页面就打 getDetail 会拖慢启动（用户最敏感的一刻）
+  /// ⇒ 回填只由追更页发起（lib/core/progress_backfill.dart），
+  ///   本页**只享受已回填的结果** —— 因为回填会写回 DB，
+  ///   而本页读的是同一个 progress 表 ⇒ 下次进来标题就有了
+  /// ```
+  /// ⚠️ 代价（如实记录）：**若用户从不去追更页**，
+  ///    首页那几条坏记录会一直显示「（标题未知）」。
+  ///    判据/回填逻辑仍只有一处实现 ⇒ 将来要在这里也接，
+  ///    只需复用 `ProgressTitleBackfill`，不必重写规则。
+  ///
+  /// # 为什么占位是「（标题未知）」而不是别的
+  /// ```text
+  /// · 不含 '?' —— ★ Owner 反感的就是那个字符（UI 语义是"出错"，
+  ///   而这里**没有出错**，只是数据里没标题）
+  /// · 用**全角括号**包裹 ⇒ 一眼看出"这是占位，不是真片名"
+  ///   （若直接写"标题未知"，用户会以为那部片就叫这个）
+  /// · 中性、不假装、语言一致（本项目 UI 全中文）
+  /// ```
+  ///
+  /// ⚠️ 与 `poster_card.dart` 的分工（**两层都要，不是重复**）
+  /// ```text
+  /// 本函数        ⇒ 保证**文字行**（卡片下方那行）非空 ⇒ 用户知道这是什么
+  /// poster_card   ⇒ 保证**海报区**不画 '?'（画中性图标）
+  /// ★ 只做本函数：海报区仍会画 '?'（若某调用点直接传空串）
+  /// ★ 只做 poster_card：文字行会显示空白（比「？」更让人困惑）
+  /// ```
+  static String _historyTitle(Progress p) {
+    if (p.title.trim().isNotEmpty) return p.title;
+    final et = historyEpisodeTitle(p);
+    if (et != null && et.trim().isNotEmpty) return et;
+    return '（标题未知）';
+  }
+
+  /// ★★★ task-63：播放记录的**副标题**（与 [_historyTitle] 配对，防重复）
+  ///
+  /// # 为什么需要它（这是加兜底时**新引入**的边角情况）
+  ///
+  /// 原来的副标题逻辑是：
+  /// ```dart
+  /// subtitle: (p.episodeTitle?.isNotEmpty ?? false) ? p.episodeTitle! : '播放记录'
+  /// ```
+  /// 它**单看是对的**。但 [_historyTitle] 现在也会拿 `episodeTitle` 兜底
+  /// ⇒ 当 `title` 为空、`episodeTitle` 非空时：
+  /// ```text
+  /// 标题   = p.episodeTitle   ← 兜底来的
+  /// 副标题 = p.episodeTitle   ← 同一句
+  /// ⇒ 卡片上出现**两遍同样的字**（"第01集" / "第01集"）
+  /// ```
+  /// ★ 所以副标题必须**知道标题用掉了什么**。
+  ///
+  /// # 规则
+  ///
+  /// ```text
+  /// 集名已用作标题或为空时，只显示剩余时间。其他情况同时显示集名和剩余时间。
+  /// ```
+  /// ⚠️ 用**同一个判据函数**（[_historyTitle]）来判断"标题用掉了什么"，
+  ///    而不是在这里重写一遍"title 是否为空"——
+  ///    否则两处判据会漂（本项目已踩过"两处同构必须一起改"的坑）。
+  static String _historySubtitle(Progress p) {
+    final et = historyEpisodeTitle(p);
+    final remaining = historyRemaining(p);
+    if (et == null || et.trim().isEmpty || _historyTitle(p) == et) {
+      return remaining;
+    }
+    return '$et · $remaining';
+  }
+
+  /// 空状态文案（每个 tab 不同，比统一「暂无数据」有用）
+  String get _emptyText {
+    switch (_tab) {
+      case ShelfTab.following:
+        return '还没有追更的内容 —— 在详情页点「追更」即可追踪更新';
+      case ShelfTab.favorites:
+        return '还没有收藏 —— 在详情页点「收藏」保存想看的内容';
+      case ShelfTab.history:
+        return '还没有播放记录 —— 看过的内容会出现在这里';
+    }
+  }
+
+  int _countOf(ShelfTab t) {
+    switch (t) {
+      case ShelfTab.following:
+        return _following.length;
+      case ShelfTab.favorites:
+        return _favorites.length;
+      case ShelfTab.history:
+        return _historyCount ?? _history.length;
+    }
+  }
+
+  /// ★ 见 `_RouteGate`：路由依赖的重建**只**发生在那个小壳上，不重建本方法产出的子树。
+  @override
+  Widget build(BuildContext context) {
+    // 探针 A/B：legacy=true 时把依赖挂回**本 State** ⇒ 复刻旧行为（整棵子树重建）。
+    if (abLegacyShelfRouteDependency) {
+      abLegacyShelfDidChangeDependencies(context);
+    }
+    return _RouteGate(onReturn: refreshOnReturn, child: _buildBody(context));
+  }
+
+  Widget _buildBody(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final cards = _cards;
+    String? compactSubtitle(_Card card) =>
+        _tab == ShelfTab.following &&
+                card.progress == null &&
+                card.releaseStatus != null
+        ? null
+        : card.subtitle;
+    final reserveSubtitleSpace = cards.any(
+      (card) => compactSubtitle(card)?.isNotEmpty ?? false,
+    );
+
+    // History clearing keeps its existing two-step confirmation.
+    final clearHistoryButton = (_tab == ShelfTab.history && _history.isNotEmpty)
+        ? ui.TextButton.icon(
+            onPressed: _clearHistory,
+            icon: Icon(
+              _clearingConfirm
+                  ? AppIcons.warning_amber
+                  : AppIcons.delete_outline,
+              size: 15,
+              color: _clearingConfirm ? colors.error : null,
+            ),
+            label: Text(
+              _clearingConfirm ? '再点一次确认清空' : '清空历史',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: _clearingConfirm ? colors.error : null,
+              ),
+            ),
+          )
+        : null;
+
+    /*
+     * ══════════════════════════════════════════════════════════
+     * ★★★ 「查看更多」—— 三个阶段：task-65 建 → task-26 换形式
+     *     → **2026-10-06 再换（纯箭头）**
+     * ══════════════════════════════════════════════════════════
+     *
+     * Owner 原话（task-65，2026-10-02）：
+     * > 首页的 追更，历史，收藏 应该有一个**查看更多**按钮，
+     * > 或者你想一个好的方式，点一下就跳转到 追更页面，
+     * > **激活对应的 tab**
+     *
+     * ★ Owner 第二次复审（2026-10-05，安卓端）：
+     * > 安卓端这个首页上面的查看更多好难看,能不能换换形式,太难看了
+     *
+     * ★ Owner 第三次复审（2026-10-06，安卓端）：
+     * > 然后这个查看更多看起来还是不合理啊
+     *
+     * # 三代形态（每一代都是对上一代**具体缺点**的回答）
+     * ```text
+     * v1 (task-65)  12 号灰字 + 15px chevron，无容器
+     *               （FontSizes.cap + onSurfaceVariant）
+     *               ⇒ 手机上几乎看不见 ⇒ 被投诉「太难看」
+     * v2 (task-26)  常驻胶囊：1px 描边 + 72% 白底 + 14 号字 + 16px 箭头
+     *               ⇒ 与分段控件**抢戏**（同屏两个圆角容器）
+     *               ⇒ 被投诉「还是不合理」
+     * v3 (本次)     纯箭头 AppIcons.chevron_right 20dp，44dp 触控目标
+     * ```
+     *
+     * # 为什么是**一个**按钮（而不是三块各一个）
+     *
+     * 本组件是 **tabs 切换**的 —— 同一时刻屏幕上只有**一块**内容
+     * （见文件头「为什么合成一个版块」）。所以「三块各加一个」
+     * 在结构上不成立：另外两块根本没渲染。
+     * ⇒ 跳转目标**跟随当前 tab**（`shelfTabToFollowKey(_tab)`）。
+     *
+     * # 为什么**不**用 `GlassContainer`
+     * `test/my_shelf_test.dart:71-78` 冻结了「整个文件里 `GlassContainer` +
+     * 左括号只能出现 **1 次**」（= 外层 tabs 那一块）。
+     * ⚠️ 连**注释里**都不能写出那个带括号的字面量 —— 该断言是在**原始源码
+     *   文本**上跑的正则计数，注释也算数（实测：写进注释后计数从 1 变 2，
+     *   用例当场变红）。
+     * v3 已经没有容器了，这条约束自然满足（不必再绕道 BoxDecoration）。
+     *
+     * # 为什么外层还留着 `PressFeedback`
+     * 图标本身是个**可点的实体**，按下没反馈会显得"死"（判据① 反馈操作）。
+     * `PressFeedback` 用 `Listener`，**不消费手势** ⇒ 外层 `onPressed`
+     * 一个字节都没改（`press_feedback.dart:36-59` 的实测结论）。
+     *
+     * ⚠️ `onSeeAll == null` 时**不渲染**（而不是渲染一个点了没反应的
+     *    按钮）—— 与 `PosterCard.onTap` 可空是同一原则。
+     */
+    final seeAllLight = colors.brightness == Brightness.light;
+    /*
+     * ⚠️ 2026-10-06：原来的 `seeAllStroke`（描边色）**随胶囊一起删掉** ——
+     *   现在只有一个箭头图标，没有容器就没有描边。
+     *   删干净而不是留着不用：留着会让下一个读代码的人以为
+     *   「容器还在，只是没接线」。
+     */
+    final seeAllFg = seeAllLight
+        ? const Color(0xFF10121A).withValues(alpha: 0.62)
+        : Colors.white.withValues(alpha: 0.86);
+    final seeAllBg = seeAllLight
+        ? const Color(0xFF10121A).withValues(alpha: 0.06)
+        : Colors.white.withValues(alpha: 0.10);
+
+    final seeAllButton = widget.onSeeAll == null
+        ? null
+        : PressFeedback(
+            child: ui.IconButton(
+              onPressed: () => widget.onSeeAll!(shelfTabToFollowKey(_tab)),
+              /*
+               * ★★★ 2026-10-06（Owner 第二次复审）：**去掉胶囊容器**。
+               *
+               * Owner 原话：
+               * > 然后这个查看更多看起来还是不合理啊
+               *
+               * # 这一版跟上一版（task-26）到底差在哪
+               *
+               * 上一版把原版**只在 hover 时出现**的容器提上来常驻
+               *（描边 + 72% 白底 + 14 号字 + 16px 箭头），结果在手机上
+               * 变成一颗**跟分段控件抢戏**的白药丸：同屏出现两个圆角容器
+               *（tabs 玻璃 + 查看更多胶囊），一行里两种容器语言，
+               * 视觉重心被拉到右上角。Owner 说的「还是不合理」就是它。
+               *
+               * # 现在的形态：**纯箭头 + 44dp 触控目标**
+               *
+               *   AppIcons.chevron_right，20dp
+               *   constraints: BoxConstraints.tightFor(width: 44, height: 44)
+               *   ⇒ 满足项目规范（DEVELOPMENT.md 坑 35：触控目标 ≥34px）
+               *   ⇒ 视觉宽度从 ~110dp 收到 44dp，比标题「我的」的 39.6dp
+               *     还窄 ⇒ 标题行右端不再出现第二个「块」
+               *
+               * # 为什么**不**继续用文字按钮
+               *
+               * · 同屏已有「查看全部 ›」（首页分区行）与「清空历史」
+               *   两种文字按钮 —— 再放一个，三个「次要操作」互相稀释
+               *   （原版自己的取向：.section__more 是 **hover 才显形**，
+               *   说明它本来就该是最弱的一层）；
+               * · 触屏**没有 hover**，最弱的一层要有一个**恒定**的载体
+               *   ⇒ 一个箭头图标：它读不成「另一个按钮」，而是
+               *     「这一块还能往里走」的**指示**。
+               *
+               * # 无障碍不能退
+               *
+               * 文字没了 ⇒ 读屏要能说出来。tooltip 同时是 a11y 标签
+               *（Semantics.label），也保留长按提示；文案与原按钮语义一致
+               *（跟随当前 tab 跳转）。
+               */
+              tooltip: '查看更多',
+              icon: Icon(AppIcons.chevron_right, size: 20, color: seeAllFg),
+              iconSize: 20,
+              constraints: const BoxConstraints.tightFor(width: 44, height: 44),
+              padding: EdgeInsets.zero,
+              // 底色只出现在**按压**时（原版 hover 态的触屏等价物）
+              style: ui.IconButton.styleFrom(
+                highlightColor: seeAllBg,
+                shape: const RoundedRectangleBorder(borderRadius: Radii.rFull),
+              ),
+            ),
+          );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final counts = [for (final tab in ShelfTab.values) _countOf(tab)];
+            final tabsWidth = ShelfTabs.widthOf(context, counts: counts);
+            final seeAllWidth = seeAllButton == null ? 0.0 : 44.0 + Sp.x1;
+            final compactClear = clearHistoryButton != null &&
+                !_clearingConfirm &&
+                constraints.maxWidth - tabsWidth - seeAllWidth <
+                    MediaQuery.textScalerOf(context).scale(FontSizes.cap) * 4 +
+                        Sp.x12;
+            return Row(
+              children: [
+                Expanded(
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: SizedBox(
+                      width: tabsWidth,
+                      child: ShelfTabs(
+                        selected: _tab.index,
+                        counts: counts,
+                        onSelected: (index) => _selectTab(ShelfTab.values[index]),
+                      ),
+                    ),
+                  ),
+                ),
+                if (compactClear)
+                  ui.IconButton(
+                    onPressed: _clearHistory,
+                    tooltip: '清空历史',
+                    icon: const Icon(AppIcons.delete_outline, size: 18),
+                    constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+                    padding: EdgeInsets.zero,
+                  )
+                else if (clearHistoryButton != null)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: constraints.maxWidth * .5),
+                    child: clearHistoryButton,
+                  ),
+                if (seeAllButton != null) ...[
+                  const SizedBox(width: Sp.x1),
+                  seeAllButton,
+                ],
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: Sp.x3),
+
+        // ── 内容 ──
+        if (_loading)
+          if (widget.compact)
+            SizedBox(
+              height: CompactShelfCard.heightOf(context),
+              child: const Center(child: ui.CircularProgressIndicator()),
+            )
+          else
+            const _ShelfSkeleton()
+        else if (cards.isEmpty)
+          /*
+           * ★ 内容带：外层这圈横向 24 **归零** —— 原版 `.mine__empty` 是
+           *   `.mine__rail` 位置上的空态，横向只吃容器那一层（×1）。
+           *   ⚠️ 内层 `horizontal: Sp.x5` 不动：那是原版
+           *   `.mine__empty { padding: var(--sp-6) var(--sp-5); }` 的**卡片内边距**。
+           */
+          Padding(
+            padding: EdgeInsets.zero,
+            child: Container(
+              width: double.infinity,
+              // 原版 .mine__empty { padding: var(--sp-6) var(--sp-5); } 是单层
+              // padding（纵向 24 / 横向 20）。改之前这里是外层 vertical Sp.x6
+              // + 内层 all Sp.x5 = 纵向 88dp 包 29dp 文字，手机上白占近 1/5 屏。
+              padding: EdgeInsets.symmetric(
+                vertical: widget.compact ? Sp.x2 : Sp.x6,
+                horizontal: widget.compact ? Sp.x4 : Sp.x5,
+              ),
+              decoration: BoxDecoration(
+                color: colors.surfaceContainerHighest.withValues(
+                  alpha: widget.compact ? 0.18 : 0.3,
+                ),
+                borderRadius: widget.compact ? Radii.rMd : Radii.rLg,
+                border: Border.all(
+                  color: colors.outlineVariant.withValues(
+                    alpha: widget.compact ? 0.45 : 1.0,
+                  ),
+                ),
+              ),
+              child: Text(
+                _emptyText,
+                textAlign: widget.compact ? TextAlign.left : TextAlign.center,
+                style: TextStyle(
+                  fontSize: widget.compact ? FontSizes.cap : FontSizes.sm,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+          )
+        else if (widget.compact)
+          SizedBox(
+            height:
+                CompactShelfCard.heightOf(
+                  context,
+                  reserveSubtitleSpace: reserveSubtitleSpace,
+                ) +
+                Sp.x2 * 2,
+            child: SourinHorizontalRail(
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.all(Sp.x2),
+                itemCount: cards.length,
+                separatorBuilder: (_, __) => const SizedBox(width: Sp.x3),
+                itemBuilder: (context, i) {
+                  final c = cards[i];
+                  return SizedBox(
+                    width: CompactShelfCard.width,
+                    child: CompactShelfCard(
+                      title: c.title,
+                      cover: c.cover,
+                      fallbackCovers: c.fallbackCovers,
+                      subtitle: compactSubtitle(c),
+                      badge: c.badge,
+                      reserveSubtitleSpace: reserveSubtitleSpace,
+                      releaseStatus: c.releaseStatus,
+                      percent: c.pct,
+                      unread: c.unread ?? 0,
+                      onTap: () {
+                        if (c.provider.isNotEmpty && c.id.isNotEmpty) {
+                          _openCardDetail(c);
+                        }
+                      },
+                    ),
+                  );
+                },
+              ),
+            ),
+          )
+        else
+          SizedBox(
+            height: PosterCard.heightOf(context, hasSubtitle: true) + Sp.x2 * 2,
+            /*
+             * N3（2026-10-27）：三条横向轨道（最近追更 / 最近收藏 / 播放历史）
+             * 补鼠标拖拽 —— 与 `home_page._Rail` 同款：包一层
+             * `SourinHorizontalRail`（内部 `parent.copyWith(dragDevices+mouse)`）。
+             * ★ 三个 tab 共用这一个 ListView，包这一处 = 三条轨道同时生效。
+             * 滚动条隐藏已由全局 `buildScrollbar` 覆写负责，这里只补 dragDevices。
+             * （tab 胶囊条 :1692 与骨架轨道 :2488 不在本次范围 —— 骨架是
+             *   `NeverScrollableScrollPhysics`，旧04 已裁定不用管。）
+             */
+            child: SourinHorizontalRail(
+              child: ListView.separated(
+                clipBehavior: Clip.antiAlias,
+                scrollDirection: Axis.horizontal,
+                // 预留安全内边距，避免首尾卡片聚焦/悬浮边框被 Clip.antiAlias 裁切。
+                padding: const EdgeInsets.all(Sp.x2),
+                itemCount: cards.length,
+                separatorBuilder: (_, __) => const SizedBox(width: Sp.x3),
+                itemBuilder: (_, i) {
+                  final c = cards[i];
+                  return SizedBox(
+                    width: AppMetrics.posterWidth,
+                    child: Stack(
+                      children: [
+                        PosterCard(
+                          title: c.title,
+                          cover: c.cover,
+                          fallbackCovers: c.fallbackCovers,
+                          subtitle:
+                              _tab == ShelfTab.following &&
+                                  c.releaseStatus != null
+                              ? null
+                              : c.subtitle,
+                          releaseStatus: c.releaseStatus,
+                          badge: c.badge,
+                          unread: c.unread ?? 0,
+                          onTap: () {
+                            /*
+                           * ══════════════════════════════════════════════
+                           * ★★★ 点卡片进**详情页**（不是播放页）
+                           *     —— 修用户报的「首页三个 tab 点进去变成播放页」
+                           * ══════════════════════════════════════════════
+                           *
+                           * # 用户原话
+                           *
+                           * > 追更 历史 收藏 点进去又变成直接播放页了。
+                           * > 这里我刚测试,追更页面这三个点进去正常,
+                           * > 首页的是直接进播放页
+                           *
+                           * 以及更早的明确要求（记录在 `follow_page.dart:436`）：
+                           * > 最近追更 最近收藏 播放历史 点进去都应该进
+                           * > **详情页**,而不是播放页
+                           *
+                           * # 原先这里错在哪
+                           *
+                           * 这里调的是 `onPlay` → 直接 push 播放器。
+                           * 而**追更页已经改对了**（`follow_page.dart` 的三个
+                           * tab 全走 `onOpenDetail`），所以只有首页是坏的 ——
+                           * 与用户的描述**逐字吻合**。
+                           *
+                           * # 为什么"详情页"才是对的（不只是听用户话）
+                           *
+                           * 多集内容直接进播放器，用户就**没有选集入口**了
+                           * （播放页的选集在进页面之后）。先看详情页能拿到
+                           * 简介 / 选集 / 换源，再决定播哪一集 —— 这是原版
+                           * `MyShelf.vue:262-270` 的注释原话：
+                           * > 与首页其它区块一致：**必须走详情页**而不是直接开
+                           * > 播放器，否则多集内容无法选集。
+                           *
+                           * ⚠️ 原版有一处例外：`history` tab 走 `resume()`
+                           *    直接续播（`tab === 'history' ? resume(c) : open(c)`）。
+                           *    但用户**后来明确推翻了这个例外**（见上面第二段
+                           *    原话，要求历史也进详情页），且追更页已按新要求
+                           *    实现。所以这里**三个 tab 一视同仁**。
+                           *
+                           * # provider / id 缺失时如实处理，不静默
+                           *
+                           * 老数据可能缺字段。静默无反应是最难查的表现 ——
+                           * 与 `follow_page._openDetailFor` 同样的处理。
+                           */
+                            if (c.provider.isEmpty || c.id.isEmpty) {
+                              debugPrint(
+                                '[SHELF] 无法打开详情：provider="${c.provider}" '
+                                'id="${c.id}"（数据不完整）',
+                              );
+                              return;
+                            }
+                            _openCardDetail(c);
+                          },
+                        ),
+                        /*
+                       * 历史的进度条（贴在封面底部）
+                       *
+                       * ══════════════════════════════════════════════════
+                       * ★★★ 为什么要包一层「封面尺寸」的 ClipRRect
+                       * ══════════════════════════════════════════════════
+                       * # Owner 原话（三批第 16 条）
+                       * ```text
+                       * > 播放历史,图4 在整个封面为圆角的情况下,
+                       * > 进度条超出并且是直线,影响观感
+                       * ```
+                       *
+                       * # 旧写法错在哪（两个独立缺陷，都对得上这句话）
+                       * ```text
+                       * ① 「超出」：封面是 Stack 的**兄弟**（`PosterCard` 自己那个
+                       *    `ClipRRect(Radii.rMd)` 只裁它自己的子树），而进度条
+                       *    是**另一个** Positioned 兄弟 ⇒ 它两端在 x∈[0,16]、
+                       *    x∈[132,148] 落在封面圆角**之外**，直角露出来。
+                       * ② 「是直线」：`ClipRRect(circular(2))` 只包住那条 3px 高
+                       *    的进度条本身 —— 半径大于子高度时会被 Flutter 夹到
+                       *    h/2 = 1.5px，根本跟不上封面的 16px 曲线。
+                       * ③ 定位用**常量几何**（`posterWidth / posterAspect - 3`
+                       *    = 219）：封面高度其实是 `AspectRatio(posterAspect)`
+                       *    在当前父约束下算的，两边一旦不同源就会错位。
+                       * ```
+                       *
+                       * # 修法：把「封面那 222px 的盒子」整个裁圆
+                       * ```text
+                       * `Positioned(top: 0, height: 封面高)` + `ClipRRect(Radii.rMd)`
+                       * ⇒ 进度条成为这个圆角盒子的**后代**，两端被同一条 16px
+                       *   曲线裁掉，与封面底角**逐像素重合**。
+                       * `Align(bottomCenter)` 让它贴**盒子**底 ⇒ 不再依赖任何
+                       *   常量偏移（盒子高度就是封面高度）。
+                       *
+                       * ⚠️ ClipRRect 必须是**封面尺寸**，不能只包那条进度条：
+                       *    圆角半径大于子高度会被夹到 h/2 ⇒ 又变回「直线」。
+                       * ⚠️ 圆角值取 `Radii.rMd` —— 与 `PosterCard` 的封面
+                       *    （`poster_card.dart:243-244 ClipRRect(Radii.rMd)`）
+                       *    和它自己的 `InkWell(borderRadius: Radii.rMd)` 同源，
+                       *    不另取一个值。
+                       * ```
+                       */
+                        if (c.pct != null && c.pct! > 0)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            top: 0,
+                            height:
+                                AppMetrics.posterWidth /
+                                AppMetrics.posterAspect,
+                            child: ClipRRect(
+                              borderRadius: Radii.rMd,
+                              child: Align(
+                                alignment: Alignment.bottomCenter,
+                                child: ui.LinearProgressIndicator(
+                                  value: c.pct! / 100.0,
+                                  minHeight: 3,
+                                  backgroundColor: Colors.black38,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// 统一的卡片形状
+class _Card {
+  const _Card({
+    required this.title,
+    required this.provider,
+    required this.id,
+    this.cover,
+    this.fallbackCovers = const <String>[],
+    this.subtitle,
+    this.releaseStatus,
+    this.badge,
+    this.pct,
+    this.unread,
+    this.progress,
+  });
+
+  final String title;
+  final String? cover;
+  final List<String> fallbackCovers;
+  final String? subtitle;
+  final String? releaseStatus;
+  final String? badge;
+
+  /// 进度百分比（仅历史有）
+  final int? pct;
+
+  final int? unread;
+  final String provider;
+  final String id;
+  final Progress? progress;
+}
+
+/// 卡片轨道的高度 = 海报 + 文字区预留
+///
+/// # 这个 50 是量出来的，不是拍脑袋（原值 46 会**溢出 4px**）
+///
+/// `poster_card.dart` 的纵向构成（148 宽的海报）：
+/// ```text
+/// AspectRatio 海报          148 / (2/3)      = 222
+/// SizedBox(height: Sp.x2)                    =   8
+/// 标题 Text(fontSize 16)                     =  23   ← ★ 实测，不是 16
+/// Padding(top: 2) + 副标题 Text(12)          =  19
+///                                       总计 = 272
+/// ```
+/// 原先写 `+ 46` → 轨道 268 → **RenderFlex overflowed by 4.0 pixels**。
+///
+/// ⚠️ 关键点：`fontSize: 16` **不等于**渲染高度 16px。
+///    实测标题的 `Text` 盒子是 **23px** 高（行高 + 字体度量）。
+///    我第一版用 `TextPainter` 手算得到 16px，据此认为"46 够用" ——
+///    **手算错了**，真机渲染才暴露出来。所以这里用实测值。
+///
+/// ⚠️ 只在有副标题时才需要 50。没有副标题的卡片用不满，
+///    但轨道高度必须按**最高**的那种卡片给 —— 否则混排时矮的撑不住高的。
+class _ShelfSkeleton extends StatelessWidget {
+  const _ShelfSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return SizedBox(
+      height: PosterCard.heightOf(context, hasSubtitle: true) + Sp.x2 * 2,
+      child: ListView.separated(
+        clipBehavior: Clip.antiAlias,
+        scrollDirection: Axis.horizontal,
+        physics: const NeverScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(Sp.x2),
+        itemCount: 6,
+        separatorBuilder: (_, __) => const SizedBox(width: Sp.x3),
+        itemBuilder: (_, __) => SizedBox(
+          width: AppMetrics.posterWidth,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: colors.onSurface.withValues(alpha: 0.05),
+                    borderRadius: Radii.rMd,
+                  ),
+                ),
+              ),
+              const SizedBox(height: Sp.x2),
+              Container(
+                height: 12,
+                width: 90,
+                decoration: BoxDecoration(
+                  color: colors.onSurface.withValues(alpha: 0.05),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

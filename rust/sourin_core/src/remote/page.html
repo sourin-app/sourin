@@ -1,0 +1,1596 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>Sourin 局域网遥控</title>
+<style>
+:root {
+  --bg: #0c0e13;
+  --surface: #151922;
+  --raised: #1e2432;
+  --border: #2a3142;
+  --text: #f3f5f8;
+  --muted: #98a2b3;
+  --accent: #10b981;
+  --accent-bg: rgba(16, 185, 129, 0.16);
+  --accent-fg: #052e1f;
+  --warn: #f59e0b;
+  --danger: #ef4444;
+  --danger-bg: rgba(239, 68, 68, 0.16);
+  --r: 8px;
+  --tap: 44px;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f4f6f9;
+    --surface: #ffffff;
+    --raised: #edf1f6;
+    --border: #d7dee8;
+    --text: #111827;
+    --muted: #5b6474;
+    --accent: #059669;
+    --accent-bg: rgba(5, 150, 105, 0.12);
+    --accent-fg: #ffffff;
+    --warn: #d97706;
+    --danger: #dc2626;
+    --danger-bg: rgba(220, 38, 38, 0.1);
+  }
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body {
+  margin: 0; padding: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  min-height: 100%;
+}
+button, input { font: inherit; color: inherit; }
+button {
+  border: 1px solid var(--border); background: var(--raised); color: var(--text);
+  border-radius: var(--r); min-height: var(--tap); padding: 0 12px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  cursor: pointer; transition: opacity .12s, background .12s, border-color .12s;
+}
+button:active { opacity: 0.72; }
+button:disabled { opacity: 0.4; cursor: not-allowed; }
+button.primary {
+  background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600;
+}
+button.active {
+  background: var(--accent-bg); border-color: var(--accent); color: var(--accent); font-weight: 600;
+}
+button.danger {
+  background: var(--danger-bg); border-color: var(--danger); color: var(--danger);
+}
+button.ghost { background: transparent; border-color: transparent; }
+svg.ico { width: 18px; height: 18px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+svg.ico-lg { width: 24px; height: 24px; }
+
+.app { display: flex; flex-direction: column; min-height: 100dvh; max-width: 640px; margin: 0 auto; }
+header.topbar {
+  position: sticky; top: 0; z-index: 20;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+  padding: 10px 12px; display: flex; align-items: center; gap: 10px;
+}
+.status-pill {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted);
+  min-width: 0; flex: 1;
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.dot.ok { background: var(--accent); }
+.dot.warn { background: var(--warn); }
+.dot.err { background: var(--danger); }
+.mini-now {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  color: var(--text); font-weight: 500;
+}
+.topbar-btn { min-height: 36px; padding: 0 10px; font-size: 13px; flex: none; }
+.device-chip {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.device-badge {
+  display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600;
+  background: var(--accent-bg); color: var(--accent); flex: none;
+}
+.device-name {
+  font-size: 13px; font-weight: 600; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.peer-list { display: flex; flex-direction: column; gap: 8px; max-height: 55vh; overflow-y: auto; }
+.peer-item {
+  width: 100%; justify-content: space-between; text-align: left; padding: 10px 12px;
+  background: var(--raised); border: 1px solid var(--border); border-radius: var(--r);
+}
+.peer-item.current { border-color: var(--accent); background: var(--accent-bg); }
+.peer-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.peer-title { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; }
+.peer-addr { font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+.banner {
+  background: var(--danger-bg); color: var(--danger); border-bottom: 1px solid var(--danger);
+  padding: 8px 12px; font-size: 13px; display: none; align-items: center; justify-content: space-between; gap: 8px;
+}
+.banner.show { display: flex; }
+
+main {
+  flex: 1; padding: 12px 12px calc(76px + env(safe-area-inset-bottom));
+}
+.pane { display: none; flex-direction: column; gap: 12px; }
+.pane.active { display: flex; }
+
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r); padding: 12px;
+}
+.card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px;
+}
+.card-title { font-size: 13px; font-weight: 600; color: var(--muted); }
+
+.now-row { display: flex; gap: 12px; align-items: center; }
+.cover {
+  width: 56px; height: 76px; border-radius: 6px; object-fit: cover;
+  background: var(--raised); border: 1px solid var(--border); flex: none;
+}
+.cover.hide { display: none; }
+.now-meta { min-width: 0; flex: 1; }
+.now-title {
+  font-size: 16px; font-weight: 600; line-height: 1.3;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.now-sub { font-size: 13px; color: var(--muted); margin-top: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.badge {
+  display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600;
+  background: var(--accent-bg); color: var(--accent);
+}
+
+.prog-wrap { margin-top: 12px; }
+.prog-wrap.hide { display: none; }
+input[type="range"] {
+  width: 100%; height: 28px; accent-color: var(--accent); margin: 0; cursor: pointer;
+}
+.prog-times { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.transport {
+  display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: 10px;
+}
+.transport button { min-height: 52px; font-size: 14px; }
+.transport button.primary { min-height: 56px; font-size: 15px; }
+
+.seek-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+.seek-row button { min-height: 40px; font-size: 13px; padding: 0 6px; }
+.seek-row.hide { display: none; }
+
+.vol-row { display: flex; align-items: center; gap: 10px; }
+.vol-val { width: 40px; text-align: right; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+
+.quick-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.quick-grid button { flex-direction: column; gap: 4px; min-height: 56px; font-size: 12px; padding: 6px 4px; }
+
+.chip-wrap { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip-wrap button { min-height: 36px; padding: 0 12px; font-size: 13px; }
+
+.ep-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 8px;
+  max-height: 240px; overflow-y: auto;
+}
+.ep-grid button {
+  min-height: 38px; padding: 0 8px; font-size: 13px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; justify-content: center;
+}
+.ch-grid {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
+  max-height: 280px; overflow-y: auto;
+}
+.ch-grid button {
+  min-height: 42px; padding: 0 10px; font-size: 13px; justify-content: flex-start;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+.skip-box { display: none; flex-direction: column; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.skip-box.show { display: flex; }
+.skip-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.skip-fine { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.skip-fine button { min-height: 38px; font-size: 13px; }
+
+.search-bar { display: flex; gap: 8px; flex-wrap: wrap; }
+.search-bar .input { flex: 1 1 180px; }
+.form-stack { display: flex; flex-direction: column; gap: 8px; }
+.seg-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.seg-row button { min-height: 38px; font-size: 13px; }
+.input {
+  flex: 1; min-width: 0; min-height: var(--tap); padding: 0 12px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r);
+  color: var(--text); outline: none;
+}
+.input:focus { border-color: var(--accent); }
+
+.media-list { display: flex; flex-direction: column; gap: 8px; }
+.media-item {
+  display: flex; align-items: center; gap: 10px; padding: 8px; text-align: left;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r);
+  min-height: 68px; width: 100%; justify-content: flex-start;
+}
+.media-thumb {
+  width: 44px; height: 60px; border-radius: 5px; object-fit: cover;
+  background: var(--raised); flex: none;
+}
+.media-info { min-width: 0; flex: 1; }
+.media-title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.media-sub { font-size: 12px; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.sec-block { display: flex; flex-direction: column; gap: 8px; }
+.sec-head { font-size: 14px; font-weight: 600; padding: 2px 2px 0; }
+
+.prov-list { display: flex; flex-direction: column; gap: 8px; }
+.prov-row {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r);
+}
+.prov-row.off { opacity: 0.55; }
+.prov-idx { width: 22px; text-align: center; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+.prov-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prov-tag { font-size: 11px; color: var(--muted); padding: 2px 6px; border-radius: 4px; background: var(--raised); flex: none; }
+.prov-acts { display: flex; gap: 6px; flex: none; }
+.prov-acts button { min-height: 36px; min-width: 36px; padding: 0 8px; }
+
+.empty { text-align: center; color: var(--muted); padding: 28px 12px; font-size: 14px; }
+.status-line { font-size: 13px; color: var(--muted); display: flex; align-items: center; justify-content: space-between; }
+
+nav.tabbar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 25;
+  background: var(--surface); border-top: 1px solid var(--border);
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+}
+.tabbar-inner {
+  max-width: 640px; margin: 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+}
+.tab-btn {
+  background: transparent; border-color: transparent; color: var(--muted);
+  flex-direction: column; gap: 3px; min-height: 48px; font-size: 12px; padding: 4px;
+}
+.tab-btn.active { background: var(--accent-bg); color: var(--accent); border-color: transparent; }
+
+.modal {
+  position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, 0.72);
+  display: none; align-items: center; justify-content: center; padding: 16px;
+}
+.modal.show { display: flex; }
+.modal-card {
+  width: 100%; max-width: 360px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r); padding: 18px; display: flex; flex-direction: column; gap: 12px;
+}
+.modal-title { font-size: 17px; font-weight: 600; margin: 0; }
+.modal-desc { font-size: 13px; color: var(--muted); margin: 0; }
+.pin-input {
+  text-align: center; font-size: 24px; letter-spacing: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  min-height: 52px;
+}
+.modal-err { color: var(--danger); font-size: 13px; min-height: 18px; }
+
+.toast {
+  position: fixed; left: 50%; bottom: calc(74px + env(safe-area-inset-bottom));
+  transform: translateX(-50%) translateY(12px);
+  background: var(--text); color: var(--bg); padding: 9px 14px; border-radius: var(--r);
+  font-size: 13px; font-weight: 500; opacity: 0; pointer-events: none; z-index: 50;
+  transition: opacity .16s, transform .16s; max-width: 90vw; text-align: center;
+}
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.hide { display: none !important; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="status-pill" id="topStatusBtn" role="button" tabindex="0">
+      <span class="dot" id="connDot"></span>
+      <span class="device-chip" id="deviceChip">
+        <span class="device-badge hide" id="deviceTypeBadge"></span>
+        <span class="device-name" id="deviceNameText">连接中</span>
+      </span>
+      <span id="connText" class="hide">连接中</span>
+      <span class="mini-now" id="miniNow"></span>
+    </div>
+    <button class="topbar-btn" id="btnSwitchDevice" type="button">切换设备</button>
+    <button class="topbar-btn" id="btnPair" type="button">配对</button>
+  </header>
+
+  <div class="banner" id="serviceBanner">
+    <span id="serviceBannerText">遥控服务已关闭，请在客户端重新开启</span>
+    <button class="topbar-btn" id="btnRetryConn" type="button">重试</button>
+  </div>
+
+  <main>
+    <!-- Tab 1: 遥控 -->
+    <section class="pane active" id="pane-remote">
+      <div class="card">
+        <div class="now-row">
+          <img class="cover hide" id="nowCover" alt="">
+          <div class="now-meta">
+            <div class="now-title" id="nowTitle">未在播放</div>
+            <div class="now-sub" id="nowSub">在客户端打开视频，或前往「发现 / 搜索」推送播放</div>
+          </div>
+        </div>
+        <div class="prog-wrap hide" id="progWrap">
+          <input type="range" id="progRange" min="0" max="100" value="0" aria-label="播放进度">
+          <div class="prog-times">
+            <span id="tPos">00:00</span>
+            <span id="tDur">00:00</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="transport">
+          <button id="btnPrev" type="button" aria-label="上一集或上一频道">
+            <svg class="ico" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>
+            <span id="lblPrev">上一集</span>
+          </button>
+          <button class="primary" id="btnPlay" type="button" aria-label="播放或暂停">
+            <svg class="ico ico-lg" id="icoPlay" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <span id="lblPlay">播放</span>
+          </button>
+          <button id="btnNext" type="button" aria-label="下一集或下一频道">
+            <span id="lblNext">下一集</span>
+            <svg class="ico" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+          </button>
+        </div>
+
+        <div class="seek-row" id="seekRow">
+          <button type="button" data-seek="-30">-30s</button>
+          <button type="button" data-seek="-10">-10s</button>
+          <button type="button" data-seek="10">+10s</button>
+          <button type="button" data-seek="30">+30s</button>
+        </div>
+
+        <div class="seek-row hide" id="idleLiveRow" style="grid-template-columns:1fr 1fr;">
+          <button type="button" id="btnIdlePrevCh">上一频道</button>
+          <button type="button" id="btnIdleNextCh">下一频道</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="vol-row">
+          <button id="btnMute" type="button" aria-label="静音切换" style="min-width:44px;padding:0 10px;">
+            <svg class="ico" id="icoVol" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+          </button>
+          <input type="range" id="volRange" min="0" max="100" value="80" aria-label="音量">
+          <span class="vol-val" id="volVal">80%</span>
+        </div>
+
+        <div class="quick-grid" style="margin-top:12px;">
+          <button id="btnSpeed" type="button">
+            <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            <span id="lblSpeed">1.0x</span>
+          </button>
+          <button id="btnDanmaku" type="button">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <span>弹幕</span>
+          </button>
+          <button id="btnFull" type="button">
+            <svg class="ico" viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+            <span>全屏</span>
+          </button>
+          <button id="btnSkipToggle" type="button">
+            <svg class="ico" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+            <span>片头尾</span>
+          </button>
+        </div>
+
+        <div class="chip-wrap hide" id="speedBar" style="margin-top:10px;"></div>
+
+        <div class="skip-box" id="skipBox">
+          <div class="skip-row">
+            <span class="card-title" id="skipSummary">未设置片头片尾</span>
+            <button type="button" id="btnAutoSkip" style="min-height:34px;font-size:13px;">自动跳过</button>
+          </div>
+          <div class="chip-wrap">
+            <button type="button" id="btnSetIntro">设片头</button>
+            <button type="button" id="btnSetOutro">设片尾</button>
+            <button type="button" class="danger" id="btnClearSkip">清除</button>
+          </div>
+          <div class="hide" id="skipEditWrap">
+            <div class="card-title" id="skipEditHint" style="margin-bottom:6px;">微调当前点</div>
+            <div class="skip-fine">
+              <button type="button" data-skip-delta="-5">-5s</button>
+              <button type="button" data-skip-delta="-1">-1s</button>
+              <button type="button" data-skip-delta="1">+1s</button>
+              <button type="button" data-skip-delta="5">+5s</button>
+            </div>
+            <button type="button" class="primary" id="btnSkipConfirm" style="width:100%;margin-top:8px;">锁定当前位置</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card hide" id="srcCard">
+        <div class="card-head"><span class="card-title">播放线路</span></div>
+        <div class="chip-wrap" id="srcWrap"></div>
+      </div>
+
+      <div class="card hide" id="qualCard">
+        <div class="card-head"><span class="card-title">清晰度 / 轨道</span></div>
+        <div class="chip-wrap" id="qualWrap"></div>
+      </div>
+
+      <div class="card hide" id="epsCard">
+        <div class="card-head">
+          <span class="card-title" id="epsTitle">选集</span>
+          <span class="card-title" id="epsCount"></span>
+        </div>
+        <div class="ep-grid" id="epsGrid"></div>
+      </div>
+
+      <div class="card hide" id="liveCard">
+        <div class="card-head">
+          <span class="card-title">直播频道</span>
+          <span class="card-title" id="liveCount"></span>
+        </div>
+        <div class="ch-grid" id="liveGrid"></div>
+      </div>
+    </section>
+
+    <!-- Tab 2: 发现 -->
+    <section class="pane" id="pane-home">
+      <div class="status-line">
+        <span id="homeStatus">点击刷新加载客户端首页分区</span>
+        <button type="button" id="btnHomeRefresh" style="min-height:36px;font-size:13px;">刷新</button>
+      </div>
+      <div id="homeBody"></div>
+    </section>
+
+    <!-- Tab 3: 搜索 -->
+    <section class="pane" id="pane-search">
+      <form class="search-bar" id="searchForm">
+        <input class="input" id="searchInput" type="search" placeholder="输入片名、演员或关键词" autocomplete="off">
+        <button class="primary" id="btnSearch" type="submit">搜索</button>
+        <button id="btnPushTvSearch" type="button">投送到电视搜索</button>
+      </form>
+      <div class="status-line" id="searchStatus"></div>
+      <div class="media-list" id="searchList"></div>
+    </section>
+
+    <!-- Tab 4: 源管理与排序 -->
+    <section class="pane" id="pane-providers">
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">推送源到电视</span>
+          <span class="card-title" id="importStatus"></span>
+        </div>
+        <form class="form-stack" id="importSourceForm">
+          <div class="seg-row" role="radiogroup" aria-label="源类型">
+            <button type="button" class="active" data-import-kind="tvbox">点播聚合源</button>
+            <button type="button" data-import-kind="live">直播 M3U</button>
+          </div>
+          <input class="input" id="importNameInput" type="text" placeholder="源名称（可选）" autocomplete="off">
+          <input class="input" id="importUrlInput" type="url" inputmode="url" placeholder="粘贴 http:// 或 https:// 订阅链接" autocomplete="off">
+          <button class="primary" id="btnPushImport" type="submit">推送到电视导入</button>
+        </form>
+      </div>
+      <div class="status-line">
+        <span>调整顺序后同步至客户端</span>
+        <span id="provStatus"></span>
+      </div>
+      <div class="prov-list" id="provList"></div>
+    </section>
+  </main>
+
+  <nav class="tabbar" aria-label="主导航">
+    <div class="tabbar-inner">
+      <button class="tab-btn active" data-tab="remote" type="button">
+        <svg class="ico" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><circle cx="12" cy="8" r="2"/><line x1="12" y1="14" x2="12" y2="14.01"/><line x1="12" y1="18" x2="12" y2="18.01"/></svg>
+        <span>遥控</span>
+      </button>
+      <button class="tab-btn" data-tab="home" type="button">
+        <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+        <span>发现</span>
+      </button>
+      <button class="tab-btn" data-tab="search" type="button">
+        <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <span>搜索</span>
+      </button>
+      <button class="tab-btn" data-tab="providers" type="button">
+        <svg class="ico" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+        <span>源排序</span>
+      </button>
+    </div>
+  </nav>
+</div>
+
+<div class="modal" id="pinModal" role="dialog" aria-modal="true" aria-labelledby="pinTitle">
+  <div class="modal-card">
+    <h2 class="modal-title" id="pinTitle">输入配对码</h2>
+    <p class="modal-desc">请查看客户端「设置 → 局域网遥控」中的 6 位配对码或固定码。</p>
+    <form id="pinForm" style="display:flex;flex-direction:column;gap:10px;">
+      <input class="input pin-input" id="pinInput" inputmode="numeric" maxlength="12" autocomplete="one-time-code" placeholder="000000">
+      <div class="modal-err" id="pinErr"></div>
+      <button class="primary" id="btnPinSubmit" type="submit">连接客户端</button>
+    </form>
+  </div>
+</div>
+
+<div class="modal" id="peersModal" role="dialog" aria-modal="true" aria-labelledby="peersTitle">
+  <div class="modal-card">
+    <div class="card-head" style="margin-bottom:0;">
+      <h2 class="modal-title" id="peersTitle">局域网设备</h2>
+      <button type="button" class="topbar-btn" id="btnPeersRefresh">刷新</button>
+    </div>
+    <p class="modal-desc" id="peersHint">选择同局域网内已开启遥控的 Sourin 设备，点击直接跳转控制。</p>
+    <div class="peer-list" id="peersList"></div>
+    <button type="button" id="btnPeersClose">关闭</button>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const LEGACY_PIN_KEY = 'sourin_remote_pin';
+  const SPEEDS = [0.75, 1.0, 1.25, 1.5, 2.0];
+  const ORD_WAIT_MS = 4500;
+
+  let deviceInfo = { device_id: '', device_name: '', device_type: '', lan_ip: '', port: 0 };
+  let pin = '';
+  let state = null;
+
+  function pinStorageKey() {
+    if (deviceInfo.device_id) {
+      return `sourin_remote_pin:${deviceInfo.device_id}`;
+    }
+    return `sourin_remote_pin:origin:${location.host || 'default'}`;
+  }
+
+  function loadDevicePin() {
+    const key = pinStorageKey();
+    const scoped = localStorage.getItem(key);
+    if (scoped) return scoped;
+    // 向下兼容旧键：仅在当前设备尚无专属键时迁移，避免不同设备间错发 PIN
+    const legacy = localStorage.getItem(LEGACY_PIN_KEY);
+    if (legacy && deviceInfo.device_id) {
+      localStorage.setItem(key, legacy);
+      localStorage.removeItem(LEGACY_PIN_KEY);
+      return legacy;
+    }
+    return legacy || '';
+  }
+
+  function saveDevicePin(value) {
+    pin = value || '';
+    const key = pinStorageKey();
+    if (pin) {
+      localStorage.setItem(key, pin);
+      if (deviceInfo.device_id) localStorage.removeItem(LEGACY_PIN_KEY);
+    } else {
+      localStorage.removeItem(key);
+    }
+  }
+
+  function formatDeviceTypeLabel(type) {
+    const t = String(type || '').toLowerCase();
+    if (t === 'tv') return 'TV';
+    if (t === 'desktop') return '电脑';
+    if (t === 'mobile' || t === 'android') return '移动';
+    return '';
+  }
+
+  function applyDeviceIdentity(info) {
+    if (!info || typeof info !== 'object') return;
+    const prevId = deviceInfo.device_id;
+    if (info.device_id) deviceInfo.device_id = String(info.device_id);
+    if (info.device_name) deviceInfo.device_name = String(info.device_name);
+    if (info.device_type) deviceInfo.device_type = String(info.device_type);
+    if (info.lan_ip) deviceInfo.lan_ip = String(info.lan_ip);
+    if (info.port) deviceInfo.port = Number(info.port) || 0;
+
+    if (deviceInfo.device_id && deviceInfo.device_id !== prevId) {
+      pin = loadDevicePin();
+      updatePairButton();
+    }
+
+    const typeLabel = formatDeviceTypeLabel(deviceInfo.device_type);
+    const nameLabel = deviceInfo.device_name || (deviceInfo.lan_ip && deviceInfo.port ? `${deviceInfo.lan_ip}:${deviceInfo.port}` : 'Sourin');
+    const addr = deviceInfo.lan_ip && deviceInfo.port ? `${deviceInfo.lan_ip}:${deviceInfo.port}` : '';
+
+    const badge = $('deviceTypeBadge');
+    if (typeLabel) {
+      badge.textContent = typeLabel;
+      badge.classList.remove('hide');
+    } else {
+      badge.classList.add('hide');
+    }
+    $('deviceNameText').textContent = nameLabel;
+    $('topStatusBtn').title = addr ? `${typeLabel ? typeLabel + ' · ' : ''}${nameLabel} (${addr})` : nameLabel;
+
+    const head = typeLabel ? `${typeLabel} · ${nameLabel}` : nameLabel;
+    document.title = addr ? `${head} (${addr}) - Sourin 遥控` : `${head} - Sourin 遥控`;
+    $('pinTitle').textContent = `输入配对码 · ${head}`;
+  }
+  let activeTab = 'remote';
+  let stateTimer = null;
+  let draggingProg = false;
+  let draggingVol = false;
+  let selectedQuality = -1;
+  let homeLoaded = false;
+  let homePollId = 0;
+  let searchPollId = 0;
+  let importPollId = 0;
+  let importKind = 'tvbox';
+  let toastTimer = null;
+  let ordPending = null;
+
+  function toast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  function fmtTime(sec) {
+    const n = Math.max(0, Math.floor(Number(sec) || 0));
+    const h = Math.floor(n / 3600);
+    const m = Math.floor((n % 3600) / 60);
+    const s = n % 60;
+    const pad = (v) => String(v).padStart(2, '0');
+    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+  }
+
+  function setConn(kind, text) {
+    const dot = $('connDot');
+    dot.className = 'dot ' + (kind || '');
+    $('connText').textContent = text;
+    $('serviceBanner').classList.toggle('show', kind === 'err');
+  }
+
+  function openPinModal(errMsg) {
+    $('pinErr').textContent = errMsg || '';
+    $('pinInput').value = '';
+    $('pinModal').classList.add('show');
+    setTimeout(() => $('pinInput').focus(), 40);
+  }
+
+  function closePinModal() {
+    $('pinModal').classList.remove('show');
+    $('pinErr').textContent = '';
+  }
+
+  function updatePairButton() {
+    $('btnPair').textContent = pin ? '断开' : '配对';
+  }
+
+  function handleUnauthorized(msg) {
+    saveDevicePin('');
+    updatePairButton();
+    openPinModal(msg || '配对码已失效，请重新输入');
+  }
+
+  async function parseError(res) {
+    try {
+      const data = await res.json();
+      if (data && data.error) return String(data.error);
+    } catch (_) {}
+    try {
+      const txt = await res.text();
+      if (txt) return txt.slice(0, 120);
+    } catch (_) {}
+    return `请求失败 (${res.status})`;
+  }
+
+  function authHeaders(extra) {
+    const h = Object.assign({}, extra || {});
+    if (pin) h['X-Sourin-Pin'] = pin;
+    return h;
+  }
+
+  async function apiPost(path, body) {
+    if (!pin) {
+      openPinModal('请先输入配对码');
+      return { ok: false, status: 401, error: '未配对' };
+    }
+    let res;
+    try {
+      res = await fetch(path, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(Object.assign({ pin }, body || {})),
+      });
+    } catch (_) {
+      setConn('warn', '网络中断');
+      toast('无法连接到客户端');
+      return { ok: false, status: 0, error: '网络连接失败' };
+    }
+    if (res.status === 401) {
+      const err = await parseError(res);
+      handleUnauthorized(err);
+      return { ok: false, status: 401, error: err };
+    }
+    if (res.status === 503) {
+      const err = await parseError(res);
+      setConn('err', '服务已关闭');
+      $('serviceBannerText').textContent = err;
+      toast(err);
+      return { ok: false, status: 503, error: err };
+    }
+    if (!res.ok) {
+      const err = await parseError(res);
+      toast(err);
+      return { ok: false, status: res.status, error: err };
+    }
+    let data = null;
+    try { data = await res.json(); } catch (_) {}
+    return { ok: true, status: res.status, data };
+  }
+
+  async function sendCmd(cmd, okMsg) {
+    const r = await apiPost('/api/cmd', cmd);
+    if (r.ok) {
+      if (okMsg) toast(okMsg);
+      scheduleStatePoll(260);
+    }
+    return r.ok;
+  }
+
+  function switchTab(tab) {
+    activeTab = tab;
+    document.querySelectorAll('.tab-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === tab);
+    });
+    document.querySelectorAll('.pane').forEach((p) => {
+      p.classList.toggle('active', p.id === 'pane-' + tab);
+    });
+    if (tab === 'home' && !homeLoaded && pin) {
+      loadHome();
+    }
+    if (tab === 'search') {
+      setTimeout(() => $('searchInput').focus(), 60);
+    }
+  }
+
+  function scheduleStatePoll(delayMs) {
+    clearTimeout(stateTimer);
+    stateTimer = setTimeout(pollState, delayMs);
+  }
+
+  async function pollState() {
+    if (!pin) {
+      setConn('ok', '未配对');
+      return;
+    }
+    let nextMs = 1400;
+    try {
+      const res = await fetch('/api/state', { cache: 'no-store', headers: authHeaders() });
+      if (res.status === 401) {
+        const err = await parseError(res);
+        handleUnauthorized(err);
+        return;
+      }
+      if (res.status === 429) {
+        const err = await parseError(res);
+        setConn('warn', '校验受限');
+        toast(err);
+        scheduleStatePoll(5000);
+        return;
+      }
+      if (res.status === 503) {
+        const err = await parseError(res);
+        setConn('err', '服务已关闭');
+        $('serviceBannerText').textContent = err;
+        scheduleStatePoll(3500);
+        return;
+      }
+      if (!res.ok) {
+        setConn('warn', '连接异常');
+        scheduleStatePoll(2500);
+        return;
+      }
+      const s = await res.json();
+      state = s;
+      applyDeviceIdentity(s);
+      setConn('ok', pin ? '已连接' : '未配对');
+      renderState(s);
+      nextMs = s.playing ? 700 : 1400;
+    } catch (_) {
+      setConn('warn', '重连中');
+      nextMs = 2500;
+    }
+    scheduleStatePoll(nextMs);
+  }
+
+  function renderState(s) {
+    const hasMedia = !!s.has_media;
+    const isLive = !!s.is_live;
+    const title = s.title || (hasMedia ? '正在播放' : '未在播放');
+    $('nowTitle').textContent = title;
+    $('miniNow').textContent = (activeTab !== 'remote' && hasMedia) ? '· ' + title : '';
+
+    const cover = $('nowCover');
+    if (s.cover) {
+      if (cover.getAttribute('src') !== s.cover) cover.setAttribute('src', s.cover);
+      cover.classList.remove('hide');
+    } else {
+      cover.classList.add('hide');
+    }
+
+    const sub = $('nowSub');
+    sub.innerHTML = '';
+    if (!hasMedia) {
+      sub.textContent = '在客户端打开视频，或前往「发现 / 搜索」推送播放';
+    } else if (isLive) {
+      const b = document.createElement('span');
+      b.className = 'badge';
+      b.textContent = '直播';
+      sub.appendChild(b);
+      const t = document.createElement('span');
+      t.textContent = s.playing ? '播放中' : '已暂停';
+      sub.appendChild(t);
+    } else {
+      if (s.episode_count > 1 && s.episode_order > 0) {
+        const b = document.createElement('span');
+        b.className = 'badge';
+        b.textContent = `第 ${s.episode_order} / ${s.episode_count} 集`;
+        sub.appendChild(b);
+      }
+      const t = document.createElement('span');
+      t.textContent = s.playing ? '播放中' : '已暂停';
+      sub.appendChild(t);
+    }
+
+    // Progress bar
+    const showProg = hasMedia && !isLive && Number(s.duration) > 0;
+    $('progWrap').classList.toggle('hide', !showProg);
+    if (showProg && !draggingProg) {
+      const dur = Math.max(1, Math.floor(s.duration));
+      const pos = Math.min(dur, Math.max(0, Math.floor(s.position || 0)));
+      $('progRange').max = String(dur);
+      $('progRange').value = String(pos);
+      $('tPos').textContent = fmtTime(pos);
+      $('tDur').textContent = fmtTime(dur);
+    }
+
+    // Transport labels & icons
+    $('lblPlay').textContent = s.playing ? '暂停' : '播放';
+    $('icoPlay').innerHTML = s.playing
+      ? '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>'
+      : '<polygon points="6 4 20 12 6 20 6 4"/>';
+    $('lblPrev').textContent = isLive ? '上一频道' : '上一集';
+    $('lblNext').textContent = isLive ? '下一频道' : '下一集';
+    $('btnPrev').disabled = !hasMedia;
+    $('btnPlay').disabled = !hasMedia;
+    $('btnNext').disabled = !hasMedia;
+
+    $('seekRow').classList.toggle('hide', !hasMedia || isLive);
+    $('idleLiveRow').classList.toggle('hide', hasMedia);
+
+    // Volume
+    if (!draggingVol) {
+      const v = Math.min(100, Math.max(0, Math.round(Number(s.volume) || 0)));
+      $('volRange').value = String(v);
+      $('volVal').textContent = s.muted ? '静音' : `${v}%`;
+    }
+    $('btnMute').classList.toggle('active', !!s.muted);
+
+    // Quick toggles
+    const sp = Number(s.speed) || 1.0;
+    $('lblSpeed').textContent = `${sp}x`;
+    $('btnSpeed').disabled = !hasMedia || isLive;
+    $('btnDanmaku').classList.toggle('active', !!s.danmaku);
+    $('btnDanmaku').disabled = !hasMedia;
+    $('btnFull').classList.toggle('active', !!s.fullscreen);
+    $('btnFull').disabled = !hasMedia;
+    $('btnSkipToggle').disabled = !hasMedia || isLive;
+    if (!hasMedia || isLive) {
+      $('skipBox').classList.remove('show');
+      $('speedBar').classList.add('hide');
+    }
+
+    // Skip summary & edit bar
+    const introTxt = s.intro_skip != null ? `片头 ${fmtTime(s.intro_skip)}` : '片头未设';
+    const outroTxt = s.outro_skip != null ? `片尾 ${fmtTime(s.outro_skip)}` : '片尾未设';
+    $('skipSummary').textContent = `${introTxt} · ${outroTxt}`;
+    $('btnAutoSkip').classList.toggle('active', !!s.auto_skip);
+    $('btnAutoSkip').textContent = s.auto_skip ? '自动跳过：开' : '自动跳过：关';
+    const editing = s.skip_editing;
+    $('skipEditWrap').classList.toggle('hide', !editing);
+    if (editing) {
+      $('skipBox').classList.add('show');
+      $('skipEditHint').textContent = editing === 'intro' ? '正在微调片头结束点' : '正在微调片尾开始点';
+    }
+
+    // Sources
+    const sources = Array.isArray(s.sources) ? s.sources : [];
+    $('srcCard').classList.toggle('hide', !hasMedia || sources.length <= 1);
+    if (hasMedia && sources.length > 1) {
+      const wrap = $('srcWrap');
+      wrap.innerHTML = '';
+      sources.forEach(([code, name]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = name || code;
+        if (String(code) === String(s.current_source)) b.classList.add('active');
+        b.onclick = () => sendCmd({ kind:'switch_source', code: String(code) }, `切换线路：${name || code}`);
+        wrap.appendChild(b);
+      });
+    }
+
+    // Qualities
+    const qualities = Array.isArray(s.qualities) ? s.qualities : [];
+    $('qualCard').classList.toggle('hide', !hasMedia || qualities.length <= 1);
+    if (hasMedia && qualities.length > 1) {
+      const wrap = $('qualWrap');
+      wrap.innerHTML = '';
+      qualities.forEach((label, idx) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        if (idx === selectedQuality || String(idx) === String(s.current_source)) b.classList.add('active');
+        b.onclick = () => {
+          selectedQuality = idx;
+          sendCmd({ kind:'set_quality', index: idx }, `切换清晰度：${label}`);
+        };
+        wrap.appendChild(b);
+      });
+    }
+
+    // Episodes
+    const eps = Array.isArray(s.episodes) ? s.episodes : [];
+    $('epsCard').classList.toggle('hide', !hasMedia || isLive || eps.length <= 1);
+    if (hasMedia && !isLive && eps.length > 1) {
+      $('epsCount').textContent = `${eps.length} 集`;
+      const grid = $('epsGrid');
+      grid.innerHTML = '';
+      eps.forEach(([order, name]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = name || `第${order}集`;
+        if (Number(order) === Number(s.episode_order)) b.classList.add('active');
+        b.onclick = () => sendCmd({ kind:'goto_episode', order: Number(order) }, `跳转：${name || ('第' + order + '集')}`);
+        grid.appendChild(b);
+      });
+    }
+
+    // Live channels
+    const chs = Array.isArray(s.live_channels) ? s.live_channels : [];
+    $('liveCard').classList.toggle('hide', !isLive || chs.length === 0);
+    if (isLive && chs.length > 0) {
+      $('liveCount').textContent = `${chs.length} 个频道`;
+      const grid = $('liveGrid');
+      grid.innerHTML = '';
+      chs.forEach(([id, name]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = name || id;
+        if (String(id) === String(s.live_channel_id)) b.classList.add('active');
+        b.onclick = () => sendCmd({ kind:'goto_channel', id: String(id) }, `切换频道：${name || id}`);
+        grid.appendChild(b);
+      });
+    }
+
+    // Providers order
+    renderProviders(Array.isArray(s.providers) ? s.providers : []);
+  }
+
+  function renderProviders(serverList) {
+    if (ordPending) {
+      const serverSig = serverList.map((p) => p.id).join(',');
+      if (serverSig === ordPending.expectedSig) {
+        clearTimeout(ordPending.timer);
+        ordPending = null;
+        $('provStatus').textContent = '已同步';
+        toast('内容源顺序已更新');
+      } else {
+        // Keep optimistic order until confirmed or timed out
+        drawProviders(ordPending.optimistic);
+        return;
+      }
+    }
+    drawProviders(serverList);
+  }
+
+  function drawProviders(list) {
+    const box = $('provList');
+    box.innerHTML = '';
+    if (!list.length) {
+      box.innerHTML = '<div class="empty">暂无内容源数据，请确认客户端已连接</div>';
+      return;
+    }
+    list.forEach((p, idx) => {
+      const row = document.createElement('div');
+      row.className = 'prov-row' + (p.enabled === false ? ' off' : '');
+
+      const num = document.createElement('span');
+      num.className = 'prov-idx';
+      num.textContent = String(idx + 1);
+      row.appendChild(num);
+
+      const name = document.createElement('span');
+      name.className = 'prov-name';
+      name.textContent = p.name || p.id;
+      row.appendChild(name);
+
+      if (p.enabled === false) {
+        const tag = document.createElement('span');
+        tag.className = 'prov-tag';
+        tag.textContent = '已停用';
+        row.appendChild(tag);
+      }
+
+      const acts = document.createElement('div');
+      acts.className = 'prov-acts';
+
+      const up = document.createElement('button');
+      up.type = 'button';
+      up.disabled = idx === 0;
+      up.setAttribute('aria-label', '上移');
+      up.innerHTML = '<svg class="ico" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></svg>';
+      up.onclick = () => moveProvider(list, idx, -1);
+
+      const dn = document.createElement('button');
+      dn.type = 'button';
+      dn.disabled = idx === list.length - 1;
+      dn.setAttribute('aria-label', '下移');
+      dn.innerHTML = '<svg class="ico" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>';
+      dn.onclick = () => moveProvider(list, idx, 1);
+
+      acts.appendChild(up);
+      acts.appendChild(dn);
+      row.appendChild(acts);
+      box.appendChild(row);
+    });
+  }
+
+  async function moveProvider(list, idx, delta) {
+    const target = idx + delta;
+    if (target < 0 || target >= list.length) return;
+    const item = list[idx];
+    const next = list.slice();
+    const [moved] = next.splice(idx, 1);
+    next.splice(target, 0, moved);
+
+    if (ordPending) clearTimeout(ordPending.timer);
+    const expectedSig = next.map((p) => p.id).join(',');
+    $('provStatus').textContent = '同步中…';
+    ordPending = {
+      optimistic: next,
+      expectedSig,
+      timer: setTimeout(() => {
+        ordPending = null;
+        $('provStatus').textContent = '未确认';
+        toast('排序未生效，已恢复客户端顺序');
+        if (state && Array.isArray(state.providers)) drawProviders(state.providers);
+      }, ORD_WAIT_MS),
+    };
+    drawProviders(next);
+
+    const ok = await sendCmd({ kind:'move_provider', id: item.id, delta });
+    if (!ok && ordPending) {
+      clearTimeout(ordPending.timer);
+      ordPending = null;
+      $('provStatus').textContent = '';
+      if (state && Array.isArray(state.providers)) drawProviders(state.providers);
+      return;
+    }
+    setTimeout(pollState, 350);
+    setTimeout(pollState, 900);
+  }
+
+  function buildMediaButton(it) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'media-item';
+
+    if (it.cover) {
+      const img = document.createElement('img');
+      img.className = 'media-thumb';
+      img.loading = 'lazy';
+      img.src = it.cover;
+      img.alt = '';
+      btn.appendChild(img);
+    }
+
+    const info = document.createElement('div');
+    info.className = 'media-info';
+    const t = document.createElement('div');
+    t.className = 'media-title';
+    t.textContent = it.title || it.id;
+    info.appendChild(t);
+
+    const subParts = [];
+    if (it.provider) subParts.push(it.provider);
+    if (it.subtitle) subParts.push(it.subtitle);
+    if (subParts.length) {
+      const s = document.createElement('div');
+      s.className = 'media-sub';
+      s.textContent = subParts.join(' · ');
+      info.appendChild(s);
+    }
+    btn.appendChild(info);
+
+    btn.onclick = async () => {
+      const ok = await sendCmd({
+        kind:'play_item',
+        provider: String(it.provider || ''),
+        id: String(it.id || ''),
+        title: it.title ? String(it.title) : undefined,
+      }, `已推送播放：${it.title || it.id}`);
+      if (ok) switchTab('remote');
+    };
+    return btn;
+  }
+
+  async function loadHome() {
+    const myId = ++homePollId;
+    $('homeStatus').textContent = '正在加载首页分区…';
+    const r = await apiPost('/api/home', {});
+    if (!r.ok || myId !== homePollId) {
+      if (myId === homePollId) $('homeStatus').textContent = r.error || '加载失败';
+      return;
+    }
+
+    const deadline = Date.now() + 20000;
+    const poll = async () => {
+      if (myId !== homePollId) return;
+      try {
+        const res = await fetch('/api/home', { cache: 'no-store', headers: authHeaders() });
+        if (res.status === 401) {
+          const err = await parseError(res);
+          handleUnauthorized(err);
+          $('homeStatus').textContent = err;
+          return;
+        }
+        if (res.ok) {
+          const data = await res.json();
+          if (data) {
+            const secs = Array.isArray(data.sections) ? data.sections : [];
+            if (secs.length > 0) renderHomeSections(secs);
+            if (data.done) {
+              homeLoaded = true;
+              if (data.error) {
+                $('homeStatus').textContent = `加载失败：${data.error}`;
+              } else if (secs.length === 0) {
+                $('homeStatus').textContent = '暂无推荐内容';
+                $('homeBody').innerHTML = '<div class="empty">客户端首页暂无可展示分区</div>';
+              } else {
+                $('homeStatus').textContent = `已加载 ${secs.length} 个分区`;
+              }
+              return;
+            }
+          }
+        }
+      } catch (_) {}
+      if (Date.now() < deadline) {
+        setTimeout(poll, 600);
+      } else if (myId === homePollId) {
+        $('homeStatus').textContent = '加载超时，请点击刷新重试';
+      }
+    };
+    setTimeout(poll, 350);
+  }
+
+  function renderHomeSections(secs) {
+    const body = $('homeBody');
+    body.innerHTML = '';
+    secs.forEach((sec) => {
+      const block = document.createElement('div');
+      block.className = 'sec-block';
+      const head = document.createElement('div');
+      head.className = 'sec-head';
+      head.textContent = sec.title || '推荐';
+      block.appendChild(head);
+
+      const list = document.createElement('div');
+      list.className = 'media-list';
+      (sec.items || []).forEach((it) => list.appendChild(buildMediaButton(it)));
+      block.appendChild(list);
+      body.appendChild(block);
+    });
+  }
+
+  async function doSearch() {
+    const kw = $('searchInput').value.trim();
+    if (!kw) {
+      toast('请输入搜索关键词');
+      return;
+    }
+    const myId = ++searchPollId;
+    $('searchStatus').textContent = `正在搜索「${kw}」…`;
+    $('searchList').innerHTML = '';
+
+    const r = await apiPost('/api/search', { keyword: kw });
+    if (!r.ok || myId !== searchPollId) {
+      if (myId === searchPollId) $('searchStatus').textContent = r.error || '搜索请求失败';
+      return;
+    }
+
+    let renderedCount = -1;
+    const deadline = Date.now() + 25000;
+    const poll = async () => {
+      if (myId !== searchPollId) return;
+      try {
+        const res = await fetch('/api/search', { cache: 'no-store', headers: authHeaders() });
+        if (res.status === 401) {
+          const err = await parseError(res);
+          handleUnauthorized(err);
+          $('searchStatus').textContent = err;
+          return;
+        }
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.keyword === kw) {
+            const items = Array.isArray(data.items) ? data.items : [];
+            if (items.length !== renderedCount) {
+              renderedCount = items.length;
+              const list = $('searchList');
+              list.innerHTML = '';
+              items.forEach((it) => list.appendChild(buildMediaButton(it)));
+            }
+            if (data.done) {
+              if (data.error && items.length === 0) {
+                $('searchStatus').textContent = `搜索失败：${data.error}`;
+              } else if (items.length === 0) {
+                $('searchStatus').textContent = `未找到「${kw}」相关内容`;
+                $('searchList').innerHTML = '<div class="empty">换个关键词试试</div>';
+              } else {
+                $('searchStatus').textContent = `共找到 ${items.length} 条结果`;
+              }
+              return;
+            }
+            if (items.length > 0) {
+              $('searchStatus').textContent = `已找到 ${items.length} 条（继续搜索中…）`;
+            }
+          }
+        }
+      } catch (_) {}
+      if (Date.now() < deadline) {
+        setTimeout(poll, 500);
+      } else if (myId === searchPollId) {
+        $('searchStatus').textContent = renderedCount > 0
+          ? `已找到 ${renderedCount} 条（部分源响应较慢）`
+          : '搜索超时，请稍后重试';
+      }
+    };
+    setTimeout(poll, 350);
+  }
+
+  // Event bindings
+  document.querySelectorAll('.tab-btn').forEach((b) => {
+    b.onclick = () => switchTab(b.dataset.tab);
+  });
+  $('topStatusBtn').onclick = () => switchTab('remote');
+  $('btnRetryConn').onclick = () => pollState();
+
+  async function loadPeersModal() {
+    const list = $('peersList');
+    $('peersHint').textContent = '正在扫描同局域网在线的 Sourin 设备…';
+    list.innerHTML = '<div class="empty">扫描中…</div>';
+    if (!pin) {
+      $('peersHint').textContent = '请先输入配对码后再扫描同局域网设备';
+      list.innerHTML = '<div class="empty">未配对</div>';
+      openPinModal('请先输入配对码');
+      return;
+    }
+    try {
+      const res = await fetch('/api/peers', { cache: 'no-store', headers: authHeaders() });
+      if (res.status === 401) {
+        const err = await parseError(res);
+        handleUnauthorized(err);
+        $('peersHint').textContent = err;
+        list.innerHTML = '<div class="empty">配对码已失效，请重新配对</div>';
+        return;
+      }
+      if (!res.ok) {
+        const err = await parseError(res);
+        $('peersHint').textContent = err;
+        list.innerHTML = '<div class="empty">暂时无法获取设备列表</div>';
+        return;
+      }
+      const data = await res.json();
+      const peers = Array.isArray(data && data.peers) ? data.peers : [];
+      list.innerHTML = '';
+      if (!peers.length) {
+        $('peersHint').textContent = '未发现其它在线设备，请确认它们已开启「局域网遥控」。';
+        list.innerHTML = '<div class="empty">暂无其它局域网设备</div>';
+        return;
+      }
+      $('peersHint').textContent = `共发现 ${peers.length} 台在线设备，点击即可跳转控制。`;
+      peers.forEach((peer) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'peer-item' + (peer.is_self ? ' current' : '');
+
+        const main = document.createElement('div');
+        main.className = 'peer-main';
+        const title = document.createElement('div');
+        title.className = 'peer-title';
+
+        const typeLabel = formatDeviceTypeLabel(peer.device_type);
+        if (typeLabel) {
+          const b = document.createElement('span');
+          b.className = 'device-badge';
+          b.textContent = typeLabel;
+          title.appendChild(b);
+        }
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = peer.device_name || peer.device_id;
+        title.appendChild(nameSpan);
+        if (peer.is_self) {
+          const cur = document.createElement('span');
+          cur.className = 'badge';
+          cur.textContent = '当前';
+          title.appendChild(cur);
+        }
+        main.appendChild(title);
+
+        const addr = document.createElement('div');
+        addr.className = 'peer-addr';
+        addr.textContent = `${peer.ip}:${peer.port}`;
+        main.appendChild(addr);
+
+        btn.appendChild(main);
+        btn.onclick = () => {
+          $('peersModal').classList.remove('show');
+          if (peer.is_self) {
+            toast('已在当前设备遥控页');
+            return;
+          }
+          if (peer.url) {
+            window.location.href = peer.url;
+          }
+        };
+        list.appendChild(btn);
+      });
+    } catch (_) {
+      $('peersHint').textContent = '扫描失败，请检查网络连接';
+      list.innerHTML = '<div class="empty">无法连接到当前客户端</div>';
+    }
+  }
+
+  $('btnSwitchDevice').onclick = () => {
+    $('peersModal').classList.add('show');
+    loadPeersModal();
+  };
+  $('btnPeersRefresh').onclick = () => loadPeersModal();
+  $('btnPeersClose').onclick = () => $('peersModal').classList.remove('show');
+  $('peersModal').onclick = (e) => {
+    if (e.target === $('peersModal')) $('peersModal').classList.remove('show');
+  };
+
+  $('btnPair').onclick = () => {
+    if (pin) {
+      saveDevicePin('');
+      updatePairButton();
+      toast('已断开配对');
+      openPinModal('');
+    } else {
+      openPinModal('');
+    }
+  };
+
+  $('pinForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const val = $('pinInput').value.trim();
+    if (!val) {
+      $('pinErr').textContent = '请输入配对码';
+      return;
+    }
+    $('btnPinSubmit').disabled = true;
+    $('pinErr').textContent = '';
+    try {
+      const res = await fetch('/api/pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: val }),
+      });
+      if (res.ok) {
+        saveDevicePin(val);
+        updatePairButton();
+        closePinModal();
+        toast('配对成功');
+        pollState();
+      } else {
+        $('pinErr').textContent = await parseError(res);
+      }
+    } catch (_) {
+      $('pinErr').textContent = '无法连接客户端，请确认在同一局域网';
+    } finally {
+      $('btnPinSubmit').disabled = false;
+    }
+  };
+
+  $('btnPlay').onclick = () => sendCmd({ kind:'toggle_play' });
+  $('btnPrev').onclick = () => {
+    if (state && state.is_live) {
+      sendCmd({ kind:'prev_channel' }, '上一频道');
+    } else {
+      sendCmd({ kind:'prev_episode' }, '上一集');
+    }
+  };
+  $('btnNext').onclick = () => {
+    if (state && state.is_live) {
+      sendCmd({ kind:'next_channel' }, '下一频道');
+    } else {
+      sendCmd({ kind:'next_episode' }, '下一集');
+    }
+  };
+  $('btnIdlePrevCh').onclick = () => sendCmd({ kind:'prev_channel' }, '上一频道');
+  $('btnIdleNextCh').onclick = () => sendCmd({ kind:'next_channel' }, '下一频道');
+
+  document.querySelectorAll('[data-seek]').forEach((b) => {
+    b.onclick = () => {
+      const delta = Number(b.dataset.seek);
+      sendCmd({ kind:'seek', delta }, delta > 0 ? `快进 ${delta} 秒` : `快退 ${Math.abs(delta)} 秒`);
+    };
+  });
+
+  $('progRange').addEventListener('pointerdown', () => { draggingProg = true; });
+  $('progRange').addEventListener('input', (e) => {
+    $('tPos').textContent = fmtTime(e.target.value);
+  });
+  $('progRange').addEventListener('change', (e) => {
+    draggingProg = false;
+    sendCmd({ kind:'seek_to', position: Number(e.target.value) });
+  });
+
+  $('btnMute').onclick = () => sendCmd({ kind:'toggle_mute' });
+  $('volRange').addEventListener('pointerdown', () => { draggingVol = true; });
+  $('volRange').addEventListener('input', (e) => {
+    $('volVal').textContent = `${e.target.value}%`;
+  });
+  $('volRange').addEventListener('change', (e) => {
+    draggingVol = false;
+    sendCmd({ kind:'set_volume', value: Number(e.target.value) });
+  });
+
+  // Speed selector bar
+  const speedBar = $('speedBar');
+  SPEEDS.forEach((sp) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = `${sp}x`;
+    b.onclick = () => {
+      sendCmd({ kind:'set_speed', value: sp }, `倍速：${sp}x`);
+      speedBar.classList.add('hide');
+    };
+    speedBar.appendChild(b);
+  });
+  $('btnSpeed').onclick = () => speedBar.classList.toggle('hide');
+  $('btnDanmaku').onclick = () => sendCmd({ kind:'toggle_danmaku' });
+  $('btnFull').onclick = () => sendCmd({ kind:'toggle_fullscreen' });
+
+  $('btnSkipToggle').onclick = () => $('skipBox').classList.toggle('show');
+  $('btnAutoSkip').onclick = () => {
+    const nextOn = !(state && state.auto_skip);
+    sendCmd({ kind:'skip_toggle_auto', on: nextOn }, nextOn ? '已开启自动跳过' : '已关闭自动跳过');
+  };
+  $('btnSetIntro').onclick = () => sendCmd({ kind:'skip_config_open', target: 'intro' }, '进入片头设置');
+  $('btnSetOutro').onclick = () => sendCmd({ kind:'skip_config_open', target: 'outro' }, '进入片尾设置');
+  $('btnClearSkip').onclick = () => sendCmd({ kind:'skip_clear' }, '已清除片头片尾设置');
+  document.querySelectorAll('[data-skip-delta]').forEach((b) => {
+    b.onclick = () => {
+      const cur = (state && Number(state.position)) || 0;
+      const pos = Math.max(0, Math.floor(cur + Number(b.dataset.skipDelta)));
+      sendCmd({ kind:'skip_preview', position: pos });
+    };
+  });
+  $('btnSkipConfirm').onclick = () => {
+    const target = (state && state.skip_editing) || 'intro';
+    sendCmd({ kind:'skip_confirm', target }, target === 'intro' ? '已锁定片头' : '已锁定片尾');
+  };
+
+  $('btnHomeRefresh').onclick = () => loadHome();
+  function renderImportStatusText(st) {
+    if (!st || !st.status || st.status === 'idle') return '';
+    if (st.message) return String(st.message);
+    if (st.status === 'queued') return '已推送，等待电视端导入…';
+    if (st.status === 'done') return '导入已完成';
+    if (st.status === 'error') return '导入失败';
+    return '';
+  }
+
+  function pollImportStatus(myId) {
+    const deadline = Date.now() + 20000;
+    const step = async () => {
+      if (myId !== importPollId) return;
+      try {
+        const res = await fetch('/api/import_status', { cache: 'no-store', headers: authHeaders() });
+        if (res.status === 401) {
+          const err = await parseError(res);
+          handleUnauthorized(err);
+          $('importStatus').textContent = err;
+          return;
+        }
+        if (res.ok) {
+          const st = await res.json();
+          const txt = renderImportStatusText(st);
+          if (txt) $('importStatus').textContent = txt;
+          if (st && (st.status === 'done' || st.status === 'error')) {
+            if (txt) toast(txt);
+            scheduleStatePoll(260);
+            return;
+          }
+        }
+      } catch (_) {}
+      if (Date.now() < deadline && myId === importPollId) {
+        setTimeout(step, 1000);
+      }
+    };
+    setTimeout(step, 900);
+  }
+
+  async function pushSourceImport() {
+    const url = $('importUrlInput').value.trim();
+    const name = $('importNameInput').value.trim();
+    if (!url || !/^https?:\/\//i.test(url)) {
+      toast('请输入有效的 http:// 或 https:// 链接');
+      return;
+    }
+    $('btnPushImport').disabled = true;
+    $('importStatus').textContent = '推送中…';
+    try {
+      const r = await apiPost('/api/import_source', { kind: importKind, url, name });
+      if (!r.ok) {
+        $('importStatus').textContent = r.error || '推送失败';
+        return;
+      }
+      const st = r.data && r.data.import_status;
+      const msg = renderImportStatusText(st) || '已推送到电视端导入';
+      $('importStatus').textContent = msg;
+      toast(msg);
+      $('importUrlInput').value = '';
+      $('importNameInput').value = '';
+      pollImportStatus(++importPollId);
+      scheduleStatePoll(350);
+    } finally {
+      $('btnPushImport').disabled = false;
+    }
+  }
+
+  async function pushSearchToTv() {
+    const kw = $('searchInput').value.trim();
+    if (!kw) {
+      toast('请输入搜索关键词');
+      return;
+    }
+    const ok = await sendCmd({ kind: 'push_search', keyword: kw }, `已投送到电视搜索：${kw}`);
+    if (ok) {
+      $('searchStatus').textContent = `已投送到电视搜索「${kw}」`;
+    }
+  }
+
+  document.querySelectorAll('[data-import-kind]').forEach((b) => {
+    b.onclick = () => {
+      importKind = b.dataset.importKind === 'live' ? 'live' : 'tvbox';
+      document.querySelectorAll('[data-import-kind]').forEach((x) => {
+        x.classList.toggle('active', x.dataset.importKind === importKind);
+      });
+    };
+  });
+  $('importSourceForm').onsubmit = (e) => {
+    e.preventDefault();
+    pushSourceImport();
+  };
+  $('btnPushTvSearch').onclick = () => pushSearchToTv();
+  $('searchForm').onsubmit = (e) => {
+    e.preventDefault();
+    doSearch();
+  };
+
+  async function initDevice() {
+    try {
+      const res = await fetch('/api/info', { cache: 'no-store' });
+      if (res.ok) {
+        const info = await res.json();
+        applyDeviceIdentity(info);
+      }
+    } catch (_) {}
+    pin = loadDevicePin();
+    updatePairButton();
+    if (!pin) openPinModal('');
+    pollState();
+  }
+
+  initDevice();
+})();
+</script>
+</body>
+</html>

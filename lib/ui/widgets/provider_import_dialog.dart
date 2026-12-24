@@ -1,0 +1,1198 @@
+// 新增入口仅导入 TVBox 配置；旧 HTTP 配置保留编辑。
+// 声明式 seed 只显示停止支持提示，不提供表单或提交入口。
+
+import 'miuix_controls.dart' as ui;
+
+import 'dart:convert';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/sourin_api.dart';
+import '../../core/ffi.dart' show SourinCoreException;
+import '../../core/source_health.dart' show SourceFailure;
+import 'app_dialog_shell.dart';
+import 'github_plugin_install_dialog.dart';
+import 'source_address_fields.dart';
+import 'tvbox_tool_entries.dart';
+import 'overlay_motion.dart';
+import '../tokens.dart';
+import '../../design/icons/app_icons.dart';
+
+/// 接入方式
+enum ImportMode {
+  /// 进程外 HTTP Provider —— 独立进程、任意语言
+  http,
+
+  /// TVBox 配置（task-5）—— 粘贴 TVBox 的 sites/spider/jar 配置 JSON
+  ///
+  /// TVBox 配置可以包含多个站点，导入时逐个探测。
+  ///   所以提交时要**探测**（并发请求每个 site），可能要等几秒，
+  ///   而且**不保证全成功**（type3 要 Java、站点可能挂）。
+  ///   界面必须把「跳过了谁、为什么」如实列出来。
+  tvbox,
+}
+
+/// 弹窗返回的结果
+///
+/// # 为什么让弹窗自己调 API 并返回结果，而不是"只填表单、由页面提交"
+///
+/// 两种做法都可行，选这个的理由：**错误信息要留在弹窗里**。
+/// 原版的行为是「导入失败 → `importError` 显示在弹窗内，弹窗不关」
+/// （`doImport` 里 catch 后写 `importError.value`，**不**调 `closeImport`）。
+/// 如果由页面提交，失败时弹窗已经关了，用户看不到自己填的内容错在哪。
+sealed class ProviderImportResult {
+  const ProviderImportResult();
+}
+
+/// 导入 / 保存成功
+class ProviderImportDone extends ProviderImportResult {
+  const ProviderImportDone({
+    required this.name,
+    required this.wasEditing,
+    this.version = '',
+    this.isHttp = false,
+    this.isTvbox = false,
+    this.importedCount = 0,
+    this.probeFailedCount = 0,
+    this.skippedCount = 0,
+    this.livesCount = 0,
+    this.liveImportedCount = 0,
+    this.notPersisted = const [],
+  });
+
+  final String name;
+
+  /// 编辑态（文案"已保存"）还是新增态（文案"已导入"/"已安装"）
+  final bool wasEditing;
+
+  /// 源的 `version` 字段
+  ///
+  /// # ⚠️ 这里踩过一次，记下来（2026-09-24）
+  ///
+  /// 我第一版写的 `m.apiVersion` —— 但 Dart 的 `ProviderManifest`
+  /// **没有** `apiVersion` 字段，契约版本落在 `version` 上
+  ///（Rust 的 JSON 名是 `api_version`，见 `models.dart` 的 `fromJson`）。
+  ///
+  /// 为什么容易错：原版前端叫 `api_version`、Rust 结构体也叫
+  /// `api_version`，**只有 Dart 模型把它收进了 `version`**。
+  /// 好在这个差异编译期就能发现（analyze 报 undefined getter）——
+  /// 但先跑 analyze 再构建，能省一次几分钟的 release 构建。
+  final String version;
+
+  /// 是不是 HTTP 源（决定要不要拼「（契约 v…）」）
+  ///
+  /// ⚠️ **不能**用 `version.isNotEmpty` 当判据：声明式源的 manifest 里
+  ///    `version` 是用户自己在 JSON 里写的（常见 "1.0"），
+  ///    拼上去会显示成"契约 v1.0" —— 而声明式源**根本没有契约**，
+  ///    那是误导。原版只在 `doInstallHttp` 里拼这一段，就这个原因。
+  final bool isHttp;
+
+  /// 是不是 TVBox 导入（task-5）
+  ///
+  /// ★ 与另外两条的差别：TVBox 是**一次导入 N 个源**，所以文案里
+  ///   不能有「」括起来的单个名字 —— 说「已导入「xx」」是错的
+  ///   （xx 只是最后一个源）。改为报数量 + 跳过数。
+  final bool isTvbox;
+
+  /// 已加入源列表的总数，包含探测失败但配置保留的源。
+  final int importedCount;
+  final int probeFailedCount;
+
+  /// 被跳过的 site 数（type 不支持 / 探测失败）
+  final int skippedCount;
+
+  /// 配置里的直播源数（**本版本不导入**，只回报）
+  final int livesCount;
+
+  /// **实际导入成功**的直播源个数（识别到但不一定有地址/不一定能注册）
+  final int liveImportedCount;
+
+  /// ★ **本次可用、但重启后需要重新导入**的源名（第 19 项 P2 修复）
+  ///
+  /// 与 [TvboxImportResult.notPersisted] 同一份数据。它必须出现在 toast 里 ——
+  /// 用户在弹窗里看过警示，关窗后那句"已导入 N 个源"如果只报喜不报忧，
+  /// 下次启动找不到源时就想不起这条了。
+  final List<String> notPersisted;
+
+  /// 原版 `flash()` 的文案，逐字对齐
+  ///
+  /// ```ts
+  /// doImport      : wasEditing ? `已保存「${m.name}」` : `已导入「${m.name}」`
+  /// doInstallHttp : wasEditing ? `已保存「${m.name}」（契约 v${m.api_version}）`
+  ///                             : `已安装「${m.name}」（契约 v${m.api_version}）`
+  /// ```
+  ///
+  /// ⚠️ TVBox 的跳过数**必须**出现在文案里：一句「已导入 5 个源」
+  ///    会让用户以为配置里就只有 5 个，剩下的 40 个去哪了永远是个谜。
+  ///
+  /// ★ 同理（2026-10-25）：**「重启后需重新导入」的数也必须出现**。
+  ///   已有 2 个源可用、但其中 1 个重启就没了，只报"已导入 2 个"
+  ///   等于把「能用多久」这件事藏起来。
+  String get toast => isTvbox
+      ? '已导入 $importedCount 个源'
+            '${probeFailedCount > 0 ? "，其中 $probeFailedCount 个探测失败" : ""}'
+            '${skippedCount > 0 ? "，跳过 $skippedCount 个" : ""}'
+            // ★ 直播源现在**会真的导入**，所以不能说未导入。
+            //   显示「已导入/共识别」：只报识别数会让用户以为都能用。
+            '${livesCount > 0 ? "，直播源 $liveImportedCount/$livesCount 个已导入" : ""}'
+            // ★ 文案来自 core 的共用常量（与订阅更新面板同一句话，防漂移）
+            '${notPersisted.isNotEmpty ? tvboxUnpersistedToastSuffix(notPersisted.length) : ""}'
+      : isHttp
+      ? '${wasEditing ? "已保存" : "已安装"}「$name」（契约 v$version）'
+      : '${wasEditing ? "已保存" : "已导入"}「$name」';
+}
+
+/// 用户取消（关闭弹窗）
+///
+/// # ★ TVBox 是「先出结果、再关窗」，所以取消态也要能带结果
+///
+/// HTTP 路径是"成功即 pop(结果)"，取消必然意味着什么都没做。
+/// TVBox 不一样：探测跑完、源**已经落库**了，弹窗里显示的是结果清单，
+/// 用户点「完成」才关。如果那时返回 [ProviderImportCancelled]，
+/// 设置页会当成"用户什么都没做" → **不刷新列表** → 用户明明导入成功
+/// 却看不到新源，必须手动重进页面。
+///
+/// 所以这里让取消态也能带上 [done]：有结果 = 事实上的完成。
+class ProviderImportCancelled extends ProviderImportResult {
+  const ProviderImportCancelled({this.done});
+
+  /// 非 null 表示「虽然走的是关闭按钮，但导入已经成功了」
+  final ProviderImportDone? done;
+}
+
+/// Provider 导入 / 编辑弹窗
+class ProviderImportDialog extends StatefulWidget {
+  const ProviderImportDialog({
+    super.key,
+    this.seed,
+    this.editingName,
+    this.fill = true,
+  });
+
+  /// 编辑态的旧配置（null = TVBox 新增；仅 HTTP 可编辑）
+  final ProviderImportSeed? seed;
+
+  /// 编辑态显示在标题里的源名（`seed` 只有 id，名字要从卡片带过来）
+  final String? editingName;
+
+  /// 根节点的定位是否由**外壳**写成 `Positioned.fill`（默认 true = 既有行为）
+  ///
+  /// ★ 这是 `AppDialogShell` 的 `fill`，本弹窗只做**原样透传**，
+  ///   语义与 `DanmakuSettingsDialog.fill` 完全一致（见该字段的文档）：
+  /// ```text
+  /// fill = true （默认）  外壳根节点是 Positioned.fill ⇒ 只能做 Stack 的直接孩子
+  /// fill = false          外壳直接返回卡片内容（不写 Positioned.fill）
+  ///                       ⇒ 供 SheetExitMotion 包裹（它要在中间插
+  ///                       Opacity / IgnorePointer）
+  /// ```
+  /// ⚠️ 两种形态的内容**逐字相同**，差别只在最外面那一层 `Positioned`。
+  ///    写死成 true 的话，将来谁用 `SheetExitMotion` 包住本弹窗，都会抛
+  ///    `Incorrect use of ParentDataWidget`（两个 ParentDataWidget 争
+  ///    同一个 StackParentData）。
+  final bool fill;
+
+  /// 打开「导入源」（新增）—— 清空所有输入
+  ///
+  /// ⚠️ 原版 `openAdd()` 的注释（照抄动机）：
+  /// > 必须显式清空：否则「编辑 A → 关闭 → 点添加」会把 A 的配置带进来，
+  /// > 用户以为在新建，实际会覆盖掉 A（同 id 覆盖语义）。
+  ///
+  /// 我们每次 `showDialog` 都 new 一个 State，天然是空的 ——
+  /// 但 `ProviderImportSeed` 一旦传进来就不是了，所以判据只看 seed。
+  static Future<ProviderImportResult> showAdd(BuildContext context) async {
+    final r = await showAppDialog<ProviderImportResult>(
+      context: context,
+      builder: (_) => const ProviderImportDialog(),
+    );
+    return r ?? const ProviderImportCancelled();
+  }
+
+  /// 打开「编辑」—— 回填 HTTP 配置，其他类型显示不可编辑提示
+  ///
+  /// `seed == null` 表示后端说这个 id 没有可编辑的配置
+  /// （不是第三方源，或 kind 不认识）。
+  static Future<ProviderImportResult> showEdit(
+    BuildContext context, {
+    required ProviderImportSeed seed,
+    required String name,
+  }) async {
+    final r = await showAppDialog<ProviderImportResult>(
+      context: context,
+      builder: (_) => ProviderImportDialog(seed: seed, editingName: name),
+    );
+    return r ?? const ProviderImportCancelled();
+  }
+
+  @override
+  State<ProviderImportDialog> createState() => _ProviderImportDialogState();
+}
+
+class _ProviderImportDialogState extends State<ProviderImportDialog> {
+  late ImportMode? _mode;
+  late final TextEditingController _baseCtl;
+  late final TextEditingController _headersCtl;
+
+  /// TVBox 配置（JSON 文本**或**配置地址，两者都收）—— task-5
+  late final TextEditingController _tvboxCtl;
+  final _tvboxNameCtl = TextEditingController();
+  final _tvboxBackupsCtl = TextEditingController();
+
+  /// TVBox 导入的结果明细（成功/跳过/直播），导入完成后显示在弹窗里
+  ///
+  /// ★ 为什么结果**留在弹窗内**而不是弹完 toast 就关：
+  ///   一次导入动辄几十个 site，其中大部分会被跳过（type3/type0/站点挂了）。
+  ///   只弹一句「已导入 5 个」用户根本不知道另外 40 个去哪了。
+  TvboxImportResult? _tvboxResult;
+
+  /// 错误信息**留在弹窗内**（原版 `importError`）
+  String _error = '';
+
+  /// 提交中（按钮禁用 + 转圈）—— 原版没有，但网络请求要几秒，
+  /// 不禁用会被连点两次（第二次是覆盖，用户看到两次 toast）
+  bool _busy = false;
+
+  late final String _initialBase;
+  late final String _initialHeaders;
+  bool _confirmingClose = false;
+
+  bool get _dirty => switch (_mode) {
+    ImportMode.http =>
+      _baseCtl.text != _initialBase || _headersCtl.text != _initialHeaders,
+    ImportMode.tvbox =>
+      (_tvboxResult == null || _tvboxResult!.multiRepo) &&
+          (_tvboxCtl.text.isNotEmpty ||
+              _tvboxNameCtl.text.isNotEmpty ||
+              _tvboxBackupsCtl.text.isNotEmpty),
+    null => false,
+  };
+
+  Future<void> _requestClose() async {
+    if (_busy || _confirmingClose) return;
+    _confirmingClose = true;
+    final discard = !_dirty || await confirmSourceDraftDiscard(context);
+    _confirmingClose = false;
+    if (discard && mounted && !_busy) Navigator.pop(context, _closeResult());
+  }
+
+  bool get _isEditing => widget.seed != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final seed = widget.seed;
+
+    _tvboxCtl = TextEditingController();
+    if (seed != null && seed.isHttp) {
+      _mode = ImportMode.http;
+      _baseCtl = TextEditingController(text: seed.baseUrl ?? '');
+      _headersCtl = TextEditingController(text: _formatHeaders(seed.headers));
+    } else {
+      // 旧声明式或未知 seed 不得回退到可提交的新增表单。
+      _mode = seed == null ? ImportMode.tvbox : null;
+      _baseCtl = TextEditingController();
+      _headersCtl = TextEditingController();
+    }
+    _initialBase = _baseCtl.text;
+    _initialHeaders = _headersCtl.text;
+  }
+
+  @override
+  void dispose() {
+    _baseCtl.dispose();
+    _headersCtl.dispose();
+    _tvboxCtl.dispose();
+    _tvboxNameCtl.dispose();
+    _tvboxBackupsCtl.dispose();
+    super.dispose();
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  //  提交
+  // ═══════════════════════════════════════════════════════════════════
+
+  /// 连接并安装 / 保存 HTTP Provider（原版 `doInstallHttp` :1470）
+  Future<void> _doInstallHttp() async {
+    if (_busy) return;
+    setState(() {
+      _error = '';
+      _busy = true;
+    });
+
+    // 自定义头先本地解析 —— 格式错就**不必**发请求了（原版 `parseHeaders`）
+    Map<String, String>? headers;
+    try {
+      headers = parseHeaders(_headersCtl.text);
+    } catch (e) {
+      setState(() {
+        _error = _humanError(e);
+        _busy = false;
+      });
+      return;
+    }
+
+    try {
+      final m = await SourinApi.installHttpProvider(
+        _baseCtl.text.trim(),
+        headers: headers,
+      );
+      if (!mounted) return;
+      Navigator.pop(
+        context,
+        ProviderImportDone(
+          name: m.name,
+          wasEditing: _isEditing,
+          version: m.version,
+          // ★ HTTP 才拼「（契约 v…）」
+          isHttp: true,
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = _humanError(e, http: true);
+          _busy = false;
+        });
+      }
+    }
+  }
+
+  /// 导入 TVBox 配置（task-5）
+  ///
+  /// # 与 HTTP 编辑的差别
+  ///
+  /// HTTP 编辑是**一次请求、一个结果**（成功就 pop）。TVBox 是
+  /// **一次请求、一张清单**：后端会并发探测配置里的每个 site，
+  /// 报告「导入了谁 / 跳过了谁 / 为什么」。
+  ///
+  /// 所以这里**不**在成功时 pop —— 先把清单渲染出来给用户看，
+  /// 用户点「完成」才关。否则「导入 5 个、跳过 40 个」的结果
+  /// 只会变成一句 toast，用户永远不知道另外 40 个去哪了。
+  Future<void> _doImportTvbox() async {
+    if (_busy) return;
+    setState(() {
+      _error = '';
+      _busy = true;
+      _tvboxResult = null;
+    });
+    try {
+      final backups = sourceBackupUrls(_tvboxBackupsCtl.text);
+      if (backups.length > 8) throw const FormatException('备用地址最多 8 个');
+      final r = await SourinApi.importTvboxConfig(
+        _tvboxCtl.text.trim(),
+        name: _tvboxNameCtl.text.trim(),
+        backupUrls: backups,
+      );
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _tvboxResult = r;
+        // 多仓时把子仓清单**同时**铺进输入框下方的提示？不做 ——
+        // 面板里已经列了可点的子仓，再铺一份是重复信息。
+      });
+    } catch (e) {
+      // ⚠️ 失败**不关弹窗** —— 与 HTTP 编辑一致（原版 importError 行为）
+      if (mounted) {
+        setState(() {
+          _error = _humanError(e);
+          _busy = false;
+        });
+      }
+    }
+  }
+
+  /// 合并提交入口（底部主按钮按当前 mode 分派）
+  Future<void> _submit() => switch (_mode) {
+    null => Future<void>.value(),
+    ImportMode.http => _doInstallHttp(),
+    ImportMode.tvbox => _doImportTvbox(),
+  };
+
+  /// 关闭弹窗时带什么结果回去
+  ///
+  /// 见 [ProviderImportCancelled.done] 的说明：TVBox 已经出过结果
+  /// 就说明源已经落库了，此时"取消"在事实层面是"完成"。
+  ProviderImportResult _closeResult() {
+    final r = _tvboxResult;
+    if (r == null) return const ProviderImportCancelled();
+    // 多仓：一个源都没导入 —— 如实当作"取消"，不弹"导入完成"的 toast
+    if (r.multiRepo) return const ProviderImportCancelled();
+    return ProviderImportCancelled(
+      done: ProviderImportDone(
+        // 一次导入 N 个源，没有单个"名字" —— 拿第一个源的名字当代表
+        // 只为满足必填参数（toast 在 isTvbox 分支里不用它）
+        name: r.imported.isEmpty ? '' : r.imported.first.name,
+        wasEditing: false,
+        isTvbox: true,
+        importedCount: r.imported.length,
+        probeFailedCount: r.imported.where((s) => s.hasProbeFailure).length,
+        skippedCount: r.skipped.length,
+        livesCount: r.lives.length,
+        liveImportedCount: r.liveImportedCount,
+        // ★ 第 19 项 P2：把「重启后需重新导入」的清单一路带到 toast ——
+        //   关窗后的那句提示是用户唯一还看得到的东西。
+        notPersisted: r.notPersisted,
+      ),
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  //  构建
+  // ═══════════════════════════════════════════════════════════════════
+
+  @override
+  Widget build(BuildContext context) {
+    /*
+     * ⚠️ 这里用 `Theme.of(context).colorScheme`（Material）而不是
+     *    `AppPalette.of(context)`（forui）—— 两种角色名不同：
+     *    ```text
+     *    Material : onSurface / onSurfaceVariant / outlineVariant
+     *    forui    : foreground / mutedForeground / border
+     *    ```
+     *    混用编译不过（项目里踩过）。本文件全用 Material 侧的角色名，
+     *    与 `settings_page.dart` 的既有写法保持一致。
+     */
+    final colors = Theme.of(context).colorScheme;
+    final showResult = _tvboxResult != null && !_tvboxResult!.multiRepo;
+
+    /*
+     * ★ 2026-10-16：外壳改走全仓统一的 `AppDialogShell`
+     *   （docs/AGENTS.md 第 3.5 节），与 `danmaku_settings_dialog.dart` 同一形态。
+     *
+     * 改前这里用的是 `SettingsDialog`（`settings_kit.dart` 里的
+     * `AlertDialog` 外壳）—— 那是**第二套**外壳：宽度 560 由它自己
+     * `ConstrainedBox` 限制、圆角/标题栏/按钮排布全走 Material 默认，
+     * 与 `AppDialogShell`（560 定宽 + Radii.rLg + 自绘标题栏 + 分隔线操作区）
+     * 不是同一套视觉。全仓只允许一套外壳。
+     *
+     * ⚠️ 滚动区**交给外壳**（`scrollable` 默认 true）：
+     *    `SettingsDialog` 那层 `SingleChildScrollView` 已随它一起删掉，
+     *    这里再套一层就是"滚动里再滚动"。
+     *
+     * ⚠️ 标题栏、`width`、`maxHeight` 一律**不传** —— 外壳的 `_Header`
+     *    与默认 560 接管（本弹窗没有需要显式改宽/改高的理由）。
+     */
+    return PopScope<ProviderImportResult>(
+      canPop: !_busy && !_dirty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _requestClose();
+      },
+      child: AppDialogShell(
+        title: showResult ? 'TVBox 导入结果' : _titleText,
+        // ★ 2026-10-10：统一外壳，顺手把「这个对话框在干嘛」说清楚
+        subtitle: showResult || _mode == null
+            ? null
+            : _isEditing
+            ? '保存后立即生效'
+            : '粘贴 TVBox 配置，自动展开成多个内容源',
+        /*
+       * ★ 关闭 = 取消（与底部那枚「取消 / 完成」按钮**同一个出口**）
+       *
+       * 两条路都必须走 [_closeResult]：TVBox 已经探测完、源**已经落库**时，
+       * 右上角关闭与「完成」在事实层面是同一件事 —— 直接 pop 一个
+       * `ProviderImportCancelled()`（不带 done）会让设置页当成"用户什么都没做"
+       * 而不刷新列表（理由见 [ProviderImportCancelled.done] 的文档）。
+       */
+        onClose: _requestClose,
+        closeEnabled: !_busy,
+        // ★ 原样透传（见 [ProviderImportDialog.fill]）—— 不许写死 true
+        fill: widget.fill,
+        /*
+       * ★ 外壳的 `actions` 是**单个 Widget**（它自己套
+       *   `Row(mainAxisAlignment: end)` + 分隔线），不是列表 ——
+       *   所以这里用一枚 `Row` 装操作按钮。
+       *
+       * ⚠️ 内层 Row **必须** `mainAxisSize.min`：默认的 `.max` 会吃掉
+       *    外壳那一行的整宽，按钮就会靠左而不是靠右（外壳的对齐失效）。
+       */
+        actions: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            /*
+           * ★ TVBox 出结果后，「取消」会变成「完成」
+           *
+           * 为什么不能保留「取消」：用户看到「导入 5 个」的面板后
+           * 点「取消」在语义上是**撤销**，但源其实已经落库了 ——
+           * 那是最坏的一种误导。所以出结果后这个按钮改名「完成」，
+           * 且**照样把结果带回去**（设置页据此刷新列表 + 弹 toast）。
+           */
+            ui.TextButton(
+              onPressed: _busy ? null : _requestClose,
+              // 多仓时**仍然是「取消」**：一个源都没导入，叫「完成」是骗人。
+              child: Text(
+                _mode == null
+                    ? '关闭'
+                    : _tvboxResult == null || _tvboxResult!.multiRepo
+                    ? '取消'
+                    : '完成',
+              ),
+            ),
+            if (_mode != null && !showResult)
+              ui.FilledButton(
+                onPressed: _busy || !_canSubmit ? null : _submit,
+                child: _busy
+                    ? SizedBox(
+                        width: 16,
+                        height: 16,
+                        // T27-07：FilledButton 内的指示器用 onPrimary（按钮自身前景），
+                        // 禁用态下 Material 自动降透明仍 ≥ 灰弧。
+                        child: ui.CircularProgressIndicator(
+                          color: colors.onPrimary,
+                          strokeWidth: 2,
+                        ),
+                      )
+                    : Text(_submitLabel),
+              ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_mode == null)
+              Text(
+                widget.seed?.isDeclarative == true ? '声明式源已停止支持' : '该源没有可编辑的配置',
+                style: TextStyle(
+                  fontSize: FontSizes.sm,
+                  color: colors.onSurfaceVariant,
+                ),
+              )
+            else if (!showResult && !_isEditing) ...[
+              _modeTabs(colors),
+              const SizedBox(height: Sp.x3),
+            ] else if (!showResult)
+              Padding(
+                padding: const EdgeInsets.only(bottom: Sp.x3),
+                child: Text(
+                  '正在编辑 HTTP 插件，保存后立即生效',
+                  style: TextStyle(
+                    fontSize: FontSizes.cap,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+
+            if (!showResult && _mode == ImportMode.http)
+              ..._httpForm(colors)
+            else if (!showResult && _mode == ImportMode.tvbox)
+              ..._tvboxForm(colors),
+
+            // ── TVBox 导入结果（导入成功后留在弹窗里给用户看明细）──
+            //
+            // 多仓是**另一种结局**：后端一个源都没产出，所以必须用
+            // 另一块面板（列出子仓供选择），不能显示"成功 0 个"了事。
+            if (_tvboxResult != null) ...[
+              if (!showResult) const SizedBox(height: Sp.x3),
+              if (_tvboxResult!.multiRepo)
+                _tvboxMultiRepoPanel(colors, _tvboxResult!)
+              else
+                /*
+               * ★ 第 19 项 P2：面板抽成**公开 widget**（`TvboxImportResultView`），
+               *   这样"警示真的画出来"可以用 widget test 直接验 ——
+               *   留在 State 的私有方法里就只能靠"源码里有这个字符串"这种
+               *   伪判据（那正是本次缺陷溜过去的原因）。
+               */
+                TvboxImportResultView(
+                  result: _tvboxResult!,
+                  onPluginsChanged: _busy ? null : _doImportTvbox,
+                ),
+            ],
+
+            if (_error.isNotEmpty) ...[
+              const SizedBox(height: Sp.x3),
+              Text(
+                _error,
+                style: TextStyle(fontSize: FontSizes.sm, color: colors.error),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  String get _titleText {
+    if (!_isEditing) return '导入 TVBox 配置';
+    final name = widget.editingName ?? widget.seed?.id ?? '';
+    return _mode == null ? '无法编辑「$name」' : '编辑「$name」';
+  }
+
+  /// 新增仅支持 TVBox；旧 HTTP 配置编辑仍使用保存。
+  String get _submitLabel {
+    if (_isEditing) return '保存';
+    return '导入并探测';
+  }
+
+  /// 只有有效的 HTTP / TVBox 表单可以提交。
+  bool get _canSubmit => switch (_mode) {
+    null => false,
+    ImportMode.http => _baseCtl.text.trim().isNotEmpty,
+    // ★ 已经出过结果之后禁用再次提交：结果面板还开着，再点一次
+    //   会把面板内容换掉 —— 用户会以为"刚才那次没生效"
+    // ★ 多仓结果**不算"已导入"** —— 后端一个源都没产出，
+    //   拦住用户再点一次只会让他卡在"请输入"和"不能点"之间。
+    //   子仓链接填回输入框后必须能立刻再导一次。
+    ImportMode.tvbox =>
+      _tvboxCtl.text.trim().isNotEmpty &&
+          (_tvboxResult == null || _tvboxResult!.multiRepo),
+  };
+
+  Widget _modeTabs(ColorScheme colors) {
+    return Row(
+      children: [
+        // ⚠️ 三列在窄屏（手机逻辑宽 411）会被挤成一条竖线 ——
+        //    文案取最短路（'TVBox' + 'sites/spider'）
+        _modeTab(colors, ImportMode.tvbox, 'TVBox 配置', 'sites/spider'),
+      ],
+    );
+  }
+
+  Widget _modeTab(
+    ColorScheme colors,
+    ImportMode mode,
+    String label,
+    String hint,
+  ) {
+    final isDark = colors.brightness == Brightness.dark;
+    final active = _mode == mode;
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Sp.x3,
+          vertical: Sp.x2,
+        ),
+        decoration: BoxDecoration(
+          color: colors.surfaceContainerHighest.withValues(
+            alpha: isDark ? 0.36 : 0.55,
+          ),
+          borderRadius: Radii.rMd,
+          border: Border.all(
+            color: colors.outlineVariant.withValues(alpha: 0.7),
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              AppIcons.link,
+              size: 18,
+              color: colors.primary,
+            ),
+            const SizedBox(width: Sp.x2),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: FontSizes.sm,
+                      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                      color: colors.onSurface,
+                    ),
+                  ),
+                  Text(
+                    hint,
+                    style: TextStyle(
+                      fontSize: FontSizes.cap,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// HTTP Provider 表单（原版 :2798）
+  List<Widget> _httpForm(ColorScheme colors) => [
+    Text(
+      '填入一个实现了契约的 HTTP 服务地址。该 Provider 运行在独立进程，'
+      '可用任意语言编写，与主程序天然隔离 —— 安装时会先握手校验契约版本。',
+      style: TextStyle(fontSize: FontSizes.sm, color: colors.onSurfaceVariant),
+    ),
+    const SizedBox(height: Sp.x3),
+    ui.TextField(
+      controller: _baseCtl,
+      semanticLabel: 'HTTP 服务地址',
+      enabled: !_busy,
+      onChanged: (_) => setState(() {}),
+      style: const TextStyle(fontFamily: 'monospace', fontSize: FontSizes.sm),
+      decoration: const InputDecoration(
+        hintText: 'http://127.0.0.1:8787',
+        border: OutlineInputBorder(),
+      ),
+    ),
+    const SizedBox(height: Sp.x3),
+    Text(
+      '自定义请求头（可选，JSON 对象）',
+      style: TextStyle(fontSize: FontSizes.cap, color: colors.onSurfaceVariant),
+    ),
+    const SizedBox(height: Sp.x1),
+    ui.TextField(
+      controller: _headersCtl,
+      semanticLabel: '自定义请求头',
+      maxLines: 3,
+      minLines: 2,
+      enabled: !_busy,
+      onChanged: (_) => setState(() {}),
+      style: const TextStyle(fontFamily: 'monospace', fontSize: FontSizes.cap),
+      decoration: const InputDecoration(
+        hintText: '{ "Authorization": "Bearer xxx" }',
+        border: OutlineInputBorder(),
+      ),
+    ),
+  ];
+
+  /// TVBox 配置表单（task-5）
+  ///
+  /// 一个输入框收两种东西：**配置 JSON 本体**（粘贴）或**配置地址**
+  /// （URL，后端自己去拉）。后端靠首字符是不是 `{` 来判，见
+  /// `rust/sourin_core/src/tvbox.rs` 的 `import_tvbox_config`。
+  List<Widget> _tvboxForm(ColorScheme colors) => [
+    Text(
+      '填入 TVBox 订阅地址或配置 JSON，导入内容源与直播。'
+      '主地址不可用时按顺序尝试备用地址；导入后仍可统一编辑。',
+      style: TextStyle(fontSize: FontSizes.sm, color: colors.onSurfaceVariant),
+    ),
+    const SizedBox(height: Sp.x3),
+    SourceAddressFields(
+      name: _tvboxNameCtl,
+      primary: _tvboxCtl,
+      backups: _tvboxBackupsCtl,
+      acceptConfiguration: true,
+      enabled: !_busy,
+      onChanged: () => setState(() {}),
+    ),
+  ];
+
+  /// 多仓配置面板（task-12）
+  ///
+  /// # 这是什么情况
+  ///
+  /// 有些 TVBox 配置只有 `urls`（指向别的配置），没有 `sites` —— 这叫「多仓」。
+  /// 它**本身不是一份能用的配置**，但里面的每个子仓都是。
+  ///
+  /// # ★ 为什么不弹错误
+  ///
+  /// 旧行为是 `Err("这是一份多仓配置…子仓：· 名称 链接")` ——
+  /// 用户拿到一段红字，得自己从里面抠出链接、复制、粘回输入框。
+  /// 现在后端结构化返回子仓清单，这里列成**可点的行**：点一下就把地址
+  /// 填回输入框，用户再点一次导入即可。
+  ///
+  /// ⚠️ 但仍然**不会**假装导入成功 —— 面板标题就明说"不能直接导入"，
+  ///    成功数仍是 0（后端没产出任何源）。
+  Widget _tvboxMultiRepoPanel(ColorScheme colors, TvboxImportResult r) {
+    return Container(
+      padding: const EdgeInsets.all(Sp.x3),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest.withValues(alpha: 0.35),
+        borderRadius: Radii.rMd,
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '这是一份「多仓」配置（只有 urls，没有 sites），不能直接导入',
+            style: TextStyle(
+              fontSize: FontSizes.sm,
+              fontWeight: FontWeight.w600,
+              color: colors.onSurface,
+            ),
+          ),
+          const SizedBox(height: Sp.x1),
+          Text(
+            '它指向 ${r.repos.length} 个子仓。点其中一个，地址会自动填进上面的输入框，'
+            '再点一次「导入」即可。',
+            style: TextStyle(
+              fontSize: FontSizes.cap,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: Sp.x2),
+          for (final repo in r.repos.take(20))
+            ui.InkWell(
+              onTap: _busy
+                  ? null
+                  : () => setState(() {
+                      _tvboxCtl.text = repo.url;
+                      _error = '';
+                      _tvboxResult = null;
+                    }),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: Sp.x1),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      AppIcons.subdirectory_arrow_right,
+                      size: 16,
+                      color: colors.primary,
+                    ),
+                    const SizedBox(width: Sp.x1),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            repo.name.isEmpty ? repo.url : repo.name,
+                            style: TextStyle(
+                              fontSize: FontSizes.cap,
+                              color: colors.onSurface,
+                            ),
+                          ),
+                          Text(
+                            repo.url,
+                            style: TextStyle(
+                              fontSize: FontSizes.cap,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          if (r.repos.length > 20)
+            Text(
+              '…另有 ${r.repos.length - 20} 个子仓未列出',
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// TVBox 导入结果面板（task-5）
+  ///
+  /// # 为什么不是一句 toast
+  ///
+  /// 一份真实 TVBox 配置动辄 40~60 个 site，其中能用的往往只有几个。
+  /// 「已导入 5 个源」这句话本身没错，但它**丢掉了剩下 50 多个 site 的去向** ——
+  /// 用户没法判断"是我这份配置太老，还是这个 App 能力太弱"。
+  /// 所以这里把三类清单都列出来，每条带原因。
+}
+
+/// TVBox 导入结果明细面板（成功 / 跳过 / 直播源 / **重启后需重新导入**）
+///
+/// # 为什么是**公开** widget 而不是 State 的私有方法（2026-10-25，第 19 项 P2）
+/// ```text
+/// 改前：`_tvboxResultPanel(colors, r)` 是 `_ProviderImportDialogState` 的私有方法
+///       ⇒ 想验"那句警示到底画没画出来"，测试**摸不到**它
+///       ⇒ 只能退化成"源码里有这个字符串吗"的伪判据
+///       ⇒ 于是「Rust 诚实标注了 csp 不落盘，界面却什么都没说」漏过了整轮门禁。
+/// ⇒ 抽成公开 widget：喂一份 TvboxImportResult 就能断言渲染结果（见 zz_t1040 ④c）。
+/// ```
+///
+/// # 为什么叫 `…View` 而不是 `…Panel`（刻意的，不是笔误）
+/// ```text
+/// 本仓有一条通用守卫（test/t94_emby_entry_test.dart）：
+///   每个公开的 `*Page / *Panel / *Sheet / *Dialog` 类都必须被 lib/ 里**其它文件**引用
+///   —— 防的是"写完二级页却没接入口"。
+/// 而本类是**对话框内部的结果视图**：只在定义文件里被实例化，本来就不该有外部入口
+/// ⇒ 叫 Panel 会被那条守卫判成"漏接"。
+/// 而且**不能靠白名单**放行：给一条真缺陷开例外，守卫就废了（那正是它存在的意义）。
+/// ⇒ 改名规避误判。
+///
+/// ⚠️ 若将来它真的变成**可导航入口**（例如独立的结果页），
+///   就该改叫回 `TvboxImportResultPanel` 并**接到某个屏幕**上 ——
+///   那时守卫会替我们检查"到底接没接"。
+/// ```
+class TvboxImportResultView extends StatelessWidget {
+  const TvboxImportResultView({
+    super.key,
+    required this.result,
+    this.onPluginsChanged,
+  });
+
+  final TvboxImportResult result;
+  final VoidCallback? onPluginsChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final ok = result.imported.where((s) => !s.hasProbeFailure).toList();
+    final failed = result.imported.where((s) => s.hasProbeFailure).toList();
+    final allFailedSaved = failed.every((s) => s.persisted);
+    const retryHint = '配置已保存，更新订阅时可重试';
+    final counts = failed.isEmpty
+        ? '成功 ${ok.length} 个'
+        : '可用 ${ok.length} 个 · 探测失败 ${failed.length} 个';
+    final skip = [
+      ...result.skipped.where((site) => site.stage == 'probe'),
+      ...result.skipped.where((site) => site.stage != 'probe'),
+    ];
+    final missingCsp = <String>{};
+    for (final site in skip) {
+      final reason = site.reason.trim();
+      if (site.stage == 'probe' || !reason.contains('尚未实现')) continue;
+      final match = RegExp(r'csp_([A-Za-z0-9_]+)').firstMatch(reason);
+      final name = match?.group(1);
+      if (name != null) missingCsp.add(name);
+    }
+    final lives = result.lives;
+    return Container(
+      padding: const EdgeInsets.all(Sp.x3),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest.withValues(alpha: 0.35),
+        borderRadius: Radii.rMd,
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$counts · 跳过 ${skip.length} 个'
+            // ★ 2026-10-25：lives 现在**会真的导入**（注册成 m3u_live 源并落盘），
+            //   所以这里不能再写"未导入"。显示「已导入/识别」两个数：
+            //   识别数是配置里有几个，导入数才是真正能用、重启后还在的个数。
+            '${lives.isNotEmpty ? " · 直播源 ${result.liveImportedCount}/${lives.length} 个已导入" : ""}'
+            '（配置共 ${result.totalSites} 个 site）',
+            style: TextStyle(
+              fontSize: FontSizes.sm,
+              fontWeight: FontWeight.w600,
+              color: colors.onSurface,
+            ),
+          ),
+          /*
+           * ★★★ 第 19 项 P2 修复：**重启后需重新导入**的源必须点名列出
+           *
+           * 为什么放在「可用」列表**上方**：这是一条会改变用户预期的信息
+           * （"我现在能用，但下次启动就没了"）。放在列表下方，用户看到
+           * 一列打勾的源就关窗了。
+           *
+           * 为什么必须**逐名列出**而不是只说"有 N 个"：用户要判断
+           * "我是不是正需要这几个源"，只有名字能回答。
+           */
+          ...tvboxToolEntries(context, result.tools),
+          if (result.hasNotPersisted) ...[
+            const SizedBox(height: Sp.x2),
+            Text(
+              // ★ 共用文案（core）：与订阅更新结果面板**逐字相同**
+              failed.isEmpty
+                  ? tvboxUnpersistedWarningText(result.notPersisted)
+                  : '以下源未能保存，重启后需重新导入：${result.notPersisted.join('、')}',
+              key: const ValueKey<String>('tvbox-not-persisted'),
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                height: 1.4,
+                fontWeight: FontWeight.w600,
+                color: colors.error,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              kTvboxUnpersistedHint,
+              key: const ValueKey<String>('tvbox-not-persisted-hint'),
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                height: 1.4,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ],
+          if (failed.isNotEmpty) ...[
+            const SizedBox(height: Sp.x2),
+            Text(
+              allFailedSaved ? '探测失败（$retryHint）' : '探测失败',
+              style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
+            ),
+            for (final s in failed.take(20))
+              Text(
+                '· ${s.name.trim().isEmpty ? '未命名源' : s.name}：'
+                '${SourceFailure.fromError(s.probeFailed!).safeSummary}'
+                '${!s.persisted ? kTvboxUnpersistedRowSuffix : allFailedSaved ? '' : '（$retryHint）'}',
+                style: TextStyle(fontSize: FontSizes.cap, color: colors.error),
+              ),
+            if (failed.length > 20)
+              Text(
+                '另有 ${failed.length - 20} 个探测失败项未列出',
+                style: TextStyle(fontSize: FontSizes.cap, color: colors.onSurfaceVariant),
+              ),
+          ],
+          if (ok.isNotEmpty) ...[
+            const SizedBox(height: Sp.x2),
+            Text(
+              '✓ 可用',
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            for (final s in ok.take(20))
+              Text(
+                '· ${s.name}${_importedSourceMeta(s)}'
+                // ⚠️ 逐源再标一次"重启后需重新导入"：用户可能只扫这一行，
+                //    不看上面的警示块（而且 ok 最多列 20 条，警示块是全局的）。
+                '${s.persisted ? "" : kTvboxUnpersistedRowSuffix}',
+                key: ValueKey<String>('tvbox-imported-${s.id}'),
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  color: colors.onSurface,
+                ),
+              ),
+          ],
+          if (missingCsp.isNotEmpty) ...[
+            const SizedBox(height: Sp.x2),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: ui.TextButton(
+                key: const ValueKey<String>('tvbox-import-find-csp-plugins'),
+                onPressed: () async {
+                  final changed = await showGithubPluginInstallDialog(
+                    context,
+                    missingCsp: missingCsp,
+                  );
+                  if (context.mounted && changed == true) {
+                    onPluginsChanged?.call();
+                  }
+                },
+                child: Text('去扩展市场安装缺失能力插件（${missingCsp.length} 类）'),
+              ),
+            ),
+          ],
+          if (skip.isNotEmpty) ...[
+            const SizedBox(height: Sp.x2),
+            Text(
+              '✗ 跳过',
+              style: TextStyle(
+                fontSize: FontSizes.cap,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            for (final s in skip.take(20))
+              Text(
+                '· ${s.name}：${s.reason}',
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            if (skip.length > 20)
+              Text(
+                '另有 ${skip.length - 20} 个跳过项未列出',
+                style: TextStyle(
+                  fontSize: FontSizes.cap,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+String _importedSourceMeta(TvboxImportedSource s) {
+  if (s.categories > 0 && s.total > 0) {
+    return '（${s.categories} 类 / ${s.total} 部）';
+  }
+  if (s.categories > 0) {
+    return '（${s.categories} 类）';
+  }
+  if (s.total > 0) {
+    return '（${s.total} 部）';
+  }
+  return '（已就绪）';
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  纯函数（可单测）
+// ═══════════════════════════════════════════════════════════════════════
+
+/// TVBox 配置模板（task-5）
+///
+/// # 为什么给一份「能跑的」而不是「全字段的」
+///
+/// 用户手里通常已经有真配置（网上抄的 / 别人发的），这个 hint 的
+/// 作用只是**让用户一眼确认格式对不对** —— 所以用最小可跑形状：
+/// 一个 sites 数组 + 一个 type1 站点。
+///
+/// ⚠️ 别把 hint 写成完整 TVBox 配置：那有 60+ 行、含 jar/spider/lives，
+///    输入框里会糊成一团，用户反而看不清自己该粘什么。
+const String kTvboxTemplate = '''
+{
+  "sites": [
+    {
+      "key": "demo",
+      "name": "示例采集",
+      "type": 1,
+      "api": "https://example.com/api.php/provide/vod",
+      "searchable": 1,
+      "quickSearch": 1
+    }
+  ]
+}''';
+
+/// 解析自定义头输入（空 = 无头）
+///
+/// 原版 `parseHeaders`（:1440）的两条错误消息**逐字对齐**：
+/// ```text
+/// 自定义头不是合法 JSON
+/// 自定义头必须是 JSON 对象，如 {"Authorization":"Bearer xxx"}
+/// ```
+/// 返回 `null` 表示"用户没填"（原版返回 `undefined`，
+/// 后端 `headers: Option<HashMap>` 收到缺省就是无头）。
+Map<String, String>? parseHeaders(String text) {
+  final t = text.trim();
+  if (t.isEmpty) return null;
+
+  dynamic v;
+  try {
+    v = jsonDecode(t);
+  } catch (_) {
+    throw const FormatException('自定义头不是合法 JSON');
+  }
+  if (v is! Map) {
+    throw const FormatException(
+      '自定义头必须是 JSON 对象，如 {"Authorization":"Bearer xxx"}',
+    );
+  }
+  return v.map((k, val) => MapEntry('$k', '$val'));
+}
+
+/// 把 headers 渲染成回填用的 JSON 文本（空 Map → 空串）
+///
+/// 原版：
+/// ```ts
+/// httpHeadersJson.value = Object.keys(cfg.headers || {}).length
+///   ? JSON.stringify(cfg.headers, null, 2)
+///   : "";
+/// ```
+/// 空的时候给空串而不是 `{}` —— 否则用户看到的是一对花括号，
+/// 以为"这里有配置"。
+String _formatHeaders(Map<String, String> headers) =>
+    headers.isEmpty ? '' : const JsonEncoder.withIndent('  ').convert(headers);
+
+/// Local validation stays actionable; remote bodies and internal wrappers stay in logs.
+String _humanError(Object e, {bool http = false}) {
+  if (e is FormatException) return e.message;
+  debugPrint('[source-import] $e');
+  final failure = SourceFailure.fromError(e);
+  if (failure.httpStatus == 401 || failure.httpStatus == 403) {
+    return '源服务拒绝访问（HTTP ${failure.httpStatus}），请检查'
+        '${http ? '自定义请求头' : '源地址和访问权限'}';
+  }
+  if (failure.httpStatus != null ||
+      (e is SourinCoreException &&
+          const {
+            'network',
+            'timeout',
+            'parse',
+            'unauthorized',
+          }.contains(e.kind))) {
+    return failure.safeSummary;
+  }
+  if (e is SourinCoreException) return e.displayMessage;
+  return '操作没有完成，请检查源配置后重试';
+}

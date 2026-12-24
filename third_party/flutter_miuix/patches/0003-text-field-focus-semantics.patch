@@ -1,0 +1,121 @@
+--- a/lib/src/theme/miuix/components/miuix_textfield.dart
++++ b/lib/src/theme/miuix/components/miuix_textfield.dart
+@@ -69,6 +69,7 @@
+     this.focusNode,
+     this.onChanged,
+     this.label = '',
++    this.semanticLabel,
+     this.useLabelAsPlaceholder = false,
+     this.enabled = true,
+     this.readOnly = false,
+@@ -94,6 +95,9 @@
+   final FocusNode? focusNode;
+   final ValueChanged<String>? onChanged;
+   final String label;
++
++  /// Optional accessible name for the actual editor, independent of its visual label.
++  final String? semanticLabel;
+   final bool useLabelAsPlaceholder;
+   final bool enabled;
+   final bool readOnly;
+@@ -134,6 +138,7 @@
+ 
+   TextEditingController? _internalController;
+   FocusNode? _internalFocusNode;
++  bool _lastShowLabel = false;
+ 
+   TextEditingController get _controller =>
+       widget.controller ?? _internalController!;
+@@ -159,6 +164,7 @@
+       duration: const Duration(milliseconds: 150),
+       value: 0.0,
+     );
++    _lastShowLabel = _showLabel;
+     _controller.addListener(_onTextChanged);
+     _focusNode.addListener(_onFocusChanged);
+   }
+@@ -172,8 +178,13 @@
+         _internalController = TextEditingController();
+       }
+       _controller.addListener(_onTextChanged);
+-      _onTextChanged();
+-    }
++      _syncLabelAnimation();
++    } else if (widget.useLabelAsPlaceholder !=
++            oldWidget.useLabelAsPlaceholder ||
++        widget.label != oldWidget.label) {
++      _syncLabelAnimation();
++    }
++    _lastShowLabel = _showLabel;
+     if (widget.focusNode != oldWidget.focusNode) {
+       oldWidget.focusNode?.removeListener(_onFocusChanged);
+       if (widget.focusNode == null && _internalFocusNode == null) {
+@@ -211,12 +222,23 @@
+       _labelState == _LabelAnimState.normal ||
+       _labelState == _LabelAnimState.floating;
+ 
+-  void _onTextChanged() {
++  void _syncLabelAnimation() {
+     final shouldFloat = _isFloating;
+     if (shouldFloat && _labelController.value != 1.0) {
+       _labelController.forward();
+     } else if (!shouldFloat && _labelController.value != 0.0) {
+       _labelController.reverse();
++    }
++  }
++
++  void _onTextChanged() {
++    _syncLabelAnimation();
++    // Sourin downstream change (2026-12-21): rebuild when useLabelAsPlaceholder
++    // toggles _showLabel without driving _labelController (which stays at 0.0).
++    final showLabel = _showLabel;
++    if (showLabel != _lastShowLabel) {
++      _lastShowLabel = showLabel;
++      setState(() {});
+     }
+   }
+ 
+@@ -249,6 +271,11 @@
+                 colors.backgroundColor, colors.borderColor, borderProgress)!;
+ 
+         return GestureDetector(
++          // Sourin downstream change (2026-11-16): retain inner input semantics.
++          // The inner TextField owns accessible editing and focus actions.
++          // A second tap node would disappear when disabled and reparent the
++          // surviving editable node during submission.
++          excludeFromSemantics: true,
+           // 整块区域可点击聚焦（对应 Compose 版整个输入框可点）：背景、内边距、
+           // 非交互图标区域点击均唤起键盘。内部 TextField / trailing 按钮等更深层
+           // 的手势在竞技场中优先，不受影响。
+@@ -310,6 +337,13 @@
+     );
+   }
+ 
++  Widget _withSemanticLabel(Widget field) {
++    final label = widget.semanticLabel;
++    // Without an explicit name, preserve the existing input subtree unchanged.
++    // The child retains its own value, enabled state and editing/focus actions.
++    return label == null ? field : Semantics(label: label, child: field);
++  }
++
+   Widget _buildTextArea({
+     required TextStyle textStyle,
+     required Color cursorColor,
+@@ -331,7 +365,7 @@
+         // 输入框：Floating 时下移，腾出标签空间
+         Padding(
+           padding: EdgeInsets.only(top: floatOffset),
+-          child: TextField(
++          child: _withSemanticLabel(TextField(
+             controller: _controller,
+             focusNode: _focusNode,
+             enabled: widget.enabled,
+@@ -358,7 +392,7 @@
+               focusedBorder: InputBorder.none,
+               disabledBorder: InputBorder.none,
+             ),
+-          ),
++          )),
+         ),
+         // 标签：Floating 时上移。必须 IgnorePointer——RenderParagraph 参与命中
+         // 测试且 Stack 命中即止，否则占位/标签文字会吞掉点击，点在文字上
